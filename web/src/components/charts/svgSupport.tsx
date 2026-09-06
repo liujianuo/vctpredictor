@@ -1,0 +1,292 @@
+/*
+ * svgSupport.tsx — shared SVG-native helpers for the P10 chart primitives
+ * (roadmap P10; presentation_layer.md §6 wire shapes, §7.2 display
+ * requirements, §9 design brief).
+ *
+ * NOT re-exported from the charts barrel (`index.ts`): this module exists
+ * for the sibling components under `src/components/charts/` to import
+ * directly. Consumers P11–P14 import the four public components and their
+ * prop types from `@/components/charts`.
+ *
+ * ## Why an SVG-native hatch instead of reusing .vct-segment-overtime
+ *
+ * `tokens.css`'s `.vct-segment-overtime` primitive declares
+ * `background-color: var(--vct-color-overtime)` **and**
+ * `background-image: var(--vct-texture-overtime)` (a repeating CSS
+ * linear-gradient hatch). `background-image` is a CSS box-model property:
+ * it does not render on SVG shape elements (`<rect>`, `<path>`) even when
+ * attached via `class`/`style`, so reusing the class unmodified on a chart
+ * `<rect>` would silently drop the texture channel and leave overtime
+ * distinguished by colour alone — exactly the single-channel failure mode
+ * §9 / tokens.md forbid.
+ *
+ * The SVG-native equivalent shipped here is an `<OvertimeHatchPattern>`:
+ * a diagonal-line `<pattern>` at the same visual angle and spacing as
+ * `--vct-texture-overtime`, painting stripes in
+ * `--vct-color-surface-raised` at 55% opacity — the *identical* stripe
+ * formula the CSS token uses
+ * (`color-mix(in srgb, var(--vct-color-surface-raised) 55%, transparent)`,
+ * deliberately theme-neutral so it re-tints in dark mode and reads over
+ * any underlying fill). The texture asset itself is therefore new and
+ * SVG-specific; only the stripe colour/opacity semantics are shared.
+ *
+ * ## Colour-composition decision for the four-way bar (plan checklist #2's
+ * ## open call — recorded here because REVIEW checks it)
+ *
+ * The four-way distribution bar encodes the Cartesian product
+ * {A, B} × {regulation, overtime} on one horizontal span. Two of the
+ * token pairs collide on the same bar, and one of the four documented
+ * channels must be sacrificed per distinction:
+ *
+ *   - Chosen: **A/B → colour channel** (`--vct-color-team-a` /
+ *     `--vct-color-team-b` base fills); **regulation/overtime → texture
+ *     channel** (flat vs the hatch below). Result:
+ *     [A-reg flat team-a | A-OT hatched team-a | B-OT hatched team-b |
+ *     B-reg flat team-b] — four visually distinct states, zero new
+ *     colours. Every interior boundary is visible: the A-OT/B-OT boundary
+ *     (the two adjacent OT slices) is a team-colour change, so the split
+ *     of overtime mass between the sides — the decision-relevant state —
+ *     never collapses into one undifferentiated "OT region".
+ *   - Rejected: colour → regulation/overtime (amber hatched OT pair,
+ *     slate regulation), A/B left to position alone. The two OT slices
+ *     are adjacent and would share one amber+hatch treatment, so the
+ *     A-OT | B-OT boundary becomes invisible and the bar reads as three
+ *     states (A-reg, OT-total, B-reg) — failing §7.2's "four
+ *     distinguishable states" requirement.
+ *
+ * Consequence, stated explicitly: this milestone's charts do **not**
+ * consume the `--vct-color-overtime` (amber) token — the A/B channel owns
+ * colour on the four-way bar, and the hatch stripe colour (surface-raised)
+ * is fill-independent by design. The amber token and its CSS texture
+ * remain the HTML-side overtime treatment for non-chart consumers
+ * (`tokens.css`/`tokens.md`); tokens.md cross-references this module so
+ * the CSS texture is not read as orphaned (see tokens.md "A/B" /
+ * "Regulation/overtime" notes).
+ *
+ * ## Pattern-id scoping
+ *
+ * `<pattern>` ids are generated per component instance with React's
+ * `useId()` in the consuming component (never hard-coded): P13a's
+ * ten-item list mounts ten `FourWayDistributionBar` instances on one page,
+ * and a shared hard-coded id would make every instance after the first
+ * silently reference the first instance's `<defs>`. `useId()` output in
+ * React 19 (`_r_0_` / `_R_0_` style) is already CSS-safe for `url(#...)`
+ * references, so no sanitisation is needed; the consuming component
+ * prefixes it (e.g. `vct-ot-${useId()}`).
+ *
+ * ## Dimension constants ↔ token mapping
+ *
+ * Numeric geometry lives in the SVG viewBox's user units (these components
+ * never measure DOM pixels — no ResizeObserver, server-renderable, §9 /
+ * plan item 5). Constants whose values mirror `--vct-space-*` tokens
+ * (4px base scale) state that mapping inline; the match is a deliberate
+ * visual congruence, not a runtime read of the CSS (custom properties are
+ * not readable at module scope without a DOM).
+ */
+
+import type { ReactElement } from "react";
+
+/** Bar thickness along the bar's minor axis (mirrors --vct-space-3: 12px). */
+export const BAR_THICKNESS = 12;
+
+/** Full cap height of an interval whisker (mirrors --vct-space-1: 4px). */
+export const WHISKER_CAP_LENGTH = 4;
+
+/** SVG label font size in viewBox units (sized to fit thin segments). */
+export const CHART_FONT_SIZE = 8;
+
+/** Pattern tile side for the overtime hatch (mirrors the 8px CSS period). */
+export const HATCH_TILE_SIZE = 8;
+
+/**
+ * Hatch stripe stroke width (perpendicular). The CSS texture's 2px-axial
+ * stripe projects to 2/√2 ≈ 1.41px perpendicular to the line; 1.4 is the
+ * SVG equivalent.
+ */
+export const HATCH_STROKE_WIDTH = 1.4;
+
+/**
+ * Hatch stripe opacity — the numeric form of the CSS texture's
+ * `color-mix(..., 55%, transparent)` stripe blend.
+ */
+export const HATCH_STRIPE_OPACITY = 0.55;
+
+/** CSS variable reference the hatch stripes are painted with. */
+export const HATCH_STRIPE_COLOR = "var(--vct-color-surface-raised)";
+
+/** Four-way bar viewBox width in user units. */
+export const FOUR_WAY_VIEWBOX_WIDTH = 320;
+
+/** Four-way bar viewBox height in user units (bar + below-bar whiskers). */
+export const FOUR_WAY_VIEWBOX_HEIGHT = 26;
+
+/** Vertical centre line of a below-bar interval whisker in user units. */
+export const WHISKER_Y = 22;
+
+/**
+ * A segment is wide enough for a visible in-segment label when its width in
+ * user units is at least this value (labels are additionally always exposed
+ * via <title>/aria, so this only gates the decorative visible text).
+ */
+export const MIN_VISIBLE_SEGMENT_LABEL_WIDTH = 24;
+
+/** Horizontal slot (bar pitch) of the scoreline bar chart, user units. */
+export const SCORELINE_SLOT_WIDTH = 36;
+
+/** Width of each scoreline bar, user units. */
+export const SCORELINE_BAR_WIDTH = 22;
+
+/** Y of the probability=0 baseline (bar bottoms), user units. */
+export const SCORELINE_BASELINE_Y = 78;
+
+/** Y of the scoreline tick-label text baseline, user units. */
+export const SCORELINE_LABEL_Y = 88;
+
+/** Scoreline bar chart viewBox height, user units. */
+export const SCORELINE_VIEWBOX_HEIGHT = 92;
+
+/** Stroke width of the whisker/band overlay glyphs, user units. */
+export const OVERLAY_STROKE_WIDTH = 1.5;
+
+/** Fill opacity of the translucent BandExtent region (soft, not a hard bar). */
+export const BAND_FILL_OPACITY = 0.15;
+
+/** CSS variable reference for the neutral overlay ink (whiskers, bands). */
+export const OVERLAY_INK = "var(--vct-color-text)";
+
+/** CSS variable reference for text drawn inside coloured segments. */
+export const ON_FILL_TEXT = "var(--vct-color-surface)";
+
+/**
+ * Clamps a pair of axis values into [0, total] and expresses them as a
+ * start offset plus a width, so callers can turn a probability-domain
+ * extent into safe SVG geometry without partial-overlap bookkeeping.
+ *
+ * @param low - The lower endpoint (may be below 0).
+ * @param high - The upper endpoint (may be above `total`; if `low` is
+ *   greater than `high` the pair is swapped first, so the result always
+ *   has a non-negative width).
+ * @param total - The axis length to clamp into (e.g. a viewBox width).
+ * @returns `{ start, width }` with `start` clamped into [0, total] and
+ *   `width` the clamped span, guaranteed within [0, total].
+ * @throws Nothing.
+ */
+export function toExtent(
+  low: number,
+  high: number,
+  total: number,
+): { start: number; width: number } {
+  const lo = Math.min(low, high);
+  const hi = Math.max(low, high);
+  const start = Math.min(Math.max(lo, 0), total);
+  const end = Math.min(Math.max(hi, 0), total);
+  return { start, width: Math.max(0, end - start) };
+}
+
+/**
+ * Rounds a viewBox geometry value to three decimal places of user units,
+ * so computed attributes (x/y/width/height from probability arithmetic)
+ * serialize as tidy numbers instead of long float tails, and DOM tests can
+ * assert stable values.
+ *
+ * @param value - The unrounded geometry value.
+ * @returns `value` rounded to the nearest 0.001.
+ * @throws Nothing.
+ */
+export function roundSvg(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+/**
+ * Formats a probability as a fixed two-decimal string for overlay <title>
+ * fallbacks (the §9 "±0.15 written beside a number is the fallback"
+ * register), e.g. 0.375 → "0.38".
+ *
+ * @param probability - A value in [0, 1] to format.
+ * @returns The two-decimal string form (JS `toFixed` semantics: ties round
+ *   away from zero, so 0.125 → "0.13").
+ * @throws Nothing.
+ */
+export function fmt2(probability: number): string {
+  return probability.toFixed(2);
+}
+
+/**
+ * Formats a probability as a whole-number percentage string for labels and
+ * titles, e.g. 0.125 → "13%".
+ *
+ * @param probability - A value in [0, 1] to format.
+ * @returns `${Math.round(probability * 100)}%`.
+ * @throws Nothing.
+ */
+export function pct(probability: number): string {
+  return `${Math.round(probability * 100)}%`;
+}
+
+/**
+ * Decides whether a visible text label fits inside a segment of the given
+ * width, using a rough average-glyph-width estimate (0.62 × font size) plus
+ * a small margin — deliberately deterministic, so server rendering and DOM
+ * tests agree without measuring painted text (no canvas/DOM measurement).
+ *
+ * @param label - The label string to fit (short team label or "OT").
+ * @param availableWidth - The segment width in viewBox units.
+ * @param fontSize - Font size in viewBox units (defaults to CHART_FONT_SIZE).
+ * @returns True when the estimated text width plus margin fits; false when
+ *   the label would overflow (the label is then still exposed via <title>).
+ * @throws Nothing.
+ */
+export function textFits(
+  label: string,
+  availableWidth: number,
+  fontSize: number = CHART_FONT_SIZE,
+): boolean {
+  const estimatedTextWidth = label.length * fontSize * 0.62;
+  return estimatedTextWidth + 6 <= availableWidth;
+}
+
+/**
+ * SVG-native overtime-hatch <pattern> definition (see the top-of-file
+ * decision block). Paints diagonal stripes rising to the right at 45° —
+ * the same visual angle/spacing as the CSS `135deg` repeating gradient in
+ * `--vct-texture-overtime` — in `--vct-color-surface-raised` at
+ * HATCH_STRIPE_OPACITY over a transparent background, so the hatch reads
+ * over whatever base fill the consuming rect carries beneath it.
+ *
+ * The pattern paints stripes ONLY (no fill): the OT segments of the
+ * four-way bar layer a base team-colour rect underneath this pattern rect,
+ * because a single shared pattern cannot know each segment's base colour.
+ *
+ * @param props.id - Per-component-instance pattern id (prefix of a React
+ *   `useId()` value — never a hard-coded string; see the top-of-file
+ *   scoping note). The consuming rect must reference it via
+ *   `fill="url(#<id>)"`.
+ * @returns A `<pattern>` element sized HATCH_TILE_SIZE² in user-space
+ *   units containing one 45° diagonal line.
+ * @throws Nothing.
+ */
+export function OvertimeHatchPattern({
+  id,
+}: {
+  /** Per-component-instance pattern id (useId()-scoped by the consumer). */
+  id: string;
+}): ReactElement {
+  return (
+    <pattern
+      id={id}
+      patternUnits="userSpaceOnUse"
+      width={HATCH_TILE_SIZE}
+      height={HATCH_TILE_SIZE}
+    >
+      <line
+        x1={0}
+        y1={HATCH_TILE_SIZE}
+        x2={HATCH_TILE_SIZE}
+        y2={0}
+        style={{ stroke: HATCH_STRIPE_COLOR }}
+        strokeOpacity={HATCH_STRIPE_OPACITY}
+        strokeWidth={HATCH_STROKE_WIDTH}
+      />
+    </pattern>
+  );
+}
