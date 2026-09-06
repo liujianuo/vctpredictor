@@ -1,0 +1,63 @@
+# PR-time CI for the vctpredictor repo (roadmap P8, decision Q6).
+#
+# One job = the single required check that gates every PR. Both language
+# suites run sequentially inside that one job so GitHub branch protection
+# needs to list exactly one check name ("CI / check"). The two halves are
+# joined by P1's wire schema — a change that breaks the join breaks it
+# across the boundary — so both suites must pass in the same PR check.
+#
+# Step-groups, in order:
+#   1. Python: install requirements.txt, run `pytest -m "not slow"` (the
+#      repo convention: real-data tests marked `slow` are excluded from
+#      fast CI runs).
+#   2. Node (web/): `npm ci` against the committed package-lock.json, then
+#      `npm test` (vitest run) and `npm run typecheck` (tsc --noEmit).
+#      `npm run typecheck` is included because the schema-drift guard is a
+#      compile-time assertion (plan checklist #10) — Vitest alone does not
+#      enforce type-level checks.
+#
+# `next build` (the static-export build) is deliberately NOT run here yet:
+# P8's roadmap text defers the scheduled build gate to P23 and P24 flips it
+# into a hard gate. Adding it now would be extra and would contradict that
+# sequencing.
+name: CI
+
+on:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Python test suite (excluding slow real-data tests)
+        run: pytest -m "not slow"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Node dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Run frontend test suite
+        working-directory: web
+        run: npm test
+
+      - name: Type-check frontend (strict, drift guard)
+        working-directory: web
+        run: npm run typecheck
