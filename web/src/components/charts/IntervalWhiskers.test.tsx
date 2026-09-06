@@ -80,16 +80,16 @@ describe("IntervalWhiskers — synthetic values", () => {
   // around centreX 100 → line from 68 to 132.
   it("renders a main line plus two perpendicular end caps", () => {
     const { container } = render(
-    <svg>
-    <IntervalWhiskers
-            centreX={100}
-            intervalLow={0.3}
-            intervalHigh={0.5}
-            unitsPerProbability={320}
-            y={22}
-          />,
-    </svg>
-  );
+      <svg>
+        <IntervalWhiskers
+          centreX={100}
+          intervalLow={0.3}
+          intervalHigh={0.5}
+          unitsPerProbability={320}
+          y={22}
+        />
+      </svg>,
+    );
     const lines = container.querySelectorAll("line");
     expect(lines.length).toBe(3);
     // Main line: horizontal (y1 === y2 === y).
@@ -117,16 +117,16 @@ describe("IntervalWhiskers — synthetic values", () => {
   // The <title> is the §9 numeric fallback ("interval 0.30–0.50").
   it("exposes the interval values via an interval title fallback", () => {
     const { container } = render(
-    <svg>
-    <IntervalWhiskers
-            centreX={100}
-            intervalLow={0.3}
-            intervalHigh={0.5}
-            unitsPerProbability={320}
-            y={22}
-          />,
-    </svg>
-  );
+      <svg>
+        <IntervalWhiskers
+          centreX={100}
+          intervalLow={0.3}
+          intervalHigh={0.5}
+          unitsPerProbability={320}
+          y={22}
+        />
+      </svg>,
+    );
     expect(container.querySelector("title")?.textContent).toBe(
       "interval 0.30–0.50",
     );
@@ -136,16 +136,16 @@ describe("IntervalWhiskers — synthetic values", () => {
   // caps, and NO filled region, no pattern, no translucent fill.
   it("emits no filled region — a line glyph, not a shaded region", () => {
     const { container } = render(
-    <svg>
-    <IntervalWhiskers
-            centreX={100}
-            intervalLow={0.3}
-            intervalHigh={0.5}
-            unitsPerProbability={320}
-            y={22}
-          />,
-    </svg>
-  );
+      <svg>
+        <IntervalWhiskers
+          centreX={100}
+          intervalLow={0.3}
+          intervalHigh={0.5}
+          unitsPerProbability={320}
+          y={22}
+        />
+      </svg>,
+    );
     expect(container.querySelectorAll("rect").length).toBe(0);
     expect(container.querySelectorAll("pattern").length).toBe(0);
     const anyLine = container.querySelector("line");
@@ -166,16 +166,16 @@ describe("IntervalWhiskers — real dev_artifact values (Lotus, fixture 9101)", 
     const high = lotus.interval_high![0];
     expect([low, high]).toEqual([0.375, 0.625]);
     const { container } = render(
-    <svg>
-    <IntervalWhiskers
-            centreX={80}
-            intervalLow={low}
-            intervalHigh={high}
-            unitsPerProbability={320}
-            y={22}
-          />,
-    </svg>
-  );
+      <svg>
+        <IntervalWhiskers
+          centreX={80}
+          intervalLow={low}
+          intervalHigh={high}
+          unitsPerProbability={320}
+          y={22}
+        />
+      </svg>,
+    );
     const main = [...container.querySelectorAll("line")].find(
       (l) => l.getAttribute("y1") === l.getAttribute("y2"),
     );
@@ -196,16 +196,16 @@ describe("IntervalWhiskers — null contract", () => {
     const map = EDGE_INTERVALS_ABSENT.fixtures[0].overall.per_map[0];
     expect(map.interval_low).toBeNull();
     const { container } = render(
-    <svg>
-    <IntervalWhiskers
-            centreX={80}
-            intervalLow={null}
-            intervalHigh={0.625}
-            unitsPerProbability={320}
-            y={22}
-          />,
-    </svg>
-  );
+      <svg>
+        <IntervalWhiskers
+          centreX={80}
+          intervalLow={null}
+          intervalHigh={0.625}
+          unitsPerProbability={320}
+          y={22}
+        />
+      </svg>,
+    );
     expect(container.querySelectorAll("line").length).toBe(0);
     expect(container.querySelectorAll("title").length).toBe(0);
     // The host <svg> wrapper renders but contains no glyph content.
@@ -215,16 +215,16 @@ describe("IntervalWhiskers — null contract", () => {
 
   it("renders nothing when intervalHigh is null", () => {
     const { container } = render(
-    <svg>
-    <IntervalWhiskers
-            centreX={80}
-            intervalLow={0.375}
-            intervalHigh={null}
-            unitsPerProbability={320}
-            y={22}
-          />,
-    </svg>
-  );
+      <svg>
+        <IntervalWhiskers
+          centreX={80}
+          intervalLow={0.375}
+          intervalHigh={null}
+          unitsPerProbability={320}
+          y={22}
+        />
+      </svg>,
+    );
     expect(container.querySelectorAll("line").length).toBe(0);
     expect(container.querySelectorAll("title").length).toBe(0);
   });
@@ -233,16 +233,16 @@ describe("IntervalWhiskers — null contract", () => {
   // non-negative span rather than a backwards line.
   it("normalises an inverted interval to a positive span", () => {
     const { container } = render(
-    <svg>
-    <IntervalWhiskers
-            centreX={100}
-            intervalLow={0.5}
-            intervalHigh={0.3}
-            unitsPerProbability={320}
-            y={22}
-          />,
-    </svg>
-  );
+      <svg>
+        <IntervalWhiskers
+          centreX={100}
+          intervalLow={0.5}
+          intervalHigh={0.3}
+          unitsPerProbability={320}
+          y={22}
+        />
+      </svg>,
+    );
     const main = [...container.querySelectorAll("line")].find(
       (l) => l.getAttribute("y1") === l.getAttribute("y2"),
     );

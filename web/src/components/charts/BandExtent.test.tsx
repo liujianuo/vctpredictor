@@ -71,17 +71,17 @@ describe("BandExtent — synthetic values", () => {
   // positions and passes the resulting region box.
   it("renders a translucent region rect spanning the given box", () => {
     const { container } = render(
-    <svg>
-    <BandExtent
-            x={5}
-            width={20}
-            yTop={30}
-            yBottom={60}
-            bandLow={0.1}
-            bandHigh={0.5}
-          />,
-    </svg>
-  );
+      <svg>
+        <BandExtent
+          x={5}
+          width={20}
+          yTop={30}
+          yBottom={60}
+          bandLow={0.1}
+          bandHigh={0.5}
+        />
+      </svg>,
+    );
     const rects = container.querySelectorAll("rect");
     expect(rects.length).toBe(1);
     const rect = rects[0];
@@ -101,17 +101,17 @@ describe("BandExtent — synthetic values", () => {
   // The <title> is the §9 numeric fallback ("spread 0.10–0.50").
   it("exposes the band values via a spread title fallback", () => {
     const { container } = render(
-    <svg>
-    <BandExtent
-            x={0}
-            width={22}
-            yTop={43}
-            yBottom={57}
-            bandLow={0.1}
-            bandHigh={0.5}
-          />,
-    </svg>
-  );
+      <svg>
+        <BandExtent
+          x={0}
+          width={22}
+          yTop={43}
+          yBottom={57}
+          bandLow={0.1}
+          bandHigh={0.5}
+        />
+      </svg>,
+    );
     expect(container.querySelector("title")?.textContent).toBe(
       "spread 0.10–0.50",
     );
@@ -121,17 +121,17 @@ describe("BandExtent — synthetic values", () => {
   // region with NO line glyphs and no cap lines.
   it("emits no line elements — a region, not an error-bar glyph", () => {
     const { container } = render(
-    <svg>
-    <BandExtent
-            x={0}
-            width={22}
-            yTop={43}
-            yBottom={57}
-            bandLow={0.3}
-            bandHigh={0.5}
-          />,
-    </svg>
-  );
+      <svg>
+        <BandExtent
+          x={0}
+          width={22}
+          yTop={43}
+          yBottom={57}
+          bandLow={0.3}
+          bandHigh={0.5}
+        />
+      </svg>,
+    );
     expect(container.querySelectorAll("line").length).toBe(0);
     expect(container.querySelectorAll("pattern").length).toBe(0);
   });
@@ -148,17 +148,17 @@ describe("BandExtent — real dev_artifact values (fixture 9101)", () => {
     expect([low, high]).toEqual([0.3, 0.5]);
     const yOf = (p: number): number => 78 - 70 * p;
     const { container } = render(
-    <svg>
-    <BandExtent
-            x={7}
-            width={22}
-            yTop={yOf(high)}
-            yBottom={yOf(low)}
-            bandLow={low}
-            bandHigh={high}
-          />,
-    </svg>
-  );
+      <svg>
+        <BandExtent
+          x={7}
+          width={22}
+          yTop={yOf(high)}
+          yBottom={yOf(low)}
+          bandLow={low}
+          bandHigh={high}
+        />
+      </svg>,
+    );
     const rect = container.querySelector("rect");
     expect(rect?.getAttribute("y")).toBe("43"); // yOf(0.5)
     expect(rect?.getAttribute("height")).toBe("14"); // yOf(0.3) − yOf(0.5)
@@ -173,17 +173,17 @@ describe("BandExtent — defensive edge cases", () => {
   // a lying title: the region renders from the sorted endpoints.
   it("handles an inverted band pair without painting upside down", () => {
     const { container } = render(
-    <svg>
-    <BandExtent
-            x={0}
-            width={22}
-            yTop={57}
-            yBottom={43}
-            bandLow={0.5}
-            bandHigh={0.3}
-          />,
-    </svg>
-  );
+      <svg>
+        <BandExtent
+          x={0}
+          width={22}
+          yTop={57}
+          yBottom={43}
+          bandLow={0.5}
+          bandHigh={0.3}
+        />
+      </svg>,
+    );
     const rect = container.querySelector("rect");
     // Parent passed yTop > yBottom (region inverted): rendered height is
     // zero rather than a negative-height rect.

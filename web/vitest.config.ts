@@ -15,8 +15,16 @@ import { defineConfig } from "vitest/config";
  * while it is still importing jsdom; observed with both the default forks
  * pool and `pool: "threads"`). DOM-rendering tests (milestones P9+,
  * @testing-library/react) must opt in per file with a
- * `// @vitest-environment jsdom` docblock, which is Vitest's standard
- * mechanism and keeps jsdom out of non-DOM workers.
+ * `// @vitest-environment <env>` docblock, which is Vitest's standard
+ * mechanism and keeps the DOM implementation out of non-DOM workers.
+ *
+ * Environment caveat: jsdom specifically does NOT work in this repo — its
+ * full import measures ~104s on this WSL/drvfs filesystem, longer than
+ * Vitest's hardcoded 60s worker-start budget, so a jsdom worker can never
+ * report ready in time. happy-dom boots in ~30s and is the working
+ * per-file opt-in for DOM tests (the P10 chart-primitive tests use
+ * `// @vitest-environment happy-dom`); use happy-dom for any new DOM test
+ * file.
  */
 export default defineConfig({
   plugins: [react()],
