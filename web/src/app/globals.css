@@ -1,26 +1,48 @@
 @import "tailwindcss";
+@import "./tokens.css";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
+/* Font-family mappings fed by layout.tsx's Geist `variable` options
+ * (--font-geist-sans / --font-geist-mono, defined on <html>). Kept here
+ * rather than in tokens.css because the VALUES are layout-provided, not
+ * design tokens; tokens.css owns palette/type-scale/spacing tokens. Geist
+ * stays wired per P9 resolved question 2 (judging whether Geist is the
+ * right typeface for the statistical-reporting register is out of scope
+ * for this milestone).
+ */
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+body {
+  background: var(--vct-color-surface);
+  color: var(--vct-color-text);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* Visible keyboard focus (presentation layer §9 constraint). Consumes the
+ * focus-ring tokens from tokens.css; outline (not removal) keeps the
+ * indicator visible for keyboard users while :focus-within-based styling
+ * can still be added per-component later.
+ */
+:focus-visible {
+  outline: var(--vct-focus-ring-width) solid var(--vct-focus-ring-color);
+  outline-offset: 2px;
+}
+
+/* Reduced motion respected (presentation layer §9 constraint). The design
+ * does not use fade-and-slide-up entrance animations by default (see
+ * tokens.md) — motion tokens (--vct-motion-duration-fast/base) are only
+ * for small transitions — so this rule simply collapses whatever
+ * transitions/animations do exist to near-zero when the user asks.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
