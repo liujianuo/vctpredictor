@@ -1,0 +1,563 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
+
+/**
+ * Data-access module for the presentation frontend (roadmap P8, P28).
+ *
+ * This is the ONE module through which all artifact data flows — pages must
+ * not read the bundled JSON file or call `fetch` directly; they import the
+ * single exported entry point `getArtifact()`.
+ *
+ * ## Source selection (decision Q3)
+ *
+ * `PRESENTATION_DATA_SOURCE` selects the branch:
+ * - `"bundled"` (default, also used when the variable is unset): read and
+ *   validate the committed artifact at `public/data/predictions.json`
+ *   (relative to `process.cwd()`, which must be the `web/` directory when
+ *   running `next dev` / `next build` / `npm test`).
+ * - `"http"`: `fetch` the endpoint named by `PRESENTATION_DATA_URL` and
+ *   validate the response body.
+ *
+ * Any other value of `PRESENTATION_DATA_SOURCE` throws `ArtifactSourceError`
+ * rather than silently falling back to the default.
+ *
+ * Both branches funnel through ONE shared ajv validator instance that
+ * compiles `presentation/contract.schema.json` — read in place from its
+ * canonical location (repo root, outside `web/`) via a relative filesystem
+ * path resolved against `process.cwd()` (decision Q2: no copy of the schema
+ * anywhere under `web/`). There is exactly one validation call site
+ * (`validateArtifact`), not one per branch.
+ *
+ * ## Bundled-artifact status
+ *
+ * `web/public/data/predictions.json` is a deliberate, committed copy of the
+ * P7b fixture `tests/fixtures/presentation/dev_artifact.json`. It is a
+ * PLACEHOLDER, not a second source of truth: it stands in for what P23's
+ * real scheduled export will write to this same path, and local development
+ * will overwrite it with `python -m drivers.export_predictions` output
+ * (presentation_layer.md §11 local-dev story). It is intentionally NOT
+ * gitignored so Stage 1 deploys read the committed copy at build time.
+ *
+ * ## Build-time validation semantics (bundled branch)
+ *
+ * Under `output: 'export'` there is no server: validation happens during
+ * `next build`'s static generation, because the consuming page calls
+ * `getArtifact()` from its top-level Server Component render and does NOT
+ * catch the thrown error. An uncaught throw during static generation fails
+ * `next build` with a non-zero exit and prints the error, which carries the
+ * artifact path (or URL) plus the ajv error details. A missing or
+ * schema-invalid artifact therefore fails the build loudly — never a page
+ * rendered from partial data.
+ *
+ * ## Runtime failure semantics (http branch, P28)
+ *
+ * A fetch or validation failure rejects the whole `getArtifact()` promise —
+ * callers render the whole-artifact error state, never a partial page. The
+ * same is true per fixture: a fixture that fails validation fails the whole
+ * artifact (the schema is the only thing standing between the UI and a
+ * probability vector of the wrong length). No screen exists yet to
+ * demonstrate this (P16 tests the rendering); this module only fixes and
+ * documents the failure contract.
+ *
+ * ## Static-export constraints
+ *
+ * The "http" mode is a client-side runtime `fetch` against an EXTERNAL URL
+ * (`PRESENTATION_DATA_URL`) — there is no same-origin API route to call,
+ * because a static export has no server (decision Q5). P28 must not assume
+ * a same-origin Next.js route handler is available. Env vars are read at
+ * call time via `process.env`; during static generation (Server Component
+ * render at `next build`) this works natively. If P28 later needs to select
+ * the source from a BROWSER bundle at runtime, the variables must be
+ * inlined with the `NEXT_PUBLIC_` prefix (or read from a build-time
+ * context); plain `process.env` references are undefined in the browser.
+ *
+ * ## TypeScript types (decision Q1)
+ *
+ * TS types are a small set of hand-written interfaces (below), NOT
+ * `json-schema-to-ts` `FromSchema` inference over the schema value.
+ * json-schema-to-ts was attempted first (plan Q1 option a): it cannot
+ * resolve this schema's pervasive internal `$ref`s to
+ * `#/definitions/...` (its `references` option only matches `$id`-keyed
+ * refs) and it ignores the `if`/`then`/`allOf` conditionals entirely, so
+ * `FromSchema` degrades every referenced property to `unknown`. Per the
+ * plan's documented fallback, the hand-written interfaces below cover only
+ * what ajv's runtime validation already enforces exactly; ajv is the actual
+ * gate and the TS types are an honest SUPERTYPE of what ajv accepts (e.g.
+ * enum-valued string fields are typed `string`, length-constrained arrays
+ * are typed `number[]`, not fixed tuples). The drift guard in
+ * `type-drift-guard.ts` proves the committed bundled artifact still
+ * type-checks against `Artifact`, so a schema field rename that is
+ * forgotten here fails `tsc --noEmit` instead of surfacing only as a
+ * runtime ajv error.
+ */
+
+/** Schema knobs that produced the artifact (self-describing artifact rule). */
+export interface Knobs {
+  /** Number of M31 samples drawn for the spread estimate. */
+  n_samples: number;
+  /** Random seed of the export run. */
+  seed: number;
+  /** Confidence level for the epistemic intervals (e.g. 0.9). */
+  ci_level: number;
+  /** How many ranked vetoes the top-N listing shows. */
+  top_n: number;
+}
+
+/** One side of a fixture: stable team id plus derived display name. */
+export interface Team {
+  /** Stable team id (string per the wire schema). */
+  id: string;
+  /** Derived display name. */
+  name: string;
+}
+
+/** One step of a veto sequence. Nullable only on the decider step. */
+export interface VetoAction {
+  /** 0-based position in the veto sequence. */
+  step_index: number;
+  /**
+   * Acting team's stable id. null ONLY on the decider step (the last
+   * remaining map is forced, so no team acts); ajv rejects null on a
+   * ban/pick step.
+   */
+  team: string | null;
+  /** Acting team's display name; null ONLY on the decider step. */
+  team_name: string | null;
+  /** "ban" | "pick" | "decider" (typed as string: see Q1 supertype note). */
+  action: string;
+  /** The chosen map's normalized name. */
+  map_name: string;
+}
+
+/** One played map's prediction (length-4 vectors; null = not computed). */
+export interface PerMap {
+  /** Normalized map name. */
+  map_name: string;
+  /** Four map-outcome probabilities in OUTCOME_LABELS order. */
+  probabilities: number[];
+  /** Lower band endpoints; null when no bootstrap replicates. */
+  interval_low: number[] | null;
+  /** Upper band endpoints; null alongside interval_low. */
+  interval_high: number[] | null;
+  /** min(games_a, games_b) as-of, map-specific game count. */
+  n_games_backing: number;
+  /** probabilities[0] + probabilities[1]. */
+  p_a_wins_map: number;
+  /** probabilities[1] + probabilities[2]. */
+  p_overtime: number;
+}
+
+/** Structural (M37) spread summary across the sampled veto sequences. */
+export interface VetoSensitivity {
+  /** Lower band endpoints across vetoes. */
+  unweighted_band_low: number[];
+  /** Upper band endpoints across vetoes. */
+  unweighted_band_high: number[];
+  /** Per-veto band widths. */
+  band_widths: number[];
+  /** Mean of band_widths (the scalar headline). */
+  mean_band_width: number;
+  /** Probability-weighted mean spread. */
+  weighted_mean: number[];
+  /** Probability-weighted variance of the spread. */
+  weighted_variance: number[];
+}
+
+/** The top level of predict()'s PredictionResult after §4.5 reshaping. */
+export interface OverallResult {
+  /** The best_of+1 scoreline probabilities in outcome_order order. */
+  series_probabilities: number[];
+  /** Derived: sum where a_wins > b_wins. */
+  p_a_wins_series: number;
+  /** Spread summary across sampled vetoes. */
+  veto_sensitivity: VetoSensitivity;
+  /** The greedy veto's played maps, in play order. */
+  per_map: PerMap[];
+  /** The 7-step greedy veto (not displayed by default, §2). */
+  greedy_veto: VetoAction[];
+  /** 1-based rank among top_vetos, or null when not displayed (top-N). */
+  greedy_rank: number | null;
+}
+
+/** One entry of the top-N exact veto listing. */
+export interface RankedVeto {
+  /** 1-based position in the top-N listing. */
+  rank: number;
+  /** Exact joint probability of this enumerated sequence. */
+  veto_probability: number;
+  /** The 7 veto steps in step order. */
+  actions: VetoAction[];
+  /** This veto's played maps, in play order. */
+  per_map: PerMap[];
+  /** Exact M30 recursion scoreline distribution (best_of+1 entries). */
+  series_probabilities: number[];
+  /** Derived: sum where a_wins > b_wins. */
+  p_a_wins_series: number;
+  /** Opposite side of 0.5 from the overall p_a_wins_series. */
+  favorite_flips: boolean;
+}
+
+/** One map's veto-leverage attribution (§5.4), ranked by |swing| × p_played. */
+export interface MapLeverage {
+  /** Normalized map name. */
+  map_name: string;
+  /** Probability the map is played under this veto. */
+  p_played: number;
+  /** P(A wins | map played). */
+  p_a_given_played: number;
+  /** P(A wins | map not played). */
+  p_a_given_not: number;
+  /** p_a_given_played - p_a_given_not. */
+  swing: number;
+  /** Whether the two conditional probabilities sit on opposite sides of 0.5. */
+  flips_favorite: boolean;
+  /** How many top-N entries played this map. */
+  n_vetos_backing: number;
+}
+
+/** One upcoming fixture's self-contained prediction record (§6). */
+export interface Fixture {
+  /** Stable match id. */
+  match_id: string;
+  /** Event display name. */
+  event: string;
+  /** ISO-8601 scheduled start. */
+  scheduled_at: string;
+  /** "Bo1" | "Bo3" | "Bo5" (typed as string: see Q1 supertype note). */
+  best_of: string;
+  /** 1 | 3 | 5 (typed as number: see Q1 supertype note). */
+  best_of_int: number;
+  /** Derived — Bo5 is structurally supported but empirically unvalidated. */
+  bo5_unvalidated: boolean;
+  /** Team A (display position, not a join key). */
+  team_a: Team;
+  /** Team B (display position, not a join key). */
+  team_b: Team;
+  /** The best_of+1 terminal (a_wins, b_wins) scorelines in canonical order. */
+  outcome_order: number[][];
+  /** Derived display labels, parallel to outcome_order. */
+  scoreline_labels: string[];
+  /** Overall series result (probability + veto/sensitivity shape). */
+  overall: OverallResult;
+  /** The top-N exact veto listing. */
+  top_vetos: RankedVeto[];
+  /** Derived: sum of veto_probability over the top-N listing. */
+  coverage_mass: number;
+  /** Per-map leverage attribution. */
+  map_leverage: MapLeverage[];
+  /** Deterministic template narrative (§10); "" until P20/P21a fill it. */
+  narrative: string;
+}
+
+/**
+ * Headline evaluation numbers for the methodology page. Loosely typed at
+ * P1 (decision D): the schema declares no properties and permits
+ * additionalProperties, so any JSON object validates.
+ */
+export type MetricsSummary = Record<string, unknown>;
+
+/** Top-level artifact written atomically by the export driver (§5.3). */
+export interface Artifact {
+  /** ISO-8601 export run time (== as_of_date). */
+  generated_at: string;
+  /** git SHA of the training run. */
+  model_version: string;
+  /** Dataset version, e.g. "v1". */
+  dataset_version: string;
+  /** The prediction knobs that produced this artifact. */
+  knobs: Knobs;
+  /** Derived — whether D10's auto-load found bootstrap replicates. */
+  intervals_present: boolean;
+  /** Upcoming fixtures with self-contained prediction records. */
+  fixtures: Fixture[];
+  /** Headline evaluation numbers (open object per decision D). */
+  metrics: MetricsSummary;
+}
+
+/**
+ * Raised when the artifact payload fails ajv validation against
+ * `presentation/contract.schema.json`. The message includes the source
+ * (filesystem path or URL) and the first few ajv error details, so an
+ * uncaught throw during `next build` static generation surfaces both.
+ */
+export class ArtifactValidationError extends Error {
+  /**
+   * @param message - Human-readable description including source + ajv errors.
+   * @param options - Standard ErrorOptions; `cause` carries the original
+   *   ajv error objects or upstream exception when one exists.
+   */
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ArtifactValidationError";
+  }
+}
+
+/**
+ * Raised for configuration problems: an unknown `PRESENTATION_DATA_SOURCE`
+ * value, or `http` mode with no `PRESENTATION_DATA_URL` set.
+ */
+export class ArtifactSourceError extends Error {
+  /**
+   * @param message - Human-readable description of the misconfiguration.
+   */
+  constructor(message: string) {
+    super(message);
+    this.name = "ArtifactSourceError";
+  }
+}
+
+/**
+ * Raised when the artifact cannot be obtained from its source at all —
+ * bundled file missing/unreadable/not-valid-JSON, or HTTP fetch failure /
+ * non-JSON response body. The message includes the source (path or URL).
+ */
+export class ArtifactLoadError extends Error {
+  /**
+   * @param message - Human-readable description including the source.
+   * @param options - Standard ErrorOptions; `cause` carries the underlying
+   *   error (e.g. the Node fs error or the fetch error).
+   */
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ArtifactLoadError";
+  }
+}
+
+/** Valid values for PRESENTATION_DATA_SOURCE. */
+type DataSource = "bundled" | "http";
+
+/** Relative path (from `web/` cwd) of the committed bundled artifact. */
+const BUNDLED_ARTIFACT_RELATIVE_PATH = path.join(
+  "public",
+  "data",
+  "predictions.json",
+);
+
+/** Relative path (from `web/` cwd) of the canonical wire schema. */
+const SCHEMA_RELATIVE_PATH = path.join("..", "presentation", "contract.schema.json");
+
+/** How many ajv error details to include in a validation-error message. */
+const MAX_REPORTED_AJV_ERRORS = 5;
+
+/** Singleton ajv validate function, compiled lazily on first use. */
+let sharedValidator: ValidateFunction<unknown> | undefined;
+
+/**
+ * Returns the shared ajv validator instance, compiling the canonical
+ * `presentation/contract.schema.json` (read in place from the repo root,
+ * resolved relative to `process.cwd()`) on first use.
+ *
+ * @returns An ajv `ValidateFunction` for the wire contract schema.
+ * @throws Error — propagated from reading the schema file (e.g. an ENOENT
+ *   whose message includes the resolved schema path, if the file is not
+ *   reachable from the current working directory) or from ajv's schema
+ *   compilation (e.g. if a schema edit breaks draft-07 compliance or
+ *   `$ref` resolution). This is intentionally NOT caught: a schema that
+ *   cannot even compile must fail any consumer loudly.
+ */
+function getValidator(): ValidateFunction<unknown> {
+  if (sharedValidator === undefined) {
+    const schemaPath = path.join(process.cwd(), SCHEMA_RELATIVE_PATH);
+    // JSON.parse is safe on our own committed schema; ajv needs the object.
+    const schemaObject = JSON.parse(readFileSync(schemaPath, "utf8"));
+    // strictTypes: false silences ajv strict-mode warnings about the
+    // canonical schema's if/then subschemas omitting sibling `type`
+    // keywords (spec-legal; the schema is shared with P1 and not editable
+    // here). Only definition-style warnings are suppressed — data
+    // validation and other strict checks are unaffected.
+    const ajv = new Ajv({ allErrors: true, strictTypes: false });
+    sharedValidator = ajv.compile(schemaObject);
+  }
+  return sharedValidator;
+}
+
+/**
+ * Reads and returns the value of `PRESENTATION_DATA_SOURCE`, normalised to
+ * the supported `DataSource` union. The default is "bundled" when the
+ * variable is unset or empty.
+ *
+ * @returns "bundled" or "http" per the environment variable.
+ * @throws ArtifactSourceError — when the variable holds any value other
+ *   than "bundled" or "http" (deliberate: an unknown value must not
+ *   silently change which artifact the app reads).
+ */
+function resolveDataSource(): DataSource {
+  const raw = process.env.PRESENTATION_DATA_SOURCE;
+  if (raw === undefined || raw === "" || raw === "bundled") {
+    return "bundled";
+  }
+  if (raw === "http") {
+    return "http";
+  }
+  throw new ArtifactSourceError(
+    `PRESENTATION_DATA_SOURCE must be "bundled" or "http", got "${raw}"`,
+  );
+}
+
+/**
+ * Formats ajv's error array into a compact, readable list for error
+ * messages (instancePath, keyword message, and relevant params).
+ *
+ * @param errors - ajv error objects (may be null/undefined/empty).
+ * @returns A newline-joined summary, or "no details" when the list is
+ *   empty.
+ */
+function formatAjvErrors(
+  errors: ErrorObject[] | null | undefined,
+): string {
+  if (errors === null || errors === undefined || errors.length === 0) {
+    return "no details";
+  }
+  const shown = errors.slice(0, MAX_REPORTED_AJV_ERRORS);
+  const lines = shown.map(
+    (e) => `  - ${e.instancePath || "<root>"}: ${e.message ?? "invalid"}`,
+  );
+  const omitted = errors.length - shown.length;
+  if (omitted > 0) {
+    lines.push(`  - … and ${omitted} more error(s)`);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Validates an unknown payload against the shared ajv validator. This is
+ * the module's single validation call site — both source branches pass
+ * their payloads through here.
+ *
+ * @param data - The parsed payload to validate (unknown until proven).
+ * @param sourceLabel - Human-readable source of the payload (filesystem
+ *   path or URL), embedded in the thrown error for build-time surfacing.
+ * @returns The payload typed as Artifact once ajv has accepted it.
+ * @throws ArtifactValidationError — when the payload fails the schema;
+ *   the message includes `sourceLabel` and the formatted ajv errors.
+ * @throws Error — propagated from `getValidator()` when the schema itself
+ *   cannot be read or compiled.
+ */
+function validateArtifact(data: unknown, sourceLabel: string): Artifact {
+  const validate = getValidator();
+  if (!validate(data)) {
+    throw new ArtifactValidationError(
+      `Presentation artifact from ${sourceLabel} failed schema validation:\n${formatAjvErrors(validate.errors)}`,
+      { cause: validate.errors },
+    );
+  }
+  return data as Artifact;
+}
+
+/**
+ * Loads and validates the bundled artifact from disk
+ * (`public/data/predictions.json` under `process.cwd()`). This branch runs
+ * at build time during `next build` static generation; an uncaught failure
+ * here fails the build loudly.
+ *
+ * @returns The validated artifact.
+ * @throws ArtifactLoadError — when the file is missing/unreadable or does
+ *   not parse as JSON; the message includes the resolved file path.
+ * @throws ArtifactValidationError — when the parsed payload fails the
+ *   schema; propagated from `validateArtifact`.
+ * @throws Error — propagated from `validateArtifact` when the schema
+ *   cannot be read or compiled.
+ */
+function loadBundledArtifact(): Artifact {
+  const filePath = path.join(process.cwd(), BUNDLED_ARTIFACT_RELATIVE_PATH);
+  let raw: string;
+  try {
+    raw = readFileSync(filePath, "utf8");
+  } catch (err) {
+    throw new ArtifactLoadError(
+      `Failed to read bundled presentation artifact at ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch (err) {
+    throw new ArtifactLoadError(
+      `Bundled presentation artifact at ${filePath} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
+  }
+  return validateArtifact(parsed, filePath);
+}
+
+/**
+ * Fetches and validates the artifact from the `PRESENTATION_DATA_URL`
+ * endpoint. This branch exists for P28's optional API tier; it performs a
+ * runtime `fetch` against an external URL (no same-origin route exists
+ * under static export).
+ *
+ * @returns The validated artifact.
+ * @throws ArtifactSourceError — when `PRESENTATION_DATA_URL` is unset or
+ *   empty in http mode.
+ * @throws ArtifactLoadError — when the fetch fails (network error or
+ *   non-2xx response) or the response body is not valid JSON; the message
+ *   includes the URL.
+ * @throws ArtifactValidationError — when the parsed body fails the schema;
+ *   propagated from `validateArtifact`.
+ * @throws Error — propagated from `validateArtifact` when the schema
+ *   cannot be read or compiled.
+ */
+async function loadHttpArtifact(): Promise<Artifact> {
+  const url = process.env.PRESENTATION_DATA_URL;
+  if (url === undefined || url === "") {
+    throw new ArtifactSourceError(
+      "PRESENTATION_DATA_SOURCE=http requires PRESENTATION_DATA_URL to be set",
+    );
+  }
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch (err) {
+    throw new ArtifactLoadError(
+      `Failed to fetch presentation artifact from ${url}: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
+  }
+  if (!response.ok) {
+    throw new ArtifactLoadError(
+      `Failed to fetch presentation artifact from ${url}: HTTP ${response.status} ${response.statusText}`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = (await response.json()) as unknown;
+  } catch (err) {
+    throw new ArtifactLoadError(
+      `Response from ${url} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
+  }
+  return validateArtifact(parsed, url);
+}
+
+/**
+ * THE single exported entry point of the data-access module. Every page
+ * that needs artifact data imports this function; no page reads the
+ * bundled JSON file or calls `fetch` directly.
+ *
+ * Branches on `PRESENTATION_DATA_SOURCE` ("bundled" by default, "http"
+ * when set) and funnels both branches through the one shared ajv
+ * validator that compiles `presentation/contract.schema.json` in place.
+ *
+ * @returns A promise of the validated artifact.
+ * @throws ArtifactSourceError — unknown `PRESENTATION_DATA_SOURCE` value,
+ *   or `http` mode without `PRESENTATION_DATA_URL` (rejects).
+ * @throws ArtifactLoadError — bundled file missing/unreadable/non-JSON,
+ *   or HTTP fetch failure / non-JSON body (rejects).
+ * @throws ArtifactValidationError — the payload fails the schema; the
+ *   message carries the source (path or URL) plus ajv error details
+ *   (rejects). Under `output: 'export'` an uncaught rejection during
+ *   static generation fails `next build` loudly with that message.
+ * @throws Error — propagated when the schema itself cannot be read or
+ *   compiled (rejects).
+ */
+export async function getArtifact(): Promise<Artifact> {
+  const source = resolveDataSource();
+  if (source === "http") {
+    return loadHttpArtifact();
+  }
+  return loadBundledArtifact();
+}
