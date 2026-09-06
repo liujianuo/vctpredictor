@@ -1,0 +1,203 @@
+/*
+ * tokens.css — P9 design tokens and primitives (roadmap P9; presentation
+ * layer §9 design brief made concrete). Imported by globals.css after the
+ * Tailwind import; globals.css itself stays a thin composition root.
+ *
+ * Layout of this file:
+ *   1. raw token values as CSS custom properties (the source of truth
+ *      tokens.test.ts reads — one `:root` light palette, then a dark
+ *      palette under `@media (prefers-color-scheme: dark)`),
+ *   2. an `@theme inline` block re-exposing selected tokens to Tailwind
+ *      (so `bg-surface`, `text-muted`, `gap-space-3`, … compile to the
+ *      same values — mirroring the `@theme inline` pattern established in
+ *      P8's globals.css),
+ *   3. the dual-channel primitive classes (.vct-side-* / .vct-segment-*).
+ *
+ * The authoritative §9 cross-reference lives in tokens.md (same
+ * directory); comments here restate the short version at each group.
+ * Theme-dependent values are the semantic surface/text tokens plus the
+ * A/B and regulation/overtime channel colours and the focus-ring colour —
+ * two full palettes, light at `:root` and dark under the media query, so
+ * nothing "falls through" to the wrong theme.
+ */
+
+/* ---------------------------------------------------------------------------
+ * 1a. Light palette + theme-independent tokens
+ * ------------------------------------------------------------------------- */
+
+:root {
+  /* --- semantic surface/text tokens (statistical-reporting register) -----
+   * Cool neutral slate grays, NOT cream/terracotta (§9). See tokens.md
+   * "Palette" for the register statement and failure-mode mapping.
+   */
+  --vct-color-surface: #f8fafc; /* slate-50 — page background */
+  --vct-color-surface-raised: #ffffff; /* cards/panels above the surface */
+  --vct-color-text: #0f172a; /* slate-900 — primary text */
+  --vct-color-text-muted: #64748b; /* slate-500 — secondary text */
+  --vct-color-border: #cbd5e1; /* slate-300 — hairlines between blocks */
+  --vct-color-accent: #1e3a5f; /* deep ink-navy — reserved for the ranked
+                                  veto list (the one bold element, §9);
+                                  do NOT spend on generic UI chrome. */
+
+  /* --- A/B channel: colour half of colour + position + label -------------
+   * Position (A = left/first, B = right/second — never swapped by who is
+   * favoured) and a visible text label are the other two channels; this
+   * token is only ever the colour half. See tokens.md "A/B".
+   */
+  --vct-color-team-a: #1d4ed8; /* blue-700 */
+  --vct-color-team-b: #b91c1c; /* red-700 */
+
+  /* --- regulation/overtime channel: colour half of colour + texture + ---
+   * --- label --------------------------------------------------------------
+   * .vct-segment-overtime pairs the overtime colour with
+   * --vct-texture-overtime below (the texture IS the second channel, in
+   * the CSS itself, not just documented); a text label is still required
+   * at the point of use. See tokens.md "Regulation/overtime".
+   */
+  --vct-color-regulation: #475569; /* slate-600 — quiet, majority mass */
+  --vct-color-overtime: #b45309; /* amber-700 — attention-getting sliver */
+
+  /* --- overtime texture token --------------------------------------------
+   * A small repeating-linear-gradient hatch, defined inline so it stays
+   * inspectable as a token and needs no asset pipeline. The stripe colour
+   * derives from --vct-color-surface-raised via color-mix, so the hatch
+   * re-tints itself automatically in dark mode (white-ish stripes on the
+   * light theme's amber fill, dark stripes on the dark theme's amber).
+   */
+  --vct-texture-overtime: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--vct-color-surface-raised) 55%, transparent) 0 2px,
+    transparent 2px 8px
+  );
+
+  /* --- type scale (named register, 5 steps — no display sizes) -----------
+   * Values deliberately equal Tailwind's default text-* sizes so
+   * utility-driven text (page.tsx's text-sm/text-lg/…) and token-driven
+   * text can never drift apart; the tokens exist to NAME the register
+   * ("five quiet steps") rather than to introduce a parallel scale. No
+   * eyebrow-label token is defined and no uppercase heading utility is
+   * promoted — a deliberate omission (see tokens.md "Eyebrow labels").
+   */
+  --vct-font-size-xs: 0.75rem; /* 12px */
+  --vct-font-size-sm: 0.875rem; /* 14px */
+  --vct-font-size-base: 1rem; /* 16px */
+  --vct-font-size-lg: 1.125rem; /* 18px */
+  --vct-font-size-xl: 1.25rem; /* 20px */
+  --vct-font-weight-normal: 400;
+  --vct-font-weight-medium: 500;
+  --vct-font-weight-semibold: 600;
+
+  /* --- spacing scale -------------------------------------------------------
+   * Small numeric scale on a 4px base, matching Tailwind's default
+   * multiplier so p-N/gap-N utilities and --vct-space-N stay congruent.
+   */
+  --vct-space-1: 0.25rem; /* 4px */
+  --vct-space-2: 0.5rem; /* 8px */
+  --vct-space-3: 0.75rem; /* 12px */
+  --vct-space-4: 1rem; /* 16px */
+  --vct-space-6: 1.5rem; /* 24px */
+  --vct-space-8: 2rem; /* 32px */
+
+  /* --- focus ring ---------------------------------------------------------- */
+  --vct-focus-ring-color: #2563eb; /* blue-600 (light theme value) */
+  --vct-focus-ring-width: 2px;
+
+  /* --- motion ---------------------------------------------------------------
+   * Consumed by components from P10+; under prefers-reduced-motion the
+   * global rule in globals.css collapses all durations to ~0 regardless
+   * (see tokens.md "Reduced motion").
+   */
+  --vct-motion-duration-fast: 100ms;
+  --vct-motion-duration-base: 200ms;
+}
+
+/* ---------------------------------------------------------------------------
+ * 1b. Dark palette — full re-declaration of every theme-dependent colour
+ * ------------------------------------------------------------------------- */
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --vct-color-surface: #0f172a; /* slate-900 */
+    --vct-color-surface-raised: #1e293b; /* slate-800 */
+    --vct-color-text: #e2e8f0; /* slate-200 */
+    --vct-color-text-muted: #94a3b8; /* slate-400 */
+    --vct-color-border: #334155; /* slate-700 */
+    --vct-color-accent: #a3c1dd; /* lighter ink-blue for dark surfaces */
+    --vct-color-team-a: #60a5fa; /* blue-400 */
+    --vct-color-team-b: #f87171; /* red-400 */
+    --vct-color-regulation: #94a3b8; /* slate-400 */
+    --vct-color-overtime: #fbbf24; /* amber-400 */
+    --vct-focus-ring-color: #93c5fd; /* blue-300 */
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 2. Tailwind re-exposure (@theme inline)
+ *
+ * Mirrors P8's `@theme inline { --color-background: var(--background) }`
+ * pattern: values are inlined into generated utilities at build time, so
+ * hand-written CSS (raw tokens) and Tailwind utilities stay on one source
+ * of truth without emitting a second copy of the variable on :root.
+ * Utilities are emitted on demand only — none are consumed by P9's
+ * placeholder page, they exist for P10+ consumers. Font mappings
+ * (--font-sans/--font-mono) remain in globals.css, fed by layout.tsx's
+ * Geist variables.
+ */
+@theme inline {
+  --color-surface: var(--vct-color-surface);
+  --color-surface-raised: var(--vct-color-surface-raised);
+  --color-muted: var(--vct-color-text-muted);
+  --color-border: var(--vct-color-border);
+  --color-accent: var(--vct-color-accent);
+  --color-team-a: var(--vct-color-team-a);
+  --color-team-b: var(--vct-color-team-b);
+  --color-regulation: var(--vct-color-regulation);
+  --color-overtime: var(--vct-color-overtime);
+  --spacing-space-1: var(--vct-space-1);
+  --spacing-space-2: var(--vct-space-2);
+  --spacing-space-3: var(--vct-space-3);
+  --spacing-space-4: var(--vct-space-4);
+  --spacing-space-6: var(--vct-space-6);
+  --spacing-space-8: var(--vct-space-8);
+}
+
+/* ---------------------------------------------------------------------------
+ * 3. Dual-channel primitives
+ *
+ * These are naming-convention carriers plus minimal utility classes — NOT
+ * components (components are P10+/P11+ territory). Convention rules that
+ * no class can enforce are stated in tokens.md; the classes exist so the
+ * convention has a greppable, testable expression.
+ * ------------------------------------------------------------------------- */
+
+/* --- A/B: colour + position + label ---------------------------------------
+ * Sets the colour half only. Position (A = left/first in DOM and row
+ * order, B = right/second — never swapped based on who is favoured) and a
+ * visible text label are structural/required-at-point-of-use, not tokens.
+ * Do NOT ship .vct-side-a/.vct-side-b without an adjacent text label:
+ * colour + class name alone is exactly the single-channel failure mode
+ * §9 says to avoid. See tokens.md "A/B".
+ */
+.vct-side-a {
+  color: var(--vct-color-team-a);
+}
+
+.vct-side-b {
+  color: var(--vct-color-team-b);
+}
+
+/* --- regulation/overtime: colour + texture + label -------------------------
+ * Regulation segments are a flat colour; overtime segments declare BOTH
+ * a background-color AND the background-image hatch token — the texture
+ * is the second channel and lives in the CSS itself, not just the docs.
+ * A text label (e.g. "OT") is still required at the point of use. See
+ * tokens.md "Regulation/overtime".
+ */
+.vct-segment-regulation {
+  background-color: var(--vct-color-regulation);
+}
+
+.vct-segment-overtime {
+  background-color: var(--vct-color-overtime);
+  background-image: var(--vct-texture-overtime);
+}
