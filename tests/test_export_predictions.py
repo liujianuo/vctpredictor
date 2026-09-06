@@ -991,17 +991,8 @@ def _golden_pearl_actions():
 
 
 def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
-    # P7a's golden-file test: one fixed Bo3 record and one fixed Bo5
-    # record through the real ep.main path with every CLI knob pinned
-    # as a literal (never a default, so a future default change cannot
-    # silently perturb this test), exported to disk and compared for
-    # exact equality against the checked-in expected artifact. The
-    # canned results cycle in predict order: the Bo3 result first, the
-    # Bo5 result second. Assertions (a)-(c) are the weaker schema /
-    # round-trip / intervals checks kept for failure readability; (d)
-    # is the golden assertion itself; (e) pins metrics/narrative at
-    # their decision-D placeholders so an accidental early write is
-    # caught too.
+    # P7a's golden-file test: a fixed Bo3 + Bo5 dataset through the
+    # full ep.main path, compared field-for-field with the golden JSON.
     records = [
         {
             "match_id": "9001",
