@@ -8,9 +8,13 @@ import { describe, expect, it } from "vitest";
 // Non-DOM test: reads tokens.css / globals.css as UTF-8 text via fs and
 // asserts (with named regexes/substrings) that the token groups, the
 // dual-channel primitive classes, the global focus/motion rules and the
-// dark palette block exist — plus one deliberately narrow absence check
-// (no uppercase-eyebrow heading rule). No jsdom needed, so this file runs
-// in Vitest's default node environment.
+// dark palette block exist — plus two deliberately narrow, SELECTOR-
+// SCOPED absence checks: no rule whose selector mentions an eyebrow
+// label, and no heading-tag or .vct-* selector that sets
+// text-transform: uppercase (see the last describe block). Legitimate
+// uppercase use on an unrelated selector (badges, chips, print rules)
+// stays allowed. No jsdom needed, so this file runs in Vitest's default
+// node environment.
 //
 // It deliberately does NOT assert hex/px values (roadmap guidance: avoid
 // brittle value assertions); it guards presence and structure instead.
@@ -155,6 +159,119 @@ function ruleBody(css: string, selector: string): string {
   return css.slice(bodyStart);
 }
 
+interface CssRule {
+  /** Trimmed selector prelude, e.g. ".vct-side-a" or "@media (...)". */
+  selector: string;
+  /** Raw text between the rule's opening "{" and matching "}". */
+  body: string;
+}
+
+/**
+ * Parses CSS text into its constituent rules, including rules nested
+ * inside at-rule blocks (@media, @theme, ...), so callers can inspect a
+ * rule's selector and body independently of the file's layout.
+ *
+ * Parsing is structural — comments and quoted strings are skipped while
+ * brace-matching, so prose that merely mentions a selector (tokens.css
+ * restates conventions in its comments) can never be mistaken for a
+ * rule, and a rule nested inside a media query is yielded with its own
+ * selector rather than being swallowed by the enclosing at-rule.
+ *
+ * @param css — the CSS file text to parse.
+ * @returns Every rule found at any nesting depth as { selector, body };
+ *   selectors are trimmed of surrounding whitespace, bodies are the raw
+ *   text between the rule's braces (comments included). At-rule wrappers
+ *   themselves (e.g. the whole @media block, selector "@media (...)")
+ *   are yielded alongside their inner rules. Returns [] for empty input.
+ * @throws Nothing.
+ */
+function parseRules(css: string): CssRule[] {
+  const rules: CssRule[] = [];
+
+  // Index just past the comment ("/* ... */") or quoted string that
+  // starts at i (css.length if unterminated). Braces inside comments or
+  // strings are not CSS structure and must not affect brace counting.
+  const skipCommentOrString = (i: number): number => {
+    const ch = css[i];
+    if (ch === "/" && css[i + 1] === "*") {
+      const end = css.indexOf("*/", i + 2);
+      return end === -1 ? css.length : end + 2;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < css.length && css[j] !== ch) {
+        j += css[j] === "\\" ? 2 : 1;
+      }
+      return j >= css.length ? j : j + 1;
+    }
+    return i;
+  };
+
+  // Index of the "}" matching the "{" at openIndex (css.length if the
+  // file ends before a match — callers still get a usable body).
+  const matchingBrace = (openIndex: number): number => {
+    let depth = 0;
+    for (let i = openIndex; i < css.length; i += 1) {
+      const ch = css[i];
+      if (
+        (ch === "/" && css[i + 1] === "*") ||
+        ch === '"' ||
+        ch === "'"
+      ) {
+        const next = skipCommentOrString(i);
+        i = next - 1;
+        continue;
+      }
+      if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          return i;
+        }
+      }
+    }
+    return css.length;
+  };
+
+  // Scans css[start..end) — initially the whole file, later an at-rule's
+  // interior — for "prelude { body }" pairs and records each rule;
+  // at-rule interiors are rescanned recursively so their nested rules
+  // surface as rules in their own right.
+  const collect = (start: number, end: number): void => {
+    let segmentStart = start;
+    for (let i = start; i < end; i += 1) {
+      const ch = css[i];
+      if (
+        (ch === "/" && css[i + 1] === "*") ||
+        ch === '"' ||
+        ch === "'"
+      ) {
+        const next = skipCommentOrString(i);
+        i = next - 1;
+        continue;
+      }
+      if (ch === "{") {
+        const selector = css.slice(segmentStart, i).trim();
+        const close = matchingBrace(i);
+        rules.push({ selector, body: css.slice(i + 1, close) });
+        if (selector.startsWith("@")) {
+          collect(i + 1, close);
+        }
+        i = close; // loop's i += 1 then lands just past the "}"
+        segmentStart = close + 1;
+        continue;
+      }
+      if (ch === ";" || ch === "}") {
+        segmentStart = i + 1;
+      }
+    }
+  };
+
+  collect(0, css.length);
+  return rules;
+}
+
 describe("token groups are declared in tokens.css", () => {
   const tokensCss = readCss("tokens.css");
 
@@ -279,7 +396,15 @@ describe("dual-channel primitive classes", () => {
   });
 });
 
-describe("deliberate absence: no uppercase-eyebrow heading pattern", () => {
+// Selector scope for the uppercase-absence check (plan resolved question
+// 3, last paragraph): a heading tag (h1..h6) at a selector boundary, or
+// any rule carrying a .vct-* class — the two places the all-caps-eyebrow
+// failure mode (§9) forbids uppercase. Deliberately does NOT match
+// arbitrary selectors, so a legitimate uppercase rule on an unrelated
+// selector (a future badge/chip, a print rule) is not policed.
+const HEADING_OR_VCT_SELECTOR = /(?:^|[\s>+~,(])(?:h[1-6])|\.vct-/;
+
+describe("deliberate absence: no uppercase eyebrow/heading/vct- pattern", () => {
   const tokensCss = readCss("tokens.css");
   const globalsCss = readCss("globals.css");
 
@@ -295,8 +420,30 @@ describe("deliberate absence: no uppercase-eyebrow heading pattern", () => {
     expect(globalsCss).not.toMatch(/[\w-]*eyebrow[\w-]*\s*\{/);
   });
 
-  it("applies no text-transform: uppercase in either CSS file", () => {
-    expect(tokensCss).not.toContain("text-transform: uppercase");
-    expect(globalsCss).not.toContain("text-transform: uppercase");
+  // §9 also forbids uppercase on generic headings and on the vct-*
+  // namespace (the eyebrow-label failure mode). Per plan resolved
+  // question 3 the check is selector-scoped, not a whole-file substring
+  // ban: each file is parsed into rules and only rules whose selector
+  // matches HEADING_OR_VCT_SELECTOR are scanned. A legitimate
+  // text-transform: uppercase on an UNRELATED selector must not trip
+  // it, but an uppercase rule on a heading or vct- selector must fail.
+  it("applies no text-transform: uppercase to heading or vct- selectors", () => {
+    const rules = [...parseRules(tokensCss), ...parseRules(globalsCss)];
+    const scoped = rules.filter((rule) =>
+      HEADING_OR_VCT_SELECTOR.test(rule.selector),
+    );
+    // Guard against the check silently going vacuous (e.g. a parser
+    // regression yielding no rules): tokens.css's .vct-* primitive
+    // rules must be found and scanned.
+    expect(scoped.length, "vct- rules must be parsed for the scan").toBeGreaterThan(
+      0,
+    );
+    const offenders = scoped
+      .filter((rule) => rule.body.includes("text-transform: uppercase"))
+      .map((rule) => rule.selector);
+    expect(
+      offenders,
+      "no heading-tag or .vct-* selector may set text-transform: uppercase",
+    ).toEqual([]);
   });
 });
