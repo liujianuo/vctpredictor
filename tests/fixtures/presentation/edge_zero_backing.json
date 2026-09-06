@@ -1,0 +1,411 @@
+{
+  "dataset_version": "v1",
+  "fixtures": [
+    {
+      "best_of": "Bo3",
+      "best_of_int": 3,
+      "bo5_unvalidated": false,
+      "coverage_mass": 0.8,
+      "event": "Example Event",
+      "map_leverage": [
+        {
+          "flips_favorite": true,
+          "map_name": "Lotus",
+          "n_vetos_backing": 1,
+          "p_a_given_not": 0.4600000000000001,
+          "p_a_given_played": 0.6000000000000001,
+          "p_played": 0.625,
+          "swing": 0.14
+        },
+        {
+          "flips_favorite": true,
+          "map_name": "Split",
+          "n_vetos_backing": 1,
+          "p_a_given_not": 0.4600000000000001,
+          "p_a_given_played": 0.6000000000000001,
+          "p_played": 0.625,
+          "swing": 0.14
+        },
+        {
+          "flips_favorite": true,
+          "map_name": "Sunset",
+          "n_vetos_backing": 1,
+          "p_a_given_not": 0.4600000000000001,
+          "p_a_given_played": 0.6000000000000001,
+          "p_played": 0.625,
+          "swing": 0.14
+        },
+        {
+          "flips_favorite": true,
+          "map_name": "Bind",
+          "n_vetos_backing": 1,
+          "p_a_given_not": 0.6000000000000001,
+          "p_a_given_played": 0.4600000000000001,
+          "p_played": 0.37499999999999994,
+          "swing": -0.14
+        },
+        {
+          "flips_favorite": true,
+          "map_name": "Haven",
+          "n_vetos_backing": 1,
+          "p_a_given_not": 0.6000000000000001,
+          "p_a_given_played": 0.4600000000000001,
+          "p_played": 0.37499999999999994,
+          "swing": -0.14
+        },
+        {
+          "flips_favorite": true,
+          "map_name": "Pearl",
+          "n_vetos_backing": 1,
+          "p_a_given_not": 0.6000000000000001,
+          "p_a_given_played": 0.4600000000000001,
+          "p_played": 0.37499999999999994,
+          "swing": -0.14
+        }
+      ],
+      "match_id": "9202",
+      "narrative": "",
+      "outcome_order": [
+        [
+          2,
+          0
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          0,
+          2
+        ]
+      ],
+      "overall": {
+        "greedy_rank": 1,
+        "greedy_veto": [
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 0,
+            "team": "A",
+            "team_name": "Team A"
+          },
+          {
+            "action": "ban",
+            "map_name": "Bind",
+            "step_index": 1,
+            "team": "B",
+            "team_name": "Team B"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 2,
+            "team": "A",
+            "team_name": "Team A"
+          },
+          {
+            "action": "pick",
+            "map_name": "Split",
+            "step_index": 3,
+            "team": "B",
+            "team_name": "Team B"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 4,
+            "team": "A",
+            "team_name": "Team A"
+          },
+          {
+            "action": "ban",
+            "map_name": "Pearl",
+            "step_index": 5,
+            "team": "B",
+            "team_name": "Team B"
+          },
+          {
+            "action": "decider",
+            "map_name": "Sunset",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
+        "p_a_wins_series": 0.55,
+        "per_map": [
+          {
+            "interval_high": null,
+            "interval_low": null,
+            "map_name": "Lotus",
+            "n_games_backing": 0,
+            "p_a_wins_map": 0.625,
+            "p_overtime": 0.25,
+            "probabilities": [
+              0.5,
+              0.125,
+              0.125,
+              0.25
+            ]
+          },
+          {
+            "interval_high": null,
+            "interval_low": null,
+            "map_name": "Split",
+            "n_games_backing": 0,
+            "p_a_wins_map": 0.5,
+            "p_overtime": 0.375,
+            "probabilities": [
+              0.375,
+              0.125,
+              0.25,
+              0.25
+            ]
+          },
+          {
+            "interval_high": null,
+            "interval_low": null,
+            "map_name": "Sunset",
+            "n_games_backing": 0,
+            "p_a_wins_map": 0.6,
+            "p_overtime": 0.35,
+            "probabilities": [
+              0.45,
+              0.15,
+              0.2,
+              0.2
+            ]
+          }
+        ],
+        "series_probabilities": [
+          0.3,
+          0.25,
+          0.2,
+          0.25
+        ],
+        "veto_sensitivity": {
+          "band_widths": [
+            0.2,
+            0.2,
+            0.2,
+            0.2
+          ],
+          "mean_band_width": 0.2,
+          "unweighted_band_high": [
+            0.5,
+            0.4,
+            0.3,
+            0.2
+          ],
+          "unweighted_band_low": [
+            0.3,
+            0.2,
+            0.1,
+            0.0
+          ],
+          "weighted_mean": [
+            0.4,
+            0.3,
+            0.2,
+            0.1
+          ],
+          "weighted_variance": [
+            0.01,
+            0.01,
+            0.01,
+            0.01
+          ]
+        }
+      },
+      "scheduled_at": "2026-09-13T10:00:00",
+      "scoreline_labels": [
+        "2-0",
+        "2-1",
+        "1-2",
+        "0-2"
+      ],
+      "team_a": {
+        "id": "A",
+        "name": "Team A"
+      },
+      "team_b": {
+        "id": "B",
+        "name": "Team B"
+      },
+      "top_vetos": [
+        {
+          "actions": [
+            {
+              "action": "ban",
+              "map_name": "Ascent",
+              "step_index": 0,
+              "team": "A",
+              "team_name": "Team A"
+            },
+            {
+              "action": "ban",
+              "map_name": "Bind",
+              "step_index": 1,
+              "team": "B",
+              "team_name": "Team B"
+            },
+            {
+              "action": "pick",
+              "map_name": "Lotus",
+              "step_index": 2,
+              "team": "A",
+              "team_name": "Team A"
+            },
+            {
+              "action": "pick",
+              "map_name": "Split",
+              "step_index": 3,
+              "team": "B",
+              "team_name": "Team B"
+            },
+            {
+              "action": "ban",
+              "map_name": "Haven",
+              "step_index": 4,
+              "team": "A",
+              "team_name": "Team A"
+            },
+            {
+              "action": "ban",
+              "map_name": "Pearl",
+              "step_index": 5,
+              "team": "B",
+              "team_name": "Team B"
+            },
+            {
+              "action": "decider",
+              "map_name": "Sunset",
+              "step_index": 6,
+              "team": null,
+              "team_name": null
+            }
+          ],
+          "favorite_flips": false,
+          "p_a_wins_series": 0.6000000000000001,
+          "per_map": [
+            {
+              "interval_high": null,
+              "interval_low": null,
+              "map_name": "Lotus",
+              "n_games_backing": 0,
+              "p_a_wins_map": 0.625,
+              "p_overtime": 0.25,
+              "probabilities": [
+                0.5,
+                0.125,
+                0.125,
+                0.25
+              ]
+            }
+          ],
+          "rank": 1,
+          "series_probabilities": [
+            0.4,
+            0.2,
+            0.15,
+            0.25
+          ],
+          "veto_probability": 0.5
+        },
+        {
+          "actions": [
+            {
+              "action": "ban",
+              "map_name": "Ascent",
+              "step_index": 0,
+              "team": "A",
+              "team_name": "Team A"
+            },
+            {
+              "action": "ban",
+              "map_name": "Lotus",
+              "step_index": 1,
+              "team": "B",
+              "team_name": "Team B"
+            },
+            {
+              "action": "pick",
+              "map_name": "Pearl",
+              "step_index": 2,
+              "team": "A",
+              "team_name": "Team A"
+            },
+            {
+              "action": "pick",
+              "map_name": "Bind",
+              "step_index": 3,
+              "team": "B",
+              "team_name": "Team B"
+            },
+            {
+              "action": "ban",
+              "map_name": "Split",
+              "step_index": 4,
+              "team": "A",
+              "team_name": "Team A"
+            },
+            {
+              "action": "ban",
+              "map_name": "Sunset",
+              "step_index": 5,
+              "team": "B",
+              "team_name": "Team B"
+            },
+            {
+              "action": "decider",
+              "map_name": "Haven",
+              "step_index": 6,
+              "team": null,
+              "team_name": null
+            }
+          ],
+          "favorite_flips": true,
+          "p_a_wins_series": 0.46,
+          "per_map": [
+            {
+              "interval_high": null,
+              "interval_low": null,
+              "map_name": "Pearl",
+              "n_games_backing": 0,
+              "p_a_wins_map": 0.625,
+              "p_overtime": 0.25,
+              "probabilities": [
+                0.5,
+                0.125,
+                0.125,
+                0.25
+              ]
+            }
+          ],
+          "rank": 2,
+          "series_probabilities": [
+            0.26,
+            0.2,
+            0.2,
+            0.34
+          ],
+          "veto_probability": 0.3
+        }
+      ]
+    }
+  ],
+  "generated_at": "2026-09-01T00:00:00",
+  "intervals_present": false,
+  "knobs": {
+    "ci_level": 0.9,
+    "n_samples": 30,
+    "seed": 2026,
+    "top_n": 10
+  },
+  "metrics": {},
+  "model_version": "unstamped"
+}

@@ -260,7 +260,8 @@ def _team_names():
 
 
 def _make_spec(match_id="1", *, best_of="Bo3", best_of_int=3,
-               team_a_id="A", team_b_id="B", scheduled_at=None):
+               team_a_id="A", team_b_id="B", scheduled_at=None,
+               event="Example Event"):
     """Build a synthetic :class:`FixtureSpec`.
 
     Args:
@@ -272,6 +273,10 @@ def _make_spec(match_id="1", *, best_of="Bo3", best_of_int=3,
         team_b_id: Team B's id.
         scheduled_at: The scheduled-at ISO string (defaults to a
             near-future value after the tests' usual as-of dates).
+        event: The fixture's event display string (defaults to the
+            original "Example Event" so existing callers' behaviour is
+            unchanged; the P7b fixture generator passes real-stage
+            names for display realism).
 
     Returns:
         A frozen :class:`FixtureSpec` with the given fields.
@@ -283,7 +288,7 @@ def _make_spec(match_id="1", *, best_of="Bo3", best_of_int=3,
         scheduled_at = "2026-09-13T10:00:00"
     return ep.FixtureSpec(
         match_id=match_id,
-        event="Example Event",
+        event=event,
         scheduled_at=scheduled_at,
         best_of=best_of,
         best_of_int=best_of_int,

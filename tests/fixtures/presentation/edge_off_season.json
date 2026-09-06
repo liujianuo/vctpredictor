@@ -1,0 +1,14 @@
+{
+  "dataset_version": "v1",
+  "fixtures": [],
+  "generated_at": "2026-08-01T00:00:00",
+  "intervals_present": false,
+  "knobs": {
+    "ci_level": 0.9,
+    "n_samples": 30,
+    "seed": 2026,
+    "top_n": 10
+  },
+  "metrics": {},
+  "model_version": "unstamped"
+}
