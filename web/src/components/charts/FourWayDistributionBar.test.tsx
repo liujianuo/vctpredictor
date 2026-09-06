@@ -36,6 +36,7 @@ import { FourWayDistributionBar } from "./FourWayDistributionBar";
 /** One played map's wire record, narrowed to the fields these tests read. */
 interface JsonPerMap {
   map_name: string;
+  n_games_backing: number;
   probabilities: number[];
   interval_low: number[] | null;
   interval_high: number[] | null;
@@ -116,6 +117,7 @@ function asFourOrNull(
 const DEV = readFixture("dev_artifact.json");
 const EDGE_INTERVALS_ABSENT = readFixture("edge_intervals_absent.json");
 const EDGE_UNANIMOUS = readFixture("edge_unanimous_favourite.json");
+const EDGE_ZERO_BACKING = readFixture("edge_zero_backing.json");
 
 afterEach(() => {
   cleanup();
@@ -459,5 +461,58 @@ describe("FourWayDistributionBar — edge cases", () => {
     // was NOT clamped (the old code clipped it back to 320).
     expect(main?.getAttribute("x1")).toBe("168");
     expect(main?.getAttribute("x2")).toBe("456");
+  });
+
+  // edge_zero_backing fixture (plan items 8/9): every map records
+  // n_games_backing 0 and absent intervals. Display of the backing count
+  // is out of scope for the bar itself (Tier C caption text, P12/P13b),
+  // but the fixture's probabilities are an in-scope data-shape check —
+  // each map's specific values (Split and Sunset are non-symmetric shapes
+  // dev's Lotus does not cover) must still lay out four proportionate,
+  // distinguishable segments.
+  it("renders four proportionate segments from the zero-backing fixture", () => {
+    const maps = EDGE_ZERO_BACKING.fixtures[0].overall.per_map;
+    expect(maps.length).toBe(3);
+    // The fixture's point is the zero-backing data shape (item 8): every
+    // per-map record carries n_games_backing 0 and no interval vectors.
+    for (const map of maps) {
+      expect(map.n_games_backing).toBe(0);
+      expect(map.interval_low).toBeNull();
+      expect(map.interval_high).toBeNull();
+    }
+    const { container } = render(
+      <div>
+        {maps.map((map) => (
+          <FourWayDistributionBar
+            key={map.map_name}
+            probabilities={asFour(map.probabilities)}
+            intervalLow={asFourOrNull(map.interval_low)}
+            intervalHigh={asFourOrNull(map.interval_high)}
+          />
+        ))}
+      </div>,
+    );
+    const bars = [...container.querySelectorAll("svg")];
+    expect(bars.length).toBe(3);
+    bars.forEach((svg, mapIndex) => {
+      const map = maps[mapIndex];
+      const groups = svg.querySelectorAll("g");
+      expect(groups.length).toBe(4);
+      const widths = [...groups].map((g) =>
+        Number(g.querySelector("rect")?.getAttribute("width")),
+      );
+      // Segment widths strictly track the fixture's own fractions × the
+      // 320-unit viewBox (derived from the fixture values, never
+      // hand-copied): e.g. Split [0.375, 0.125, 0.25, 0.25] → [120, 40,
+      // 80, 80] and Sunset [0.45, 0.15, 0.2, 0.2] → [144, 48, 64, 64].
+      const expectedWidths = map.probabilities.map((fraction) =>
+        Math.round(fraction * 320),
+      );
+      expect(widths).toEqual(expectedWidths);
+      // Distinguishable: every segment has positive mass and the two OT
+      // segments carry the hatch overlay.
+      expect(widths.every((w) => w > 0)).toBe(true);
+      expect(svg.querySelectorAll('rect[fill^="url(#"]').length).toBe(2);
+    });
   });
 });
