@@ -40,8 +40,10 @@
  * `centreX − (high−low)·unitsPerProbability/2` to
  * `centreX + (high−low)·unitsPerProbability/2` — the interval endpoints
  * are the whisker's endpoints under that centred affine mapping, so a
- * wide interval may reach past its slice into a neighbour (honest extent,
- * never clamped to the slice). Like any SVG fragment it must be rendered
+ * wide interval may reach past its slice into a neighbour or past the
+ * viewBox edge (honest extent — never clamped to the slice and never
+ * clamped to the parent bar's axis; the consumer passes the plain
+ * unclamped centre). Like any SVG fragment it must be rendered
  * inside an `<svg>` context (the parent chart's root) — its `<title>` and
  * shape semantics only exist in the SVG namespace.
  */

@@ -397,4 +397,67 @@ describe("FourWayDistributionBar — edge cases", () => {
       container.querySelectorAll('rect[fill^="url(#"]').length,
     ).toBe(2);
   });
+
+  // Finding-1 regression (review finding 1): a wide interval on a
+  // low-probability segment near a bar edge must stay centred on that
+  // segment's TRUE midpoint with its full honest extent — the whisker is
+  // never re-centred by a clamp and never truncated. The review's numeric
+  // example: segment 0 (startFraction 0, fraction 0.05 → centre 8 on the
+  // 320-unit axis) with interval [0.05, 0.95] must span [−136, 152]
+  // (half-span (0.95−0.05)/2 × 320 = 144 around x = 8) — NOT the old
+  // clamp-shifted [−68, 220] centred at x = 76.
+  it("keeps a left-edge wide-interval whisker centred on its slice", () => {
+    const { container } = render(
+      <FourWayDistributionBar
+        probabilities={[0.05, 0.35, 0.35, 0.25]}
+        intervalLow={[0.05, 0.3, 0.3, 0.2]}
+        intervalHigh={[0.95, 0.4, 0.4, 0.3]}
+      />,
+    );
+    // Segment 0 sits at x [0, 16], centred on x = 8 ((0 + 0.05/2) × 320).
+    const firstRect = container.querySelector("g rect");
+    expect(firstRect?.getAttribute("x")).toBe("0");
+    expect(firstRect?.getAttribute("width")).toBe("16");
+    // Locate segment 0's whisker group by its <title> interval text.
+    const seg0WhiskerTitle = [...container.querySelectorAll("title")].find(
+      (t) => t.textContent === "interval 0.05–0.95",
+    );
+    expect(seg0WhiskerTitle).toBeDefined();
+    const whiskerGroup = seg0WhiskerTitle?.closest("g");
+    expect(whiskerGroup).not.toBeNull();
+    const main = [...(whiskerGroup?.querySelectorAll("line") ?? [])].find(
+      (l) => l.getAttribute("y1") === l.getAttribute("y2"),
+    );
+    // Honest extent centred on the true slice centre x = 8: x1 = 8 − 144
+    // = −136, x2 = 8 + 144 = 152 (runs off the left viewBox edge — the
+    // interval is that wide; clipping is the SVG boundary's job).
+    expect(main?.getAttribute("x1")).toBe("-136");
+    expect(main?.getAttribute("x2")).toBe("152");
+  });
+
+  // Mirror of the left-edge regression at the RIGHT edge: segment 3
+  // (B regulation, fraction 0.05 → x [304, 320], centre 312) with a wide
+  // interval must span [168, 456] — centred on 312, honest past the right
+  // edge — NOT the clamp-shifted [100, 388] centred at 244.
+  it("keeps a right-edge wide-interval whisker centred on its slice", () => {
+    const { container } = render(
+      <FourWayDistributionBar
+        probabilities={[0.25, 0.35, 0.35, 0.05]}
+        intervalLow={[0.2, 0.3, 0.3, 0.05]}
+        intervalHigh={[0.3, 0.4, 0.4, 0.95]}
+      />,
+    );
+    const seg3WhiskerTitle = [...container.querySelectorAll("title")].find(
+      (t) => t.textContent === "interval 0.05–0.95",
+    );
+    expect(seg3WhiskerTitle).toBeDefined();
+    const whiskerGroup = seg3WhiskerTitle?.closest("g");
+    const main = [...(whiskerGroup?.querySelectorAll("line") ?? [])].find(
+      (l) => l.getAttribute("y1") === l.getAttribute("y2"),
+    );
+    // Centre 312 ± half-span 144 → [168, 456]; 456 > 320 shows the span
+    // was NOT clamped (the old code clipped it back to 320).
+    expect(main?.getAttribute("x1")).toBe("168");
+    expect(main?.getAttribute("x2")).toBe("456");
+  });
 });

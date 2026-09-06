@@ -40,11 +40,14 @@
  * When `intervalLow`/`intervalHigh` are non-null, an `IntervalWhiskers`
  * I-beam is drawn beneath each segment, centred on the segment's midpoint
  * with horizontal extent = the interval width mapped into axis units
- * (spanning `[intervalLow[i], intervalHigh[i]]` around the slice centre —
- * the epistemic-CI convention for a part of a stack; no clamping beyond
- * the viewBox, so a wide interval may reach past its slice into a
- * neighbour, which is honest rather than misleading). "Not computed" is
- * `null`, never zero: when the arrays are null no whiskers render at all.
+ * (spanning `[intervalLow[i], intervalHigh[i]]` as a centred width — the
+ * epistemic-CI convention for a part of a stack). The extent is NEVER
+ * clamped: the plain, unclamped slice centre is passed straight to
+ * `IntervalWhiskers`, which draws the full honest interval span, so a
+ * wide interval may reach past its slice into a neighbour or past the
+ * viewBox edge (visually clipped only at the SVG boundary) — honest
+ * rather than misleading. "Not computed" is `null`, never zero: when the
+ * arrays are null no whiskers render at all.
  *
  * ## Label channel (tokens.md: colour/texture alone is single-channel)
  *
@@ -68,7 +71,6 @@ import {
   pct,
   roundSvg,
   textFits,
-  toExtent,
 } from "./svgSupport";
 import { IntervalWhiskers } from "./IntervalWhiskers";
 
@@ -245,19 +247,18 @@ export function FourWayDistributionBar({
             if (low === null || high === null) {
               return null;
             }
+            // The segment's true midpoint, passed through UNCLAMPED (no
+            // toExtent): IntervalWhiskers maps the full interval width
+            // around this centre per its own geometry contract, so a wide
+            // interval stays centred on the slice it annotates and shows
+            // its honest extent even past the viewBox edge.
             const centreX =
               (segment.startFraction + segment.fraction / 2) *
               FOUR_WAY_VIEWBOX_WIDTH;
-            // Interval width mapped into axis units, centred on the slice.
-            const span = toExtent(
-              centreX - ((high - low) / 2) * FOUR_WAY_VIEWBOX_WIDTH,
-              centreX + ((high - low) / 2) * FOUR_WAY_VIEWBOX_WIDTH,
-              FOUR_WAY_VIEWBOX_WIDTH,
-            );
             return (
               <IntervalWhiskers
                 key={`whisker-${segment.index}`}
-                centreX={roundSvg(span.start + span.width / 2)}
+                centreX={roundSvg(centreX)}
                 intervalLow={low}
                 intervalHigh={high}
                 unitsPerProbability={FOUR_WAY_VIEWBOX_WIDTH}
