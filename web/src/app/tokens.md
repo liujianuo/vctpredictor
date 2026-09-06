@@ -182,10 +182,28 @@ single-channel failure mode this encoding exists to prevent.**
   is still required wherever the class is used — texture supplies the
   second channel for anyone not visually parsing texture at all.
 
-Note for P10: the four-way distribution bar (A-regulation / A-OT / B-OT /
-B-regulation) is expected to compose these encodings — A/B by position
-(and the `.vct-side-*` labels), regulation/overtime by the segment colour
-+ hatch pair.
+Note for P10 (composition resolved at P10 build time, per the P10 plan's
+open call): the four-way distribution bar (A-regulation / A-OT / B-OT /
+B-regulation) composes these encodings as **A/B → colour channel** (the
+`--vct-color-team-a`/`-b` tokens as SVG fills) and **regulation/overtime →
+texture channel** (flat vs the hatch) — deliberately NOT colour →
+regulation/overtime with A/B left to position: the two OT segments are
+adjacent, so a shared amber+hatch treatment would erase the A-OT | B-OT
+boundary and collapse the bar to three readable states, failing §7.2's
+"four distinguishable states" requirement.
+
+Because `background-image` is a CSS box-model property that does not
+render on SVG shape elements, the chart primitives do NOT reuse
+`.vct-segment-overtime`; the SVG-native counterpart of
+`--vct-texture-overtime` — same 135° angle, same
+surface-raised-at-55%-opacity stripe formula, painted as a `<pattern>`
+whose id is `useId()`-scoped per component instance — lives in
+`components/charts/svgSupport.tsx` (`OvertimeHatchPattern`), so the CSS
+texture is not orphaned by its absence from `.tsx` files. Consequence of
+the composition: the charts consume the A/B tokens and the hatch but not
+the amber `--vct-color-overtime` token, which remains the HTML-side
+overtime colour for non-chart consumers — both stay single-source in
+`tokens.css`.
 
 **(c) Test pointers.** `tokens.test.ts` — the primitive-class presence
 test (all four selectors) and the two-channel overtime test (the colour
