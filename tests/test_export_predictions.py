@@ -929,6 +929,188 @@ def test_full_artifact_validates_and_round_trips_json():
 
 
 # --------------------------------------------------------------------------
+# Golden-file test (P7a)
+# --------------------------------------------------------------------------
+
+# One fixed two-fixture dataset (one Bo3, one Bo5) through the full
+# ep.main path — read_fixtures, the per-fixture loop, build_fixture /
+# build_artifact, the atomic write — pinned field-for-field against a
+# checked-in expected artifact (tests/fixtures/export_golden_artifact.json)
+# instead of spot-asserted, so an extra/renamed/dropped key, a swapped
+# outcome_order/scoreline_labels pairing, or a wrong derived quantity
+# fails the instant it appears (a cheaper net than the slow real-v1
+# smoke test, and it reaches the same schema↔dataclass binding). The
+# expected file is ~570 lines of JSON, too large to read comfortably
+# inline, so it lives beside the scraper HTML fixtures and is loaded +
+# compared with ``==`` (the repo's equality convention); it was generated
+# once from this exact dataset with every derived value hand-verified at
+# generation time, and must only change when the export contract
+# intentionally changes. The dataset deliberately gives one per-map
+# record non-null intervals (Ascent below) — every other stub dataset in
+# this file leaves them null — which is what drives the artifact-level
+# intervals_present flag to True, the §14 risk-row assertion.
+
+
+def _golden_pearl_actions():
+    """Build the fixed second veto sequence for the golden dataset.
+
+    :func:`_make_actions` always picks Lotus/Split (its pick steps sit
+    at fixed list indices), so two stub listings built from it would
+    play identical maps and ``compute_map_leverage`` would see only
+    degenerate maps and export ``[]``. This hand-rolled variant bans
+    Haven/Lotus and picks Pearl/Split instead, so the golden listing's
+    played-map sets differ and the exported ``map_leverage`` rows are
+    exercised through ``ep.main`` rather than only in P4's own tests.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A 7-tuple of :class:`SimulatedVetoAction` records in the Bo3
+        shape ``ban, ban, pick, pick, ban, ban, decider`` with team ids
+        alternating ``"A"``/``"B"`` by step parity and ``team=None`` on
+        the decider: Haven/Lotus banned, Pearl/Split picked, Summit/
+        Abyss banned, Sunset forced as the decider.
+
+    Raises:
+        Nothing.
+    """
+    steps = [
+        (0, "A", "ban", "Haven"),
+        (1, "B", "ban", "Lotus"),
+        (2, "A", "pick", "Pearl"),
+        (3, "B", "pick", "Split"),
+        (4, "A", "ban", "Summit"),
+        (5, "B", "ban", "Abyss"),
+        (6, None, "decider", "Sunset"),
+    ]
+    return tuple(
+        SimulatedVetoAction(index, team, action, map_name)
+        for index, team, action, map_name in steps
+    )
+
+
+def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
+    # P7a's golden-file test: one fixed Bo3 record and one fixed Bo5
+    # record through the real ep.main path with every CLI knob pinned
+    # as a literal (never a default, so a future default change cannot
+    # silently perturb this test), exported to disk and compared for
+    # exact equality against the checked-in expected artifact. The
+    # canned results cycle in predict order: the Bo3 result first, the
+    # Bo5 result second. Assertions (a)-(c) are the weaker schema /
+    # round-trip / intervals checks kept for failure readability; (d)
+    # is the golden assertion itself; (e) pins metrics/narrative at
+    # their decision-D placeholders so an accidental early write is
+    # caught too.
+    records = [
+        {
+            "match_id": "9001",
+            "event": "Golden Event 1",
+            "scheduled_at": "2026-09-13T10:00:00",
+            "best_of": "Bo3",
+            "team_a_id": "A",
+            "team_b_id": "B",
+        },
+        {
+            "match_id": "9002",
+            "event": "Golden Event 2",
+            "scheduled_at": "2026-09-14T10:00:00",
+            "best_of": "Bo5",
+            "team_a_id": "A",
+            "team_b_id": "B",
+        },
+    ]
+    per_map_bo3 = (
+        _make_per_map(
+            (0.5, 0.125, 0.125, 0.25),
+            map_name="Ascent",
+            interval_low=(0.375, 0.0, 0.0, 0.125),
+            interval_high=(0.625, 0.25, 0.25, 0.375),
+            n_games_backing=12,
+        ),
+        _make_per_map(
+            (0.375, 0.125, 0.25, 0.25),
+            map_name="Haven",
+            n_games_backing=9,
+        ),
+    )
+    ranked_greedy = _make_ranked_entry(
+        _make_actions(),
+        _make_series((0.5, 0.25, 0.125, 0.125), 3),
+        veto_probability=0.5,
+    )
+    ranked_pearl = _make_ranked_entry(
+        _golden_pearl_actions(),
+        _make_series((0.125, 0.25, 0.375, 0.25), 3),
+        veto_probability=0.25,
+    )
+    result_bo3 = _make_result(
+        predicted_veto=_make_actions(),
+        per_map=per_map_bo3,
+        series=_make_series((0.375, 0.25, 0.25, 0.125), 3),
+        top_vetos=(ranked_greedy, ranked_pearl),
+    )
+    per_map_bo5 = (
+        _make_per_map(
+            (0.25, 0.25, 0.25, 0.25),
+            map_name="Split",
+            n_games_backing=6,
+        ),
+    )
+    ranked_bo5 = _make_ranked_entry(
+        _golden_pearl_actions(),
+        _make_series((0.125, 0.125, 0.125, 0.25, 0.25, 0.125), 5),
+        veto_probability=0.75,
+    )
+    result_bo5 = _make_result(
+        per_map=per_map_bo5,
+        series=_make_series((0.25, 0.25, 0.125, 0.125, 0.125, 0.125), 5),
+        top_vetos=(ranked_bo5,),
+    )
+    stub = _StubPredictor(results=[result_bo3, result_bo5])
+    argv = [
+        "--as-of-date", "2026-09-01T00:00:00",
+        "--top-n", "3",
+        "--n-samples", "40",
+        "--seed", "7",
+        "--ci-level", "0.85",
+    ]
+    _run_export_main(tmp_path, monkeypatch, records, argv, stub)
+
+    # Read the artifact back from disk (the same path a real run takes,
+    # including the D15 atomic write) rather than reaching into ep.
+    artifact_path = tmp_path / "v1" / "predictions.json"
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    golden_path = (
+        Path(__file__).parent / "fixtures" / "export_golden_artifact.json"
+    )
+    golden = json.loads(golden_path.read_text(encoding="utf-8"))
+
+    # (a) The golden run binds to P1's schema, same as every other
+    # exported artifact in this file.
+    assert contract.validate_artifact(artifact) is None
+    # (b) JSON-native round trip, same convention as the schema test.
+    assert json.loads(json.dumps(artifact)) == artifact
+    # (c) The §14 risk-row assertion by name: the Ascent per-map record
+    # above carries non-null interval bands, so the artifact-level flag
+    # must be True (every other stub dataset here leaves it False).
+    assert artifact["intervals_present"] is True
+    # (d) The golden assertion: every top-level key, every one of the
+    # fifteen Fixture keys, and every nested RankedVeto / PerMap /
+    # VetoAction entry equals the checked-in expected artifact exactly.
+    # generated_at pins to the fixed --as-of-date, model_version to the
+    # sidecar reader's "unstamped" fallback (no sidecar in tmp_path),
+    # and knobs to the five fixed literals above.
+    assert artifact == golden
+    # (e) metrics/narrative stay pinned at their decision-D placeholders
+    # (P21a/P20 have not landed) — full equality already covers them,
+    # but keep explicit pins so an accidental early write to either
+    # field fails readably here rather than only inside (d)'s diff.
+    assert artifact["metrics"] == {}
+    assert all(f["narrative"] == "" for f in artifact["fixtures"])
+
+
+# --------------------------------------------------------------------------
 # End-to-end main() with stubs
 # --------------------------------------------------------------------------
 
