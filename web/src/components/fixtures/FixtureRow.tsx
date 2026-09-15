@@ -1,0 +1,83 @@
+/*
+ * FixtureRow.tsx — one row of the P11 fixture list (roadmap P11;
+ * presentation_layer.md §7.1's per-row field list: "both team names, event,
+ * scheduled time, the favourite with `p_a_wins_series`, and ... a compact
+ * veto-sensitivity indicator").
+ *
+ * ## Shape: a list row, not a card
+ *
+ * §7.1 asks for a ten-item scannable list, and tokens.md's §9 checklist
+ * warns against "identical rounded cards for dissimilar content". This row is
+ * therefore a bordered `<li>` separated by a hairline rule inside the parent
+ * `<ul>`, not a floating rounded card. It is a flat, non-expandable row:
+ * P13a's expand/collapse disclosure model is explicitly out of scope here.
+ *
+ * Layout is a single column that wraps to a two-column (identity | result)
+ * arrangement from Tailwind's `sm` breakpoint up, so the row stays legible
+ * narrow and scannable wide without a separate mobile component.
+ *
+ * ## A/B position channel
+ *
+ * Team A is always first in DOM order (and so left on wide layouts) and
+ * team B always second — never swapped by who is favoured (tokens.md "A/B").
+ * The `.vct-side-a` / `.vct-side-b` classes supply the colour half; the
+ * visible team name is the required label half. The favourite is carried by
+ * `FavouriteBadge`, so colour never means "favourite".
+ */
+
+import type { JSX } from "react";
+
+import type { Fixture } from "@/data/loadArtifact";
+
+import { FavouriteBadge } from "./FavouriteBadge";
+import { FixtureTimestamp } from "./FixtureTimestamp";
+import { VetoSensitivityIndicator } from "./VetoSensitivityIndicator";
+
+/** Props of one fixture list row (see component doc). */
+export interface FixtureRowProps {
+  /**
+   * The fixture to render: one entry of `Artifact.fixtures`. Only the §7.1
+   * fields shown here are read (teams, event, best_of, scheduled_at,
+   * `overall.p_a_wins_series`, `overall.veto_sensitivity.mean_band_width`).
+   */
+  fixture: Fixture;
+}
+
+/**
+ * Renders one fixture as a list row (see the top-of-file shape and A/B notes).
+ *
+ * @param props.fixture - The fixture record to render.
+ * @returns An `<li>` (must be placed inside the `FixtureList` `<ul>`) with the
+ *   team names, event, best-of, favourite badge, local-aware scheduled time,
+ *   and veto-sensitivity indicator. `match_id` is used only as the React key
+ *   by the parent, not rendered.
+ * @throws Nothing — every child component handles its own malformed-input
+ *   cases internally; this is pure composition.
+ */
+export function FixtureRow({ fixture }: FixtureRowProps): JSX.Element {
+  return (
+    <li className="flex flex-col gap-2 border-b border-border py-4 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
+      <div className="flex flex-col gap-1">
+        <p className="flex flex-wrap items-baseline gap-x-2 text-base font-medium">
+          <span className="vct-side-a">{fixture.team_a.name}</span>
+          <span className="text-sm font-normal text-muted">vs</span>
+          <span className="vct-side-b">{fixture.team_b.name}</span>
+        </p>
+        <p className="text-sm text-muted">
+          {fixture.event} · {fixture.best_of}
+        </p>
+      </div>
+      <div className="flex flex-col gap-1 sm:items-end">
+        <FavouriteBadge
+          teamAName={fixture.team_a.name}
+          teamBName={fixture.team_b.name}
+          pAWinsSeries={fixture.overall.p_a_wins_series}
+        />
+        <FixtureTimestamp scheduledAt={fixture.scheduled_at} />
+        <VetoSensitivityIndicator
+          meanBandWidth={fixture.overall.veto_sensitivity.mean_band_width}
+        />
+      </div>
+    </li>
+  );
+}
