@@ -20,7 +20,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, type RenderResult } from "@testing-library/react";
 
 import type { Artifact, RankedVeto } from "@/data/loadArtifact";
 
@@ -81,6 +81,36 @@ function makeVeto(overrides: Partial<RankedVeto>): RankedVeto {
   };
 }
 
+/**
+ * Renders one `RankedVetoRow` with the `RankedVetoList`-owned callbacks
+ * stubbed, since these are single-row tests (the cross-row mechanic is
+ * exercised in `RankedVetoList.test.tsx`).
+ *
+ * @param veto - The ranked veto entry to render.
+ * @param teamAName - Team A's display name.
+ * @param teamBName - Team B's display name.
+ * @param index - The row's 0-based position to pass through (default 0).
+ * @returns The `@testing-library/react` render result.
+ * @throws Nothing — the stubbed `vi.fn()` callbacks are no-ops.
+ */
+function renderRow(
+  veto: RankedVeto,
+  teamAName: string,
+  teamBName: string,
+  index = 0,
+): RenderResult {
+  return render(
+    <RankedVetoRow
+      veto={veto}
+      teamAName={teamAName}
+      teamBName={teamBName}
+      index={index}
+      registerToggle={vi.fn()}
+      onNavigate={vi.fn()}
+    />,
+  );
+}
+
 const LOW = readArtifact("edge_low_coverage.json");
 const LOW_FIXTURE = LOW.fixtures[0];
 const DEV = readArtifact("dev_artifact.json");
@@ -90,14 +120,10 @@ describe("RankedVetoRow — collapsed summary fields", () => {
   // Real corpus value: edge_low_coverage rank 1 (Lotus, p_a 0.65, joint
   // 0.11, no flip), so maps-played is exercised against a real per_map.
   it("renders rank, veto probability, maps played, favourite and no flip", () => {
-    const { container } = render(
-      <RankedVetoRow
-        veto={LOW_FIXTURE.top_vetos[0]}
-        teamAName={LOW_FIXTURE.team_a.name}
-        teamBName={LOW_FIXTURE.team_b.name}
-        index={0}
-        registerToggle={vi.fn()}
-      />,
+    const { container } = renderRow(
+      LOW_FIXTURE.top_vetos[0],
+      LOW_FIXTURE.team_a.name,
+      LOW_FIXTURE.team_b.name,
     );
     const text = container.textContent ?? "";
     expect(text).toContain("Rank 1");
@@ -113,14 +139,10 @@ describe("RankedVetoRow — collapsed summary fields", () => {
   // dev_artifact 9101 rank 1: p_a 0.58 -> team Alpha at 58%, joint 0.42,
   // empty per_map -> the em-dash fallback.
   it("renders a dev_artifact top_vetos entry and the empty-maps fallback", () => {
-    const { container } = render(
-      <RankedVetoRow
-        veto={DEV_TOP_VETO}
-        teamAName={DEV.fixtures[0].team_a.name}
-        teamBName={DEV.fixtures[0].team_b.name}
-        index={0}
-        registerToggle={vi.fn()}
-      />,
+    const { container } = renderRow(
+      DEV_TOP_VETO,
+      DEV.fixtures[0].team_a.name,
+      DEV.fixtures[0].team_b.name,
     );
     const text = container.textContent ?? "";
     expect(text).toContain("Rank 1");
@@ -133,14 +155,10 @@ describe("RankedVetoRow — collapsed summary fields", () => {
 
 describe("RankedVetoRow — flip indicator", () => {
   it("shows the accent flip indicator naming the flipped-to team", () => {
-    const { container } = render(
-      <RankedVetoRow
-        veto={makeVeto({ favorite_flips: true, p_a_wins_series: 0.35 })}
-        teamAName="Team Alpha"
-        teamBName="Team Bravo"
-        index={0}
-        registerToggle={vi.fn()}
-      />,
+    const { container } = renderRow(
+      makeVeto({ favorite_flips: true, p_a_wins_series: 0.35 }),
+      "Team Alpha",
+      "Team Bravo",
     );
     const indicator = container.querySelector(".text-accent");
     expect(indicator).not.toBeNull();
@@ -150,14 +168,10 @@ describe("RankedVetoRow — flip indicator", () => {
   });
 
   it("omits the flip indicator when favorite_flips is false", () => {
-    const { container } = render(
-      <RankedVetoRow
-        veto={makeVeto({ favorite_flips: false, p_a_wins_series: 0.65 })}
-        teamAName="Team Alpha"
-        teamBName="Team Bravo"
-        index={0}
-        registerToggle={vi.fn()}
-      />,
+    const { container } = renderRow(
+      makeVeto({ favorite_flips: false, p_a_wins_series: 0.65 }),
+      "Team Alpha",
+      "Team Bravo",
     );
     expect(container.querySelector(".text-accent")).toBeNull();
     expect(container.textContent ?? "").not.toContain("Flips the favourite");
@@ -166,14 +180,10 @@ describe("RankedVetoRow — flip indicator", () => {
 
 describe("RankedVetoRow — disclosure wiring", () => {
   it("starts collapsed and wires aria-expanded/aria-controls/labelledby/hidden", () => {
-    const { container } = render(
-      <RankedVetoRow
-        veto={LOW_FIXTURE.top_vetos[0]}
-        teamAName={LOW_FIXTURE.team_a.name}
-        teamBName={LOW_FIXTURE.team_b.name}
-        index={0}
-        registerToggle={vi.fn()}
-      />,
+    const { container } = renderRow(
+      LOW_FIXTURE.top_vetos[0],
+      LOW_FIXTURE.team_a.name,
+      LOW_FIXTURE.team_b.name,
     );
     const button = container.querySelector("button");
     const panel = container.querySelector<HTMLElement>('[role="region"]');
@@ -192,14 +202,10 @@ describe("RankedVetoRow — disclosure wiring", () => {
   });
 
   it("expands on click and collapses again on a second click", () => {
-    const { container } = render(
-      <RankedVetoRow
-        veto={LOW_FIXTURE.top_vetos[0]}
-        teamAName={LOW_FIXTURE.team_a.name}
-        teamBName={LOW_FIXTURE.team_b.name}
-        index={0}
-        registerToggle={vi.fn()}
-      />,
+    const { container } = renderRow(
+      LOW_FIXTURE.top_vetos[0],
+      LOW_FIXTURE.team_a.name,
+      LOW_FIXTURE.team_b.name,
     );
     const button = container.querySelector("button");
     const panel = container.querySelector<HTMLElement>('[role="region"]');
@@ -218,14 +224,11 @@ describe("RankedVetoRow — disclosure wiring", () => {
   });
 
   it("collapses an open row on Escape and keeps focus on the toggle", () => {
-    const { container } = render(
-      <RankedVetoRow
-        veto={LOW_FIXTURE.top_vetos[1]}
-        teamAName={LOW_FIXTURE.team_a.name}
-        teamBName={LOW_FIXTURE.team_b.name}
-        index={1}
-        registerToggle={vi.fn()}
-      />,
+    const { container } = renderRow(
+      LOW_FIXTURE.top_vetos[1],
+      LOW_FIXTURE.team_a.name,
+      LOW_FIXTURE.team_b.name,
+      1,
     );
     const button = container.querySelector("button");
     const panel = container.querySelector<HTMLElement>('[role="region"]');
@@ -244,14 +247,10 @@ describe("RankedVetoRow — disclosure wiring", () => {
   });
 
   it("ignores Escape while the row is already collapsed", () => {
-    const { container } = render(
-      <RankedVetoRow
-        veto={LOW_FIXTURE.top_vetos[0]}
-        teamAName={LOW_FIXTURE.team_a.name}
-        teamBName={LOW_FIXTURE.team_b.name}
-        index={0}
-        registerToggle={vi.fn()}
-      />,
+    const { container } = renderRow(
+      LOW_FIXTURE.top_vetos[0],
+      LOW_FIXTURE.team_a.name,
+      LOW_FIXTURE.team_b.name,
     );
     const button = container.querySelector("button");
     if (button === null) {

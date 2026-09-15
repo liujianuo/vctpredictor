@@ -42,14 +42,15 @@
  *
  * ## Keyboard ownership (assumptions 7–8)
  *
- * The row owns only its own `Escape`: while focus is anywhere inside the row
- * (its toggle today, its panel content once P13b adds focusable children),
- * `Escape` collapses the row and returns focus to the toggle. The cross-row
- * `ArrowUp`/`ArrowDown`/`Home`/`End` roving mechanic is owned by
- * `RankedVetoList`; the row's `<li>` key handler deliberately ignores those
- * keys and lets them bubble to the list's `<ol>` handler, so the list needs
- * only the toggle-ref registration callback passed below — there is no
- * per-row arrow callback to keep in sync.
+ * The row owns only its own `Escape`: while focus is on its toggle (today —
+ * the panel has no focusable content until P13b), `Escape` collapses the row
+ * and returns focus to the toggle. P13b extends the same handler to focusable
+ * panel content. The cross-row `ArrowUp`/`ArrowDown`/`Home`/`End` roving
+ * mechanic is owned by `RankedVetoList` and invoked through the `onNavigate`
+ * callback the container passes down; the row's button handler calls it for
+ * every non-Escape key so the list can move focus. The container also receives
+ * the toggle ref via `registerToggle` so it can call `.focus()` on the
+ * destination button.
  *
  * ## Formatting reuse and the flip flag (assumptions 9–10)
  *
@@ -109,6 +110,14 @@ export interface RankedVetoRowProps {
    * callback must be stable; it must not throw.
    */
   registerToggle: (index: number, element: HTMLButtonElement | null) => void;
+  /**
+   * Cross-row roving-focus callback owned by `RankedVetoList`, invoked with
+   * this row's keydown event and index for every key the row does NOT own
+   * (everything except `Escape`). The list either moves focus to the wrapped
+   * destination toggle (`ArrowUp`/`ArrowDown`/`Home`/`End`) or ignores the
+   * key. Must be stable and must not throw.
+   */
+  onNavigate: (event: KeyboardEvent<HTMLButtonElement>, index: number) => void;
 }
 
 /**
@@ -159,19 +168,23 @@ function mapsPlayedLabel(veto: RankedVeto): string {
  * @param props.teamAName - Team A's display name.
  * @param props.teamBName - Team B's display name.
  * @param props.index - This row's 0-based position in the list; forwarded to
- *   `registerToggle`.
+ *   `registerToggle` and `onNavigate`.
  * @param props.registerToggle - The list's stable toggle-ref registration
  *   callback.
+ * @param props.onNavigate - The list's cross-row roving-focus callback,
+ *   invoked for non-Escape keys.
  * @returns An `<li>` (must be placed inside the `RankedVetoList` `<ol>`)
  *   carrying the five always-visible summary fields, the conditional flip
  *   indicator, a `<button aria-expanded aria-controls>` toggle whose visible
  *   text switches between "Show detail" and "Hide detail", and a
  *   `role="region"` panel whose body is `RANKED_VETO_DETAIL_PLACEHOLDER`
- *   while collapsed and visible. Team names use the A/B position+colour+label
- *   channel; the flip indicator is the row's single accent application.
- * @throws Nothing — `favouriteSide` / `formatPercent` / `formatVetoProbability`
- *   are total functions over `number`, and the toggle's `useState` update is
- *   a plain boolean flip.
+ *   and which is hidden while collapsed. Team names use the A/B
+ *   position+colour+label channel; the flip indicator is the row's single
+ *   accent application.
+ * @throws Nothing — `favouriteSide` / `formatPercent` /
+ *   `formatVetoProbability` are total functions over `number`, the toggle's
+ *   `useState` update is a plain boolean flip, and `onNavigate` is required
+ *   not to throw.
  */
 export function RankedVetoRow({
   veto,
@@ -179,6 +192,7 @@ export function RankedVetoRow({
   teamBName,
   index,
   registerToggle,
+  onNavigate,
 }: RankedVetoRowProps): JSX.Element {
   const [open, setOpen] = useState(false);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
@@ -190,34 +204,35 @@ export function RankedVetoRow({
   const side = favouriteSide(veto.p_a_wins_series);
 
   /**
-   * Handles keydown for the whole row. Owns only `Escape` (collapse + return
-   * focus to the toggle); every other key — including the list-level
-   * `ArrowUp`/`ArrowDown`/`Home`/`End` — is left to bubble to
-   * `RankedVetoList`'s `<ol>` handler.
+   * Handles keydown on the row's toggle button. Owns only `Escape` (collapse
+   * + return focus to the toggle); every other key is handed to
+   * `RankedVetoList`'s `onNavigate` callback, which owns the
+   * `ArrowUp`/`ArrowDown`/`Home`/`End` roving mechanic. The panel has no
+   * focusable content until P13b, so the toggle is the only focus origin
+   * today; P13b extends this handler to panel content.
    *
-   * @param event - The React keydown event, bubbling from the toggle or (once
-   *   P13b adds focusable content) the panel.
+   * @param event - The React keydown event from the toggle button.
    * @returns Nothing.
-   * @throws Nothing.
+   * @throws Nothing — `onNavigate` is required not to throw.
    */
-  function handleKeyDown(event: KeyboardEvent<HTMLLIElement>): void {
-    if (event.key !== "Escape" || !open) {
+  function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>): void {
+    if (event.key !== "Escape") {
+      onNavigate(event, index);
+      return;
+    }
+    if (!open) {
       return;
     }
     event.preventDefault();
     setOpen(false);
-    // Focus was already on the toggle in the current placeholder state; the
-    // explicit refocus also covers the future case where focus sat inside the
-    // panel and would otherwise be dropped to <body> on collapse
-    // (assumption 8). Re-verified once P13b adds focusable panel content.
+    // Focus is already on the toggle here; the explicit refocus keeps the
+    // contract true once P13b adds focusable panel content and Escape can
+    // originate there (assumption 8).
     toggleRef.current?.focus();
   }
 
   return (
-    <li
-      className="flex flex-col gap-2 border-b border-border py-4"
-      onKeyDown={handleKeyDown}
-    >
+    <li className="flex flex-col gap-2 border-b border-border py-4">
       {/* Always-visible summary, deliberately outside the toggle/panel
           structure so it stays scannable without expanding (assumption 5). */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-baseline sm:justify-between sm:gap-6">
@@ -268,6 +283,7 @@ export function RankedVetoRow({
           aria-expanded={open}
           aria-controls={panelId}
           onClick={() => setOpen((value) => !value)}
+          onKeyDown={handleKeyDown}
           ref={(element) => {
             toggleRef.current = element;
             registerToggle(index, element);

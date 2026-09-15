@@ -25,12 +25,12 @@
  *
  * Ref plumbing: the container holds a `buttonRefs` array and a stable
  * `registerToggle` callback which each `RankedVetoRow` invokes with its index
- * and its toggle element (or `null` on unmount). The key handler is attached
- * to the `<ol>` and lets keydown bubble from the focused button; it finds the
- * event target's index in `buttonRefs`, computes the wrapped destination, and
- * calls `.focus()` on it. No per-row arrow callback is passed down — the row's
- * own `<li>` handler owns only `Escape` and ignores these keys, letting them
- * bubble here.
+ * and its toggle element (or `null` on unmount). Each row also receives the
+ * container's `handleNavigate` as `onNavigate`; the row calls it for every
+ * non-Escape key, and the handler computes the wrapped destination and calls
+ * `.focus()` on it. No DOM handler is attached to the `<ol>` or the `<li>`
+ * (keydown is handled on the interactive button itself, which also keeps the
+ * elements free of a11y lint for non-interactive key handlers).
  *
  * ## Empty listing
  *
@@ -104,31 +104,28 @@ export function RankedVetoList({
 
   /**
    * Moves focus between toggle buttons for `ArrowUp`/`ArrowDown`/`Home`/`End`,
-   * wrapping at the ends. Keydown bubbles here from whichever toggle (or row
-   * descendant) currently has focus; the target's index is looked up in the
-   * registered `buttonRefs`, and any other key is ignored so `Escape` and the
-   * native Tab order behave as documented.
+   * wrapping at the ends. Passed to every row as `onNavigate`; the row invokes
+   * it for each non-Escape key with its own index, and any other key is
+   * ignored. `preventDefault` stops the arrow keys from scrolling the page.
    *
-   * @param event - The React keydown event bubbling from a row.
+   * @param event - The React keydown event from a row's toggle button.
+   * @param index - The invoking row's 0-based position in `vetos`.
    * @returns Nothing.
-   * @throws Nothing.
+   * @throws Nothing — the wrapped destination is computed from array bounds
+   *   and `.focus()` is a no-op on a `null` ref.
    */
-  function handleKeyDown(event: KeyboardEvent<HTMLOListElement>): void {
-    const currentIndex = buttonRefs.current.findIndex(
-      (element) => element !== null && element === event.target,
-    );
-    if (currentIndex === -1) {
-      return;
-    }
-
+  function handleNavigate(
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ): void {
     const lastIndex = vetos.length - 1;
     let nextIndex: number;
     switch (event.key) {
       case "ArrowDown":
-        nextIndex = currentIndex === lastIndex ? 0 : currentIndex + 1;
+        nextIndex = index === lastIndex ? 0 : index + 1;
         break;
       case "ArrowUp":
-        nextIndex = currentIndex === 0 ? lastIndex : currentIndex - 1;
+        nextIndex = index === 0 ? lastIndex : index - 1;
         break;
       case "Home":
         nextIndex = 0;
@@ -145,7 +142,7 @@ export function RankedVetoList({
   }
 
   return (
-    <ol className="flex flex-col" onKeyDown={handleKeyDown}>
+    <ol className="flex flex-col">
       {vetos.map((veto, index) => (
         <RankedVetoRow
           key={veto.rank}
@@ -154,6 +151,7 @@ export function RankedVetoList({
           teamBName={teamBName}
           index={index}
           registerToggle={registerToggle}
+          onNavigate={handleNavigate}
         />
       ))}
     </ol>
