@@ -1,0 +1,295 @@
+"use client";
+
+/*
+ * RankedVetoRow.tsx — one collapsed row of the P13a ranked veto list, plus
+ * its disclosure toggle and the placeholder expanded panel (roadmap P13a;
+ * presentation_layer.md §7.2 Tier C: "Collapsed: rank, `veto_probability`,
+ * the maps played (picks and decider in play order), `p_a_wins_series` for
+ * this veto, and a flag when it flips the favourite.").
+ *
+ * ## What is collapsed vs expanded (assumptions 3–5)
+ *
+ * The five always-visible summary fields render OUTSIDE the toggle/panel
+ * structure, because §9 requires the collapsed row to carry enough to
+ * compare entries "without expanding": the rank (`veto.rank`), the veto's
+ * `veto_probability` (one-decimal percent), the played maps in play order
+ * (`veto.per_map.map((m) => m.map_name)`, NEVER `veto.actions` — the
+ * seven-step sequence is P13b's expanded content, assumption 3), this
+ * veto's `p_a_wins_series` (favourite name + whole percent, reusing
+ * `SeriesHeadline`'s helpers, assumption 9), and, only when
+ * `veto.favorite_flips` is true, a flip indicator (assumption 10). The
+ * toggle only reveals the ADDITIONAL P13b detail, it does not gate the
+ * summary.
+ *
+ * The expanded panel is a real, addressable DOM node (`role="region"`,
+ * `aria-labelledby` pointing at this row's toggle id, an `id` the toggle's
+ * `aria-controls` references) whose body is a short placeholder sentence —
+ * not empty and not a bare TODO — so P13b swaps the body without touching
+ * the disclosure mechanics (assumption 4).
+ *
+ * ## `aria-expanded` lives on the toggle `<button>` (assumption 5)
+ *
+ * The row's own toggle carries `aria-expanded`; it is never placed on the
+ * `<li>` wrapper or a non-interactive `<div>`. The panel is hidden with the
+ * HTML `hidden` attribute rather than removed from the tree, so the toggle's
+ * `aria-controls` target always exists and P13b can populate it.
+ *
+ * ## Rows expand independently (assumption 6)
+ *
+ * `open` is local, uncontrolled state: there is no accordion-style
+ * auto-collapse of the other rows. A reader may keep two or three rows open
+ * to compare their expanded detail once P13b lands.
+ *
+ * ## Keyboard ownership (assumptions 7–8)
+ *
+ * The row owns only its own `Escape`: while focus is anywhere inside the row
+ * (its toggle today, its panel content once P13b adds focusable children),
+ * `Escape` collapses the row and returns focus to the toggle. The cross-row
+ * `ArrowUp`/`ArrowDown`/`Home`/`End` roving mechanic is owned by
+ * `RankedVetoList`; the row's `<li>` key handler deliberately ignores those
+ * keys and lets them bubble to the list's `<ol>` handler, so the list needs
+ * only the toggle-ref registration callback passed below — there is no
+ * per-row arrow callback to keep in sync.
+ *
+ * ## Formatting reuse and the flip flag (assumptions 9–10)
+ *
+ * `favouriteSide`/`formatPercent` are imported from the sibling
+ * `SeriesHeadline` file (the same subtree-internal reuse P12 established)
+ * and `veto_probability` uses the one-decimal-percent convention
+ * `FavouriteFlipNote` set for the identical field, via the local
+ * `formatVetoProbability` helper. `veto.favorite_flips` is read directly and
+ * is never recomputed from the probabilities.
+ *
+ * ## The accent token (assumption 11)
+ *
+ * `--vct-color-accent` is spent on exactly ONE restrained element here: the
+ * flip-favourite indicator, the row's exceptional content claim. The rank is
+ * rendered as a plain labelled data field ("Rank 3"), NOT a numbered marker
+ * and NOT accented — §9 reserves sequential numbering for the veto sequence
+ * and forbids ornamenting a ranking with it (tokens.md "Numbered markers").
+ * `text-accent` is therefore the only accent utility in this subtree.
+ */
+
+import { useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
+
+import type { RankedVeto } from "@/data/loadArtifact";
+
+import { favouriteSide, formatPercent } from "./SeriesHeadline";
+
+/**
+ * The placeholder sentence rendered inside the expanded panel until P13b
+ * replaces it with the real seven-step sequence and per-map detail. Exported
+ * so the component test can pin the exact copy rather than a substring.
+ */
+export const RANKED_VETO_DETAIL_PLACEHOLDER =
+  "Full veto sequence and per-map detail — added in P13b.";
+
+/** Props of one ranked-veto row (see the component doc). */
+export interface RankedVetoRowProps {
+  /**
+   * The ranked veto to render: one entry of `Fixture.top_vetos`. This row
+   * reads `rank`, `veto_probability`, `per_map`, `p_a_wins_series` and
+   * `favorite_flips`; it deliberately does not read `actions` or
+   * `series_probabilities` (those are P13b's expanded content).
+   */
+  veto: RankedVeto;
+  /** Team A's display name (position, not favourite). */
+  teamAName: string;
+  /** Team B's display name (position, not favourite). */
+  teamBName: string;
+  /**
+   * This row's 0-based position in the parent list, used only to place the
+   * row's toggle button into `RankedVetoList`'s cross-row focus array.
+   */
+  index: number;
+  /**
+   * Ref-registration callback owned by `RankedVetoList`: the row calls it
+   * with its `index` and its toggle element (or `null` on unmount) so the
+   * list can move focus across rows for the Arrow/Home/End mechanic. The
+   * callback must be stable; it must not throw.
+   */
+  registerToggle: (index: number, element: HTMLButtonElement | null) => void;
+}
+
+/**
+ * Formats a veto's exact joint probability as a one-decimal percent, e.g.
+ * 0.11 -> "11.0%".
+ *
+ * Veto joint probabilities are small (often a few percent), so whole-percent
+ * rounding would erase most of their information — the same convention
+ * `FavouriteFlipNote` established for this exact field. Kept local to avoid
+ * coupling this file to `FavouriteFlipNote`, matching the subtree-internal
+ * duplication precedent P12 used for the shared helpers.
+ *
+ * @param probability - `RankedVeto.veto_probability`, normally in [0, 1].
+ * @returns `${(probability * 100).toFixed(1)}%` for the schema-guaranteed
+ *   finite number.
+ * @throws Nothing — `Number.prototype.toFixed` cannot throw for the
+ *   schema-guaranteed finite value.
+ */
+function formatVetoProbability(probability: number): string {
+  return `${(probability * 100).toFixed(1)}%`;
+}
+
+/**
+ * Renders a veto's played maps in play order for the collapsed row.
+ *
+ * Reads `veto.per_map` (the wire's "this veto's played maps, in play order")
+ * and never `veto.actions`, so no sequential structure leaks into the
+ * collapsed row (§9; assumption 3). `per_map` is legitimately empty in the
+ * current corpus (the `edge_unanimous_favourite` listing has no per-map
+ * detail), so an empty list renders an em dash rather than a blank slot.
+ *
+ * @param veto - The ranked veto whose played maps are listed.
+ * @returns The comma-joined `map_name`s in `per_map` order, or `"—"` when
+ *   the listing is empty.
+ * @throws Nothing.
+ */
+function mapsPlayedLabel(veto: RankedVeto): string {
+  const names = veto.per_map.map((map) => map.map_name);
+  return names.length === 0 ? "—" : names.join(", ");
+}
+
+/**
+ * Renders one ranked veto as a collapsed list row with its disclosure toggle
+ * and placeholder panel (see the top-of-file notes for scope, keyboard
+ * ownership, formatting and accent decisions).
+ *
+ * @param props.veto - The ranked veto record to render.
+ * @param props.teamAName - Team A's display name.
+ * @param props.teamBName - Team B's display name.
+ * @param props.index - This row's 0-based position in the list; forwarded to
+ *   `registerToggle`.
+ * @param props.registerToggle - The list's stable toggle-ref registration
+ *   callback.
+ * @returns An `<li>` (must be placed inside the `RankedVetoList` `<ol>`)
+ *   carrying the five always-visible summary fields, the conditional flip
+ *   indicator, a `<button aria-expanded aria-controls>` toggle whose visible
+ *   text switches between "Show detail" and "Hide detail", and a
+ *   `role="region"` panel whose body is `RANKED_VETO_DETAIL_PLACEHOLDER`
+ *   while collapsed and visible. Team names use the A/B position+colour+label
+ *   channel; the flip indicator is the row's single accent application.
+ * @throws Nothing — `favouriteSide` / `formatPercent` / `formatVetoProbability`
+ *   are total functions over `number`, and the toggle's `useState` update is
+ *   a plain boolean flip.
+ */
+export function RankedVetoRow({
+  veto,
+  teamAName,
+  teamBName,
+  index,
+  registerToggle,
+}: RankedVetoRowProps): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  // useId()-derived ids (matching P10's existing precedent) keep the
+  // toggle/panel association unique across the ten rows on one page.
+  const panelId = useId();
+  const buttonId = useId();
+
+  const side = favouriteSide(veto.p_a_wins_series);
+
+  /**
+   * Handles keydown for the whole row. Owns only `Escape` (collapse + return
+   * focus to the toggle); every other key — including the list-level
+   * `ArrowUp`/`ArrowDown`/`Home`/`End` — is left to bubble to
+   * `RankedVetoList`'s `<ol>` handler.
+   *
+   * @param event - The React keydown event, bubbling from the toggle or (once
+   *   P13b adds focusable content) the panel.
+   * @returns Nothing.
+   * @throws Nothing.
+   */
+  function handleKeyDown(event: KeyboardEvent<HTMLLIElement>): void {
+    if (event.key !== "Escape" || !open) {
+      return;
+    }
+    event.preventDefault();
+    setOpen(false);
+    // Focus was already on the toggle in the current placeholder state; the
+    // explicit refocus also covers the future case where focus sat inside the
+    // panel and would otherwise be dropped to <body> on collapse
+    // (assumption 8). Re-verified once P13b adds focusable panel content.
+    toggleRef.current?.focus();
+  }
+
+  return (
+    <li
+      className="flex flex-col gap-2 border-b border-border py-4"
+      onKeyDown={handleKeyDown}
+    >
+      {/* Always-visible summary, deliberately outside the toggle/panel
+          structure so it stays scannable without expanding (assumption 5). */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-baseline sm:justify-between sm:gap-6">
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-4">
+          <span className="text-sm font-semibold">Rank {veto.rank}</span>
+          <span className="text-sm text-muted">
+            Veto probability {formatVetoProbability(veto.veto_probability)}
+          </span>
+        </div>
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-end sm:gap-4">
+          <span className="text-sm text-muted">
+            Plays: {mapsPlayedLabel(veto)}
+          </span>
+          {side === "even" ? (
+            <span className="text-sm">
+              Even matchup — {formatPercent(0.5)}
+            </span>
+          ) : (
+            <span className="text-sm">
+              <span className={side === "a" ? "vct-side-a" : "vct-side-b"}>
+                {side === "a" ? teamAName : teamBName}
+              </span>{" "}
+              favoured —{" "}
+              {formatPercent(
+                side === "a" ? veto.p_a_wins_series : 1 - veto.p_a_wins_series,
+              )}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* The flag is read directly, never recomputed (assumption 10), and the
+          indicator is the single --vct-color-accent application (assumption
+          11): visible text supplies the label channel, accent the emphasis. */}
+      {veto.favorite_flips ? (
+        <p className="text-sm font-medium text-accent">
+          Flips the favourite
+          {side === "even"
+            ? null
+            : ` — ${side === "a" ? teamAName : teamBName} favoured`}
+        </p>
+      ) : null}
+
+      <div className="flex flex-col gap-1">
+        <button
+          type="button"
+          id={buttonId}
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={() => setOpen((value) => !value)}
+          ref={(element) => {
+            toggleRef.current = element;
+            registerToggle(index, element);
+          }}
+          className="self-start text-sm underline decoration-dotted underline-offset-2"
+        >
+          {open ? "Hide detail" : "Show detail"}
+        </button>
+        {/* P13b replaces only the sentence below; the disclosure wiring around
+            it (id/role/labelledby/hidden) must stay untouched. No display
+            utility on this node, so the HTML `hidden` attribute is what hides
+            it. */}
+        <div
+          id={panelId}
+          role="region"
+          aria-labelledby={buttonId}
+          hidden={!open}
+          className="pt-2 text-sm text-muted"
+        >
+          {RANKED_VETO_DETAIL_PLACEHOLDER}
+        </div>
+      </div>
+    </li>
+  );
+}
