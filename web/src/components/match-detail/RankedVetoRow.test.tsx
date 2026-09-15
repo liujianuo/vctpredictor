@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-// RankedVetoRow.test.tsx — P13a DOM tests for one ranked-veto row, its
-// disclosure toggle, its placeholder panel and its Escape handling
-// (plan item 1).
+// RankedVetoRow.test.tsx — P13a/P13b DOM tests for one ranked-veto row, its
+// disclosure toggle, its expanded real-content panel and its Escape handling
+// (P13a plan item 1; P13b plan item 8).
 //
 // Environment note: DOM tests use `// @vitest-environment happy-dom` per
 // vitest.config.ts (jsdom exceeds vitest's worker-start budget on this
@@ -12,9 +12,9 @@
 // Keyboard note: tests use `fireEvent.keyDown` (no @testing-library/user-event
 // dependency, assumption 13). A native <button>'s Enter/Space activation is
 // browser behaviour that plain fireEvent does not synthesise, so the collapse
-// assertion uses a second `fireEvent.click`; Escape is dispatched directly and
-// the deeper "focus was inside the panel" case is re-verified once P13b adds
-// focusable content (assumption 8).
+// assertion uses a second `fireEvent.click`; Escape is dispatched directly.
+// The P13b expanded panel contains no focusable content, so there is still no
+// "focus was inside the panel" case to exercise.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -24,10 +24,8 @@ import { fireEvent, render, type RenderResult } from "@testing-library/react";
 
 import type { Artifact, RankedVeto } from "@/data/loadArtifact";
 
-import {
-  RANKED_VETO_DETAIL_PLACEHOLDER,
-  RankedVetoRow,
-} from "./RankedVetoRow";
+import { RankedVetoRow } from "./RankedVetoRow";
+import { VETO_SCORELINE_LABEL } from "./VetoScorelineDetail";
 
 /**
  * Reads one committed presentation fixture from the repo-root corpus,
@@ -58,10 +56,11 @@ function readArtifact(fileName: string): Artifact {
  * Builds a synthetic `RankedVeto` for the flip-indicator branches a single
  * committed entry cannot exercise.
  *
- * The non-read fields (`actions`, `per_map`, `series_probabilities`) are
- * filled with the smallest values satisfying the wire type, because
- * `RankedVetoRow` reads only `rank`, `veto_probability`, `per_map`,
- * `p_a_wins_series` and `favorite_flips`.
+ * The non-read fields are filled with the smallest values satisfying the wire
+ * type: `RankedVetoRow` reads `rank`, `veto_probability`, `per_map`,
+ * `p_a_wins_series` and `favorite_flips` for its summary, while the rendered
+ * `RankedVetoDetail` reads `actions`, `per_map` and `series_probabilities`
+ * (an empty `actions` list simply renders an empty sequence).
  *
  * @param overrides - Fields to replace on the default (a rank-2 veto that
  *   flips the favourite to team B with a 0.05 joint probability).
@@ -89,6 +88,7 @@ function makeVeto(overrides: Partial<RankedVeto>): RankedVeto {
  * @param veto - The ranked veto entry to render.
  * @param teamAName - Team A's display name.
  * @param teamBName - Team B's display name.
+ * @param scorelineLabels - `fixture.scoreline_labels` for the expanded panel.
  * @param index - The row's 0-based position to pass through (default 0).
  * @returns The `@testing-library/react` render result.
  * @throws Nothing — the stubbed `vi.fn()` callbacks are no-ops.
@@ -97,6 +97,7 @@ function renderRow(
   veto: RankedVeto,
   teamAName: string,
   teamBName: string,
+  scorelineLabels: string[],
   index = 0,
 ): RenderResult {
   return render(
@@ -104,6 +105,7 @@ function renderRow(
       veto={veto}
       teamAName={teamAName}
       teamBName={teamBName}
+      scorelineLabels={scorelineLabels}
       index={index}
       registerToggle={vi.fn()}
       onNavigate={vi.fn()}
@@ -114,7 +116,8 @@ function renderRow(
 const LOW = readArtifact("edge_low_coverage.json");
 const LOW_FIXTURE = LOW.fixtures[0];
 const DEV = readArtifact("dev_artifact.json");
-const DEV_TOP_VETO = DEV.fixtures[0].top_vetos[0];
+const DEV_FIXTURE = DEV.fixtures[0];
+const DEV_TOP_VETO = DEV_FIXTURE.top_vetos[0];
 
 describe("RankedVetoRow — collapsed summary fields", () => {
   // Real corpus value: edge_low_coverage rank 1 (Lotus, p_a 0.65, joint
@@ -124,6 +127,7 @@ describe("RankedVetoRow — collapsed summary fields", () => {
       LOW_FIXTURE.top_vetos[0],
       LOW_FIXTURE.team_a.name,
       LOW_FIXTURE.team_b.name,
+      LOW_FIXTURE.scoreline_labels,
     );
     const text = container.textContent ?? "";
     expect(text).toContain("Rank 1");
@@ -132,7 +136,7 @@ describe("RankedVetoRow — collapsed summary fields", () => {
     expect(text).toContain("Team A");
     expect(text).toContain("65%");
     expect(text).not.toContain("Flips the favourite");
-    // The played map really comes from per_map, not actions (actions is []).
+    // The played map really comes from per_map, not actions.
     expect(LOW_FIXTURE.top_vetos[0].per_map[0].map_name).toBe("Lotus");
   });
 
@@ -141,8 +145,9 @@ describe("RankedVetoRow — collapsed summary fields", () => {
   it("renders a dev_artifact top_vetos entry and the empty-maps fallback", () => {
     const { container } = renderRow(
       DEV_TOP_VETO,
-      DEV.fixtures[0].team_a.name,
-      DEV.fixtures[0].team_b.name,
+      DEV_FIXTURE.team_a.name,
+      DEV_FIXTURE.team_b.name,
+      DEV_FIXTURE.scoreline_labels,
     );
     const text = container.textContent ?? "";
     expect(text).toContain("Rank 1");
@@ -159,6 +164,7 @@ describe("RankedVetoRow — flip indicator", () => {
       makeVeto({ favorite_flips: true, p_a_wins_series: 0.35 }),
       "Team Alpha",
       "Team Bravo",
+      LOW_FIXTURE.scoreline_labels,
     );
     const indicator = container.querySelector(".text-accent");
     expect(indicator).not.toBeNull();
@@ -172,6 +178,7 @@ describe("RankedVetoRow — flip indicator", () => {
       makeVeto({ favorite_flips: false, p_a_wins_series: 0.65 }),
       "Team Alpha",
       "Team Bravo",
+      LOW_FIXTURE.scoreline_labels,
     );
     expect(container.querySelector(".text-accent")).toBeNull();
     expect(container.textContent ?? "").not.toContain("Flips the favourite");
@@ -184,6 +191,7 @@ describe("RankedVetoRow — disclosure wiring", () => {
       LOW_FIXTURE.top_vetos[0],
       LOW_FIXTURE.team_a.name,
       LOW_FIXTURE.team_b.name,
+      LOW_FIXTURE.scoreline_labels,
     );
     const button = container.querySelector("button");
     const panel = container.querySelector<HTMLElement>('[role="region"]');
@@ -198,7 +206,15 @@ describe("RankedVetoRow — disclosure wiring", () => {
     expect(button.getAttribute("aria-controls")).toBe(panel.id);
     expect(panel.getAttribute("aria-labelledby")).toBe(button.id);
     expect(panel.hasAttribute("hidden")).toBe(true);
-    expect(panel.textContent).toBe(RANKED_VETO_DETAIL_PLACEHOLDER);
+
+    // P13b replaced the placeholder body with real content: the first veto
+    // step sentence from the wire and the scoreline section label both live
+    // inside the panel (and the content is in the DOM even while hidden).
+    const firstAction = LOW_FIXTURE.top_vetos[0].actions[0];
+    expect(panel.textContent).toContain(
+      `${firstAction.team_name} bans ${firstAction.map_name}.`,
+    );
+    expect(panel.textContent).toContain(VETO_SCORELINE_LABEL);
   });
 
   it("expands on click and collapses again on a second click", () => {
@@ -206,6 +222,7 @@ describe("RankedVetoRow — disclosure wiring", () => {
       LOW_FIXTURE.top_vetos[0],
       LOW_FIXTURE.team_a.name,
       LOW_FIXTURE.team_b.name,
+      LOW_FIXTURE.scoreline_labels,
     );
     const button = container.querySelector("button");
     const panel = container.querySelector<HTMLElement>('[role="region"]');
@@ -228,6 +245,7 @@ describe("RankedVetoRow — disclosure wiring", () => {
       LOW_FIXTURE.top_vetos[1],
       LOW_FIXTURE.team_a.name,
       LOW_FIXTURE.team_b.name,
+      LOW_FIXTURE.scoreline_labels,
       1,
     );
     const button = container.querySelector("button");
@@ -251,6 +269,7 @@ describe("RankedVetoRow — disclosure wiring", () => {
       LOW_FIXTURE.top_vetos[0],
       LOW_FIXTURE.team_a.name,
       LOW_FIXTURE.team_b.name,
+      LOW_FIXTURE.scoreline_labels,
     );
     const button = container.querySelector("button");
     if (button === null) {

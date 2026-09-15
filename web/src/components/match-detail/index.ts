@@ -10,7 +10,10 @@
  *
  * The internal pieces — `SeriesHeadline` (plus its `favouriteSide` /
  * `formatPercent` helpers), `SeriesDistributionChart`,
- * `EpistemicMapUncertainty`, `FavouriteFlipNote` and `RankedVetoRow` — are
+ * `EpistemicMapUncertainty` (plus its `toFourWayTuple` /
+ * `toFourWayTupleOrNull` / `priorMapsLabel` helpers), `FavouriteFlipNote`,
+ * `RankedVetoRow`, and P13b's `RankedVetoDetail` /
+ * `VetoActionSequence` / `VetoPerMapDetail` / `VetoScorelineDetail` — are
  * deliberately NOT re-exported: nothing outside this directory needs them, so
  * their contracts are not frozen yet. Their tests import them directly from
  * their own files, matching the P10/P11 test convention.
