@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-// RankedVetoList.test.tsx — P13a DOM tests for the ranked veto list
+// RankedVetoList.test.tsx — P13a/P13b DOM tests for the ranked veto list
 // container: list semantics, the two roadmap-named fixtures, and the
-// Arrow/Home/End roving-focus mechanic (plan item 2).
+// Arrow/Home/End roving-focus mechanic (P13a plan item 2; P13b plan item 8
+// adds the threaded `scorelineLabels` prop to every call site).
 //
 // Environment note: DOM tests use `// @vitest-environment happy-dom` per
 // vitest.config.ts. Assertions are structural/textual, never pixel
@@ -67,6 +68,26 @@ function toggleButtons(container: HTMLElement): HTMLButtonElement[] {
   return Array.from(container.querySelectorAll("button"));
 }
 
+/**
+ * Returns only the list's top-level row `<li>` elements, excluding the
+ * `<li>`s nested inside each row's expanded P13b detail (the seven-step
+ * `<ol>` and the per-map `<ul>`).
+ *
+ * @param container - The rendered list's container element.
+ * @returns The direct `<li>` children of the root `<ol>` in document order,
+ *   or an empty array when the root list is missing.
+ * @throws Nothing.
+ */
+function topLevelRows(container: HTMLElement): HTMLElement[] {
+  const list = container.querySelector("ol");
+  if (list === null) {
+    return [];
+  }
+  return Array.from(list.children).filter(
+    (child): child is HTMLElement => child.tagName === "LI",
+  );
+}
+
 describe("RankedVetoList — edge_unanimous_favourite (ten rows, no flips)", () => {
   it("renders an <ol> of ten rows in rank order and no flip indicator", () => {
     const { container } = render(
@@ -74,11 +95,15 @@ describe("RankedVetoList — edge_unanimous_favourite (ten rows, no flips)", () 
         vetos={UNA_FIXTURE.top_vetos}
         teamAName={UNA_FIXTURE.team_a.name}
         teamBName={UNA_FIXTURE.team_b.name}
+        scorelineLabels={UNA_FIXTURE.scoreline_labels}
       />,
     );
     expect(UNA_FIXTURE.top_vetos.length).toBe(10);
-    expect(container.querySelectorAll("ol").length).toBe(1);
-    const rows = Array.from(container.querySelectorAll("li"));
+    // Exactly one top-level list; the expanded detail's nested lists live
+    // inside each row.
+    expect(container.children.length).toBe(1);
+    expect(container.firstElementChild?.tagName).toBe("OL");
+    const rows = topLevelRows(container);
     expect(rows.length).toBe(10);
     // Rank order 1..10, keyed by veto.rank (already 1-based).
     expect(
@@ -97,9 +122,10 @@ describe("RankedVetoList — edge_low_coverage (two rows, one flip)", () => {
         vetos={LOW_FIXTURE.top_vetos}
         teamAName={LOW_FIXTURE.team_a.name}
         teamBName={LOW_FIXTURE.team_b.name}
+        scorelineLabels={LOW_FIXTURE.scoreline_labels}
       />,
     );
-    expect(container.querySelectorAll("li").length).toBe(2);
+    expect(topLevelRows(container).length).toBe(2);
     // Rank 2 is the flipper (p_a 0.35 -> team B at 65%); rank 1 does not flip.
     expect(LOW_FIXTURE.top_vetos[1].favorite_flips).toBe(true);
     expect(LOW_FIXTURE.top_vetos[1].p_a_wins_series).toBe(0.35);
@@ -119,6 +145,7 @@ describe("RankedVetoList — roving keyboard traversal", () => {
         vetos={UNA_FIXTURE.top_vetos}
         teamAName={UNA_FIXTURE.team_a.name}
         teamBName={UNA_FIXTURE.team_b.name}
+        scorelineLabels={UNA_FIXTURE.scoreline_labels}
       />,
     );
     const buttons = toggleButtons(container);
@@ -137,6 +164,7 @@ describe("RankedVetoList — roving keyboard traversal", () => {
         vetos={UNA_FIXTURE.top_vetos}
         teamAName={UNA_FIXTURE.team_a.name}
         teamBName={UNA_FIXTURE.team_b.name}
+        scorelineLabels={UNA_FIXTURE.scoreline_labels}
       />,
     );
     const buttons = toggleButtons(container);
@@ -151,6 +179,7 @@ describe("RankedVetoList — roving keyboard traversal", () => {
         vetos={UNA_FIXTURE.top_vetos}
         teamAName={UNA_FIXTURE.team_a.name}
         teamBName={UNA_FIXTURE.team_b.name}
+        scorelineLabels={UNA_FIXTURE.scoreline_labels}
       />,
     );
     const buttons = toggleButtons(container);
@@ -170,6 +199,7 @@ describe("RankedVetoList — roving keyboard traversal", () => {
         vetos={UNA_FIXTURE.top_vetos}
         teamAName={UNA_FIXTURE.team_a.name}
         teamBName={UNA_FIXTURE.team_b.name}
+        scorelineLabels={UNA_FIXTURE.scoreline_labels}
       />,
     );
     const buttons = toggleButtons(container);
@@ -187,7 +217,12 @@ describe("RankedVetoList — roving keyboard traversal", () => {
 describe("RankedVetoList — defensive empty listing", () => {
   it("renders an empty <ol> for an empty top_vetos array", () => {
     const { container } = render(
-      <RankedVetoList vetos={[]} teamAName="Team A" teamBName="Team B" />,
+      <RankedVetoList
+        vetos={[]}
+        teamAName="Team A"
+        teamBName="Team B"
+        scorelineLabels={[]}
+      />,
     );
     const list = container.querySelector("ol");
     expect(list).not.toBeNull();
