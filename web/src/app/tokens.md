@@ -37,11 +37,14 @@ marketing gradients:
 - `--vct-color-surface` / `--vct-color-surface-raised` — cool near-white
   (slate) in light, slate-900/800 in dark; never a warm off-white.
 - `--vct-color-text` / `--vct-color-text-muted` / `--vct-color-border`.
-- `--vct-color-accent` — a deep ink-navy, **reserved for the ranked veto
-  list** (P13a/P13b, the "one bold element" §9 principle). No component
-  consumes it in this milestone; spending it on generic chrome would
-  violate the principle, and REVIEW should flag that if it ever appears
-  in generic UI styling.
+- `--vct-color-accent` — a deep ink-navy, **spent by the ranked veto
+  list** (P13a's `RankedVetoRow`; P13b extends the same element, the "one
+  bold element" §9 principle). It is applied to exactly one restrained
+  thing inside a row: the flip-favourite indicator ("Flips the favourite —
+  «team» favoured"), which only appears when that veto's `favorite_flips`
+  is true. The rank and the other row fields deliberately do NOT consume
+  it; spreading the accent across generic chrome would violate the
+  principle, and REVIEW should flag it if it ever appears elsewhere.
 - Both palettes are fully declared: every theme-dependent colour has a
   light value at `:root` and a dark value under
   `@media (prefers-color-scheme: dark)` — there is no
@@ -127,7 +130,10 @@ reduced-motion rule is the enforceable backstop.
 sequences." Numbering is justified for the veto sequence — seven ordered
 steps with alternating actors (§9: "The veto sequence is genuinely a
 sequence") — and nowhere else: not the ranked list (a ranking), not the
-scoreline bars (a distribution).
+scoreline bars (a distribution). P13a's `RankedVetoRow` renders `veto.rank`
+as a plain labelled data field (`Rank 3`), which is the ranking's own value
+rather than a sequential marker; no `.vct-step` / counter / numbered-list
+primitive was introduced.
 
 **(b) Avoiding tokens/rules.** Convention at this milestone: no
 `.vct-step` / counter / ordered-list primitive is defined, and no
@@ -245,6 +251,6 @@ media-query test.
 | No eyebrow-label token, no uppercase heading rule | All-caps eyebrow labels are a named failure mode; the omission is deliberate and tested. |
 | No generic `.card` class | Identical rounded cards are a named failure mode; spacing/border tokens are the raw material instead (P10+ convention). |
 | No entrance-animation utility | Fade-and-slide-up is a named failure mode; the reduced-motion rule is the backstop. |
-| No step/counter/ordered-list primitive | Numbering is justified only for the veto sequence (P13a/P13b, out of scope here). |
+| No step/counter/ordered-list primitive | Numbering is justified only for the veto sequence; P13a renders `veto.rank` as a labelled data field, not a numbered marker. |
 | No typeface decision | Geist stays wired (per plan); judging the typeface register is out of scope for a token-plumbing milestone. |
 | No `/tokens` preview route | Out of scope for an S milestone (per plan resolved question 7); CSS + doc + test are the reviewable surface. |
