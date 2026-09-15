@@ -85,12 +85,17 @@ export const INTERVALS_ABSENT_NOTE =
  * vocabulary; padding or truncating would misattribute probability mass, so
  * this fails loudly instead.
  *
+ * Exported (P13b) so `VetoPerMapDetail` can narrow a ranked veto's
+ * `PerMap` vectors the same way instead of reimplementing the check — the
+ * sibling-export convention P12 already used for `favouriteSide` /
+ * `formatPercent`.
+ *
  * @param values - A wire vector from `PerMap.probabilities`,
  *   `PerMap.interval_low` or `PerMap.interval_high`.
  * @returns The same four values as a fixed-length tuple.
  * @throws Error — when `values.length` is not exactly 4.
  */
-function toFourWayTuple(
+export function toFourWayTuple(
   values: number[],
 ): [number, number, number, number] {
   if (values.length !== 4) {
@@ -105,6 +110,8 @@ function toFourWayTuple(
  * Nullable counterpart of `toFourWayTuple` for the interval vectors, where
  * `null` is the wire's "not computed" marker (never zero).
  *
+ * Exported (P13b) alongside `toFourWayTuple` for `VetoPerMapDetail` reuse.
+ *
  * @param values - `PerMap.interval_low` or `PerMap.interval_high` (null when
  *   no bootstrap replicates were available for that map).
  * @returns `null` when `values` is null, otherwise the length-4 tuple.
@@ -112,7 +119,7 @@ function toFourWayTuple(
  *   not exactly 4 entries long (a malformed interval must not be dropped
  *   silently).
  */
-function toFourWayTupleOrNull(
+export function toFourWayTupleOrNull(
   values: number[] | null,
 ): [number, number, number, number] | null {
   return values === null ? null : toFourWayTuple(values);
@@ -123,13 +130,17 @@ function toFourWayTupleOrNull(
  * count of 1 does not read as "1 prior maps" and 0 is stated explicitly
  * rather than omitted.
  *
+ * Exported (P13b) so `VetoPerMapDetail` reuses this exact phrasing for a
+ * ranked veto's per-map rows rather than inventing a second caption format
+ * (plan decision 5).
+ *
  * @param nGamesBacking - `PerMap.n_games_backing`: `min(games_a, games_b)`
  *   as-of, map-specific game count (a non-negative integer per the schema).
  * @returns `"«n» prior map"` when the count is 1, otherwise
  *   `"«n» prior maps"` (so 0 renders as "0 prior maps", never blank).
  * @throws Nothing.
  */
-function priorMapsLabel(nGamesBacking: number): string {
+export function priorMapsLabel(nGamesBacking: number): string {
   return `${nGamesBacking} prior ${nGamesBacking === 1 ? "map" : "maps"}`;
 }
 
