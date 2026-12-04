@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
@@ -28,4 +30,15 @@ import { defineConfig } from "vitest/config";
  */
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    // Mirror tsconfig.json's `@/*` path alias so Vitest resolves the same
+    // value imports the source files use (e.g. `@/routes`, `@/data/...`).
+    // Next.js honours the tsconfig `paths` entry at build time; Vitest does
+    // not, so without this alias a test that value-imports from `@/` fails
+    // with "Failed to resolve import" (type-only imports are erased and
+    // therefore never hit it).
+    alias: {
+      "@": path.join(process.cwd(), "src"),
+    },
+  },
 });
