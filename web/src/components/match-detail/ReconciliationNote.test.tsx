@@ -55,19 +55,22 @@ describe("reconciliationNote — copy branches", () => {
 
   it("names both reasons in every branch and never uses addition/deficit wording", () => {
     const branches = [
-      reconciliationNote(10, 0.625, 30),
-      reconciliationNote(1, 0.16, 30),
-      reconciliationNote(0, 0, 30),
-      reconciliationNote(10, 0.004, 0),
+      { topVetoCount: 10, note: reconciliationNote(10, 0.625, 30) },
+      { topVetoCount: 1, note: reconciliationNote(1, 0.16, 30) },
+      { topVetoCount: 0, note: reconciliationNote(0, 0, 30) },
+      { topVetoCount: 10, note: reconciliationNote(10, 0.004, 0) },
     ];
-    for (const note of branches) {
+    for (const { topVetoCount, note } of branches) {
       expect(note.toLowerCase()).toContain("sampled");
-      if (note.startsWith("The headline is averaged over 30 sampled vetos. ")) {
+      if (topVetoCount <= 0) {
         // n = 0: the coverage phrase is allowed to be absent; the note
         // still names the coverage state ("no vetos are listed").
         expect(note.toLowerCase()).toContain("no vetos are listed");
       } else {
-        expect(note.toLowerCase()).toContain("exactly");
+        // The exact-vs-sampled reason and the top-N coverage reason are
+        // both present in every non-empty branch.
+        expect(note).toContain("calculated exactly");
+        expect(note).toContain("of all possible sequences");
       }
       expect(note).not.toMatch(/add(s)? up|sum|total|bug|error|inconsisten/i);
     }
