@@ -37,7 +37,7 @@ carry full docstrings.
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from presentation import contract
@@ -213,7 +213,7 @@ def test_edge_stale_generated_at_older_than_cutoff():
     # far in the past that the assertion cannot flake.
     artifact = _load_artifact("edge_stale_generated_at.json")
     generated_at = datetime.fromisoformat(artifact["generated_at"])
-    now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     assert (now - generated_at).days > STALE_CUTOFF_DAYS
 
 
@@ -268,3 +268,40 @@ def test_dev_artifact_is_ordinary_and_diverse():
         # Not low-coverage: every fixture's coverage_mass sits above
         # the documented 0.5 cutoff.
         assert fixture["coverage_mass"] > LOW_COVERAGE_CUTOFF
+
+
+def test_all_fixtures_have_parallel_veto_sensitivity_vectors():
+    # Guard against the 074/075 Bo5 band-length bug recurring (task 075 /
+    # P15b decision 4): for every fixture in the seven corpus artifacts
+    # AND the golden artifact, the five veto_sensitivity vector fields and
+    # the overall series_probabilities must all share one length (Bo3 ->
+    # 4, Bo5 -> 6). The frontend's ScorelineDistributionChart throws
+    # "must be parallel to probabilities" when they disagree, which would
+    # fail `next build` for a statically generated match page. This test
+    # fails against the pre-fix corpus (dev 9102/9104 and golden 9002
+    # carried length-4 bands against length-6 series vectors) and passes
+    # only once the builder sizes the bands to the series length.
+    artifact_paths = [_FIXTURE_DIR / name for name in _ARTIFACT_NAMES]
+    artifact_paths.append(
+        Path(__file__).parent / "fixtures" / "export_golden_artifact.json"
+    )
+    for path in artifact_paths:
+        artifact = json.loads(path.read_text(encoding="utf-8"))
+        for fixture in artifact["fixtures"]:
+            sensitivity = fixture["overall"]["veto_sensitivity"]
+            if sensitivity is None:
+                continue
+            series_len = len(fixture["overall"]["series_probabilities"])
+            vectors = {
+                "unweighted_band_low": sensitivity["unweighted_band_low"],
+                "unweighted_band_high": sensitivity["unweighted_band_high"],
+                "band_widths": sensitivity["band_widths"],
+                "weighted_mean": sensitivity["weighted_mean"],
+                "weighted_variance": sensitivity["weighted_variance"],
+            }
+            for name, vector in vectors.items():
+                assert len(vector) == series_len, (
+                    f"{path.name} {fixture['match_id']} {name} length "
+                    f"{len(vector)} != series_probabilities length "
+                    f"{series_len}"
+                )
