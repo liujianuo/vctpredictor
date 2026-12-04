@@ -5,6 +5,12 @@
  * `coverage_mass` must be shown here, plainly ... so the table reads as
  * partial rather than complete. When no map has meaningful swing, say so.").
  *
+ * ## P15 move (decision 1)
+ *
+ * `coverageSentence` and `NO_COVERAGE_SENTENCE` moved to `./coverage` so
+ * Tier B and Tier C share one implementation; this file imports and
+ * re-exports them, keeping its existing public surface and tests intact.
+ *
  * ## The four §5.4 correctness constraints, as the code expresses them
  *
  *   (a) COVERAGE ADJACENCY (decision 9). `coverageSentence` is rendered as
@@ -81,6 +87,12 @@ import type { Fixture, MapLeverage } from "@/data/loadArtifact";
 
 import { MapLeverageGlyph, MapLeverageShapeKey } from "./MapLeverageGlyph";
 import { favouriteSide, formatPercent } from "./SeriesHeadline";
+import { coverageSentence, NO_COVERAGE_SENTENCE } from "./coverage";
+
+// Re-export the shared coverage sentence (moved to ./coverage in P15,
+// decision 1) so this file's existing public surface — and its tests —
+// keep importing the two names from here unchanged.
+export { coverageSentence, NO_COVERAGE_SENTENCE };
 
 /** Props of the Tier B map-leverage panel (see the component doc). */
 export interface MapLeveragePanelProps {
@@ -138,15 +150,6 @@ export const NO_LEVERAGE_NOTE =
   "or in none of them.";
 
 /**
- * The coverage line shown when the artifact lists no likely vetos at all
- * (`top_vetos` empty). The "under 1%" floor would otherwise claim coverage
- * that does not exist, so the absence itself is stated plainly (review 073
- * finding 2). Exported so tests can pin the exact copy.
- */
-export const NO_COVERAGE_SENTENCE =
-  "No likely vetos are listed for this match.";
-
-/**
  * Returns whether any leveraged map has a swing worth calling out.
  *
  * True iff some row's |`swing`| reaches `LEVERAGE_MEANINGFUL_SWING` OR that
@@ -165,48 +168,6 @@ export function hasMeaningfulLeverage(rows: MapLeverage[]): boolean {
   return rows.some(
     (row) =>
       Math.abs(row.swing) >= LEVERAGE_MEANINGFUL_SWING || row.flips_favorite,
-  );
-}
-
-/**
- * Formats the coverage line shown adjacent to the table.
- *
- * Whole percent via `formatPercent`, with two exceptions. A listing with no
- * vetos at all (`topVetoCount === 0`) returns `NO_COVERAGE_SENTENCE`: the
- * "under 1%" floor exists so a real-but-tiny coverage never reads as "0%",
- * and applying it to an empty listing would claim coverage that does not
- * exist (review 073 finding 2). A zero coverage mass on a non-empty listing
- * still renders "under 1%" by the same floor rule. The sentence is
- * scenario-shaped and states the top-N limitation plainly (decision 9).
- *
- * @param topVetoCount - `fixture.top_vetos.length`: how many exact veto
- *   sequences the listing covers; 1 renders the singular "This veto", 0
- *   renders `NO_COVERAGE_SENTENCE`.
- * @param coverageMass - `fixture.coverage_mass`: the summed probability of
- *   those sequences, normally in [0, 1].
- * @returns `NO_COVERAGE_SENTENCE` when `topVetoCount` is 0 (or negative),
- *   `"This veto covers «pct» of all possible veto sequences."` when
- *   `topVetoCount === 1`, otherwise
- *   `"These «n» vetos cover «pct» of all possible veto sequences."`, where
- *   `«pct»` is "under 1%" for a mass below 0.005 and `formatPercent`
- *   otherwise.
- * @throws Nothing.
- */
-export function coverageSentence(
-  topVetoCount: number,
-  coverageMass: number,
-): string {
-  if (topVetoCount <= 0) {
-    return NO_COVERAGE_SENTENCE;
-  }
-  const percent =
-    coverageMass < 0.005 ? "under 1%" : formatPercent(coverageMass);
-  if (topVetoCount === 1) {
-    return `This veto covers ${percent} of all possible veto sequences.`;
-  }
-  return (
-    `These ${topVetoCount} vetos cover ${percent} of all possible ` +
-    "veto sequences."
   );
 }
 
