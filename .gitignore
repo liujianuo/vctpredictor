@@ -1,20 +1,3 @@
-status/
-AGENTS.md
-CLAUDE.md
-.env
-.envrc
-plan.md
-review.md
-status.md
-roadmap.md
-description.txt
-/tasks
-/.ruff_cache
-run-loop.sh
-roadmap.md
-presentation_layer.md
-presentation_roadmap.md
-
 # local cache (SQLite DB files)
 cache/
 
