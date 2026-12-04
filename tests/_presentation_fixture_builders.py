@@ -151,23 +151,71 @@ def _make_actions(first_map="Ascent"):
     return tuple(actions)
 
 
-def _make_veto_sensitivity():
-    """Build a synthetic :class:`VetoSensitivity` record.
+def _make_veto_sensitivity(n_outcomes=4):
+    """Build a synthetic :class:`VetoSensitivity` record of a given length.
+
+    The six vector fields are sized to ``n_outcomes`` (the ``best_of +
+    1`` scoreline length) so a Bo5 fixture's spread summary parallels its
+    series-probability vector (task 075 / P15b: the pre-075 builder
+    hardcoded the Bo3 length-4 shape, which made the Bo5 fixtures'
+    vectors disagree with their length-6 ``series_probabilities`` and
+    trip the frontend's "must be parallel to probabilities" guard).
+
+    Each length is a fixed literal table, not a derived formula, so the
+    historical Bo3 values stay byte-identical. All three tables obey
+    the same invariants: ``low[i] <= weighted_mean[i] <= high[i]`` with
+    every value in ``[0, 1]``, every ``band_widths[i] ==
+    high[i] - low[i]`` exactly ``0.2``, ``mean_band_width == 0.2``,
+    ``sum(weighted_mean) == 1`` and every ``weighted_variance[i] ==
+    0.01``.
+
+    Args:
+        n_outcomes: The ``best_of + 1`` series length the vectors must
+            parallel (``2`` for Bo1, ``4`` for Bo3, ``6`` for Bo5).
+            Defaults to ``4``, the historical Bo3 shape, so existing
+            callers are unchanged.
 
     Returns:
-        A frozen :class:`VetoSensitivity` with length-4 vectors and a
-        scalar ``mean_band_width`` of ``0.2``.
+        A frozen :class:`VetoSensitivity` whose six vector fields all
+        have length ``n_outcomes`` and whose scalar
+        ``mean_band_width`` is ``0.2``.
 
     Raises:
-        Nothing.
+        ValueError: If ``n_outcomes`` is not one of ``2``, ``4`` or
+            ``6`` — the only series lengths the shared builders and the
+            veto-corpus tests produce (Bo7 is not part of the VCT
+            format or this corpus).
     """
-    return VetoSensitivity(
-        unweighted_band_low=(0.3, 0.2, 0.1, 0.0),
-        unweighted_band_high=(0.5, 0.4, 0.3, 0.2),
-        band_widths=(0.2, 0.2, 0.2, 0.2),
-        mean_band_width=0.2,
-        weighted_mean=(0.4, 0.3, 0.2, 0.1),
-        weighted_variance=(0.01, 0.01, 0.01, 0.01),
+    if n_outcomes == 4:
+        return VetoSensitivity(
+            unweighted_band_low=(0.3, 0.2, 0.1, 0.0),
+            unweighted_band_high=(0.5, 0.4, 0.3, 0.2),
+            band_widths=(0.2, 0.2, 0.2, 0.2),
+            mean_band_width=0.2,
+            weighted_mean=(0.4, 0.3, 0.2, 0.1),
+            weighted_variance=(0.01, 0.01, 0.01, 0.01),
+        )
+    if n_outcomes == 6:
+        return VetoSensitivity(
+            unweighted_band_low=(0.15, 0.1, 0.05, 0.05, 0.05, 0.0),
+            unweighted_band_high=(0.35, 0.3, 0.25, 0.25, 0.25, 0.2),
+            band_widths=(0.2, 0.2, 0.2, 0.2, 0.2, 0.2),
+            mean_band_width=0.2,
+            weighted_mean=(0.25, 0.2, 0.15, 0.15, 0.15, 0.1),
+            weighted_variance=(0.01, 0.01, 0.01, 0.01, 0.01, 0.01),
+        )
+    if n_outcomes == 2:
+        return VetoSensitivity(
+            unweighted_band_low=(0.4, 0.4),
+            unweighted_band_high=(0.6, 0.6),
+            band_widths=(0.2, 0.2),
+            mean_band_width=0.2,
+            weighted_mean=(0.5, 0.5),
+            weighted_variance=(0.01, 0.01),
+        )
+    raise ValueError(
+        "_make_veto_sensitivity supports n_outcomes of 2, 4 or 6, "
+        f"got {n_outcomes}"
     )
 
 
@@ -222,22 +270,26 @@ def _make_result(*, predicted_veto=None, per_map=(), series=None,
         series: The top-level M31 :class:`SeriesPrediction` (defaults
             to a Bo3 four-way distribution).
         veto_sensitivity: The top-level spread summary (defaults to a
-            real :func:`_make_veto_sensitivity` record; pass ``None``
-            explicitly to exercise the D7 guard).
+            real :func:`_make_veto_sensitivity` record sized to
+            ``len(series.probabilities)``; pass ``None`` explicitly to
+            exercise the D7 guard).
         top_vetos: The ranked listing entries (defaults to empty).
 
     Returns:
         A frozen :class:`PredictionResult` carrying the given fields.
 
     Raises:
-        Nothing.
+        ValueError: If ``veto_sensitivity`` is left as the default and
+            ``series.probabilities`` has a length other than ``2``,
+            ``4`` or ``6`` — propagated unchanged from
+            :func:`_make_veto_sensitivity`.
     """
     if predicted_veto is None:
         predicted_veto = _make_actions()
     if series is None:
         series = _make_series((0.4, 0.3, 0.2, 0.1), 3)
     if veto_sensitivity is _UNSET:
-        veto_sensitivity = _make_veto_sensitivity()
+        veto_sensitivity = _make_veto_sensitivity(len(series.probabilities))
     return PredictionResult(
         predicted_veto=tuple(predicted_veto),
         per_map=tuple(per_map),
