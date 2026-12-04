@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
 
 import type { Artifact } from "@/data/loadArtifact";
+import { matchHref } from "@/routes";
 
 import { FixtureList } from "./FixtureList";
 
@@ -44,6 +45,23 @@ function readArtifact(fileName: string): Artifact {
 
 const DEV = readArtifact("dev_artifact.json");
 const OFF_SEASON = readArtifact("edge_off_season.json");
+
+/**
+ * Strips one trailing slash from an href for comparison.
+ *
+ * `next/link` applies `next.config.ts`'s `trailingSlash: true` to the
+ * rendered `href`, but Vitest does not load that config (it defaults to
+ * `false`), so a trailing-slash href from `matchHref` renders without its
+ * final slash under test. Normalizing both sides keeps the assertion about
+ * the route path without baking in the test environment's config gap.
+ *
+ * @param href - The rendered href attribute, or null.
+ * @returns The href with one trailing slash removed, or null unchanged.
+ * @throws Nothing.
+ */
+function normalizeHref(href: string | null): string | null {
+  return href === null ? null : href.replace(/\/$/, "");
+}
 
 describe("FixtureList — ordinary artifact", () => {
   it("renders one row per fixture and carries the §7.1 fields", () => {
@@ -76,6 +94,21 @@ describe("FixtureList — ordinary artifact", () => {
   it("records that no committed fixture is team_b-favoured", () => {
     expect(DEV.fixtures.every((f) => f.overall.p_a_wins_series > 0.5)).toBe(
       true,
+    );
+  });
+
+  // Each row links to its own match detail page: exactly one link per row,
+  // every href built by the shared matchHref helper, and every href
+  // distinct across the artifact.
+  it("links every row to a distinct matchHref", () => {
+    const { container } = render(<FixtureList fixtures={DEV.fixtures} />);
+    const hrefs = Array.from(container.querySelectorAll("a")).map((link) =>
+      normalizeHref(link.getAttribute("href")),
+    );
+    expect(hrefs).toHaveLength(DEV.fixtures.length);
+    expect(new Set(hrefs).size).toBe(DEV.fixtures.length);
+    expect(hrefs).toEqual(
+      DEV.fixtures.map((f) => normalizeHref(matchHref(f.match_id))),
     );
   });
 });

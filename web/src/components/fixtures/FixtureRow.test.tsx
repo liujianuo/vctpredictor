@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
 
 import type { Artifact } from "@/data/loadArtifact";
+import { matchHref } from "@/routes";
 
 import { FixtureRow } from "./FixtureRow";
 
@@ -61,6 +62,23 @@ function expectedLocalLabel(isoWithZone: string): string {
     minute: "2-digit",
     timeZoneName: "short",
   }).format(new Date(isoWithZone));
+}
+
+/**
+ * Strips one trailing slash from an href for comparison.
+ *
+ * `next/link` applies `next.config.ts`'s `trailingSlash: true` to the
+ * rendered `href`, but Vitest does not load that config (it defaults to
+ * `false`), so a trailing-slash href from `matchHref` renders without its
+ * final slash under test. Normalizing both sides keeps the assertion about
+ * the route path without baking in the test environment's config gap.
+ *
+ * @param href - The rendered href attribute, or null.
+ * @returns The href with one trailing slash removed, or null unchanged.
+ * @throws Nothing.
+ */
+function normalizeHref(href: string | null): string | null {
+  return href === null ? null : href.replace(/\/$/, "");
 }
 
 // Rows live in a list; render one inside a <ul> to keep the DOM valid.
@@ -116,7 +134,8 @@ describe("FixtureRow — dev_artifact 9101", () => {
   });
 
   // The row is a flat <li>: no disclosure/expand control (P13a is out of
-  // scope for this milestone).
+  // scope for this milestone). The ONLY interactive element is the team
+  // line link to the match detail page.
   it("renders a plain list item with no expand control", () => {
     const { container } = render(
       <ul>
@@ -126,6 +145,39 @@ describe("FixtureRow — dev_artifact 9101", () => {
     expect(container.querySelectorAll("li").length).toBe(1);
     expect(container.querySelector("button")).toBeNull();
     expect(container.querySelector("details")).toBeNull();
+  });
+
+  // The team line is one link to the match detail page, its href built by
+  // the shared matchHref helper (trailing slash per next.config.ts).
+  it("renders exactly one link to the match detail page", () => {
+    const { container } = render(
+      <ul>
+        <FixtureRow fixture={fixture} />
+      </ul>,
+    );
+    const links = container.querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(normalizeHref(links[0].getAttribute("href"))).toBe(
+      normalizeHref(matchHref(fixture.match_id)),
+    );
+  });
+
+  // The link text must be unambiguous (both team names) and the link must
+  // not nest any other interactive element (the row has no others).
+  it("names both teams in the link and has no interactive descendants", () => {
+    const { container } = render(
+      <ul>
+        <FixtureRow fixture={fixture} />
+      </ul>,
+    );
+    const link = container.querySelector("a");
+    expect(link?.textContent).toContain("Team Alpha");
+    expect(link?.textContent).toContain("Team Bravo");
+    expect(
+      link?.querySelectorAll(
+        "a, button, [role='button'], input, select, textarea",
+      ),
+    ).toHaveLength(0);
   });
 
   // A team_b-favoured row renders the complementary probability. No committed

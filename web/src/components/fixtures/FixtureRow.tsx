@@ -25,9 +25,11 @@
  * `FavouriteBadge`, so colour never means "favourite".
  */
 
+import Link from "next/link";
 import type { JSX } from "react";
 
 import type { Fixture } from "@/data/loadArtifact";
+import { matchHref } from "@/routes";
 
 import { FavouriteBadge } from "./FavouriteBadge";
 import { FixtureTimestamp } from "./FixtureTimestamp";
@@ -48,9 +50,9 @@ export interface FixtureRowProps {
  *
  * @param props.fixture - The fixture record to render.
  * @returns An `<li>` (must be placed inside the `FixtureList` `<ul>`) with the
- *   team names, event, best-of, favourite badge, local-aware scheduled time,
- *   and veto-sensitivity indicator. `match_id` is used only as the React key
- *   by the parent, not rendered.
+ *   team names (a single link to the match detail page), event, best-of,
+ *   favourite badge, local-aware scheduled time, and veto-sensitivity
+ *   indicator. `match_id` drives the row's `matchHref` link target.
  * @throws Nothing — every child component handles its own malformed-input
  *   cases internally; this is pure composition.
  */
@@ -58,11 +60,18 @@ export function FixtureRow({ fixture }: FixtureRowProps): JSX.Element {
   return (
     <li className="flex flex-col gap-2 border-b border-border py-4 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
       <div className="flex flex-col gap-1">
-        <p className="flex flex-wrap items-baseline gap-x-2 text-base font-medium">
+        {/* One link per row, the row's only interactive element: the
+            "A vs B" line names both teams so the link text is
+            unambiguous, and the global :focus-visible rule (globals.css)
+            supplies the visible keyboard-focus ring. */}
+        <Link
+          href={matchHref(fixture.match_id)}
+          className="flex flex-wrap items-baseline gap-x-2 text-base font-medium"
+        >
           <span className="vct-side-a">{fixture.team_a.name}</span>
           <span className="text-sm font-normal text-muted">vs</span>
           <span className="vct-side-b">{fixture.team_b.name}</span>
-        </p>
+        </Link>
         <p className="text-sm text-muted">
           {fixture.event} · {fixture.best_of}
         </p>
