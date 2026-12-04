@@ -1,0 +1,238 @@
+// @vitest-environment happy-dom
+// MatchDetailView.test.tsx — P15 DOM tests for the composed match view
+// (plan items 4 and 6).
+//
+// Pins the A → note → B → C composition order, the once-per-view note, the
+// twice-per-view shared coverage sentence, and the §8 constraint-2 /
+// decision-7 guards (no addition affordance, no re-derived aggregate).
+
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { describe, expect, it } from "vitest";
+import { render } from "@testing-library/react";
+
+import type { Artifact, Fixture } from "@/data/loadArtifact";
+
+import { coverageSentence } from "./coverage";
+import { INTERVALS_ABSENT_NOTE } from "./EpistemicMapUncertainty";
+import { MatchDetailView } from "./MatchDetailView";
+import { formatPercent } from "./SeriesHeadline";
+
+/**
+ * Reads one committed presentation fixture from the repo-root corpus,
+ * resolved relative to web/ (the cwd `npm test` runs from), typed as the
+ * production `Artifact`.
+ *
+ * @param fileName - Basename of the fixture JSON under
+ *   `tests/fixtures/presentation/`.
+ * @returns The parsed artifact cast to `Artifact`.
+ * @throws Propagates the fs error when the fixture is missing/unreadable,
+ *   and any JSON.parse error on malformed content.
+ */
+function readArtifact(fileName: string): Artifact {
+  const fixturePath = path.join(
+    process.cwd(),
+    "..",
+    "tests",
+    "fixtures",
+    "presentation",
+    fileName,
+  );
+  return JSON.parse(readFileSync(fixturePath, "utf8")) as Artifact;
+}
+
+const UNANIMOUS = readArtifact("edge_unanimous_favourite.json");
+const UNANIMOUS_FIXTURE = UNANIMOUS.fixtures[0];
+
+/**
+ * Renders the composed view for one fixture.
+ *
+ * @param fixture - The fixture to display.
+ * @param intervalsPresent - `artifact.intervals_present`.
+ * @param sampleCount - `artifact.knobs.n_samples`.
+ * @returns The rendered container from `@testing-library/react`.
+ * @throws Nothing — `MatchDetailView` may throw when a fixture's vectors
+ *   are malformed (a "payload and view disagree" failure).
+ */
+function renderView(
+  fixture: Fixture,
+  intervalsPresent: boolean,
+  sampleCount: number,
+) {
+  return render(
+    <MatchDetailView
+      fixture={fixture}
+      intervalsPresent={intervalsPresent}
+      sampleCount={sampleCount}
+    />,
+  ).container;
+}
+
+/**
+ * Counts non-overlapping occurrences of a substring.
+ *
+ * @param haystack - The text to search.
+ * @param needle - The substring to count.
+ * @returns The number of non-overlapping occurrences.
+ * @throws Nothing.
+ */
+function countOccurrences(haystack: string, needle: string): number {
+  let count = 0;
+  let index = haystack.indexOf(needle);
+  while (index !== -1) {
+    count += 1;
+    index = haystack.indexOf(needle, index + needle.length);
+  }
+  return count;
+}
+
+/**
+ * Selects the four landmarks in the fixed composition order.
+ *
+ * @param container - A container rendered by `renderView`.
+ * @returns `[overall, note, leverage, vetos]`; entries are `null` when the
+ *   corresponding landmark is missing.
+ * @throws Nothing.
+ */
+function landmarks(container: HTMLElement): Array<Element | null> {
+  return [
+    container.querySelector('section[aria-label="Overall result"]'),
+    container.querySelector("[data-reconciliation-note]"),
+    container.querySelector('section[aria-label="Map leverage"]'),
+    container.querySelector('section[aria-label="Likely vetos"]'),
+  ];
+}
+
+describe("MatchDetailView — composition", () => {
+  it("orders overall → note → leverage → likely vetos", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+    const [overall, note, leverage, vetos] = landmarks(container);
+    for (const landmark of [overall, note, leverage, vetos]) {
+      expect(landmark).not.toBeNull();
+    }
+
+    const ordered = [overall, note, leverage, vetos] as Element[];
+    for (let i = 0; i < ordered.length - 1; i += 1) {
+      expect(
+        ordered[i].compareDocumentPosition(ordered[i + 1]) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+    }
+  });
+
+  it("renders exactly one reconciliation note", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+    expect(
+      container.querySelectorAll("[data-reconciliation-note]"),
+    ).toHaveLength(1);
+  });
+
+  it("shows the shared coverage sentence exactly once per top-N tier", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+    const sentence = coverageSentence(
+      UNANIMOUS_FIXTURE.top_vetos.length,
+      UNANIMOUS_FIXTURE.coverage_mass,
+    );
+    const [overall, note, leverage, vetos] = landmarks(container);
+
+    expect(countOccurrences(container.textContent ?? "", sentence)).toBe(2);
+    expect(overall?.textContent ?? "").not.toContain(sentence);
+    expect(note?.textContent ?? "").not.toContain(sentence);
+    expect(countOccurrences(leverage?.textContent ?? "", sentence)).toBe(1);
+    expect(countOccurrences(vetos?.textContent ?? "", sentence)).toBe(1);
+  });
+
+  it("flows sampleCount into the note text", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 42);
+    const note = container.querySelector("[data-reconciliation-note]");
+    expect(note?.textContent).toContain("averaged over 42 sampled vetos");
+  });
+
+  it("reaches the Tier A intervals-absent copy when intervalsPresent is false", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+    expect(container.textContent ?? "").toContain(INTERVALS_ABSENT_NOTE);
+  });
+
+  it("renders every corpus fixture, or fails loudly on the known Bo5 band-length data bug", () => {
+    const files = [
+      "dev_artifact.json",
+      "edge_intervals_absent.json",
+      "edge_low_coverage.json",
+      "edge_stale_generated_at.json",
+      "edge_unanimous_favourite.json",
+      "edge_zero_backing.json",
+    ];
+    for (const file of files) {
+      const artifact = readArtifact(file);
+      for (const fixture of artifact.fixtures) {
+        const renderFixture = () =>
+          render(
+            <MatchDetailView
+              fixture={fixture}
+              intervalsPresent={artifact.intervals_present}
+              sampleCount={artifact.knobs.n_samples}
+            />,
+          );
+
+        // Pre-existing fixture data bug, out of scope for 074 (which
+        // forbids fixture/Python changes): dev_artifact's two Bo5
+        // fixtures carry veto_sensitivity.unweighted_band_low/high of
+        // length 4 (the P7b builder `_make_veto_sensitivity` hardcodes
+        // the Bo3 shape) while series_probabilities is length 6. Tier A
+        // therefore refuses to overlay those misaligned bands — the
+        // correct fail-loudly behaviour — and the view throws. P19 owns
+        // Bo5 treatment. Asserting the specific error here keeps the
+        // suite green while flagging the bug; a fixture fix flips this
+        // branch and requires updating the assertion.
+        const bandLength =
+          fixture.overall.veto_sensitivity.unweighted_band_low.length;
+        const malformedBo5Bands =
+          fixture.best_of_int === 5 &&
+          bandLength !== fixture.overall.series_probabilities.length;
+        if (malformedBo5Bands) {
+          expect(renderFixture).toThrow(/must be parallel to probabilities/);
+        } else {
+          expect(renderFixture).not.toThrow();
+        }
+      }
+    }
+  });
+});
+
+describe("MatchDetailView — §8 constraint 2 and decision 7 guards", () => {
+  it("has no addition affordance anywhere in the view", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+    expect(container.textContent ?? "").not.toMatch(
+      /sums? to|adds? up|\btotal\b/i,
+    );
+    expect(container.querySelector("tfoot")).toBeNull();
+  });
+
+  it("never displays the coverage-weighted average", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+
+    // The export-side diagnostic (§8: "Log it; do not display it"):
+    // Σ(veto_probability · p_a_wins_series) / coverage_mass. For
+    // edge_unanimous_favourite that is ~0.701, i.e. formatPercent "70%".
+    const weightedAverage =
+      UNANIMOUS_FIXTURE.top_vetos.reduce(
+        (acc, veto) => acc + veto.veto_probability * veto.p_a_wins_series,
+        0,
+      ) / UNANIMOUS_FIXTURE.coverage_mass;
+    const weightedAverageText = formatPercent(weightedAverage);
+
+    // NOTE: the plan's "appears nowhere except where it coincides with a
+    // per-row value" sub-assertion is intentionally dropped here. The
+    // computed value "70%" legitimately coincides with two ranked rows —
+    // rank 2 (p_a_wins_series 0.7000000000000001) and rank 3 (0.7) both
+    // render "70%" as their own favourite probability — so a text search
+    // cannot distinguish an (incorrectly) displayed aggregate from those
+    // rows. The meaningful guard that remains: the reconciliation note,
+    // the only place this milestone could display a derived average, must
+    // not contain it.
+    expect(
+      container.querySelector("[data-reconciliation-note]")?.textContent,
+    ).not.toContain(weightedAverageText);
+  });
+});
