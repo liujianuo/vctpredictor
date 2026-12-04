@@ -18,3 +18,14 @@ source of truth.
   (`web/src/data/loadArtifact.ts`) validates it at the boundary against
   the canonical schema. A schema-invalid or missing file fails the build
   loudly rather than shipping a page rendered from half-valid data.
+- To build against a different committed corpus fixture (e.g. the
+  off-season artifact) without overwriting this tracked file, set
+  `PRESENTATION_ARTIFACT_PATH` to a path resolved against the `web/`
+  directory:
+
+  ```sh
+  PRESENTATION_ARTIFACT_PATH=../tests/fixtures/presentation/edge_off_season.json npm run build
+  ```
+
+  The override is read only by the `"bundled"` data source (the default);
+  an empty or unset value falls back to `predictions.json`.

@@ -21,15 +21,17 @@ const BUNDLED_PATH = path.join(
 
 beforeEach(() => {
   // Deterministic environment for every test: bundled source explicitly,
-  // no http URL left over from a previous test.
+  // no http URL or path override left over from a previous test.
   process.env.PRESENTATION_DATA_SOURCE = "bundled";
   delete process.env.PRESENTATION_DATA_URL;
+  delete process.env.PRESENTATION_ARTIFACT_PATH;
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
   delete process.env.PRESENTATION_DATA_SOURCE;
   delete process.env.PRESENTATION_DATA_URL;
+  delete process.env.PRESENTATION_ARTIFACT_PATH;
 });
 
 describe("getArtifact — bundled source (default path)", () => {
@@ -99,6 +101,39 @@ describe("getArtifact — bundled source (default path)", () => {
       /Failed to read bundled presentation artifact at .*predictions\.json/,
     );
     cwdSpy.mockRestore();
+  });
+});
+
+describe("getArtifact — bundled source (PRESENTATION_ARTIFACT_PATH override)", () => {
+  // A non-empty override is resolved against process.cwd() (web/) and
+  // read in place of the committed default, so a build can target another
+  // committed corpus fixture without overwriting the tracked file.
+  it("reads the overridden artifact when PRESENTATION_ARTIFACT_PATH is set", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/edge_off_season.json";
+    const artifact = await getArtifact();
+    expect(artifact.fixtures).toHaveLength(0);
+    expect(artifact.intervals_present).toBe(false);
+  });
+
+  // A missing override path must surface as ArtifactLoadError naming the
+  // resolved override path, never a bare ENOENT or a fallback to the
+  // default file.
+  it("throws ArtifactLoadError naming the override when the override path is missing", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/does_not_exist.json";
+    await expect(getArtifact()).rejects.toBeInstanceOf(ArtifactLoadError);
+    await expect(getArtifact()).rejects.toThrow(/does_not_exist\.json/);
+  });
+
+  // An empty-string override is treated as unset: the committed default
+  // file is read unchanged (its dataset_version and fixture count are the
+  // fixed literals of the committed dev artifact).
+  it("falls back to the default path for an empty-string override", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH = "";
+    const artifact = await getArtifact();
+    expect(artifact.dataset_version).toBe("v1");
+    expect(artifact.fixtures).toHaveLength(4);
   });
 });
 

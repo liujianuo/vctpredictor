@@ -16,7 +16,12 @@ import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
  * - `"bundled"` (default, also used when the variable is unset): read and
  *   validate the committed artifact at `public/data/predictions.json`
  *   (relative to `process.cwd()`, which must be the `web/` directory when
- *   running `next dev` / `next build` / `npm test`).
+ *   running `next dev` / `next build` / `npm test`). When
+ *   `PRESENTATION_ARTIFACT_PATH` is set and non-empty, it overrides that
+ *   default: the value is resolved against `process.cwd()` and read in its
+ *   place, so a build can target another committed corpus fixture (e.g.
+ *   `../tests/fixtures/presentation/edge_off_season.json`) without
+ *   overwriting the tracked default.
  * - `"http"`: `fetch` the endpoint named by `PRESENTATION_DATA_URL` and
  *   validate the response body.
  *
@@ -447,21 +452,47 @@ function validateArtifact(data: unknown, sourceLabel: string): Artifact {
 }
 
 /**
- * Loads and validates the bundled artifact from disk
- * (`public/data/predictions.json` under `process.cwd()`). This branch runs
+ * Resolves the filesystem path of the bundled artifact for the "bundled"
+ * source branch.
+ *
+ * When `PRESENTATION_ARTIFACT_PATH` is set and non-empty, it overrides the
+ * committed default (`public/data/predictions.json`): the value is
+ * resolved against `process.cwd()` (the `web/` directory when running
+ * `next dev` / `next build` / `npm test`) and read in place of the
+ * default, so a build can target another committed corpus fixture (e.g.
+ * `../tests/fixtures/presentation/edge_off_season.json`) without
+ * overwriting the tracked default. When unset or empty, the default path
+ * is returned unchanged.
+ *
+ * @returns The absolute filesystem path of the bundled artifact.
+ * @throws Nothing.
+ */
+function resolveBundledArtifactPath(): string {
+  const override = process.env.PRESENTATION_ARTIFACT_PATH;
+  if (override !== undefined && override !== "") {
+    return path.resolve(process.cwd(), override);
+  }
+  return path.join(process.cwd(), BUNDLED_ARTIFACT_RELATIVE_PATH);
+}
+
+/**
+ * Loads and validates the bundled artifact from disk (the
+ * `PRESENTATION_ARTIFACT_PATH` override when set, otherwise
+ * `public/data/predictions.json` under `process.cwd()`). This branch runs
  * at build time during `next build` static generation; an uncaught failure
  * here fails the build loudly.
  *
  * @returns The validated artifact.
  * @throws ArtifactLoadError — when the file is missing/unreadable or does
- *   not parse as JSON; the message includes the resolved file path.
+ *   not parse as JSON; the message includes the resolved file path (the
+ *   overridden path when `PRESENTATION_ARTIFACT_PATH` is set).
  * @throws ArtifactValidationError — when the parsed payload fails the
  *   schema; propagated from `validateArtifact`.
  * @throws Error — propagated from `validateArtifact` when the schema
  *   cannot be read or compiled.
  */
 function loadBundledArtifact(): Artifact {
-  const filePath = path.join(process.cwd(), BUNDLED_ARTIFACT_RELATIVE_PATH);
+  const filePath = resolveBundledArtifactPath();
   let raw: string;
   try {
     raw = readFileSync(filePath, "utf8");
