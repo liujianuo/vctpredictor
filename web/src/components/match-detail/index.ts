@@ -14,9 +14,10 @@
  * `EpistemicMapUncertainty` (plus its `toFourWayTuple` /
  * `toFourWayTupleOrNull` / `priorMapsLabel` helpers), `FavouriteFlipNote`,
  * `RankedVetoRow`, P13b's `RankedVetoDetail` / `VetoActionSequence` /
- * `VetoPerMapDetail` / `VetoScorelineDetail`, and P14's `MapLeverageGlyph`
- * (plus the panel's `coverageSentence` / `formatSwingPoints` /
- * `hasMeaningfulLeverage` helpers and its copy/threshold constants) — are
+ * `VetoPerMapDetail` / `VetoScorelineDetail`, and P14's `MapLeverageGlyph` /
+ * `MapLeverageShapeKey` (plus the panel's `coverageSentence` /
+ * `formatSwingPoints` / `hasMeaningfulLeverage` helpers and its
+ * copy/threshold constants) — are
  * deliberately NOT re-exported: nothing outside this directory needs them,
  * so their contracts are not frozen yet. Their tests import them directly
  * from their own files, matching the P10/P11 test convention.

@@ -13,7 +13,12 @@
  *       owns the fuller reconciliation note). The count is
  *       `top_vetos.length`; the percentage is whole-percent `formatPercent`
  *       of `coverage_mass`, except that a coverage under 0.5% reads
- *       "under 1%" so a tiny coverage never claims "0%".
+ *       "under 1%" so a tiny coverage never claims "0%". A listing with no
+ *       vetos at all states that plainly instead (review 073 finding 2:
+ *       "under 1%" would claim coverage that does not exist).
+ *   (a2) SHAPE KEY (review 073 finding 1). The glyph's marker shapes are
+ *       named in words exactly once per table, by `MapLeverageShapeKey`
+ *       above it, rather than in a legend repeated under every row.
  *   (b) SCENARIO-SHAPED COPY (decision 12). Every phrase is conditioned on
  *       the veto branch — "if played", "if not", "Played in … of the
  *       likely-veto mass". Nothing says a map "favours" a team or has an
@@ -74,7 +79,7 @@ import type { JSX } from "react";
 
 import type { Fixture, MapLeverage } from "@/data/loadArtifact";
 
-import { MapLeverageGlyph } from "./MapLeverageGlyph";
+import { MapLeverageGlyph, MapLeverageShapeKey } from "./MapLeverageGlyph";
 import { favouriteSide, formatPercent } from "./SeriesHeadline";
 
 /** Props of the Tier B map-leverage panel (see the component doc). */
@@ -133,6 +138,15 @@ export const NO_LEVERAGE_NOTE =
   "or in none of them.";
 
 /**
+ * The coverage line shown when the artifact lists no likely vetos at all
+ * (`top_vetos` empty). The "under 1%" floor would otherwise claim coverage
+ * that does not exist, so the absence itself is stated plainly (review 073
+ * finding 2). Exported so tests can pin the exact copy.
+ */
+export const NO_COVERAGE_SENTENCE =
+  "No likely vetos are listed for this match.";
+
+/**
  * Returns whether any leveraged map has a swing worth calling out.
  *
  * True iff some row's |`swing`| reaches `LEVERAGE_MEANINGFUL_SWING` OR that
@@ -157,16 +171,21 @@ export function hasMeaningfulLeverage(rows: MapLeverage[]): boolean {
 /**
  * Formats the coverage line shown adjacent to the table.
  *
- * Whole percent via `formatPercent`, with one exception: a coverage mass
- * below 0.005 renders "under 1%" rather than "0%", because a top-N listing
- * that does cover something must not read as covering nothing. The sentence
- * is scenario-shaped and states the top-N limitation plainly (decision 9).
+ * Whole percent via `formatPercent`, with two exceptions. A listing with no
+ * vetos at all (`topVetoCount === 0`) returns `NO_COVERAGE_SENTENCE`: the
+ * "under 1%" floor exists so a real-but-tiny coverage never reads as "0%",
+ * and applying it to an empty listing would claim coverage that does not
+ * exist (review 073 finding 2). A zero coverage mass on a non-empty listing
+ * still renders "under 1%" by the same floor rule. The sentence is
+ * scenario-shaped and states the top-N limitation plainly (decision 9).
  *
  * @param topVetoCount - `fixture.top_vetos.length`: how many exact veto
- *   sequences the listing covers; 1 renders the singular "This veto".
+ *   sequences the listing covers; 1 renders the singular "This veto", 0
+ *   renders `NO_COVERAGE_SENTENCE`.
  * @param coverageMass - `fixture.coverage_mass`: the summed probability of
  *   those sequences, normally in [0, 1].
- * @returns `"This veto covers «pct» of all possible veto sequences."` when
+ * @returns `NO_COVERAGE_SENTENCE` when `topVetoCount` is 0 (or negative),
+ *   `"This veto covers «pct» of all possible veto sequences."` when
  *   `topVetoCount === 1`, otherwise
  *   `"These «n» vetos cover «pct» of all possible veto sequences."`, where
  *   `«pct»` is "under 1%" for a mass below 0.005 and `formatPercent`
@@ -177,6 +196,9 @@ export function coverageSentence(
   topVetoCount: number,
   coverageMass: number,
 ): string {
+  if (topVetoCount <= 0) {
+    return NO_COVERAGE_SENTENCE;
+  }
   const percent =
     coverageMass < 0.005 ? "under 1%" : formatPercent(coverageMass);
   if (topVetoCount === 1) {
@@ -301,12 +323,13 @@ function playedSentence(row: MapLeverage, topVetoCount: number): string {
  *   `coverage_mass` are displayed; team names, the coverage sentence and the
  *   backing denominators come from the same object.
  * @returns A `<div>` with, in order: the `SECTION_LABEL` paragraph, the
- *   always-rendered `coverageSentence` paragraph, and then exactly one of
- *   (i) `NO_LEVERAGE_NOTE` when `map_leverage` is empty, or (ii) the
- *   optional `LITTLE_EFFECT_NOTE` followed by the leverage table. The table
- *   has one `<tr>` per `map_leverage` entry in wire order (keyed by
- *   `map_name`), each carrying a `MapLeverageGlyph` plus the "if played · if
- *   not" percentages.
+ *   always-rendered `coverageSentence` paragraph (which states the absence
+ *   when there are no vetos), and then exactly one of (i)
+ *   `NO_LEVERAGE_NOTE` when `map_leverage` is empty, or (ii) the optional
+ *   `LITTLE_EFFECT_NOTE`, the single `MapLeverageShapeKey` legend, and the
+ *   leverage table. The table has one `<tr>` per `map_leverage` entry in
+ *   wire order (keyed by `map_name`), each carrying a `MapLeverageGlyph`
+ *   plus the "if played · if not" percentages.
  * @throws Nothing — every helper it calls is total over the wire types.
  */
 export function MapLeveragePanel({
@@ -334,6 +357,10 @@ export function MapLeveragePanel({
               {LITTLE_EFFECT_NOTE}
             </p>
           )}
+          {/* One shape key for the whole table: the glyph markers' meanings
+              are named in words once, adjacent to the table (review 073
+              finding 1), not repeated under every row. */}
+          <MapLeverageShapeKey />
           <div
             role="region"
             aria-label="Map leverage table"

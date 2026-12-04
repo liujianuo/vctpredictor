@@ -10,11 +10,16 @@
 // imply (both directions), out-of-range values clamp instead of throwing,
 // the <title> sentence is the fallback copy, and the marker pair differs by
 // SHAPE (filled circle vs hollow square), not only by fill.
+//
+// Review 073 finding 1: the glyph no longer carries the per-row shape
+// legend. It labels the 50% midline and both axis ends (0% / 100%) and
+// nothing else; the shape names live in `MapLeverageShapeKey`, rendered
+// once by the panel (pinned in MapLeveragePanel.test.tsx).
 
 import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
 
-import { MapLeverageGlyph } from "./MapLeverageGlyph";
+import { MapLeverageGlyph, MapLeverageShapeKey } from "./MapLeverageGlyph";
 
 /** Horizontal inset the axis uses at each end (mirrors the component). */
 const MARKER_INSET = 6;
@@ -136,11 +141,42 @@ describe("MapLeverageGlyph — sentence and shape channels", () => {
     expect(notPlayed?.getAttribute("fill")).toBe("none");
   });
 
-  it("labels the midline and the two marker meanings as visible text", () => {
+  it("labels only the midline and the axis ends, with no shape legend", () => {
     const container = renderGlyph(0.35, 0.62);
+    const labels = Array.from(container.querySelectorAll("text")).map(
+      (label) => label.textContent,
+    );
+    // 0% / 100% are axis ticks; naming them is what keeps positional text
+    // from being read as "left means played".
+    expect(labels).toHaveLength(3);
+    expect(labels).toEqual(
+      expect.arrayContaining(["50%", "0%", "100%"]),
+    );
+    // Review 073 finding 1: no legend inside the glyph (it repeated per row).
     const text = container.textContent ?? "";
-    expect(text).toContain("50%");
-    expect(text).toContain("If played");
-    expect(text).toContain("If not played");
+    expect(text).not.toContain("If played");
+    expect(text).not.toContain("If not played");
+  });
+});
+
+describe("MapLeverageShapeKey — one true legend for the markers", () => {
+  it("names both shapes with swatches matching the glyph's markers", () => {
+    const container = render(<MapLeverageShapeKey />).container;
+    const played = container.querySelector('[data-shape-key="played"]');
+    const notPlayed = container.querySelector(
+      '[data-shape-key="not-played"]',
+    );
+
+    expect(container.querySelectorAll("[data-shape-key]").length).toBe(2);
+    expect(played?.querySelector("circle")).not.toBeNull();
+    expect(played?.querySelector("rect")).toBeNull();
+    expect(played?.textContent).toContain("If played");
+    expect(notPlayed?.querySelector("rect")).not.toBeNull();
+    expect(notPlayed?.querySelector("circle")).toBeNull();
+    expect(notPlayed?.textContent).toContain("If not played");
+    // The swatches are decorative: the adjacent words carry the meaning.
+    for (const svg of Array.from(container.querySelectorAll("svg"))) {
+      expect(svg.getAttribute("aria-hidden")).toBe("true");
+    }
   });
 });

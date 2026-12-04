@@ -15,7 +15,9 @@
 //   (c) edge_unanimous_favourite — many small rows, none flipping: no note,
 //       no flip copy, inline "2 of 10 vetos" backing;
 //   (d) dev_artifact — multiple fixtures, three vetos: coverage + backing;
-//   (e) synthetic empty map_leverage — the designed empty state.
+//   (e) synthetic empty map_leverage — the designed empty state;
+//   (f) synthetic empty top_vetos — the zero-coverage copy (review 073
+//       finding 2) plus the one-per-table marker shape key (finding 1).
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -28,6 +30,7 @@ import type { Artifact, Fixture } from "@/data/loadArtifact";
 import {
   LITTLE_EFFECT_NOTE,
   LEVERAGE_MEANINGFUL_SWING,
+  NO_COVERAGE_SENTENCE,
   NO_LEVERAGE_NOTE,
   TABLE_CAPTION,
   coverageSentence,
@@ -203,6 +206,54 @@ describe("MapLeveragePanel — synthetic empty map_leverage", () => {
   });
 });
 
+describe("MapLeveragePanel — synthetic empty top_vetos", () => {
+  it("states that no vetos are listed instead of claiming coverage", () => {
+    // structuredClone: the shared corpus object must never be mutated.
+    const fixture = structuredClone(LOW_FIXTURE);
+    fixture.top_vetos = [];
+    fixture.map_leverage = [];
+    fixture.coverage_mass = 0;
+    const container = renderPanel(fixture);
+    const text = container.textContent ?? "";
+
+    // Review 073 finding 2: "These 0 vetos cover under 1%" claimed
+    // coverage that does not exist.
+    expect(text).toContain(NO_COVERAGE_SENTENCE);
+    expect(text).not.toContain("These 0 vetos");
+    expect(text).not.toContain("under 1%");
+    expect(text).toContain(NO_LEVERAGE_NOTE);
+    expect(container.querySelectorAll("table").length).toBe(0);
+  });
+});
+
+describe("MapLeveragePanel — marker shape key", () => {
+  it("renders the shape key exactly once, with both shapes named", () => {
+    const container = renderPanel(LOW_FIXTURE);
+
+    // Review 073 finding 1: one legend per table, not one per row.
+    const groups = container.querySelectorAll("[data-shape-key-group]");
+    expect(groups).toHaveLength(1);
+    const group = groups[0];
+    const played = group.querySelector('[data-shape-key="played"]');
+    const notPlayed = group.querySelector(
+      '[data-shape-key="not-played"]',
+    );
+    expect(played?.querySelector("circle")).not.toBeNull();
+    expect(played?.textContent).toContain("If played");
+    expect(notPlayed?.querySelector("rect")).not.toBeNull();
+    expect(notPlayed?.textContent).toContain("If not played");
+
+    // Six glyph rows, but the words appear only in the key.
+    expect(container.querySelectorAll("tbody tr").length).toBe(6);
+    expect((container.textContent ?? "").match(/If played/g)).toHaveLength(
+      1,
+    );
+    expect(
+      (container.textContent ?? "").match(/If not played/g),
+    ).toHaveLength(1);
+  });
+});
+
 describe("MapLeveragePanel — semantics and copy constraints", () => {
   it("uses one caption, five column headers and a row header per map", () => {
     const container = renderPanel(LOW_FIXTURE);
@@ -238,7 +289,7 @@ describe("MapLeveragePanel — semantics and copy constraints", () => {
 });
 
 describe("MapLeveragePanel — helper units", () => {
-  it("coverageSentence pluralises and floors tiny coverage", () => {
+  it("coverageSentence floors tiny coverage and states none", () => {
     expect(coverageSentence(1, 0.5)).toBe(
       "This veto covers 50% of all possible veto sequences.",
     );
@@ -250,6 +301,11 @@ describe("MapLeveragePanel — helper units", () => {
     );
     expect(coverageSentence(10, 0.34)).toBe(
       "These 10 vetos cover 34% of all possible veto sequences.",
+    );
+    // Zero listed vetos: the "under 1%" floor would be a false claim.
+    expect(coverageSentence(0, 0)).toBe(NO_COVERAGE_SENTENCE);
+    expect(NO_COVERAGE_SENTENCE).toBe(
+      "No likely vetos are listed for this match.",
     );
   });
 
