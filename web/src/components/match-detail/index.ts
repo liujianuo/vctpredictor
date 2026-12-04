@@ -1,26 +1,29 @@
 /*
  * index.ts — barrel for the match-detail Tier A/B/C components
- * (roadmap P12, P13a and P14).
+ * (roadmap P12, P13a, P14 and P15).
  *
  * Exports ONLY the page-level containers and their prop types —
- * `OverallResultPanel` (P12 Tier A), `RankedVetoList` (P13a Tier C) and
- * `MapLeveragePanel` (P14 Tier B) — which are what a future match-detail
- * page consumes, mirroring the P11 `components/fixtures/index.ts` "only the
- * page-level component is public" convention and the P10 `charts/index.ts`
- * single-import-site pattern.
+ * `OverallResultPanel` (P12 Tier A), `RankedVetoList` (P13a Tier C),
+ * `MapLeveragePanel` (P14 Tier B), `RankedVetoPanel` (P15 Tier C section)
+ * and `MatchDetailView` (P15's composed match view) — which are what a
+ * future match-detail page consumes, mirroring the P11
+ * `components/fixtures/index.ts` "only the page-level component is public"
+ * convention and the P10 `charts/index.ts` single-import-site pattern.
  *
  * The internal pieces — `SeriesHeadline` (plus its `favouriteSide` /
  * `formatPercent` helpers), `SeriesDistributionChart`,
  * `EpistemicMapUncertainty` (plus its `toFourWayTuple` /
- * `toFourWayTupleOrNull` / `priorMapsLabel` helpers), `FavouriteFlipNote`,
- * `RankedVetoRow`, P13b's `RankedVetoDetail` / `VetoActionSequence` /
- * `VetoPerMapDetail` / `VetoScorelineDetail`, and P14's `MapLeverageGlyph` /
- * `MapLeverageShapeKey` (plus the panel's `coverageSentence` /
- * `formatSwingPoints` / `hasMeaningfulLeverage` helpers and its
- * copy/threshold constants) — are
- * deliberately NOT re-exported: nothing outside this directory needs them,
- * so their contracts are not frozen yet. Their tests import them directly
- * from their own files, matching the P10/P11 test convention.
+ * `toFourWayTupleOrNull` / `priorMapsLabel` / `INTERVALS_ABSENT_NOTE`
+ * helpers), `FavouriteFlipNote`, `RankedVetoRow`, P13b's
+ * `RankedVetoDetail` / `VetoActionSequence` / `VetoPerMapDetail` /
+ * `VetoScorelineDetail`, P14's `MapLeverageGlyph` / `MapLeverageShapeKey`
+ * (plus the panel's `coverageSentence` / `formatSwingPoints` /
+ * `hasMeaningfulLeverage` helpers and its copy/threshold constants), and
+ * P15's `coverage.ts` (plus `ReconciliationNote` / `reconciliationNote`
+ * and `RankedVetoPanel`'s `RANKED_VETO_LABEL`) — are deliberately NOT
+ * re-exported: nothing outside this directory needs them, so their
+ * contracts are not frozen yet. Their tests import them directly from
+ * their own files, matching the P10/P11/P12 test convention.
  */
 
 export {
@@ -35,3 +38,11 @@ export {
   MapLeveragePanel,
   type MapLeveragePanelProps,
 } from "./MapLeveragePanel";
+export {
+  RankedVetoPanel,
+  type RankedVetoPanelProps,
+} from "./RankedVetoPanel";
+export {
+  MatchDetailView,
+  type MatchDetailViewProps,
+} from "./MatchDetailView";
