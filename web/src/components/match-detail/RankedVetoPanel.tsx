@@ -10,7 +10,8 @@
  *
  * ## §8 constraint 2: nothing after the list
  *
- * The panel renders, in order: the `RANKED_VETO_LABEL` paragraph, the
+ * The panel renders, in order: the `RANKED_VETO_LABEL` element (a `<p>` by
+ * default, an `<h2>` when the page opts in via `labelAs="h2"`), the
  * `coverageSentence` paragraph, and `RankedVetoList`. The list's `<ol>` is
  * the panel's LAST element child and nothing is rendered after it — no
  * footer, total row or "sums to" affordance that would invite adding the
@@ -41,6 +42,18 @@ export interface RankedVetoPanelProps {
    * formatting.
    */
   fixture: Fixture;
+  /**
+   * Which element renders `RANKED_VETO_LABEL`: `"p"` (default) or `"h2"`
+   * (when the match-detail page opts into a heading hierarchy). The visible
+   * text is `RANKED_VETO_LABEL` either way.
+   */
+  labelAs?: "p" | "h2";
+  /**
+   * The `id` placed on the label element. Only meaningful when `labelAs` is
+   * `"h2"` — the page sets its enclosing `<section>`'s `aria-labelledby`
+   * to this id so the landmark points at the heading.
+   */
+  labelId?: string;
 }
 
 /**
@@ -55,24 +68,37 @@ export const RANKED_VETO_LABEL = "Likely vetos";
  * ranked veto list (see the top-of-file notes).
  *
  * @param props.fixture - The fixture whose ranked veto list is displayed.
- * @returns A `<div>` stacking, in order: the `RANKED_VETO_LABEL` paragraph,
- *   the `coverageSentence` paragraph, and the `RankedVetoList` `<ol>`
- *   (always the last element child — decision 3). An empty `top_vetos`
- *   renders `NO_COVERAGE_SENTENCE` above an empty `<ol>`.
+ * @param props.labelAs - `"p"` (default) or `"h2"` for the
+ *   `RANKED_VETO_LABEL` element (the page chooses; see the prop doc).
+ * @param props.labelId - The label element's `id` when `labelAs` is `"h2"`.
+ * @returns A `<div>` stacking, in order: the `RANKED_VETO_LABEL` element (a
+ *   `<p>` by default, an `<h2>` when `labelAs` is `"h2"`), the
+ *   `coverageSentence` paragraph, and the `RankedVetoList` `<ol>` (always
+ *   the last element child — decision 3). An empty `top_vetos` renders
+ *   `NO_COVERAGE_SENTENCE` above an empty `<ol>`.
  * @throws Error — propagated from `RankedVetoList`/`RankedVetoRow` when a
  *   veto's vectors are malformed (the container itself only reads total
  *   helpers).
  */
 export function RankedVetoPanel({
   fixture,
+  labelAs = "p",
+  labelId,
 }: RankedVetoPanelProps): JSX.Element {
   const topVetoCount = fixture.top_vetos.length;
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Plain visible label, deliberately not an <h2>/<h3>: no page owns
-          the match-detail heading hierarchy yet (P15 wires no route). */}
-      <p className="text-base font-medium">{RANKED_VETO_LABEL}</p>
+      {/* Visible label; a plain <p> by default, an <h2> only when the
+          match-detail page opts in via labelAs (the page owns the heading
+          hierarchy, this panel stays neutral). */}
+      {labelAs === "h2" ? (
+        <h2 id={labelId} className="text-base font-medium">
+          {RANKED_VETO_LABEL}
+        </h2>
+      ) : (
+        <p className="text-base font-medium">{RANKED_VETO_LABEL}</p>
+      )}
       <p className="max-w-prose text-sm">
         {coverageSentence(topVetoCount, fixture.coverage_mass)}
       </p>

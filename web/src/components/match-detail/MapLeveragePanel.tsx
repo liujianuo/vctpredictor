@@ -66,8 +66,9 @@
  * scroll container is keyboard-reachable, which is what makes that
  * acceptable rather than a hidden-overflow failure. No cards, no uppercase
  * eyebrow label, no entrance animation. The section label is a plain `<p>`
- * (not `<h2>`/`<h3>`) because no page owns the match-detail heading
- * hierarchy yet (decision 1 — this milestone wires no route).
+ * by default and an `<h2>` when the page opts in via `labelAs="h2"`
+ * (decision 1 — the match-detail page owns the heading hierarchy; this
+ * panel stays neutral and lets the page choose through the prop).
  *
  * ## Uncalibrated threshold (decision 7 — MUST be revisited)
  *
@@ -103,6 +104,18 @@ export interface MapLeveragePanelProps {
    * re-derived from them (decision 2).
    */
   fixture: Fixture;
+  /**
+   * Which element renders `SECTION_LABEL`: `"p"` (default, the flat P14
+   * layout) or `"h2"` (when the match-detail page opts into a heading
+   * hierarchy). The visible text is `SECTION_LABEL` either way.
+   */
+  labelAs?: "p" | "h2";
+  /**
+   * The `id` placed on the label element. Only meaningful when `labelAs` is
+   * `"h2"` — the page sets its enclosing `<section>`'s `aria-labelledby`
+   * to this id so the landmark points at the heading.
+   */
+  labelId?: string;
 }
 
 /**
@@ -283,18 +296,24 @@ function playedSentence(row: MapLeverage, topVetoCount: number): string {
  * @param props.fixture - The fixture whose `map_leverage` and
  *   `coverage_mass` are displayed; team names, the coverage sentence and the
  *   backing denominators come from the same object.
- * @returns A `<div>` with, in order: the `SECTION_LABEL` paragraph, the
- *   always-rendered `coverageSentence` paragraph (which states the absence
- *   when there are no vetos), and then exactly one of (i)
- *   `NO_LEVERAGE_NOTE` when `map_leverage` is empty, or (ii) the optional
- *   `LITTLE_EFFECT_NOTE`, the single `MapLeverageShapeKey` legend, and the
- *   leverage table. The table has one `<tr>` per `map_leverage` entry in
- *   wire order (keyed by `map_name`), each carrying a `MapLeverageGlyph`
- *   plus the "if played · if not" percentages.
+ * @param props.labelAs - `"p"` (default) or `"h2"` for the `SECTION_LABEL`
+ *   element (the page chooses; see the prop doc).
+ * @param props.labelId - The label element's `id` when `labelAs` is `"h2"`.
+ * @returns A `<div>` with, in order: the `SECTION_LABEL` element (a `<p>` by
+ *   default, an `<h2>` when `labelAs` is `"h2"`), the always-rendered
+ *   `coverageSentence` paragraph (which states the absence when there are no
+ *   vetos), and then exactly one of (i) `NO_LEVERAGE_NOTE` when
+ *   `map_leverage` is empty, or (ii) the optional `LITTLE_EFFECT_NOTE`, the
+ *   single `MapLeverageShapeKey` legend, and the leverage table. The table
+ *   has one `<tr>` per `map_leverage` entry in wire order (keyed by
+ *   `map_name`), each carrying a `MapLeverageGlyph` plus the "if played ·
+ *   if not" percentages.
  * @throws Nothing — every helper it calls is total over the wire types.
  */
 export function MapLeveragePanel({
   fixture,
+  labelAs = "p",
+  labelId,
 }: MapLeveragePanelProps): JSX.Element {
   const rows = fixture.map_leverage;
   const topVetoCount = fixture.top_vetos.length;
@@ -303,9 +322,16 @@ export function MapLeveragePanel({
 
   return (
     <div className="flex flex-col gap-3">
-      {/* Plain visible label, deliberately not an <h2>/<h3>: no page owns
-          the match-detail heading hierarchy yet (decision 1). */}
-      <p className="text-base font-medium">{SECTION_LABEL}</p>
+      {/* Visible label; a plain <p> by default, an <h2> only when the
+          match-detail page opts in via labelAs (decision 1 — the page owns
+          the heading hierarchy, this panel stays neutral). */}
+      {labelAs === "h2" ? (
+        <h2 id={labelId} className="text-base font-medium">
+          {SECTION_LABEL}
+        </h2>
+      ) : (
+        <p className="text-base font-medium">{SECTION_LABEL}</p>
+      )}
       <p className="max-w-prose text-sm">
         {coverageSentence(topVetoCount, fixture.coverage_mass)}
       </p>

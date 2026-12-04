@@ -14,13 +14,16 @@
  * the other. It is not repeated per tier — the per-tier coverage lines
  * already carry constraint 1.
  *
- * ## Section landmarks without a heading hierarchy (decision 6)
+ * ## Section landmarks and heading hierarchy (decision 6)
  *
- * Each tier is wrapped in a `<section aria-label=…>` with labels "Overall
- * result", "Map leverage" and "Likely vetos", so landmarks exist without
- * committing to heading levels. No page owns the match-detail heading
- * hierarchy yet (P15 wires no route), so no `<h1>`/`<h2>` and no team
- * header are rendered here — the future route owns those.
+ * Each tier is wrapped in a `<section>`. By default (`headings` false) the
+ * sections carry `aria-label` with labels "Overall result", "Map leverage"
+ * and "Likely vetos", so landmarks exist without committing to heading
+ * levels. When `headings` is true (the match detail page opts in), the
+ * sections switch to `aria-labelledby` pointing at one `<h2>` per tier, so
+ * the visible heading doubles as the accessible label and there is no
+ * duplicate label. The `<h1>`/team header still belongs to the page
+ * (`app/match/[matchId]/page.tsx`), never this view.
  *
  * ## Scalar props, not the artifact (decision 6)
  *
@@ -47,6 +50,20 @@ import { OverallResultPanel } from "./OverallResultPanel";
 import { RankedVetoPanel } from "./RankedVetoPanel";
 import { ReconciliationNote } from "./ReconciliationNote";
 
+/** Visible Tier A label, rendered as an `<h2>` only when `headings` is on. */
+const OVERALL_RESULT_LABEL = "Overall result";
+
+/**
+ * Fixed `id`s for the three tier headings, used only when `headings` is on.
+ * They are fixed (not `useId()`) because the match detail page renders at
+ * most one `MatchDetailView` per page; the ids are unique per view by
+ * construction and stable across server/client render for the static
+ * export.
+ */
+const OVERALL_HEADING_ID = "match-overall-result";
+const LEVERAGE_HEADING_ID = "match-map-leverage";
+const VETOS_HEADING_ID = "match-likely-vetos";
+
 /** Props of the composed match view (see component doc). */
 export interface MatchDetailViewProps {
   /**
@@ -67,6 +84,13 @@ export interface MatchDetailViewProps {
    * fixture (it lives on `Artifact.knobs`, not `Fixture`).
    */
   sampleCount: number;
+  /**
+   * When `true`, render one visible `<h2>` per tier and switch each
+   * `<section>` from `aria-label` to `aria-labelledby` (pointing at its
+   * heading). Defaults to `false`, which preserves the flat P15 layout and
+   * the existing tests unchanged. The match detail page passes `true`.
+   */
+  headings?: boolean;
 }
 
 /**
@@ -77,9 +101,13 @@ export interface MatchDetailViewProps {
  * @param props.intervalsPresent - `artifact.intervals_present` for the
  *   artifact this fixture came from.
  * @param props.sampleCount - `artifact.knobs.n_samples` for the note.
- * @returns A `<div>` stacking the three `<section aria-label=…>` tiers in
- *   A → B → C order, with exactly one `ReconciliationNote` between Tier A
- *   and Tier B. No page `<h1>`, team header or route chrome is rendered.
+ * @param props.headings - When `true`, render one `<h2>` per tier and use
+ *   `aria-labelledby` instead of `aria-label` (default `false`).
+ * @returns A `<div>` stacking the three `<section>` tiers in A → B → C
+ *   order, with exactly one `ReconciliationNote` between Tier A and Tier B.
+ *   Without `headings` the sections use `aria-label`; with `headings` they
+ *   use `aria-labelledby` pointing at an `<h2>` per tier. No page `<h1>`,
+ *   team header or route chrome is rendered.
  * @throws Error — propagated from any tier panel when the fixture's
  *   vectors are malformed or a veto step is missing a team (those are
  *   "payload and view disagree" failures that must not render silently
@@ -89,7 +117,43 @@ export function MatchDetailView({
   fixture,
   intervalsPresent,
   sampleCount,
+  headings = false,
 }: MatchDetailViewProps): JSX.Element {
+  if (headings) {
+    return (
+      <div className="flex flex-col gap-8">
+        <section aria-labelledby={OVERALL_HEADING_ID}>
+          <h2 id={OVERALL_HEADING_ID} className="text-base font-medium">
+            {OVERALL_RESULT_LABEL}
+          </h2>
+          <OverallResultPanel
+            fixture={fixture}
+            intervalsPresent={intervalsPresent}
+          />
+        </section>
+        <ReconciliationNote
+          topVetoCount={fixture.top_vetos.length}
+          coverageMass={fixture.coverage_mass}
+          sampleCount={sampleCount}
+        />
+        <section aria-labelledby={LEVERAGE_HEADING_ID}>
+          <MapLeveragePanel
+            fixture={fixture}
+            labelAs="h2"
+            labelId={LEVERAGE_HEADING_ID}
+          />
+        </section>
+        <section aria-labelledby={VETOS_HEADING_ID}>
+          <RankedVetoPanel
+            fixture={fixture}
+            labelAs="h2"
+            labelId={VETOS_HEADING_ID}
+          />
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-8">
       <section aria-label="Overall result">

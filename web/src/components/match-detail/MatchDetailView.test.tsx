@@ -154,7 +154,7 @@ describe("MatchDetailView — composition", () => {
     expect(container.textContent ?? "").toContain(INTERVALS_ABSENT_NOTE);
   });
 
-  it("renders every corpus fixture, or fails loudly on the known Bo5 band-length data bug", () => {
+  it("renders every corpus fixture without throwing", () => {
     const files = [
       "dev_artifact.json",
       "edge_intervals_absent.json",
@@ -166,35 +166,20 @@ describe("MatchDetailView — composition", () => {
     for (const file of files) {
       const artifact = readArtifact(file);
       for (const fixture of artifact.fixtures) {
-        const renderFixture = () =>
+        // The 074 fail-loudly branch for the Bo5 band-length data bug
+        // is gone: task 075 (P15b) fixed the shared builder so every
+        // Bo5 fixture now carries length-6 veto_sensitivity vectors
+        // parallel to its series_probabilities (regenerated corpus +
+        // golden, guarded by tests/test_presentation_fixture_corpus.py).
+        expect(() =>
           render(
             <MatchDetailView
               fixture={fixture}
               intervalsPresent={artifact.intervals_present}
               sampleCount={artifact.knobs.n_samples}
             />,
-          );
-
-        // Pre-existing fixture data bug, out of scope for 074 (which
-        // forbids fixture/Python changes): dev_artifact's two Bo5
-        // fixtures carry veto_sensitivity.unweighted_band_low/high of
-        // length 4 (the P7b builder `_make_veto_sensitivity` hardcodes
-        // the Bo3 shape) while series_probabilities is length 6. Tier A
-        // therefore refuses to overlay those misaligned bands — the
-        // correct fail-loudly behaviour — and the view throws. P19 owns
-        // Bo5 treatment. Asserting the specific error here keeps the
-        // suite green while flagging the bug; a fixture fix flips this
-        // branch and requires updating the assertion.
-        const bandLength =
-          fixture.overall.veto_sensitivity.unweighted_band_low.length;
-        const malformedBo5Bands =
-          fixture.best_of_int === 5 &&
-          bandLength !== fixture.overall.series_probabilities.length;
-        if (malformedBo5Bands) {
-          expect(renderFixture).toThrow(/must be parallel to probabilities/);
-        } else {
-          expect(renderFixture).not.toThrow();
-        }
+          ),
+        ).not.toThrow();
       }
     }
   });
@@ -234,5 +219,79 @@ describe("MatchDetailView — §8 constraint 2 and decision 7 guards", () => {
     expect(
       container.querySelector("[data-reconciliation-note]")?.textContent,
     ).not.toContain(weightedAverageText);
+  });
+});
+
+describe("MatchDetailView — headings mode", () => {
+  /**
+   * Renders the composed view with `headings` on, the mode the match
+   * detail page opts into so the page's `<h1>` sits above one `<h2>` per
+   * tier.
+   *
+   * @returns The rendered container from `@testing-library/react`.
+   * @throws Nothing — `MatchDetailView` may throw when the fixture's
+   *   vectors are malformed (a "payload and view disagree" failure).
+   */
+  function renderHeadings(): HTMLElement {
+    return render(
+      <MatchDetailView
+        fixture={UNANIMOUS_FIXTURE}
+        intervalsPresent={false}
+        sampleCount={30}
+        headings
+      />,
+    ).container;
+  }
+
+  it("renders exactly three h2 headings in A → B → C order", () => {
+    const container = renderHeadings();
+    const headings = Array.from(container.querySelectorAll("h2")).map(
+      (element) => element.textContent,
+    );
+    expect(headings).toEqual([
+      "Overall result",
+      "Map leverage",
+      "Likely vetos",
+    ]);
+  });
+
+  it("points each section's aria-labelledby at its own h2", () => {
+    const container = renderHeadings();
+    const sections = Array.from(container.querySelectorAll("section"));
+    expect(sections).toHaveLength(3);
+    for (const section of sections) {
+      const labelId = section.getAttribute("aria-labelledby");
+      expect(labelId).not.toBeNull();
+      const heading = container.querySelector(`#${labelId as string}`);
+      expect(heading).not.toBeNull();
+      expect(heading?.tagName).toBe("H2");
+      expect(section.contains(heading)).toBe(true);
+    }
+  });
+
+  it("drops aria-label on every section when headings are on", () => {
+    const container = renderHeadings();
+    for (const section of Array.from(container.querySelectorAll("section"))) {
+      expect(section.hasAttribute("aria-label")).toBe(false);
+    }
+  });
+
+  it("renders no h1 in headings mode (the page owns the h1)", () => {
+    const container = renderHeadings();
+    expect(container.querySelectorAll("h1")).toHaveLength(0);
+  });
+
+  // The default layout is unchanged by the prop: labels stay <p> elements
+  // and the sections keep aria-label (no heading hierarchy leaked in).
+  it("keeps the default layout label-free of h2 and h1", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+    expect(container.querySelectorAll("h1")).toHaveLength(0);
+    expect(container.querySelectorAll("h2")).toHaveLength(0);
+    const labelParagraphs = Array.from(container.querySelectorAll("p")).filter(
+      (element) =>
+        element.textContent === "Map leverage" ||
+        element.textContent === "Likely vetos",
+    );
+    expect(labelParagraphs).toHaveLength(2);
   });
 });
