@@ -336,6 +336,79 @@ def test_error_event_url_substring_not_enough(tmp_path):
         load_config(write_json(tmp_path, data))
 
 
+# --------------------------------------------------------------------------
+# fixture_event_urls (P17, rule 7) — optional, same per-entry rules
+# --------------------------------------------------------------------------
+
+
+def test_fixture_event_urls_absent_defaults_empty(tmp_path):
+    # The key is optional: a config written before P17 must still load,
+    # with fixture_event_urls == ().
+    cfg = load_config(write_json(tmp_path, base_config_data()))
+    assert cfg.fixture_event_urls == ()
+
+
+def test_fixture_event_urls_empty_list_gives_empty(tmp_path):
+    # An explicit empty list is the off-season state and is valid.
+    data = base_config_data()
+    data["fixture_event_urls"] = []
+    cfg = load_config(write_json(tmp_path, data))
+    assert cfg.fixture_event_urls == ()
+
+
+def test_fixture_event_urls_preserved_in_order(tmp_path):
+    data = base_config_data()
+    data["fixture_event_urls"] = [
+        (
+            "https://www.vlr.gg/event/matches/2976/vct-2026-emea-stage-2/"
+            "?group=upcoming"
+        ),
+        (
+            "https://www.vlr.gg/event/matches/2863/vct-2026-emea-stage-1/"
+            "?group=upcoming"
+        ),
+    ]
+    cfg = load_config(write_json(tmp_path, data))
+    assert cfg.fixture_event_urls == tuple(data["fixture_event_urls"])
+
+
+def test_error_fixture_event_url_not_vlr(tmp_path):
+    data = base_config_data()
+    data["fixture_event_urls"] = ["https://example.com/event/matches/1/foo"]
+    with pytest.raises(ConfigError, match="vlr.gg"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_duplicate_fixture_event_url(tmp_path):
+    data = base_config_data()
+    url = (
+        "https://www.vlr.gg/event/matches/2976/vct-2026-emea-stage-2/"
+        "?group=upcoming"
+    )
+    data["fixture_event_urls"] = [url, url]
+    with pytest.raises(ConfigError, match="duplicate fixture_event_urls"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_fixture_event_urls_not_list(tmp_path):
+    data = base_config_data()
+    data["fixture_event_urls"] = (
+        "https://www.vlr.gg/event/matches/2976/?group=upcoming"
+    )
+    with pytest.raises(ConfigError, match="fixture_event_urls"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_real_config_loads_fixture_event_urls():
+    cfg = load_config()
+    assert len(cfg.fixture_event_urls) == 2
+    assert all(
+        u.startswith("https://www.vlr.gg/event/")
+        for u in cfg.fixture_event_urls
+    )
+    assert all("group=upcoming" in u for u in cfg.fixture_event_urls)
+
+
 def test_error_corrupt_json(tmp_path):
     path = tmp_path / "config.json"
     path.write_text("{not json", encoding="utf-8")

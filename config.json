@@ -30,5 +30,9 @@
   "event_urls": [
     "https://www.vlr.gg/event/matches/2976/vct-2026-emea-stage-2/?group=completed",
     "https://www.vlr.gg/event/matches/2863/vct-2026-emea-stage-1/?group=completed"
+  ],
+  "fixture_event_urls": [
+    "https://www.vlr.gg/event/matches/2976/vct-2026-emea-stage-2/?group=upcoming",
+    "https://www.vlr.gg/event/matches/2863/vct-2026-emea-stage-1/?group=upcoming"
   ]
 }

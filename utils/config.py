@@ -207,6 +207,7 @@ class Config:
     eras: tuple[Era, ...]
     active_era: Era
     event_urls: tuple[str, ...]
+    fixture_event_urls: tuple[str, ...] = ()
 
     def era_as_of(self, d: date) -> Era:
         """Find the era whose window contains a given date.
@@ -282,18 +283,74 @@ class Config:
         return self.era_as_of(date.today()).contains_map(name)
 
 
+def _normalize_event_urls(
+    raw, key_name: str, *, allow_empty: bool
+) -> tuple[str, ...]:
+    """Validate and normalise an event-URL list from ``config.json``.
+
+    Shared by the ``event_urls`` and ``fixture_event_urls`` rules so
+    the per-entry validation (absolute ``https://www.vlr.gg/event/``
+    prefix, string type, no duplicates) lives in exactly one place.
+    ``event_urls`` requires at least one entry (the training scrape
+    needs somewhere to start); ``fixture_event_urls`` may be absent or
+    empty (off-season is a real state), which is the one behavioural
+    difference the ``allow_empty`` flag encodes.
+
+    Args:
+        raw: The raw value read from ``config.json`` for this key.
+            Must be a ``list`` (and, when ``allow_empty`` is False,
+            non-empty).
+        key_name: The config key being validated (``"event_urls"`` or
+            ``"fixture_event_urls"``), used only to make error
+            messages name the offending key.
+        allow_empty: When ``True``, an empty list is valid and yields
+            ``()``; when ``False``, an empty list raises.
+
+    Returns:
+        A ``tuple`` of the validated URL strings, in list order, with
+        no duplicates.
+
+    Raises:
+        ConfigError: If ``raw`` is not a list (or is empty when
+            ``allow_empty`` is False), if any entry is not a string or
+            does not start with ``https://www.vlr.gg/event/``, or if
+            two entries are identical.
+    """
+    if not isinstance(raw, list) or (len(raw) == 0 and not allow_empty):
+        if allow_empty:
+            raise ConfigError(f"{key_name} must be a list")
+        raise ConfigError(f"{key_name} must be a non-empty list")
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for entry in raw:
+        if not isinstance(entry, str) or not entry.startswith(
+            "https://www.vlr.gg/event/"
+        ):
+            raise ConfigError(
+                f"{key_name} entry must be an absolute vlr.gg event URL "
+                f"starting with https://www.vlr.gg/event/: {entry!r}"
+            )
+        if entry in seen:
+            raise ConfigError(f"duplicate {key_name} entry: {entry!r}")
+        seen.add(entry)
+        normalized.append(entry)
+    return tuple(normalized)
+
+
 def load_config(path: _PATH_T = None, as_of: Optional[date] = None) -> Config:
     """Load, parse and validate ``config.json`` into a :class:`Config`.
 
-    Reads the JSON file at ``path``, then runs it through six
+    Reads the JSON file at ``path``, then runs it through seven
     validation rules in order (required keys present; each era has a
     non-empty, duplicate-free map pool; each era's dates parse and
     ``end`` is strictly after ``start``; era windows are contiguous
     and non-overlapping with at most one open-ended era; ``active_era``
-    names a real era, optionally checked against ``as_of``; and
+    names a real era, optionally checked against ``as_of``;
     ``event_urls`` is a non-empty list of unique absolute vlr.gg event
-    URLs). Any rule failing raises :class:`ConfigError` immediately —
-    this function never returns a partially-valid ``Config``.
+    URLs; and ``fixture_event_urls``, when present, is a possibly-empty
+    list of unique absolute vlr.gg event URLs). Any rule failing raises
+    :class:`ConfigError` immediately — this function never returns a
+    partially-valid ``Config``.
 
     Args:
         path: Path to the config JSON file. ``None`` (the default)
@@ -322,7 +379,9 @@ def load_config(path: _PATH_T = None, as_of: Optional[date] = None) -> Config:
             era, if ``as_of`` is given and is not a
             ``date``/``datetime`` or does not fall within
             ``active_era``'s window, or if ``event_urls`` is empty,
-            malformed, or contains duplicates.
+            malformed, or contains duplicates; or if
+            ``fixture_event_urls`` is malformed (not a list, a non-vlr
+            / non-``/event/`` URL, or a duplicate entry).
     """
     if path is None:
         path = DEFAULT_CONFIG_PATH
@@ -451,27 +510,25 @@ def load_config(path: _PATH_T = None, as_of: Optional[date] = None) -> Config:
             )
 
     # Rule 6: non-empty event_urls, all absolute vlr.gg URLs with /event/.
-    urls = raw["event_urls"]
-    if not isinstance(urls, list) or len(urls) == 0:
-        raise ConfigError("event_urls must be a non-empty list")
-    event_urls: list[str] = []
-    seen_urls: set[str] = set()
-    for u in urls:
-        if not isinstance(u, str) or not u.startswith("https://www.vlr.gg/event/"):
-            raise ConfigError(
-                "event_urls entry must be an absolute vlr.gg event URL "
-                f"starting with https://www.vlr.gg/event/: {u!r}"
-            )
-        if u in seen_urls:
-            raise ConfigError(f"duplicate event_urls entry: {u!r}")
-        seen_urls.add(u)
-        event_urls.append(u)
+    event_urls = _normalize_event_urls(
+        raw["event_urls"], "event_urls", allow_empty=False
+    )
+
+    # Rule 7: optional fixture_event_urls (D4, P17). Absent or empty is
+    # valid (off-season); otherwise the same per-entry rules as
+    # event_urls apply, keyed under the new key name.
+    fixture_event_urls = _normalize_event_urls(
+        raw.get("fixture_event_urls", []),
+        "fixture_event_urls",
+        allow_empty=True,
+    )
 
     return Config(
         region=region,
         eras=tuple(eras),
         active_era=active,
-        event_urls=tuple(event_urls),
+        event_urls=event_urls,
+        fixture_event_urls=fixture_event_urls,
     )
 
 
