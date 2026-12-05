@@ -1,0 +1,310 @@
+"""Command-line upcoming-fixture scraper (roadmap P17).
+
+Resolves the scheduled (not yet played) vlr.gg matches for the
+configured upcoming event URLs and writes them to
+``<output-dir>/<version>/upcoming_fixtures.json`` in the exact D2/D3
+record shape the P5 export already reads. It deliberately uses the
+*uncached* resolver (:func:`scraper.upcoming.get_upcoming_fixtures`),
+so a schedule or an about-to-play match is never poisoned by the M7
+page/match cache.
+
+Exit codes (all-or-nothing write, D9):
+
+- ``0`` — every configured event URL was processed and the file was
+  written (including the off-season ``"fixtures": []`` case).
+- ``1`` — at least one event or individual match page failed with a
+  fetch/parse error (retryable); nothing is written.
+- ``2`` — the robots.txt fetch failed, so the run aborted before any
+  event was touched; nothing is written.
+- ``3`` — no fetch/parse failure, but at least one event or match page
+  was disallowed by robots.txt (a policy stop, distinct from ``1`` so
+  automation retrying on ``1`` never retries a policy-disallowed URL);
+  nothing is written.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+import tempfile
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+from scraper import upcoming, vlr
+from utils import config
+from utils.table_io import DEFAULT_OUTPUT_DIR
+
+logger = logging.getLogger(__name__)
+
+# D8: the output filename under <output-dir>/<version>/. P18 decides
+# whether the export's default switches to this file.
+UPCOMING_FIXTURES_FILENAME = "upcoming_fixtures.json"
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse the scrape_fixtures.py command line.
+
+    Args:
+        argv: The argument list to parse; ``None`` (the default) uses
+            ``sys.argv[1:]`` (argparse's standard behavior). Passed
+            through explicitly so tests can exercise the flags without
+            touching the process-wide ``sys.argv``.
+
+    Returns:
+        An ``argparse.Namespace`` with four attributes:
+        ``event_url`` (``list[str] | None``; ``None`` unless
+        ``--event-url`` was given), ``output_dir`` (``str``, default
+        ``"data"``), ``version`` (``str``, default ``"v1"``) and
+        ``out`` (``str | None``; ``None`` means derive the path from
+        ``output_dir``/``version``/``UPCOMING_FIXTURES_FILENAME``).
+
+    Raises:
+        SystemExit: On invalid arguments (argparse's standard behavior,
+            e.g. an unknown flag).
+    """
+    parser = argparse.ArgumentParser(
+        description=(
+            "Resolve the configured upcoming vlr.gg matches and write "
+            "upcoming_fixtures.json atomically to "
+            "<output-dir>/<version>/, using no page/match cache."
+        )
+    )
+    parser.add_argument(
+        "--event-url",
+        action="append",
+        default=None,
+        help=(
+            "upcoming event listing URL to scrape; repeatable. Replaces "
+            "the configured fixture_event_urls for this run."
+        ),
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=str(DEFAULT_OUTPUT_DIR),
+        help=(
+            "parent directory the version subdirectory lives under "
+            f"(default: {DEFAULT_OUTPUT_DIR})"
+        ),
+    )
+    parser.add_argument(
+        "--version",
+        default="v1",
+        help="output subdirectory name under --output-dir (default: v1)",
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        help=(
+            "explicit output path; overrides --output-dir/--version "
+            "(default: <output-dir>/<version>/upcoming_fixtures.json)"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def write_fixtures_file(
+    path, run: upcoming.UpcomingRun, scraped_at: str, event_urls
+) -> None:
+    """Write a run's fixtures atomically to ``path`` (D9's write half).
+
+    Serializes the payload
+    ``{"fixtures": [...], "scraped_at": "...", "source_event_urls": [...]}``
+    with the repo's ``json.dumps(..., indent=2, sort_keys=True) + "\n"``
+    convention,
+    writing to a temp file created in the same directory and then
+    ``os.replace``-ing it onto the target, so on any raise the
+    pre-existing file is untouched and no stray temp file is left
+    behind. This reimplements export D15 locally rather than importing
+    a private driver helper (no driver-to-driver import).
+
+    Args:
+        path: The destination file path; its parent directory is
+            created if missing.
+        run: The :class:`scraper.upcoming.UpcomingRun` whose
+            ``fixtures`` are serialized (one ``to_record()`` each).
+        scraped_at: The naive-UTC ``isoformat(timespec="seconds")``
+            timestamp recorded under the top-level ``scraped_at`` key.
+        event_urls: The event URLs actually scraped this run, recorded
+            under ``source_event_urls`` in iteration order.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If the directory cannot be created, the temp file
+            cannot be created/written, or the ``os.replace`` fails.
+        TypeError: If ``path`` is not path-like or the payload is not
+            JSON-serializable (propagated from ``json.dumps``).
+    """
+    payload = {
+        "fixtures": [fixture.to_record() for fixture in run.fixtures],
+        "scraped_at": scraped_at,
+        "source_event_urls": list(event_urls),
+    }
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = None
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(
+            dir=path.parent, prefix=path.name + ".", suffix=".tmp"
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = None
+            handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp_path is not None:
+            try:
+                os.remove(tmp_path)
+            except FileNotFoundError:
+                pass
+
+
+def _build_summary(
+    run: upcoming.UpcomingRun, total_events: int, *, written: bool
+) -> str:
+    """Build the one-line run summary shared by every exit path.
+
+    Args:
+        run: The resolved :class:`scraper.upcoming.UpcomingRun`.
+        total_events: The number of event URLs configured for the run.
+        written: ``True`` when the file was written (the success path),
+            ``False`` on every failure path.
+
+    Returns:
+        The formatted summary string.
+
+    Raises:
+        Nothing; pure string formatting.
+    """
+    ok = total_events - len(run.failed_events) - len(run.disallowed_events)
+    parts = [f"{ok}/{total_events} events ok"]
+    if run.failed_events:
+        parts.append(
+            f"{len(run.failed_events)} failed ({', '.join(run.failed_events)})"
+        )
+    elif run.disallowed_events:
+        parts.append("0 failed")
+    if run.disallowed_events:
+        parts.append(
+            f"{len(run.disallowed_events)} disallowed by robots"
+            f" ({', '.join(run.disallowed_events)})"
+        )
+    elif run.failed_events:
+        parts.append("0 disallowed by robots")
+    if written:
+        parts.append(f"{len(run.fixtures)} fixtures written")
+    else:
+        parts.append(f"{len(run.fixtures)} fixtures resolved (not written)")
+    for reason in sorted(run.excluded):
+        parts.append(f"excluded {reason}={len(run.excluded[reason])}")
+    if run.failed_matches:
+        n = len(run.failed_matches)
+        page_word = "page" if n == 1 else "pages"
+        parts.append(f"{n} match {page_word} failed to fetch/parse")
+    if run.disallowed_matches:
+        n = len(run.disallowed_matches)
+        page_word = "page" if n == 1 else "pages"
+        parts.append(f"{n} match {page_word} disallowed by robots")
+    return "; ".join(parts)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the upcoming-fixture scraper end to end.
+
+    Logging is configured first. The robots.txt parser is fetched once
+    up front; if that fetch fails the run aborts with exit ``2`` before
+    any event is touched. The event URLs come from the repeatable
+    ``--event-url`` flag when given, else from
+    ``config.ACTIVE.fixture_event_urls`` (an empty list is a valid
+    off-season state, logged at WARNING). The resolver runs once, and a
+    single ``scraped_at`` (naive UTC, second precision) is computed for
+    the write. On success (no failed/disallowed events or matches) the
+    file is written atomically and exit ``0`` returned; on fetch/parse
+    failures exit ``1``; on robots-disallowed-only exit ``3`` — nothing
+    is written in either nonzero case, so an existing file is left
+    untouched.
+
+    Args:
+        argv: The argument list to parse (see :func:`parse_args`);
+            ``None`` means ``sys.argv[1:]``.
+
+    Returns:
+        ``0`` on success, ``1`` on fetch/parse failure, ``2`` on
+        robots.txt fetch failure, ``3`` on robots-disallowed-only.
+
+    Raises:
+        Nothing; all expected failure modes are converted to exit
+            codes. Programming errors (e.g. a bug in the resolver)
+            propagate as normal exceptions rather than being swallowed.
+    """
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    try:
+        robots_parser = vlr.fetch_robots_parser()
+    except vlr.VlrFetchError as exc:
+        logger.error(
+            "aborting: could not fetch robots.txt (%s); "
+            "not scraping without knowing the rules",
+            exc,
+        )
+        return 2
+
+    if args.event_url is not None:
+        event_urls = tuple(args.event_url)
+    else:
+        event_urls = config.ACTIVE.fixture_event_urls
+
+    if not event_urls:
+        logger.warning(
+            "no fixture event URLs configured; writing an empty fixture list"
+        )
+
+    run = upcoming.get_upcoming_fixtures(event_urls, robots_parser)
+    scraped_at = datetime.now(UTC).replace(
+        tzinfo=None, microsecond=0
+    ).isoformat(timespec="seconds")
+
+    if run.failed_events or run.failed_matches:
+        logger.warning(
+            "summary: %s",
+            _build_summary(run, len(event_urls), written=False),
+        )
+        return 1
+    if run.disallowed_events or run.disallowed_matches:
+        logger.warning(
+            "summary: %s",
+            _build_summary(run, len(event_urls), written=False),
+        )
+        return 3
+
+    out_path = (
+        Path(args.out)
+        if args.out is not None
+        else Path(args.output_dir) / args.version / UPCOMING_FIXTURES_FILENAME
+    )
+    write_fixtures_file(out_path, run, scraped_at, event_urls)
+    logger.info(
+        "summary: %s",
+        _build_summary(run, len(event_urls), written=True),
+    )
+    logger.info("wrote %d fixture(s) to %s", len(run.fixtures), out_path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
