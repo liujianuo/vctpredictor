@@ -23,6 +23,13 @@
  * adding one is out of scope (decision 8). Likewise `MatchDetailView`'s
  * malformed-vector throw is not caught: a bad fixture must fail the build.
  *
+ * ## P16 stale banner
+ *
+ * The page renders the shared `ArtifactStateNotices` as the FIRST child of
+ * `<main>` (before the back link), so the client-side stale-artifact banner
+ * appears on this screen exactly as it does on the fixture list. The
+ * uncaught-throw contract above is unchanged by P16.
+ *
  * ## Off-season placeholder (decision 7)
  *
  * Next 16's `output: "export"` rejects a dynamic route whose
@@ -50,6 +57,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { JSX } from "react";
 
+import { ArtifactStateNotices } from "@/components/artifact-state";
 import { FixtureTimestamp } from "@/components/fixtures";
 import { MatchDetailView } from "@/components/match-detail";
 import { getArtifact } from "@/data/loadArtifact";
@@ -138,6 +146,8 @@ export interface MatchPageBodyProps {
   intervalsPresent: boolean;
   /** `artifact.knobs.n_samples` for the reconciliation note. */
   sampleCount: number;
+  /** `artifact.generated_at` for the stale-artifact banner (P16). */
+  generatedAt: string;
 }
 
 /**
@@ -151,8 +161,11 @@ export interface MatchPageBodyProps {
  * @param props.fixture - The matched fixture to display.
  * @param props.intervalsPresent - `artifact.intervals_present`.
  * @param props.sampleCount - `artifact.knobs.n_samples`.
- * @returns The page `<main>` with the back link, `<h1>`, metadata line and
- *   composed match view, using the same container classes as `app/page.tsx`.
+ * @param props.generatedAt - `artifact.generated_at`, forwarded to the
+ *   stale-artifact banner rendered as the first child of `<main>`.
+ * @returns The page `<main>` with the stale-artifact banner, the back link,
+ *   `<h1>`, metadata line and composed match view, using the same container
+ *   classes as `app/page.tsx`.
  * @throws Error — propagated from `MatchDetailView` when the fixture's
  *   vectors are malformed (a bad fixture must fail the build, never render
  *   partially wrong).
@@ -161,9 +174,11 @@ export function MatchPageBody({
   fixture,
   intervalsPresent,
   sampleCount,
+  generatedAt,
 }: MatchPageBodyProps): JSX.Element {
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 p-8 font-sans">
+      <ArtifactStateNotices generatedAt={generatedAt} />
       <Link href="/" className="text-sm text-muted hover:underline">
         ← All fixtures
       </Link>
@@ -215,6 +230,7 @@ export default async function MatchPage({
       fixture={fixture}
       intervalsPresent={artifact.intervals_present}
       sampleCount={artifact.knobs.n_samples}
+      generatedAt={artifact.generated_at}
     />
   );
 }

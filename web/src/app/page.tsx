@@ -1,3 +1,4 @@
+import { ArtifactStateNotices } from "@/components/artifact-state";
 import { FixtureList } from "@/components/fixtures";
 import { getArtifact } from "@/data/loadArtifact";
 
@@ -24,6 +25,11 @@ import { getArtifact } from "@/data/loadArtifact";
  * (`FixtureTimestamp`, inside `FixtureList`) is a `"use client"` component,
  * because decision G needs the browser's timezone after hydration.
  *
+ * P16 renders the shared `ArtifactStateNotices` as the FIRST child of
+ * `<main>` (before the `<h1>`), so the client-side stale-artifact banner
+ * appears on this screen without changing the Q3 build-time contract: a
+ * missing or schema-invalid artifact still fails `next build` loudly.
+ *
  * @returns The statically rendered fixture-list page JSX.
  * @throws ArtifactLoadError / ArtifactValidationError / ArtifactSourceError
  *   — propagated uncaught from `getArtifact()` so a bad artifact fails the
@@ -34,6 +40,7 @@ export default async function Home() {
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 p-8 font-sans">
+      <ArtifactStateNotices generatedAt={artifact.generated_at} />
       <h1 className="text-2xl font-semibold">Upcoming fixtures</h1>
       <FixtureList fixtures={artifact.fixtures} />
     </main>
