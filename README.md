@@ -1026,6 +1026,9 @@ python -m drivers.labels     --version v1     # four-way labels plus signed marg
 python -m drivers.splits     --version v1     # chronological train/test split
 ```
 
+These four steps are the data head of `scripts/pipeline.sh refresh` and
+`retrain` (see §14.7).
+
 ### 14.2 Training
 
 ```bash
@@ -1112,7 +1115,9 @@ cd web && npm install && npm run dev
 ```
 
 `--fixtures PATH` (e.g. the hand-maintained `fixtures.json`) overrides the
-default. `fixtures.example.json` documents the fixture-file shape.
+default. `fixtures.example.json` documents the fixture-file shape. The
+scrape-fixtures-then-export pair above is the tail of
+`scripts/pipeline.sh refresh` (see §14.7).
 
 ### 14.5a Upcoming fixtures (P17)
 
@@ -1155,6 +1160,49 @@ pytest -m "not slow"     # 1,304 tests, excludes end-to-end real-data driver run
 pytest                   # full suite, including 14 slow real-data tests
 cd web && npm test       # 130 tests across 23 files
 ```
+
+### 14.7 Pipeline script
+
+`scripts/pipeline.sh` sequences the existing `python -m drivers.*` CLIs into
+two entry points (decision F). It reimplements no driver logic: it threads one
+`--version` and `--output-dir` through every versioned driver and stops at the
+first nonzero exit, propagating that driver's code.
+
+```bash
+scripts/pipeline.sh refresh                 # scheduled chain, 5 steps
+scripts/pipeline.sh retrain                 # triggered refit, 12 steps
+```
+
+**`refresh`** runs `scrape` → `materialize` → `labels` → `scrape_fixtures` →
+`export_predictions`, against the already-fitted artifacts. The fixture scrape
+runs immediately before the export so the export reads the file this run wrote.
+
+**`retrain`** runs the data head first (`scrape`, `materialize`, `labels`), then
+`splits`, then the five export-consumed trainers in dependency order
+(`train_ordinal_logit`, `train_temperature_scaling`,
+`train_conditional_logit_ban`, `train_conditional_logit_pick`,
+`train_bootstrap_replicates`), then `model_provenance` (which stamps only after
+every trainer has succeeded), then the refresh tail (`scrape_fixtures`,
+`export_predictions`). Running the data head first is a deliberate deviation
+from the roadmap's literal "splits → … then refresh" order: Parquet is
+gitignored, so `splits` has no input on a fresh checkout. Every refresh step
+still runs exactly once. `train_binary_logit` and `train_multinomial_logit` are
+evaluation baselines and are not run here.
+
+Before training, `retrain` removes any existing `model_provenance.json`, so a
+half-finished retrain never leaves a stale completed stamp next to a new
+ordinal artifact.
+
+Contract and options:
+
+- `--version V` (default `v1`) and `--output-dir D` (default `data`) thread
+  through every versioned driver. A relative `--output-dir` resolves against the
+  repo root, not the caller's working directory.
+- `PYTHON=` overrides the interpreter (`python` by default).
+- Exit codes: `0` success, `64` usage error, otherwise the failing driver's own
+  code. A nonzero exit from any driver stops the chain — including
+  `scrape`/`scrape_fixtures` exit `3` (robots-disallowed only) — so the export
+  never runs on a stale `upcoming_fixtures.json`.
 
 ---
 

@@ -1,0 +1,361 @@
+"""Tests for ``scripts/pipeline.sh`` (P22, task 080).
+
+The script is a pure bash sequencer for the existing ``python -m
+drivers.*`` CLIs, so it is exercised through a recording interpreter
+shim rather than by running real drivers. Each test:
+
+- writes a tiny bash shim that logs its full argv (one line per call)
+  to ``$FAKE_LOG`` and exits ``$FAKE_FAIL_CODE`` when the invoked
+  module equals ``$FAKE_FAIL_MODULE``;
+- runs ``bash scripts/pipeline.sh`` with ``PYTHON=<shim>`` and
+  ``cwd=tmp_path``, which also proves D2's ``cd`` to the repo root.
+
+No network and no ``slow`` marker: no real driver ever runs.
+"""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SCRIPT = _REPO_ROOT / "scripts" / "pipeline.sh"
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("bash") is None,
+    reason="bash is required to run scripts/pipeline.sh",
+)
+
+
+def _write_shim(tmp_path):
+    """Write the recording interpreter shim and return its path.
+
+    The shim appends its full argv, one line per call, to the file
+    named by the ``FAKE_LOG`` environment variable. When the
+    ``FAKE_FAIL_MODULE`` environment variable names a driver module
+    (without the ``drivers.`` prefix) and the shim is invoked with that
+    module, it exits ``FAKE_FAIL_CODE``; otherwise it exits 0. It never
+    writes to stdout.
+
+    Args:
+        tmp_path: The pytest temporary directory to write the shim into.
+
+    Returns:
+        The :class:`pathlib.Path` of the executable shim.
+
+    Raises:
+        Nothing; the file is written with mode ``0o755``.
+    """
+    shim = tmp_path / "fake_python.sh"
+    shim.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' \"$0 $*\" >> \"$FAKE_LOG\"\n"
+        "if [[ \"${FAKE_FAIL_MODULE:-}\" != \"\" "
+        "&& \"$2\" == \"drivers.$FAKE_FAIL_MODULE\" ]]; then\n"
+        "  exit \"${FAKE_FAIL_CODE:-1}\"\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    shim.chmod(0o755)
+    return shim
+
+
+def _run(args, tmp_path, **env):
+    """Run the pipeline script under the recording shim.
+
+    Args:
+        args: The command-line arguments to pass after the script path.
+        tmp_path: The pytest temporary directory used as the working
+            directory (proving the script still finds ``drivers``).
+        **env: Extra environment variables for the script process, e.g.
+            ``FAKE_FAIL_MODULE`` and ``FAKE_FAIL_CODE``.
+
+    Returns:
+        A ``(CompletedProcess, list_of_logged_argv)`` tuple where the
+        list holds each shim log line as a raw string.
+
+    Raises:
+        Nothing; :func:`subprocess.run` captures output instead.
+    """
+    shim = _write_shim(tmp_path)
+    log_path = tmp_path / "calls.log"
+    full_env = dict(os.environ)
+    full_env.update(
+        {
+            "PYTHON": str(shim),
+            "FAKE_LOG": str(log_path),
+            **env,
+        }
+    )
+    proc = subprocess.run(
+        ["bash", str(_SCRIPT), *args],
+        cwd=str(tmp_path),
+        env=full_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    log_lines = log_path.read_text().splitlines() if log_path.exists() else []
+    return proc, log_lines
+
+
+def _driver_argv(line):
+    """Split one shim log line into ``[module, ...args]``.
+
+    Args:
+        line: One raw shim log line, i.e. the shim path, ``-m``, the
+            driver module and its arguments joined by single spaces.
+
+    Returns:
+        A list whose first element is the ``drivers.*`` module name and
+        whose remaining elements are that step's arguments, in order.
+
+    Raises:
+        Nothing; it assumes the shim log format described above.
+    """
+    return line.split()[2:]
+
+
+def test_refresh_argv_exact(tmp_path):
+    # The 5 refresh steps run in D4 order with exact argv.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["refresh", "--version", "v9", "--output-dir", str(out)], tmp_path
+    )
+    assert proc.returncode == 0
+    expected = [
+        ["drivers.scrape"],
+        ["drivers.materialize", "--version", "v9", "--output-dir", str(out)],
+        ["drivers.labels", "--version", "v9", "--output-dir", str(out)],
+        [
+            "drivers.scrape_fixtures",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
+        [
+            "drivers.export_predictions",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
+    ]
+    assert [_driver_argv(line) for line in log] == expected
+    assert "[5/5]" in proc.stderr
+    assert "refresh ok (5 steps)" in proc.stderr
+
+
+def test_retrain_argv_exact(tmp_path):
+    # The 12 retrain steps run in item 2's order with exact argv.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["retrain", "--version", "v9", "--output-dir", str(out)], tmp_path
+    )
+    assert proc.returncode == 0
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules == [
+        "drivers.scrape",
+        "drivers.materialize",
+        "drivers.labels",
+        "drivers.splits",
+        "drivers.train_ordinal_logit",
+        "drivers.train_temperature_scaling",
+        "drivers.train_conditional_logit_ban",
+        "drivers.train_conditional_logit_pick",
+        "drivers.train_bootstrap_replicates",
+        "drivers.model_provenance",
+        "drivers.scrape_fixtures",
+        "drivers.export_predictions",
+    ]
+    # Ordering: the three dependent trainers precede the stamp, which
+    # precedes the refresh tail (fixture scrape then export).
+    assert (
+        modules.index("drivers.train_ordinal_logit")
+        < modules.index("drivers.train_temperature_scaling")
+        < modules.index("drivers.train_bootstrap_replicates")
+        < modules.index("drivers.model_provenance")
+        < modules.index("drivers.scrape_fixtures")
+        < modules.index("drivers.export_predictions")
+    )
+    # model_provenance uses its default --drivers (no flag passed) and
+    # the export uses the P18 default --fixtures (no flag passed).
+    mp_argv = _driver_argv(log[modules.index("drivers.model_provenance")])
+    assert "--drivers" not in mp_argv
+    ep_argv = _driver_argv(log[modules.index("drivers.export_predictions")])
+    assert "--fixtures" not in ep_argv
+    # scrape runs exactly once (D5 avoids the double scrape).
+    assert modules.count("drivers.scrape") == 1
+    assert "retrain ok (12 steps)" in proc.stderr
+
+
+def test_refresh_defaults(tmp_path):
+    # Plain refresh threads the same defaults every driver uses.
+    proc, log = _run(["refresh"], tmp_path)
+    assert proc.returncode == 0
+    assert _driver_argv(log[0]) == ["drivers.scrape"]
+    assert _driver_argv(log[1]) == [
+        "drivers.materialize",
+        "--version",
+        "v1",
+        "--output-dir",
+        "data",
+    ]
+
+
+@pytest.mark.parametrize(
+    "subcommand,fail_module,code",
+    [
+        ("refresh", "scrape", "3"),
+        ("refresh", "scrape_fixtures", "1"),
+        ("refresh", "export_predictions", "1"),
+        ("retrain", "train_temperature_scaling", "1"),
+        ("retrain", "model_provenance", "1"),
+    ],
+)
+def test_stop_on_failure(tmp_path, subcommand, fail_module, code):
+    # The first nonzero exit stops the chain and is the script's code.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [subcommand, "--version", "v9", "--output-dir", str(out)],
+        tmp_path,
+        FAKE_FAIL_MODULE=fail_module,
+        FAKE_FAIL_CODE=code,
+    )
+    assert proc.returncode == int(code)
+    modules = [_driver_argv(line)[0] for line in log]
+    failing = "drivers." + fail_module
+    assert failing in modules
+    assert modules[modules.index(failing) + 1 :] == []
+    assert "FAILED at" in proc.stderr
+    assert fail_module in proc.stderr
+
+
+def test_scrape_fixtures_failure_stops_export(tmp_path):
+    # The P22 note from task 079: a failed fixture scrape must prevent
+    # the export from running on the previous upcoming_fixtures.json.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["refresh", "--version", "v9", "--output-dir", str(out)],
+        tmp_path,
+        FAKE_FAIL_MODULE="scrape_fixtures",
+        FAKE_FAIL_CODE="1",
+    )
+    assert proc.returncode == 1
+    modules = [_driver_argv(line)[0] for line in log]
+    assert "drivers.scrape_fixtures" in modules
+    assert "drivers.export_predictions" not in modules
+
+
+def test_stale_stamp_removed_on_failed_retrain(tmp_path):
+    # A half-finished retrain never keeps a stale completed stamp.
+    out_dir = tmp_path / "out"
+    version_dir = out_dir / "v9"
+    version_dir.mkdir(parents=True)
+    stamp = version_dir / "model_provenance.json"
+    stamp.write_text("{}\n")
+    proc, log = _run(
+        ["retrain", "--version", "v9", "--output-dir", str(out_dir)],
+        tmp_path,
+        FAKE_FAIL_MODULE="train_temperature_scaling",
+        FAKE_FAIL_CODE="1",
+    )
+    assert proc.returncode == 1
+    assert not stamp.exists()
+    modules = [_driver_argv(line)[0] for line in log]
+    assert "drivers.model_provenance" not in modules
+
+
+def test_stale_stamp_removed_before_training_on_success(tmp_path):
+    # A successful retrain removes the old stamp before any trainer runs.
+    out_dir = tmp_path / "out"
+    version_dir = out_dir / "v9"
+    version_dir.mkdir(parents=True)
+    stamp = version_dir / "model_provenance.json"
+    stamp.write_text("{}\n")
+    proc, _ = _run(
+        ["retrain", "--version", "v9", "--output-dir", str(out_dir)], tmp_path
+    )
+    assert proc.returncode == 0
+    assert not stamp.exists()
+    assert "removed stale model_provenance.json" in proc.stderr
+    removed_idx = proc.stderr.index("removed stale model_provenance.json")
+    train_idx = proc.stderr.index("train_ordinal_logit")
+    assert removed_idx < train_idx
+
+
+def test_refresh_never_removes_stamp(tmp_path):
+    # refresh runs against fitted artifacts and must leave the stamp alone.
+    out_dir = tmp_path / "out"
+    version_dir = out_dir / "v9"
+    version_dir.mkdir(parents=True)
+    stamp = version_dir / "model_provenance.json"
+    stamp.write_text("{}\n")
+    proc, _ = _run(
+        ["refresh", "--version", "v9", "--output-dir", str(out_dir)], tmp_path
+    )
+    assert proc.returncode == 0
+    assert stamp.exists()
+    assert "removed stale" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["deploy"],
+        ["refresh", "--bogus"],
+        ["refresh", "--version"],
+        ["refresh", "--version", "../x"],
+        ["refresh", "--version", ".."],
+        ["refresh", "--output-dir", ""],
+    ],
+)
+def test_usage_errors(args, tmp_path):
+    # Usage errors exit 64 and invoke no driver.
+    proc, log = _run(args, tmp_path)
+    assert proc.returncode == 64
+    assert log == []
+
+
+@pytest.mark.parametrize("args", [["--help"], ["refresh", "--help"]])
+def test_help(args, tmp_path):
+    # --help prints usage to stdout, exits 0 and invokes nothing.
+    proc, log = _run(args, tmp_path)
+    assert proc.returncode == 0
+    assert "Usage:" in proc.stdout
+    assert log == []
+
+
+def test_flag_equals_form(tmp_path):
+    # --flag=value threads identically to the space-separated form.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["refresh", "--version=v9", "--output-dir=" + str(out)], tmp_path
+    )
+    assert proc.returncode == 0
+    assert _driver_argv(log[0]) == ["drivers.scrape"]
+    assert _driver_argv(log[1]) == [
+        "drivers.materialize",
+        "--version",
+        "v9",
+        "--output-dir",
+        str(out),
+    ]
+
+
+def test_script_executable_in_git():
+    # The committed mode must be 100755.
+    proc = subprocess.run(
+        ["git", "ls-files", "-s", "scripts/pipeline.sh"],
+        cwd=str(_REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        pytest.skip("not inside a git checkout")
+    assert proc.stdout.split()[0] == "100755"
