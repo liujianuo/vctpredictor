@@ -51,10 +51,11 @@
  *
  * A `Date` parsed from `"...T10:00:00"` (no offset) is treated as *local*
  * time by the ECMAScript spec, which would silently defeat the UTC
- * interpretation. `parseScheduledAt` therefore appends a UTC designator to
- * offset-less inputs before parsing, and only leaves strings that already
- * carry `Z` or a `±HH:MM` offset untouched. Date-only strings are handled
- * too, for robustness, even though the wire schema emits date-times.
+ * interpretation. The shared `parseNaiveUtc` helper (moved to `@/time` at
+ * P16) therefore appends a UTC designator to offset-less inputs before
+ * parsing, and only leaves strings that already carry `Z` or a `±HH:MM`
+ * offset untouched. Date-only strings are handled too, for robustness, even
+ * though the wire schema emits date-times.
  *
  * ## Why this component is a Client Component
  *
@@ -65,6 +66,8 @@
  */
 
 import { useSyncExternalStore, type JSX } from "react";
+
+import { parseNaiveUtc } from "@/time";
 
 /** Props of the fixture timestamp (see component doc). */
 export interface FixtureTimestampProps {
@@ -91,54 +94,6 @@ const LOCAL_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
 };
 
 /**
- * True when an ISO-8601 string already carries an explicit timezone
- * designator (`Z`, `z`, or `±HH:MM` / `±HHMM`), i.e. when appending a UTC
- * designator would be wrong.
- *
- * @param value - The trimmed ISO-8601 string to inspect.
- * @returns True when `value` ends in an explicit offset designator.
- * @throws Nothing.
- */
-function hasExplicitOffset(value: string): boolean {
-  return /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(value);
-}
-
-/**
- * Parses `scheduled_at` into an instant, interpreting offset-less strings as
- * UTC rather than the browser's local time (see top-of-file note).
- *
- * @param scheduledAt - The raw `scheduled_at` wire value (may be malformed).
- * @returns The parsed `Date`, or null when no candidate form parses to a
- *   valid instant (including the empty string).
- * @throws Nothing — invalid input yields null rather than an exception; the
- *   component then degrades to showing the raw string.
- */
-function parseScheduledAt(scheduledAt: string): Date | null {
-  const trimmed = scheduledAt.trim();
-  if (trimmed === "") {
-    return null;
-  }
-  const candidates: string[] = [];
-  if (hasExplicitOffset(trimmed)) {
-    candidates.push(trimmed);
-  } else {
-    candidates.push(`${trimmed}Z`);
-    // Date-only convenience: "2026-09-13Z" is invalid, so fall back to a
-    // midnight-UTC date-time form.
-    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-      candidates.push(`${trimmed}T00:00:00Z`);
-    }
-  }
-  for (const candidate of candidates) {
-    const instant = new Date(candidate);
-    if (!Number.isNaN(instant.getTime())) {
-      return instant;
-    }
-  }
-  return null;
-}
-
-/**
  * Renders the locale-independent UTC fallback label, e.g.
  * `"2026-09-13 10:00 UTC"`. Hand-built from `toISOString()` (an intrinsic
  * method that is independent of the runtime locale and timezone), so the
@@ -149,11 +104,11 @@ function parseScheduledAt(scheduledAt: string): Date | null {
  *   it cannot be parsed (never throws — a malformed timestamp must not crash
  *   a row).
  * @throws Nothing — `Date.prototype.toISOString` can throw `RangeError` for
- *   an invalid date, but that path is unreachable here because `parseScheduledAt`
+ *   an invalid date, but that path is unreachable here because `parseNaiveUtc`
  *   has already rejected invalid inputs.
  */
 function formatUtcFallback(scheduledAt: string): string {
-  const instant = parseScheduledAt(scheduledAt);
+  const instant = parseNaiveUtc(scheduledAt);
   if (instant === null) {
     return scheduledAt;
   }
@@ -173,7 +128,7 @@ function formatUtcFallback(scheduledAt: string): string {
  *   the UTC fallback rather than propagating into the row render.
  */
 function formatLocalLabel(scheduledAt: string): string {
-  const instant = parseScheduledAt(scheduledAt);
+  const instant = parseNaiveUtc(scheduledAt);
   if (instant === null) {
     return formatUtcFallback(scheduledAt);
   }
@@ -197,7 +152,7 @@ function formatLocalLabel(scheduledAt: string): string {
  * @throws Nothing — see `formatUtcFallback` for the invalid-date note.
  */
 function toUtcIsoString(scheduledAt: string): string {
-  const instant = parseScheduledAt(scheduledAt);
+  const instant = parseNaiveUtc(scheduledAt);
   return instant === null ? scheduledAt : instant.toISOString();
 }
 
