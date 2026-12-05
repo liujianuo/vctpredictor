@@ -400,8 +400,9 @@ class _StubPredictor:
     Attributes:
         construction_kwargs: A list of the keyword dicts passed to each
             construction call (one entry per ``__call__`` invocation).
-        calls: A list of 6-tuples recording every ``predict`` call's
-            ``(team_a, team_b, best_of, map_pool, as_of_date, top_n)``.
+        calls: A list of 7-tuples recording every ``predict`` call's
+            ``(team_a, team_b, best_of, map_pool, as_of_date, top_n,
+            event_name)``.
     """
 
     def __init__(self, results=(), error=None):
@@ -458,7 +459,7 @@ class _StubPredictor:
         return self
 
     def predict(self, team_a, team_b, best_of, map_pool, as_of_date, *,
-                top_n):
+                top_n, event_name=None):
         """Record one call and return the next canned result.
 
         Args:
@@ -468,6 +469,8 @@ class _StubPredictor:
             map_pool: The map pool (the export always passes ``None``).
             as_of_date: The shared as-of ISO string.
             top_n: The ``--top-n`` knob.
+            event_name: The fixture's event string (P17b; the export
+                always passes ``spec.event``).
 
         Returns:
             The next canned ``PredictionResult`` from ``results``,
@@ -480,7 +483,8 @@ class _StubPredictor:
                 export's ``PER_FIXTURE_ERRORS``).
         """
         self.calls.append(
-            (team_a, team_b, best_of, map_pool, as_of_date, top_n)
+            (team_a, team_b, best_of, map_pool, as_of_date, top_n,
+             event_name)
         )
         if self.error is not None:
             raise self.error

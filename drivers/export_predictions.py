@@ -37,14 +37,18 @@ is a running OR inside the loop).
   re-parse) just to feed the reshapers, which consume the dataclasses
   directly.
 
-**``map_pool`` and ``bootstrap_models`` (D10).** Every call is
-``predictor.predict(team_a, team_b, best_of, None, as_of_iso,
-top_n=args.top_n)`` — ``map_pool=None`` resolves the era pool from
-``config.json`` for the as-of date, and ``bootstrap_models`` is never
-passed, so :class:`drivers.predict.Predictor`'s ``None`` default
-triggers the D10 auto-load of ``ordinal_bootstrap_replicates.json``.
+**``map_pool``, ``event_name`` and ``bootstrap_models`` (D10/P17b).**
+Every call is ``predictor.predict(team_a, team_b, best_of, None,
+as_of_iso, top_n=args.top_n, event_name=spec.event)`` —
+``map_pool=None`` resolves the era pool from ``config.json`` for the
+as-of date, ``event_name`` is each fixture's own ``event`` (so a
+future fixture resolves its ``event_stage`` and veto opponent through
+``drivers.predict``'s pending-placeholder path, P17b), and
+``bootstrap_models`` is never passed, so
+:class:`drivers.predict.Predictor`'s ``None`` default triggers the D10
+auto-load of ``ordinal_bootstrap_replicates.json``.
 ``n_samples``/``seed``/``ci_level`` are construction knobs;
-``top_n`` is a per-call knob (D10).
+``top_n`` and ``event_name`` are per-call knobs (D10/P17b).
 
 **Failure taxonomy (D13/D14, the inverse of ``predict.py``'s policy).**
 
@@ -87,21 +91,22 @@ present (D10). ``model_provenance.json`` is read softly (D17) via
 ``--version`` flag verbatim; ``model_version`` is the sidecar's
 ``git_sha`` (or ``"unstamped"``), never the export's own ``HEAD``.
 
-**Future-fixture limitation (read before running).** ``predict()``
-currently resolves ``event_stage`` by an exact ``(team_a, team_b,
-as_of)`` match lookup against ``matches.parquet`` (via
-``models/_shared._match_id_for``): it requires **exactly one**
-``matches`` row whose ``(team1_id, team2_id, date)`` equals the
-queried pair and the run's as-of date. D8 shares one ``as_of`` across
-every fixture in a run, and every match in the corpus has a distinct
-timestamp, so **at most one distinct team pair can be exported per
-run** — only fixtures already present in ``matches.parquet`` at
-exactly the run's as-of date can be predicted. The shipped
-``fixtures.json`` is therefore a **shape template**, not a runnable
-example: invoking the driver on it with default flags fails every
-record and aborts (D14). The underlying blocker is a modelling
-decision in ``models/`` (see the presentation roadmap's "Notes and
-deferrals") and is out of scope for this driver.
+**Future-fixture prediction (P17b).** :func:`export_fixtures` passes
+each fixture's ``event`` string through as ``event_name``, so a
+genuinely future fixture (no ``matches`` row dated exactly the run's
+``as_of`` involving either team) is predicted end to end: ``drivers.
+predict`` appends a per-call placeholder "pending" match row so the
+two exact-date lookups — the Stage-2 ``event_stage`` feature and the
+Stage-1 veto opponent resolution — each find exactly one row. The
+placeholder is dated exactly ``as_of`` and is invisible to every
+strict ``<`` as-of history feature, so no leakage is introduced (the
+proof is ``tests/test_predict_pending.py``'s invariance test). The
+``event`` string must contain a parseable ``Stage N`` token (the real
+corpus' ``event_name`` shape, e.g. ``"VCT 2026: EMEA Stage 2"``); a
+non-Stage event raises ``ValueError`` out of ``predict()``, which the
+D13 per-fixture policy catches and logs — a per-fixture failure, not a
+new rule (P17b D6). D8 still shares one ``as_of`` across every
+fixture in a run.
 
 **Exit codes.** ``0`` — always. The hard failures are raises instead,
 mirroring the rest of ``drivers/``'s raise-for-invariant-break
@@ -830,8 +835,11 @@ def export_fixtures(
     — both ids must be in ``team_names`` before the ~45s ``predict``
     call, else the fixture is excluded with a logged reason), calls
     ``predictor.predict(spec.team_a_id, spec.team_b_id, spec.best_of,
-    None, as_of_iso, top_n=top_n)`` exactly once (D10 — ``map_pool=None``
-    and no ``bootstrap_models``), assembles the fixture via
+    None, as_of_iso, top_n=top_n, event_name=spec.event)`` exactly once
+    (D10 — ``map_pool=None`` and no ``bootstrap_models``; P17b passes
+    each fixture's ``event`` so a genuinely future fixture resolves its
+    ``event_stage`` and veto opponent through the pending-placeholder
+    path), assembles the fixture via
     :func:`build_fixture`, and ORs the fixture's overall ``per_map``
     intervals into the running ``intervals_present`` bool (D12). One
     ``try/except PER_FIXTURE_ERRORS`` wraps each iteration, logging at
@@ -913,6 +921,7 @@ def export_fixtures(
                 None,
                 as_of_iso,
                 top_n=top_n,
+                event_name=spec.event,
             )
             predict_elapsed = time.perf_counter() - predict_started
             assemble_started = time.perf_counter()
@@ -1125,10 +1134,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_FIXTURES_PATH,
         help=(
             "path to the hand-maintained fixtures.json fixture list "
-            f"(default: {DEFAULT_FIXTURES_PATH}); note: only fixtures "
-            "already present in matches.parquet at exactly the run's "
-            "as-of date can be predicted — the shipped fixtures.json is "
-            "a shape template, not a runnable example"
+            f"(default: {DEFAULT_FIXTURES_PATH}); each fixture's "
+            "'event' string is passed through as event_name so a "
+            "genuinely future fixture predicts end to end (P17b) — "
+            "the event must contain a parseable 'Stage N' token"
         ),
     )
     parser.add_argument(

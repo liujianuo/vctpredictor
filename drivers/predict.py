@@ -2,7 +2,8 @@
 
 Ships the documented library entry point
 
-    predict(team_a, team_b, best_of, map_pool, as_of_date)
+    predict(team_a, team_b, best_of, map_pool, as_of_date,
+            *, top_n=DEFAULT_TOP_N, event_name=None)
 
 (returned by :func:`make_predictor` over the materialised tables and
 fitted artifacts for one dataset version) plus a thin command-line
@@ -61,7 +62,8 @@ boundary-test change is needed.
   documented 5-arg signature does not carry; :func:`make_predictor`
   loads tables/artifacts once and returns the ``predict`` closure
   (five positional arguments, plus — since M39.4/G3 — the keyword-only
-  ``top_n`` ranking knob). ``team_a``/``team_b`` are stable
+  ``top_n`` ranking knob and, since P17b, the keyword-only
+  ``event_name`` future-fixture knob). ``team_a``/``team_b`` are stable
   ``team_id`` strings (the
   vocabulary every feature/model consumes, e.g. ``"397"``), **not**
   display names.
@@ -526,7 +528,7 @@ from models import (
 )
 from models.greedy_veto_simulator import SimulatedVetoAction
 from models.ordinal_logit import OrdinalLogitModel
-from utils import series_paths
+from utils import asof, series_paths
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
 logger = logging.getLogger(__name__)
@@ -567,9 +569,9 @@ _BEST_OF_MAP_COUNT = {"Bo1": 1, "Bo3": 3, "Bo5": 5}
 # The names this module exposes publicly: the result dataclasses
 # (including the M39.2 RankedVetoPrediction wrapper), the factory that
 # returns the documented predict closure (five positional arguments
-# plus, since M39.4/G3, the keyword-only top_n knob; the closure itself is
-# not a module-level name), and the E1 session-holding Predictor
-# wrapper.
+# plus, since M39.4/G3, the keyword-only top_n knob and, since P17b,
+# the keyword-only event_name knob; the closure itself is not a
+# module-level name), and the E1 session-holding Predictor wrapper.
 __all__ = [
     "PerMapPrediction",
     "PredictionResult",
@@ -1046,6 +1048,121 @@ def _n_games_backing_for_map(
     return bootstrap_intervals.n_games_backing(games_a, games_b)
 
 
+def _matches_with_pending_fixture(
+    matches_df: pd.DataFrame,
+    team_a: str,
+    team_b: str,
+    best_of: str,
+    as_of_date: str,
+    event_name: str,
+) -> pd.DataFrame:
+    """Return the matches table, optionally augmented with one pending row.
+
+    P17b's single wiring point for future-fixture prediction (D4/D5):
+    at prediction time two exact-equality lookups need a ``matches``
+    row dated exactly ``as_of_date`` — the Stage-2 ``event_stage``
+    feature (via ``models._shared._match_id_for``) and the Stage-1
+    veto opponent resolution (``_resolve_opponent_id`` in both
+    conditional-logit modules). A genuinely future fixture has no such
+    row, so both raise ``ValueError`` today. This helper appends a
+    one-row **pending** placeholder for ``(team_a, team_b, as_of_date,
+    event_name)`` to a *copy* of the table so those two lookups find
+    exactly one row, while every as-of history feature filters rows to
+    strictly before ``as_of_date`` (``<``) and therefore never sees
+    the placeholder — the leakage-safety argument the invariance test
+    (tests/test_predict_pending.py) proves rather than asserts.
+
+    The placeholder is only added when it is actually needed: when a
+    row dated exactly ``as_of_date`` and involving either ``team_a``
+    or ``team_b`` already exists, the original ``matches_df`` object
+    itself is returned unchanged (no placeholder, no copy). This keeps
+    historical-anchor and shape-template exports bit-identical and
+    leaves today's fail-loud path intact for ambiguous same-date rows.
+
+    Args:
+        matches_df: The closed-over materialised ``matches`` table.
+            The placeholder is built from this frame's own columns, so
+            test frames with a subset of columns work unchanged. This
+            object is never mutated.
+        team_a: The queried team A's stable id (side A).
+        team_b: The queried team B's stable id (side B).
+        best_of: The series length as a ``"Bo<N>"`` string, written to
+            the placeholder's ``best_of`` column when present.
+        as_of_date: The as-of cutoff / queried match date; the
+            placeholder's ``date`` value, verbatim (the exact string
+            the lookups compare against).
+        event_name: The queried fixture's event display string (already
+            validated non-blank by the caller); written stripped to the
+            placeholder's ``event_name`` column when present.
+
+    Returns:
+        The original ``matches_df`` object (``is``-identical) when a
+        same-date row involving either team already exists, otherwise
+        a new ``pd.DataFrame`` with one appended placeholder row whose
+        ``match_id`` is ``"pending:<team_a>:<team_b>:<as_of_date>"``,
+        ``date``/``team1_id``/``team2_id``/``event_name``/``best_of``/
+        ``status`` (``"upcoming"``) set as described, and every other
+        column ``None``. Pre-existing string/object column dtypes are
+        preserved; numeric columns that cannot hold a missing marker
+        (e.g. ``int64`` score columns) widen to ``object`` in the copy.
+
+    Raises:
+        KeyError: If ``matches_df`` lacks the ``date`` column (the
+            placeholder is always built, so the column is read here;
+            propagated unchanged from the column access).
+        TypeError: If ``as_of_date`` or the team ids are list-like and
+            therefore make the boolean row filter ambiguous (propagated
+            from the pandas comparison).
+
+    Note:
+        ``utils.asof.cached_parsed_date_column`` keys on
+        ``id(matches_df)`` and pins every frame it parses (an unbounded
+        process-lifetime dict). Each augmented call therefore
+        re-parses the date column once (negligible against the ~104 s
+        of one ``predict()`` call) and keeps one extra frame alive for
+        the process lifetime — accepted for an export run of tens of
+        fixtures (P17b D7), not changed here.
+    """
+    same_date = matches_df[matches_df[asof.DATE_COL] == as_of_date]
+    involved = same_date[
+        (same_date[asof.TEAM1_ID_COL] == team_a)
+        | (same_date[asof.TEAM2_ID_COL] == team_a)
+        | (same_date[asof.TEAM1_ID_COL] == team_b)
+        | (same_date[asof.TEAM2_ID_COL] == team_b)
+    ]
+    if len(involved) > 0:
+        return matches_df
+
+    one_row: dict[str, object] = {
+        column: None for column in matches_df.columns
+    }
+    one_row[asof.MATCH_ID_COL] = f"pending:{team_a}:{team_b}:{as_of_date}"
+    one_row[asof.DATE_COL] = as_of_date
+    one_row[asof.TEAM1_ID_COL] = team_a
+    one_row[asof.TEAM2_ID_COL] = team_b
+    if "event_name" in matches_df.columns:
+        one_row["event_name"] = event_name.strip()
+    if "best_of" in matches_df.columns:
+        one_row["best_of"] = best_of
+    if "status" in matches_df.columns:
+        one_row["status"] = "upcoming"
+
+    one_row_frame = pd.DataFrame([one_row], columns=matches_df.columns)
+    # A dict-built one-row frame types its ``None`` columns as object,
+    # which would widen the string columns on concat; cast each column
+    # back to its original dtype so string/object columns survive
+    # exactly. Columns whose dtype cannot hold a missing marker (e.g.
+    # int64 scores) fail the cast and stay widened — documented above.
+    for column in matches_df.columns:
+        try:
+            one_row_frame[column] = one_row_frame[column].astype(
+                matches_df[column].dtype
+            )
+        except (ValueError, TypeError):
+            continue
+    return pd.concat([matches_df, one_row_frame], ignore_index=True)
+
+
 def _veto_sensitivity_from_prediction(
     prediction: veto_marginalized_series.VetoMarginalizedSeriesPrediction,
     ci_level: float,
@@ -1140,8 +1257,10 @@ def make_predictor(
     ``drivers.evaluate`` loaders) and the four fitted artifacts once,
     and returns a closure with exactly the documented public signature
     ``predict(team_a, team_b, best_of, map_pool, as_of_date, *, top_n
-    = DEFAULT_TOP_N)`` — the five positional arguments plus, since
-    M39.4 (G3), the keyword-only ``top_n`` ranking knob. The
+    = DEFAULT_TOP_N, event_name=None)`` — the five positional
+    arguments plus, since M39.4 (G3), the keyword-only ``top_n``
+    ranking knob and, since P17b, the keyword-only ``event_name``
+    future-fixture knob. The
     Stage-2 map model is the M24 temperature-scaled ordinal from
     :data:`drivers.evaluate.MODEL_REGISTRY`'s
     ``"ordinal_logit_temperature"`` key (D3 — includes the
@@ -1193,11 +1312,14 @@ def make_predictor(
 
     Returns:
         The ``predict(team_a, team_b, best_of, map_pool, as_of_date,
-        *, top_n=DEFAULT_TOP_N) -> PredictionResult`` closure (D1):
-        the five positional arguments are the documented public
-        signature, and since M39.4 (G3) the keyword-only ``top_n``
-        selects how many ranked enumerated vetoes land in the
-        result's ``top_vetos`` field.
+        *, top_n=DEFAULT_TOP_N, event_name=None) ->
+        PredictionResult`` closure (D1): the five positional arguments
+        are the documented public signature; since M39.4 (G3) the
+        keyword-only ``top_n`` selects how many ranked enumerated
+        vetoes land in the result's ``top_vetos`` field, and since
+        P17b the keyword-only ``event_name`` (default ``None``)
+        enables future-fixture prediction by appending a placeholder
+        pending match row when no same-date row involves either team.
 
     Raises:
         FileNotFoundError: If any of the required tables/artifacts does
@@ -1310,6 +1432,7 @@ def make_predictor(
         as_of_date: str,
         *,
         top_n: int = DEFAULT_TOP_N,
+        event_name: str | None = None,
     ) -> PredictionResult:
         """Predict one match's veto, per-map, series and veto sensitivity.
 
@@ -1377,6 +1500,27 @@ def make_predictor(
                 ``top_n < 1`` (including ``0`` — no skip convention is
                 adopted, A1) raises ``ValueError`` at the top of this
                 closure, before any work.
+            event_name: The queried fixture's event display string, or
+                ``None`` (keyword-only, default ``None``). When a
+                non-blank string is given **and** the closed-over
+                matches table has no row dated exactly ``as_of_date``
+                involving either ``team_a`` or ``team_b`` (a genuinely
+                future fixture), a single placeholder "pending" row is
+                appended to a per-call *copy* of the table so the two
+                exact-date lookups — the Stage-2 ``event_stage``
+                feature's match resolution and the Stage-1 veto
+                opponent resolution — each find exactly one row; the
+                placeholder is dated exactly ``as_of_date`` and is
+                therefore invisible to every strict ``<`` as-of
+                history feature (P17b). ``None`` — or a non-blank
+                string whose teams already have a same-date row —
+                leaves the table untouched, so existing behaviour is
+                byte-identical. A non-``str`` or blank-after-strip
+                value raises ``ValueError`` before any work. The
+                string must contain a parseable ``Stage N`` token (the
+                real corpus' ``event_name`` shape); a non-Stage event
+                raises the same ``ValueError`` a historical match
+                would, propagated unchanged (P17b D6).
 
         Returns:
             A :class:`PredictionResult` carrying the full 7-action
@@ -1399,7 +1543,9 @@ def make_predictor(
 
         Raises:
             ValueError: If ``top_n < 1`` (naming the value, at the top
-                of the closure before any work); if ``best_of`` is not
+                of the closure before any work); if ``event_name`` is
+                not a ``str`` or is blank after stripping (naming the
+                value, before any work); if ``best_of`` is not
                 a supported veto format, if ``map_pool`` has the wrong
                 size or contains duplicates after normalization, if an
                 as-of map has a null/NaN/tied score or ``k`` is
@@ -1409,10 +1555,15 @@ def make_predictor(
                 validation — propagated); if ``as_of_date`` is
                 null/unparseable/timezone-aware (from ``utils.asof``);
                 if a played map's four-way vector is mis-sized (from
-                the M31 scorer); or if the M31 sample set is a
+                the M31 scorer); if the M31 sample set is a
                 degenerate all-zero-probability set (from the M31
-                aggregator). If ``ci_level``/``n_samples`` were invalid
-                they were already rejected by :func:`make_predictor`.
+                aggregator); or if a non-``None`` ``event_name`` names
+                an event whose ``event_name`` has no parseable
+                ``Stage N`` token (P17b D6 — propagated unchanged from
+                ``features.h2h_context.event_stage`` exactly as for a
+                historical match). If ``ci_level``/``n_samples`` were
+                invalid they were already rejected by
+                :func:`make_predictor`.
             ConfigError: If ``map_pool`` is ``None`` and no configured
                 era covers ``as_of_date``'s calendar date, or a map
                 name is not a string (from ``utils.config`` —
@@ -1431,6 +1582,30 @@ def make_predictor(
                 "refusing to rank an empty top list"
             )
 
+        # P17b (D4): resolve the matches table this call threads to
+        # every stage-1/stage-2 callable. ``None`` means byte-identical
+        # to today (the closed-over frame is used as-is); a non-blank
+        # string with no same-date row involving either team appends one
+        # pending placeholder row so the two exact-date lookups
+        # (event_stage and veto opponent) resolve. The blank/non-str
+        # validation lives here, not in the helper (P17b plan#1).
+        if event_name is None:
+            call_matches_df = matches_df
+        else:
+            if not isinstance(event_name, str) or not event_name.strip():
+                raise ValueError(
+                    f"event_name must be a non-blank string or None, "
+                    f"got {event_name!r}"
+                )
+            call_matches_df = _matches_with_pending_fixture(
+                matches_df,
+                team_a,
+                team_b,
+                best_of,
+                as_of_date,
+                event_name,
+            )
+
         # (a) The deterministic greedy veto (D2): keep the full
         # 7-action tuple in step order.
         predicted_veto = tuple(
@@ -1439,7 +1614,7 @@ def make_predictor(
                 team_b,
                 best_of,
                 as_of_date,
-                matches_df,
+                call_matches_df,
                 maps_df,
                 k=map_win_rate.DEFAULT_K,
                 map_pool=map_pool,
@@ -1468,7 +1643,7 @@ def make_predictor(
                     team_b,
                     map_name,
                     as_of_date,
-                    matches_df,
+                    call_matches_df,
                     maps_df,
                 )
             )
@@ -1486,7 +1661,7 @@ def make_predictor(
                             team_b,
                             map_name,
                             as_of_date,
-                            matches_df,
+                            call_matches_df,
                             maps_df,
                         )
                     )
@@ -1511,7 +1686,7 @@ def make_predictor(
                         team_b,
                         map_name,
                         as_of_date,
-                        matches_df,
+                        call_matches_df,
                         maps_df,
                     ),
                 )
@@ -1526,7 +1701,7 @@ def make_predictor(
                 team_b,
                 best_of,
                 as_of_date,
-                matches_df,
+                call_matches_df,
                 maps_df,
                 map_model_fn,
                 predictor_fn_by_action,
@@ -1558,7 +1733,7 @@ def make_predictor(
             team_b,
             best_of,
             as_of_date,
-            matches_df,
+            call_matches_df,
             maps_df,
             predictor_fn_by_action,
             map_pool=map_pool,
@@ -1580,7 +1755,7 @@ def make_predictor(
             team_a,
             team_b,
             as_of_date,
-            matches_df,
+            call_matches_df,
             maps_df,
             player_map_stats_df,
             map_model_fn,
@@ -2135,8 +2310,8 @@ class Predictor:
     the materialised tables and fitted artifacts **once** at
     construction (delegating to :func:`make_predictor` exactly once and
     holding the returned closure — five positional arguments plus,
-    since M39.4 (G3), the keyword-only ``top_n`` — for the object's
-    lifetime) so a
+    since M39.4 (G3), the keyword-only ``top_n`` and, since P17b, the
+    keyword-only ``event_name`` — for the object's lifetime) so a
     process can answer many :meth:`predict` calls without re-loading
     per call. No prediction semantics change — this is lifecycle
     plumbing, not modeling: a ``Predictor`` instance's
@@ -2172,8 +2347,9 @@ class Predictor:
         E1: calls :func:`make_predictor` exactly once with every
         keyword forwarded unchanged and stores the returned closure
         (five positional arguments plus the M39.4 keyword-only
-        ``top_n`` — a per-call knob, never a construction knob, A5)
-        privately; every later :meth:`predict` call
+        ``top_n`` and the P17b keyword-only ``event_name`` — both
+        per-call knobs, never construction knobs, A5) privately; every
+        later :meth:`predict` call
         reuses that loaded state. All validation is delegated to the
         factory — this wrapper adds none of its own (its constructor
         raises exactly what :func:`make_predictor` raises at factory
@@ -2248,16 +2424,17 @@ class Predictor:
         as_of_date: str,
         *,
         top_n: int = DEFAULT_TOP_N,
+        event_name: str | None = None,
     ) -> PredictionResult:
         """Predict one match, delegating to the wrapped closure.
 
         E1: calls the privately-held closure that :func:`make_predictor`
         returned at construction time (loaded once, reused for every
         call) with the exact arguments passed, forwarding the M39.4
-        keyword-only ``top_n`` unchanged (G3 — it is a per-call knob,
-        so it is taken here, not at :class:`Predictor` construction),
-        and returns its result
-        unmodified. Bitwise identical to calling
+        keyword-only ``top_n`` and the P17b keyword-only ``event_name``
+        unchanged (both are per-call knobs, so they are taken here,
+        not at :class:`Predictor` construction), and returns its
+        result unmodified. Bitwise identical to calling
         :func:`make_predictor` once and invoking the returned closure
         with the same arguments; D6's per-call fresh-RNG idempotence
         (identical arguments reproduce identical output) is inherited.
@@ -2280,6 +2457,13 @@ class Predictor:
                 applies the M39.4 semantics (``top_n < 1`` raises
                 ``ValueError`` before any work; values above the
                 5,040-sequence total return all 5,040).
+            event_name: The queried fixture's event display string, or
+                ``None`` (keyword-only, default ``None``); forwarded
+                unchanged to the wrapped closure, which applies the
+                P17b semantics (see :func:`make_predictor`'s closure
+                docstring: a non-blank string enables future-fixture
+                prediction when no same-date row involves either team;
+                ``None`` leaves behaviour byte-identical).
 
         Returns:
             The wrapped closure's :class:`PredictionResult` for the
@@ -2288,9 +2472,10 @@ class Predictor:
 
         Raises:
             ValueError: Propagated unchanged from the wrapped closure
-                (``top_n < 1``, invalid ``best_of``,
-                wrong-size/duplicate ``map_pool``,
-                bad ``as_of_date``, degenerate M31 samples, etc.).
+                (``top_n < 1``, a non-str/blank ``event_name``,
+                invalid ``best_of``, wrong-size/duplicate ``map_pool``,
+                bad ``as_of_date``, a non-Stage ``event_name``,
+                degenerate M31 samples, etc.).
             ConfigError: Propagated unchanged from the wrapped closure
                 (no configured era covers ``as_of_date``'s calendar
                 date when ``map_pool`` is ``None``).
@@ -2304,6 +2489,7 @@ class Predictor:
             map_pool,
             as_of_date,
             top_n=top_n,
+            event_name=event_name,
         )
 
 

@@ -900,10 +900,14 @@ every number above should be read.
 6. **`B-regulation` ECE of 0.237 remains open** (section 11.2).
 7. **The cross-validated shrinkage for map win rate is not the deployed one**
    (section 5.2).
-8. **The exported prediction artifact is a shape demonstration, not a live
-   forecast.** `predict()` resolves `event_stage` by an exact lookup of the team
-   pair and date against the matches table, so genuinely future fixtures cannot
-   yet be predicted end to end. Fixing this is its own scheduled piece of work.
+8. **Future fixtures need a Stage-tagged `event` string.** `export_predictions`
+   passes each fixture's `event` through as `predict()`'s `event_name`, which
+   appends a placeholder pending match row when no same-date row involves either
+   team, so genuinely future fixtures now predict end to end (the placeholder is
+   dated exactly as-of and is invisible to every strict `<` history feature).
+   The `event` must contain a parseable `Stage N` token (the corpus' `event_name`
+   shape); a non-Stage event fails that fixture under the per-fixture exclusion
+   policy rather than adding a fallback.
 9. **Per-fixture export cost is high**, at a measured **104.1 s** per fixture at
    default knobs of 30 samples and a top-10 listing, of which 52.6% is the
    Stage-3 marginalisation and 32.3% is ranked-entry construction. Twenty
@@ -933,17 +937,18 @@ the module: no importing private helpers, and no reaching around `predict()` int
 `models/` or `features/` to recompute something already present on the result.
 
 Change is **additive only**, meaning new optional keyword arguments with defaults
-and new fields on the returned dataclasses. That is how `top_vetos` and `top_n`
-arrived. Removing or renaming a parameter or field, changing a default's meaning,
-reordering a probability vector, or narrowing a type is not permitted, regardless
-of what it would simplify downstream.
+and new fields on the returned dataclasses. That is how `top_vetos`, `top_n` and
+`event_name` arrived. Removing or renaming a parameter or field, changing a
+default's meaning, reordering a probability vector, or narrowing a type is not
+permitted, regardless of what it would simplify downstream.
 
 ```python
 Predictor(output_dir, version, *, n_samples=30, seed=2026, ci_level=0.9,
           bootstrap_models=None)          # loads tables and artifacts once
 
 result = predictor.predict(
-    team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10
+    team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10,
+    event_name="VCT 2026: EMEA Stage 2",
 )
 ```
 

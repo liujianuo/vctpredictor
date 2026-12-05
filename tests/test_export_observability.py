@@ -338,7 +338,7 @@ class _StubPredictor:
         return self
 
     def predict(self, team_a, team_b, best_of, map_pool, as_of_date, *,
-                top_n):
+                top_n, event_name=None):
         """Return the next canned result.
 
         Args:
@@ -348,6 +348,7 @@ class _StubPredictor:
             map_pool: The map pool (always ``None`` from the export).
             as_of_date: The shared as-of ISO string.
             top_n: The ``--top-n`` knob.
+            event_name: The fixture's event string (P17b).
 
         Returns:
             The next canned ``PredictionResult``, cycled.

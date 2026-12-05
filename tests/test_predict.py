@@ -1360,12 +1360,35 @@ def test_make_predictor_returns_5_arg_callable(tmp_path, stub_predictor_wiring):
     parameters = inspect.signature(predictor).parameters
     assert list(parameters) == [
         "team_a", "team_b", "best_of", "map_pool", "as_of_date",
-        "top_n",
+        "top_n", "event_name",
     ]
     top_n_param = parameters["top_n"]
     assert top_n_param.kind == inspect.Parameter.KEYWORD_ONLY
     assert top_n_param.default == pred.DEFAULT_TOP_N
+    event_name_param = parameters["event_name"]
+    assert event_name_param.kind == inspect.Parameter.KEYWORD_ONLY
+    assert event_name_param.default is None
     assert pred.DEFAULT_TOP_N == 10
+
+
+def test_predictor_predict_signature_gains_event_name(
+    tmp_path, stub_predictor_wiring
+):
+    # P17b (plan#3): Predictor.predict mirrors the closure signature —
+    # the same five positional args plus keyword-only top_n (default
+    # DEFAULT_TOP_N) and keyword-only event_name (default None).
+    predictor = pred.Predictor(
+        "data", "v1", n_samples=3, bootstrap_models=()
+    )
+    parameters = inspect.signature(predictor.predict).parameters
+    assert list(parameters) == [
+        "team_a", "team_b", "best_of", "map_pool", "as_of_date",
+        "top_n", "event_name",
+    ]
+    assert parameters["top_n"].kind == inspect.Parameter.KEYWORD_ONLY
+    assert parameters["top_n"].default == pred.DEFAULT_TOP_N
+    assert parameters["event_name"].kind == inspect.Parameter.KEYWORD_ONLY
+    assert parameters["event_name"].default is None
 
 
 def test_make_predictor_defaults_match_documented(tmp_path, stub_predictor_wiring):
@@ -2188,6 +2211,322 @@ def test_predictor_predict_forwards_top_n(tmp_path, stub_predictor_wiring):
 
 
 # --------------------------------------------------------------------------
+# plan#P17b: future-fixture event_name closure tests (D4/D5)
+# --------------------------------------------------------------------------
+
+
+def _pending_matches_df():
+    """Build a synthetic matches table carrying an ``event_name`` column.
+
+    Like :func:`_league_tables`'s frame but with the ``event_name``
+    column the placeholder row writes through; used by the P17b
+    closure-level tests so the augmented frame's pending row can be
+    asserted on its ``event_name`` field (the stub wiring never reads
+    the column, but the helper must still populate it when present).
+
+    Returns:
+        A ``pandas.DataFrame`` with columns ``match_id``, ``date``,
+        ``team1_id``, ``team2_id``, ``best_of``, ``status`` and
+        ``event_name``; two rows (m1 A-B, m2 C-D).
+
+    Raises:
+        Nothing.
+    """
+    return pd.DataFrame(
+        [
+            {"match_id": "m1", "date": "2026-01-01T00:00:00",
+             "team1_id": "A", "team2_id": "B", "best_of": "Bo3",
+             "status": "completed", "event_name": "VCT Stage 1"},
+            {"match_id": "m2", "date": "2026-01-02T00:00:00",
+             "team1_id": "C", "team2_id": "D", "best_of": "Bo3",
+             "status": "completed", "event_name": "VCT Stage 1"},
+        ],
+        columns=[
+            "match_id", "date", "team1_id", "team2_id", "best_of",
+            "status", "event_name",
+        ],
+    )
+
+
+def _install_pending_recording_stubs(monkeypatch):
+    """Install deterministic stubs that record the matches_df they receive.
+
+    A P17b counterpart of :func:`_install_table_and_model_stubs`: loads
+    the synthetic league (with the ``event_name``-carrying matches
+    frame from :func:`_pending_matches_df`) and routes the greedy
+    simulator, the temperature-scaled map model, the two
+    ``make_veto_step_predictor_fn`` factories and the M31 entry point
+    to recording wrappers over the existing hand-known stubs. Each
+    wrapper appends the ``matches_df`` argument it was called with to
+    the returned ``recorded`` dict's per-callee list, so the P17b
+    closure tests can assert exactly which frame (original vs
+    placeholder-augmented) every stage-1/stage-2 callable saw.
+
+    Args:
+        monkeypatch: pytest's built-in monkeypatch fixture.
+
+    Returns:
+        A ``(matches_df, recorded)`` tuple: the closed-over original
+        matches frame (for identity/length/non-mutation asserts) and
+        the ``recorded`` dict with keys ``greedy``, ``map_model``,
+        ``veto`` and ``m31``, each a list of the ``matches_df`` frames
+        that callee received.
+
+    Raises:
+        Nothing.
+    """
+    matches_df = _pending_matches_df()
+    _, maps_df, player_map_stats_df = _league_tables()
+    recorded = {"greedy": [], "map_model": [], "veto": [], "m31": []}
+    monkeypatch.setattr(
+        pred.evaluate,
+        "load_matches_table",
+        lambda output_dir, version: matches_df,
+    )
+    monkeypatch.setattr(
+        pred.evaluate,
+        "load_maps_table",
+        lambda output_dir, version: maps_df,
+    )
+    monkeypatch.setattr(
+        pred.evaluate,
+        "load_player_map_stats_table",
+        lambda output_dir, version: player_map_stats_df,
+    )
+    monkeypatch.setattr(
+        pred, "_load_veto_models", lambda output_dir, version: (None, None)
+    )
+    monkeypatch.setattr(
+        pred.map_win_rate, "team_map_win_rate", _stub_team_map_win_rate
+    )
+
+    def recording_greedy(
+        team_a, team_b, best_of, date, matches_df_arg, maps_df_arg, k,
+        map_pool=None,
+    ):
+        recorded["greedy"].append(matches_df_arg)
+        assert k == 10.0
+        return list(_STUB_VETO_ACTIONS)
+
+    monkeypatch.setattr(
+        pred.greedy_veto_simulator, "simulate_veto", recording_greedy
+    )
+
+    def recording_map_model(
+        team1_id, team2_id, map_name, date, matches_df_arg, maps_df_arg
+    ):
+        recorded["map_model"].append(matches_df_arg)
+        return _stub_map_model_fn(
+            team1_id, team2_id, map_name, date, matches_df_arg, maps_df_arg
+        )
+
+    monkeypatch.setitem(
+        pred.evaluate.MODEL_REGISTRY,
+        pred._TEMPERATURE_MAP_MODEL_KEY,
+        lambda output_dir, version: recording_map_model,
+    )
+
+    def recording_veto(
+        acting_team_id, action, remaining_maps, date, matches_df_arg,
+        maps_df_arg,
+    ):
+        recorded["veto"].append(matches_df_arg)
+        return _top_two_step_stub(
+            acting_team_id, action, remaining_maps, date, matches_df_arg,
+            maps_df_arg,
+        )
+
+    monkeypatch.setattr(
+        pred.conditional_logit_ban,
+        "make_veto_step_predictor_fn",
+        lambda model: recording_veto,
+    )
+    monkeypatch.setattr(
+        pred.conditional_logit_pick,
+        "make_veto_step_predictor_fn",
+        lambda model: recording_veto,
+    )
+
+    def recording_m31(
+        team1_id,
+        team2_id,
+        best_of,
+        date,
+        matches_df_arg,
+        maps_df_arg,
+        map_model_fn,
+        predictor_fn_by_action,
+        n_samples,
+        rng,
+        map_pool=None,
+    ):
+        recorded["m31"].append(matches_df_arg)
+        return _stub_prediction(team1_id, team2_id, best_of, date, n_samples)
+
+    monkeypatch.setattr(
+        pred.veto_marginalized_series,
+        "predict_series_outcome_via_veto_marginalization",
+        recording_m31,
+    )
+    return matches_df, recorded
+
+
+def test_pending_fixture_appends_row_and_keeps_original_intact(
+    tmp_path, monkeypatch
+):
+    # P17b (D4/D5) closure test (a)/(f): with event_name given and no
+    # same-date row involving either team, the call succeeds and every
+    # callee receives an augmented frame with exactly one extra row
+    # whose match_id starts "pending:" and whose event_name/date/
+    # team1_id/team2_id match the query; the closed-over original frame
+    # keeps its length, identity and dtypes (it is never mutated).
+    matches_df, recorded = _install_pending_recording_stubs(monkeypatch)
+    original_id = id(matches_df)
+    original_len = len(matches_df)
+    original_dtypes = matches_df.dtypes
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, seed=2026, ci_level=0.9,
+        bootstrap_models=(),
+    )
+    result = predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-03T00:00:00",
+        event_name="VCT 2026: EMEA Stage 2",
+    )
+    assert result.series.best_of == 3
+    for frames in recorded.values():
+        assert frames, "a callee was never called"
+        augmented = frames[0]
+        assert len(augmented) == original_len + 1
+        extra = augmented[
+            augmented["match_id"].astype(str).str.startswith("pending:")
+        ]
+        assert len(extra) == 1
+        row = extra.iloc[0]
+        assert row["event_name"] == "VCT 2026: EMEA Stage 2"
+        assert row["date"] == "2026-01-03T00:00:00"
+        assert row["team1_id"] == "A"
+        assert row["team2_id"] == "B"
+        assert row["status"] == "upcoming"
+        assert row["best_of"] == "Bo3"
+        # Dtype preservation (f): every pre-existing column's dtype is
+        # unchanged in the augmented frame.
+        assert (augmented.dtypes == original_dtypes).all()
+    # The closed-over frame was never mutated.
+    assert len(matches_df) == original_len
+    assert id(matches_df) == original_id
+
+
+def test_pending_fixture_none_uses_closed_over_frame_unchanged(
+    tmp_path, monkeypatch
+):
+    # P17b (D4) closure test (b): event_name=None leaves the closed-over
+    # table as-is — every callee receives the original object itself.
+    matches_df, recorded = _install_pending_recording_stubs(monkeypatch)
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, bootstrap_models=()
+    )
+    predictor("A", "B", "Bo3", _STUB_POOL, "2026-01-03T00:00:00")
+    for frames in recorded.values():
+        assert frames
+        assert frames[0] is matches_df
+
+
+def test_pending_fixture_existing_row_no_placeholder(
+    tmp_path, monkeypatch
+):
+    # P17b (D4) closure test (c): an existing exact (A, B, date) row
+    # plus event_name leaves the frame untouched (no placeholder).
+    matches_df, recorded = _install_pending_recording_stubs(monkeypatch)
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, bootstrap_models=()
+    )
+    predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00",
+        event_name="VCT 2026: EMEA Stage 2",
+    )
+    for frames in recorded.values():
+        assert frames
+        assert frames[0] is matches_df
+
+
+def test_pending_fixture_swapped_side_row_no_placeholder(
+    tmp_path, monkeypatch
+):
+    # P17b (D4) closure test (d): a same-date row (B, A) with the sides
+    # swapped still involves either team, so no placeholder is added
+    # (the "involving either team" rule, not an exact (A, B) triple).
+    matches_df, recorded = _install_pending_recording_stubs(monkeypatch)
+    swapped = pd.DataFrame(
+        [
+            {"match_id": "mx", "date": "2026-01-03T00:00:00",
+             "team1_id": "B", "team2_id": "A", "best_of": "Bo3",
+             "status": "completed", "event_name": "VCT Stage 2"},
+        ],
+        columns=matches_df.columns,
+    )
+    combined = pd.concat([matches_df, swapped], ignore_index=True)
+    monkeypatch.setattr(
+        pred.evaluate,
+        "load_matches_table",
+        lambda output_dir, version: combined,
+    )
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, bootstrap_models=()
+    )
+    predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-03T00:00:00",
+        event_name="VCT 2026: EMEA Stage 2",
+    )
+    for frames in recorded.values():
+        assert frames
+        assert frames[0] is combined
+
+
+def test_pending_fixture_rejects_blank_or_non_str_event_name(
+    tmp_path, monkeypatch
+):
+    # P17b (D4) closure test (e): "", whitespace and a non-str raise
+    # ValueError before the greedy simulator (and any other callee) is
+    # ever called.
+    _, recorded = _install_pending_recording_stubs(monkeypatch)
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, bootstrap_models=()
+    )
+    for bad in ("", "   ", 5):
+        with pytest.raises(ValueError, match="event_name"):
+            predictor(
+                "A", "B", "Bo3", _STUB_POOL, "2026-01-03T00:00:00",
+                event_name=bad,
+            )
+    assert recorded["greedy"] == []
+    assert recorded["map_model"] == []
+    assert recorded["veto"] == []
+    assert recorded["m31"] == []
+
+
+def test_pending_fixture_deterministic_repeat(
+    tmp_path, monkeypatch
+):
+    # P17b (D6) closure test (g): two identical augmented calls produce
+    # equal PredictionResults (the per-call fresh rng idempotence is
+    # unaffected by the placeholder row).
+    _matches, _recorded = _install_pending_recording_stubs(monkeypatch)
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, seed=2026, ci_level=0.9,
+        bootstrap_models=(),
+    )
+    first = predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-03T00:00:00",
+        event_name="VCT 2026: EMEA Stage 2",
+    )
+    second = predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-03T00:00:00",
+        event_name="VCT 2026: EMEA Stage 2",
+    )
+    assert first.to_dict() == second.to_dict()
+
+
+# --------------------------------------------------------------------------
 # plan#10b: D5 veto_sensitivity path (hand-computed spread)
 # --------------------------------------------------------------------------
 
@@ -2693,10 +3032,12 @@ def test_predictor_wraps_make_predictor_single_load(tmp_path, monkeypatch):
         )
 
         def stub_predict(
-            team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10
+            team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10,
+            event_name=None,
         ):
             closure_calls.append(
-                (team_a, team_b, best_of, map_pool, as_of_date, top_n)
+                (team_a, team_b, best_of, map_pool, as_of_date, top_n,
+                 event_name)
             )
             result = _canned_prediction_result(
                 n_games_backing=len(closure_calls)
@@ -2723,14 +3064,16 @@ def test_predictor_wraps_make_predictor_single_load(tmp_path, monkeypatch):
     )
     second = predictor.predict("C", "D", "Bo1", None, "2026-01-02T00:00:00")
     third = predictor.predict(
-        "E", "F", "Bo5", _STUB_POOL, "2026-01-03T00:00:00"
+        "E", "F", "Bo5", _STUB_POOL, "2026-01-03T00:00:00",
+        event_name="VCT 2026: EMEA Stage 2",
     )
 
     assert factory_calls["count"] == 1
     assert closure_calls == [
-        ("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", 10),
-        ("C", "D", "Bo1", None, "2026-01-02T00:00:00", 10),
-        ("E", "F", "Bo5", _STUB_POOL, "2026-01-03T00:00:00", 10),
+        ("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", 10, None),
+        ("C", "D", "Bo1", None, "2026-01-02T00:00:00", 10, None),
+        ("E", "F", "Bo5", _STUB_POOL, "2026-01-03T00:00:00", 10,
+         "VCT 2026: EMEA Stage 2"),
     ]
     # Each .predict return is the stub closure's own result object,
     # unmodified.
@@ -2995,10 +3338,12 @@ def test_main_stream_mode_end_to_end(capsys, monkeypatch):
         assert ci_level == 0.9
 
         def stub_predict(
-            team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10
+            team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10,
+            event_name=None,
         ):
             call_log.append(
-                (team_a, team_b, best_of, map_pool, as_of_date, top_n)
+                (team_a, team_b, best_of, map_pool, as_of_date, top_n,
+                 event_name)
             )
             # Vary the per-map backing by the queried team_a so each
             # printed line is distinguishable.
@@ -3097,7 +3442,8 @@ def test_stream_mode_errors_propagate_uncaught(
         factory_calls["count"] += 1
 
         def stub_predict(
-            team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10
+            team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10,
+            event_name=None,
         ):
             return _canned_prediction_result(n_games_backing=1)
 

@@ -91,6 +91,47 @@ class _RaisingCtor:
         raise ValueError("staleness guard tripped (test stub)")
 
 
+class _NonStageRaisingPredictor(_StubPredictor):
+    """A ``_StubPredictor`` that raises for non-Stage events (P17b D6).
+
+    Mirrors the real ``event_stage`` ``ValueError`` for a fixture whose
+    ``event`` string carries no parseable ``Stage N`` token, so the D13
+    per-fixture exclusion and D14 threshold are exercised against the
+    exact failure shape P17b documents.
+    """
+
+    def predict(self, team_a, team_b, best_of, map_pool, as_of_date, *,
+                top_n, event_name=None):
+        """Raise the event-stage ValueError for non-Stage events.
+
+        Args:
+            team_a: The queried team A id (forwarded).
+            team_b: The queried team B id (forwarded).
+            best_of: The ``"Bo<N>"`` string (forwarded).
+            map_pool: The map pool (forwarded).
+            as_of_date: The shared as-of ISO string (forwarded).
+            top_n: The ``--top-n`` knob (forwarded).
+            event_name: The fixture's event string; a non-blank value
+                lacking a ``"Stage"`` token raises.
+
+        Returns:
+            The parent's next canned result for Stage-tagged events.
+
+        Raises:
+            ValueError: If ``event_name`` is set and lacks ``"Stage"``.
+            RuntimeError: Propagated from the parent when no results
+                are canned.
+        """
+        if event_name and "Stage" not in event_name:
+            raise ValueError(
+                f"event {event_name!r} has no parseable 'Stage N' token"
+            )
+        return super().predict(
+            team_a, team_b, best_of, map_pool, as_of_date, top_n=top_n,
+            event_name=event_name,
+        )
+
+
 def _make_test_artifact():
     """Build a minimal, schema-valid artifact dict from synthetic stubs.
 
@@ -772,11 +813,15 @@ def test_main_end_to_end_writes_and_records_calls(tmp_path, monkeypatch):
     assert ctor["ci_level"] == pytest.approx(0.8)
     assert "bootstrap_models" not in ctor
     assert len(stub.calls) == 2
-    for team_a, team_b, best_of, map_pool, as_of_date, top_n in stub.calls:
+    for call in stub.calls:
+        team_a, team_b, best_of, map_pool, as_of_date, top_n, event_name = (
+            call
+        )
         assert (team_a, team_b, best_of) == ("A", "B", "Bo3")
         assert map_pool is None
         assert as_of_date == "2026-09-01T00:00:00"
         assert top_n == 7
+        assert event_name == "Example Event"
 
     artifact_path = tmp_path / "v1" / "predictions.json"
     assert artifact_path.exists()
@@ -791,6 +836,74 @@ def test_main_end_to_end_writes_and_records_calls(tmp_path, monkeypatch):
         "ci_level": 0.8,
         "top_n": 7,
     }
+
+
+def test_export_fixtures_passes_per_fixture_event_name():
+    # P17b (plan#7): export_fixtures forwards each fixture's own event
+    # string as event_name (not a shared value), so distinct fixtures
+    # reach predict with distinct event_name values.
+    stub = _StubPredictor(results=[_make_result(), _make_result()])
+    specs = [
+        _make_spec("1", event="VCT 2026: EMEA Stage 2"),
+        _make_spec("2", event="VCT 2026: EMEA Stage 3"),
+    ]
+    fixtures, failures, _present = ep.export_fixtures(
+        stub,
+        specs,
+        _team_names(),
+        as_of_iso="2026-09-01T00:00:00",
+        top_n=10,
+    )
+    assert failures == 0
+    assert len(fixtures) == 2
+    assert [call[6] for call in stub.calls] == [
+        "VCT 2026: EMEA Stage 2",
+        "VCT 2026: EMEA Stage 3",
+    ]
+
+
+def test_main_non_stage_event_excluded_others_export(tmp_path, monkeypatch):
+    # P17b (D6 through D14): a fixture whose event has no parseable
+    # "Stage N" token raises the event_stage ValueError out of
+    # predict(); the D13 per-fixture policy excludes it (logged) while
+    # the Stage fixture still exports, and one failure of two stays at
+    # the D14 threshold (0.5 is not > 0.5, so nothing aborts).
+    stub = _NonStageRaisingPredictor(results=[_make_result()])
+    records = [
+        {
+            "match_id": "1",
+            "event": "VCT 2026: EMEA Stage 2",
+            "scheduled_at": "2026-09-13T10:00:00",
+            "best_of": "Bo3",
+            "team_a_id": "A",
+            "team_b_id": "B",
+        },
+        {
+            "match_id": "2",
+            "event": "VCT Masters Tokyo",
+            "scheduled_at": "2026-09-13T11:00:00",
+            "best_of": "Bo3",
+            "team_a_id": "A",
+            "team_b_id": "B",
+        },
+    ]
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        records,
+        ["--as-of-date", "2026-09-01T00:00:00"],
+        stub,
+    )
+    # The non-Stage fixture raises inside predict (before the stub
+    # records the call), so only the successful Stage fixture is
+    # recorded; the other is excluded and never exported.
+    assert len(stub.calls) == 1
+    assert stub.calls[0][6] == "VCT 2026: EMEA Stage 2"
+    artifact_path = tmp_path / "v1" / "predictions.json"
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    contract.validate_artifact(artifact)
+    assert len(artifact["fixtures"]) == 1
+    assert artifact["fixtures"][0]["match_id"] == "1"
 
 
 # --------------------------------------------------------------------------
