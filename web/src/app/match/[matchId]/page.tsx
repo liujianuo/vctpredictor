@@ -55,7 +55,11 @@ import { MatchDetailView } from "@/components/match-detail";
 import { getArtifact } from "@/data/loadArtifact";
 import type { Artifact, Fixture } from "@/data/loadArtifact";
 
-/** Static export forbids a dynamic route with no generated params. */
+/**
+ * When `false`, an id missing from `generateStaticParams` resolves to a
+ * 404 and is never rendered on demand — the static export ships exactly
+ * the listed ids (plus the off-season placeholder, which `notFound()`s).
+ */
 export const dynamicParams = false;
 
 /**
@@ -140,9 +144,9 @@ export interface MatchPageBodyProps {
  * The synchronous body of the match detail page: back link, `<h1>`, the
  * metadata line, and the `headings`-on `MatchDetailView`.
  *
- * Extracted from the async page so the DOM structure can be rendered and
- * asserted in Vitest (an async Server Component is not directly renderable
- * by `@testing-library/react`; see the route test for the decision note).
+ * Extracted from the async page so the route test can await the async
+ * `MatchPage` and render the synchronous element it resolves to (see the
+ * route test's top-of-file note).
  *
  * @param props.fixture - The matched fixture to display.
  * @param props.intervalsPresent - `artifact.intervals_present`.

@@ -37,7 +37,7 @@ carry full docstrings.
 """
 
 import json
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from presentation import contract
@@ -213,7 +213,7 @@ def test_edge_stale_generated_at_older_than_cutoff():
     # far in the past that the assertion cannot flake.
     artifact = _load_artifact("edge_stale_generated_at.json")
     generated_at = datetime.fromisoformat(artifact["generated_at"])
-    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)  # noqa: UP017
     assert (now - generated_at).days > STALE_CUTOFF_DAYS
 
 

@@ -20,7 +20,9 @@
  *
  * @param matchId - The fixture's `match_id` wire value.
  * @returns The absolute-path href `/match/<encoded id>/`.
- * @throws Nothing — `encodeURIComponent` is total over strings.
+ * @throws URIError — from `encodeURIComponent` only for a malformed
+ *   UTF-16 string (a lone surrogate). Match ids are numeric, so this
+ *   cannot occur in practice.
  */
 export function matchHref(matchId: string): string {
   return `/match/${encodeURIComponent(matchId)}/`;

@@ -45,9 +45,15 @@ import type { JSX } from "react";
 
 import type { Fixture } from "@/data/loadArtifact";
 
-import { MapLeveragePanel } from "./MapLeveragePanel";
+import {
+  MapLeveragePanel,
+  SECTION_LABEL as MAP_LEVERAGE_LABEL,
+} from "./MapLeveragePanel";
 import { OverallResultPanel } from "./OverallResultPanel";
-import { RankedVetoPanel } from "./RankedVetoPanel";
+import {
+  RankedVetoPanel,
+  RANKED_VETO_LABEL as VETOS_LABEL,
+} from "./RankedVetoPanel";
 import { ReconciliationNote } from "./ReconciliationNote";
 
 /** Visible Tier A label, rendered as an `<h2>` only when `headings` is on. */
@@ -119,44 +125,28 @@ export function MatchDetailView({
   sampleCount,
   headings = false,
 }: MatchDetailViewProps): JSX.Element {
-  if (headings) {
-    return (
-      <div className="flex flex-col gap-8">
-        <section aria-labelledby={OVERALL_HEADING_ID}>
-          <h2 id={OVERALL_HEADING_ID} className="text-base font-medium">
-            {OVERALL_RESULT_LABEL}
-          </h2>
-          <OverallResultPanel
-            fixture={fixture}
-            intervalsPresent={intervalsPresent}
-          />
-        </section>
-        <ReconciliationNote
-          topVetoCount={fixture.top_vetos.length}
-          coverageMass={fixture.coverage_mass}
-          sampleCount={sampleCount}
-        />
-        <section aria-labelledby={LEVERAGE_HEADING_ID}>
-          <MapLeveragePanel
-            fixture={fixture}
-            labelAs="h2"
-            labelId={LEVERAGE_HEADING_ID}
-          />
-        </section>
-        <section aria-labelledby={VETOS_HEADING_ID}>
-          <RankedVetoPanel
-            fixture={fixture}
-            labelAs="h2"
-            labelId={VETOS_HEADING_ID}
-          />
-        </section>
-      </div>
-    );
-  }
+  // One tree serves both modes: the section landmark either points at a
+  // visible heading (headings on) or carries the label itself (default),
+  // and the B/C panels render their own label as <h2> only when headings
+  // is on. This keeps the A → note → B → C composition in a single place.
+  const overallSectionProps = headings
+    ? { "aria-labelledby": OVERALL_HEADING_ID }
+    : { "aria-label": OVERALL_RESULT_LABEL };
+  const leverageSectionProps = headings
+    ? { "aria-labelledby": LEVERAGE_HEADING_ID }
+    : { "aria-label": MAP_LEVERAGE_LABEL };
+  const vetosSectionProps = headings
+    ? { "aria-labelledby": VETOS_HEADING_ID }
+    : { "aria-label": VETOS_LABEL };
 
   return (
     <div className="flex flex-col gap-8">
-      <section aria-label="Overall result">
+      <section {...overallSectionProps}>
+        {headings ? (
+          <h2 id={OVERALL_HEADING_ID} className="text-base font-medium">
+            {OVERALL_RESULT_LABEL}
+          </h2>
+        ) : null}
         <OverallResultPanel
           fixture={fixture}
           intervalsPresent={intervalsPresent}
@@ -167,11 +157,19 @@ export function MatchDetailView({
         coverageMass={fixture.coverage_mass}
         sampleCount={sampleCount}
       />
-      <section aria-label="Map leverage">
-        <MapLeveragePanel fixture={fixture} />
+      <section {...leverageSectionProps}>
+        <MapLeveragePanel
+          fixture={fixture}
+          labelAs={headings ? "h2" : undefined}
+          labelId={headings ? LEVERAGE_HEADING_ID : undefined}
+        />
       </section>
-      <section aria-label="Likely vetos">
-        <RankedVetoPanel fixture={fixture} />
+      <section {...vetosSectionProps}>
+        <RankedVetoPanel
+          fixture={fixture}
+          labelAs={headings ? "h2" : undefined}
+          labelId={headings ? VETOS_HEADING_ID : undefined}
+        />
       </section>
     </div>
   );

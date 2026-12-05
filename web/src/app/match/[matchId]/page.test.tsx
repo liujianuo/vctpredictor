@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
 // page.test.tsx — P15b route tests for the match detail page.
 //
-// The async Server Component page is not directly renderable by
-// @testing-library/react (React's test renderer does not await a component
-// that returns a Promise), so the DOM assertions target the extracted
-// synchronous `MatchPageBody` instead, while the async pieces
-// (`generateStaticParams`, `generateMetadata`, `findFixture` and the
-// `notFound` path) are exercised directly. This is the documented decision
-// 10 fallback in the task-075 plan.
+// The default `MatchPage` Server Component is an async function, so the DOM
+// assertions `await` it first and then render the synchronous JSX element it
+// resolves to: `render(await MatchPage({ params: ... }))`. That exercises the
+// page's own wiring (findFixture, the intervals_present/n_samples
+// passthrough, and the headings opt-in), not just the extracted
+// `MatchPageBody` (which the page still renders internally). The async
+// pieces (`generateStaticParams`, `generateMetadata`, `findFixture`) are
+// also exercised directly.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -16,6 +17,7 @@ import { render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FixtureList } from "@/components/fixtures";
+import { INTERVALS_ABSENT_NOTE } from "@/components/match-detail/EpistemicMapUncertainty";
 import type { Artifact } from "@/data/loadArtifact";
 import { matchHref } from "@/routes";
 
@@ -23,7 +25,6 @@ import MatchPage, {
   findFixture,
   generateMetadata,
   generateStaticParams,
-  MatchPageBody,
   PLACEHOLDER_MATCH_ID,
 } from "./page";
 
@@ -147,17 +148,19 @@ describe("MatchPage — notFound path", () => {
   });
 });
 
-describe("MatchPageBody — structure", () => {
-  it("renders every corpus fixture with one h1, back link, three h2 and one note", () => {
+describe("MatchPage — default happy path", () => {
+  it("renders every corpus fixture with one h1, back link, three h2 and one note", async () => {
     for (const file of CORPUS_FILES) {
+      // The page reads its artifact via getArtifact(); point it at this
+      // corpus file so findFixture + the passthrough wiring are exercised.
+      process.env.PRESENTATION_ARTIFACT_PATH =
+        `../tests/fixtures/presentation/${file}`;
       const artifact = readArtifact(file);
       for (const fixture of artifact.fixtures) {
         const { container } = render(
-          <MatchPageBody
-            fixture={fixture}
-            intervalsPresent={artifact.intervals_present}
-            sampleCount={artifact.knobs.n_samples}
-          />,
+          await MatchPage({
+            params: Promise.resolve({ matchId: fixture.match_id }),
+          }),
         );
 
         // Exactly one <h1>, naming both teams.
@@ -177,12 +180,33 @@ describe("MatchPageBody — structure", () => {
         expect(
           container.querySelectorAll("[data-reconciliation-note]"),
         ).toHaveLength(1);
+
+        // Passthrough gate 1: artifact.intervals_present drives the Tier A
+        // intervals-absent wording through the page, not just through the
+        // body's prop.
+        if (artifact.intervals_present) {
+          expect(container.textContent ?? "").not.toContain(
+            INTERVALS_ABSENT_NOTE,
+          );
+        } else {
+          expect(container.textContent ?? "").toContain(
+            INTERVALS_ABSENT_NOTE,
+          );
+        }
+
+        // Passthrough gate 2: artifact.knobs.n_samples reaches the
+        // reconciliation note's "averaged over … sampled vetos" clause.
+        expect(
+          container.querySelector("[data-reconciliation-note]")?.textContent,
+        ).toContain(
+          `averaged over ${artifact.knobs.n_samples} sampled vetos`,
+        );
       }
     }
   });
 });
 
-describe("MatchPageBody — fixture-list link drift guard", () => {
+describe("fixture-list link drift guard", () => {
   // The links the fixture list renders must target exactly the ids this
   // route generates, so a list row and its detail page can never drift.
   it("renders every fixture-list href as matchHref of a generated param", async () => {
