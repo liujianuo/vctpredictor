@@ -476,7 +476,8 @@ def test_get_upcoming_fixtures_event_failure_is_recorded(monkeypatch):
 
 
 def test_get_upcoming_fixtures_dedupes_across_events(monkeypatch):
-    # The same match listed in two events appears once (first wins).
+    # The same match listed in two events appears once (first wins),
+    # and its URL is fetched exactly once rather than once per listing.
     calls = []
     html_by_url = {
         EVENT_URL: _listing_html(
@@ -492,6 +493,7 @@ def test_get_upcoming_fixtures_dedupes_across_events(monkeypatch):
         [EVENT_URL, EVENT_URL_2], _permissive_robots(), sleep=_no_sleep
     )
     assert [f.match_id for f in run.fixtures] == ["731400"]
+    assert [url for url, _ in calls if url == UPCOMING_URL] == [UPCOMING_URL]
 
 
 def test_get_upcoming_fixtures_sorted_by_scheduled_at(monkeypatch):

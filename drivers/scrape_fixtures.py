@@ -231,17 +231,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     single ``scraped_at`` (naive UTC, second precision) is computed for
     the write. On success (no failed/disallowed events or matches) the
     file is written atomically and exit ``0`` returned; on fetch/parse
-    failures exit ``1``; on robots-disallowed-only exit ``3`` — nothing
-    is written in either nonzero case, so an existing file is left
-    untouched.
+    failures exit ``1``; on an ``OSError`` while writing the output
+    file (e.g. a full disk or a read-only directory) exit ``1`` too;
+    on robots-disallowed-only exit ``3`` — nothing is written in either
+    nonzero case, so an existing file is left untouched.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
             ``None`` means ``sys.argv[1:]``.
 
     Returns:
-        ``0`` on success, ``1`` on fetch/parse failure, ``2`` on
-        robots.txt fetch failure, ``3`` on robots-disallowed-only.
+        ``0`` on success, ``1`` on a fetch/parse failure or an
+        ``OSError`` while writing the output file, ``2`` on robots.txt
+        fetch failure, ``3`` on robots-disallowed-only.
 
     Raises:
         Nothing; all expected failure modes are converted to exit
@@ -297,7 +299,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.out is not None
         else Path(args.output_dir) / args.version / UPCOMING_FIXTURES_FILENAME
     )
-    write_fixtures_file(out_path, run, scraped_at, event_urls)
+    try:
+        write_fixtures_file(out_path, run, scraped_at, event_urls)
+    except OSError as exc:
+        logger.error(
+            "could not write %s: %s; summary: %s",
+            out_path,
+            exc,
+            _build_summary(run, len(event_urls), written=False),
+        )
+        return 1
     logger.info(
         "summary: %s",
         _build_summary(run, len(event_urls), written=True),

@@ -217,9 +217,11 @@ def get_upcoming_fixtures(
     ``RECOVERABLE_EXCEPTIONS`` failure is recorded and that event
     skipped); extract match links via
     :func:`scraper.vlr.parse_event_match_links` and join relative links
-    against ``vlr.BASE_URL``. Each match URL is then robots-gated,
-    fetched with ``use_cache=False``, parsed with
-    :func:`scraper.vlr.parse_match`, and converted via
+    against ``vlr.BASE_URL``. A match URL already seen in an earlier
+    event is skipped before the robots gate (first occurrence wins), so
+    a match listed in two events is fetched at most once. Each match
+    URL is then robots-gated, fetched with ``use_cache=False``, parsed
+    with :func:`scraper.vlr.parse_match`, and converted via
     :func:`match_to_fixture`. Per-match ``RECOVERABLE_EXCEPTIONS`` are
     isolated and recorded (other matches still resolve); excluded
     matches are logged at INFO and tallied by reason. Fixtures are
@@ -259,6 +261,7 @@ def get_upcoming_fixtures(
     disallowed_events: list[str] = []
     failed_matches: list[str] = []
     disallowed_matches: list[str] = []
+    seen_urls: set[str] = set()
     fetched = False
 
     for event_url in event_urls:
@@ -284,6 +287,9 @@ def get_upcoming_fixtures(
 
         for link in links:
             url = link if link.startswith("http") else vlr.BASE_URL + link
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
             try:
                 vlr.assert_allowed(url, robots_parser)
             except vlr.VlrRobotsError as exc:

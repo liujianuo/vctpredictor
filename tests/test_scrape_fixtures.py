@@ -12,8 +12,6 @@ from datetime import datetime
 from pathlib import Path
 from urllib.robotparser import RobotFileParser
 
-import pytest
-
 from drivers import export_predictions as ep
 from drivers import scrape_fixtures as sf
 from scraper import upcoming, vlr
@@ -338,8 +336,9 @@ def test_no_configured_events_writes_empty_file_and_warns(
 def test_atomic_write_failure_preserves_old_file_and_no_temp(
     monkeypatch, tmp_path
 ):
-    # If os.replace fails, write_fixtures_file's finally must remove the
-    # temp file, leave the old file intact, and propagate the OSError.
+    # If os.replace fails, main catches the OSError and returns 1;
+    # write_fixtures_file's finally must have removed the temp file and
+    # left the old file intact.
     monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
     monkeypatch.setattr(sf.config, "ACTIVE", _FakeConfig([EVENT_URL]))
     _patch_sleep(monkeypatch)
@@ -352,7 +351,6 @@ def test_atomic_write_failure_preserves_old_file_and_no_temp(
         raise OSError("disk full")
 
     monkeypatch.setattr(sf.os, "replace", boom_replace)
-    with pytest.raises(OSError):
-        sf.main(["--output-dir", str(tmp_path), "--version", "v1"])
+    assert sf.main(["--output-dir", str(tmp_path), "--version", "v1"]) == 1
     assert out.read_text(encoding="utf-8") == "old bytes\n"
     assert list(out.parent.glob("*.tmp")) == []
