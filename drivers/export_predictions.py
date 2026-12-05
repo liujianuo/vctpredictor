@@ -1,8 +1,10 @@
-"""P5 export driver: build the presentation artifact from ``fixtures.json``.
+"""P5/P18 export driver: build the presentation artifact from fixtures.
 
-Reads the hand-maintained fixture list (decision A:
-``fixtures.json``, by default at the repo root — see
-:data:`DEFAULT_FIXTURES_PATH`), builds **one**
+Reads the fixture list — by default the scraped
+``<output-dir>/<version>/upcoming_fixtures.json`` written by
+:mod:`drivers.scrape_fixtures` (P18's resolver swap), or any D2-shaped
+file via ``--fixtures`` (e.g. the hand-maintained repo-root
+``fixtures.json``) — builds **one**
 :class:`drivers.predict.Predictor`, calls
 ``predict(...)`` once per fixture, runs the P2–P4 derivation and
 reshaping over each result, assembles each
@@ -53,10 +55,11 @@ auto-load of ``ordinal_bootstrap_replicates.json``.
 **Failure taxonomy (D13/D14, the inverse of ``predict.py``'s policy).**
 
 - **Fatal, before any fixture** (propagate unchanged): anything raised
-  while reading ``fixtures.json`` at file level (a missing file's
-  ``FileNotFoundError``, or a malformed top level's
-  :class:`FixtureFileError`), loading ``matches.parquet``, or
-  constructing the ``Predictor`` — the D10 staleness guard
+  while reading the fixtures file at file level (a missing file's
+  ``FileNotFoundError`` — for the default path, prefixed with an ERROR
+  hint naming ``python -m drivers.scrape_fixtures`` — or a malformed
+  top level's :class:`FixtureFileError`), loading ``matches.parquet``,
+  or constructing the ``Predictor`` — the D10 staleness guard
   ``ValueError``, the temperature/base guard ``ValueError``, a missing
   fitted artifact's ``FileNotFoundError``.
 - **Per-fixture** (logged at ERROR with the match id, excluded, loop
@@ -107,6 +110,21 @@ non-Stage event raises ``ValueError`` out of ``predict()``, which the
 D13 per-fixture policy catches and logs — a per-fixture failure, not a
 new rule (P17b D6). D8 still shares one ``as_of`` across every
 fixture in a run.
+
+**Scraped-fixture default (P18).** The default fixture source is the
+scraped ``<output-dir>/<version>/upcoming_fixtures.json`` written by
+:mod:`drivers.scrape_fixtures` (the resolver swap, D25); ``--fixtures``
+is an explicit path override for any D2-shaped file. The decision-H
+past-drop stays in :func:`read_fixtures` (D26) — P17 returns raw
+fixtures and the reader filters, so a played match never survives the
+swap. A team id with no rows in ``matches.parquet`` is excluded per
+fixture (D7) and still counts toward ``--max-failure-fraction`` (D27):
+a scraper that parses team ids wrongly would otherwise fail every
+fixture as "unknown" and silently ship ``"fixtures": []``. The reader
+logs the file's ``scraped_at`` when present (D28), and a missing
+default file is fatal with an ERROR hint naming
+``python -m drivers.scrape_fixtures`` before the ``FileNotFoundError``
+propagates unchanged.
 
 **Exit codes.** ``0`` — always. The hard failures are raises instead,
 mirroring the rest of ``drivers/``'s raise-for-invariant-break
@@ -230,6 +248,22 @@ never written into the artifact (§8):
   exist, are emitted the right number of times, and carry parseable
   non-negative numbers. No test asserts a wall-clock duration, a
   threshold, or an ordering of durations.
+- **D25.** The default fixture source is the scraped
+  ``<output-dir>/<version>/upcoming_fixtures.json`` written by
+  :mod:`drivers.scrape_fixtures`; ``--fixtures`` is an explicit path
+  override, and :func:`default_fixtures_path` is the single resolution
+  rule.
+- **D26.** The decision-H past-drop stays in :func:`read_fixtures`
+  (D9), not the resolver: P17 returns raw fixtures and the reader
+  filters, so the swap replaces the *source*, never the filter.
+- **D27.** Unknown-team exclusions (D7) keep counting toward
+  ``--max-failure-fraction``: a scraper parsing team ids wrongly would
+  fail every fixture as "unknown" and silently ship an empty artifact.
+- **D28.** ``read_fixtures`` logs the file's ``scraped_at`` (one INFO
+  line) when present and a non-empty string, and a missing default
+  file is fatal with an ERROR hint naming
+  ``python -m drivers.scrape_fixtures`` before the unchanged
+  ``FileNotFoundError`` propagates.
 """
 
 from __future__ import annotations
@@ -246,7 +280,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from drivers import evaluate, model_provenance, predict
+from drivers import evaluate, model_provenance, predict, scrape_fixtures
 from presentation import contract, derived, leverage, reshape
 from utils.config import ConfigError
 from utils.table_io import DEFAULT_OUTPUT_DIR
@@ -262,13 +296,35 @@ BEST_OF_MAP_COUNT = {"Bo1": 1, "Bo3": 3, "Bo5": 5}
 # D16: the exported artifact's filename under <output-dir>/<version>/.
 ARTIFACT_FILENAME = "predictions.json"
 
-# A1: the hand-maintained fixture list lives at the repo root (not
-# under data/), resolved relative to the process working directory like
-# every other driver path; --fixtures lets P18 point elsewhere.
-DEFAULT_FIXTURES_PATH = "fixtures.json"
+# D25: the export's default fixture source is the scraped
+# <output-dir>/<version>/upcoming_fixtures.json written by
+# drivers.scrape_fixtures (P18's resolver swap); --fixtures overrides.
+def default_fixtures_path(output_dir, version) -> Path:
+    """Return the export's default fixture-file path for a version.
+
+    Resolves to the scraped upcoming-fixture file P17 writes:
+    ``<output-dir>/<version>/upcoming_fixtures.json``, keyed by the
+    same ``--output-dir``/``--version`` pair as
+    :mod:`drivers.scrape_fixtures`, so a single ``--version`` threads
+    through both drivers (D25/P18).
+
+    Args:
+        output_dir: The ``--output-dir`` value (path-like).
+        version: The ``--version`` value naming the dataset
+            subdirectory.
+
+    Returns:
+        A :class:`pathlib.Path` resolving to the default fixture file.
+
+    Raises:
+        Nothing; pure path construction.
+    """
+    filename = scrape_fixtures.UPCOMING_FIXTURES_FILENAME
+    return Path(output_dir) / version / filename
+
 
 # D14: abort only on a *majority* failure by default (a couple of
-# unknown teams in a hand-maintained list still produce an artifact).
+# unknown teams in a fixture list still produce an artifact).
 DEFAULT_MAX_FAILURE_FRACTION = 0.5
 
 # D13: the one reviewable line holding the per-fixture failure policy —
@@ -538,10 +594,15 @@ def read_fixtures(
 ) -> tuple[list[FixtureSpec], FixtureReadStats]:
     """Read, validate and past-drop the fixture list for one run.
 
-    Reads and parses ``fixtures.json``; file-level problems raise
+    Reads and parses a D2-shaped fixtures file (the scraped
+    ``upcoming_fixtures.json`` by default, or any file via
+    ``--fixtures``); file-level problems raise
     :class:`FixtureFileError` (except ``FileNotFoundError``, which
     propagates unchanged as the repo's "create the file first"
-    signal). It then iterates the ``"fixtures"`` records, collecting
+    signal). When the top level carries a non-empty string
+    ``scraped_at`` (P17's file), one INFO line logs it (D28); any
+    other value is ignored, never fatal. It then iterates the
+    ``"fixtures"`` records, collecting
     each :class:`InvalidFixtureError` into the returned stats rather
     than raising (each invalid record is logged at ERROR), and applies
     decision H's past-drop (D9): a record whose parsed ``scheduled_at``
@@ -550,7 +611,8 @@ def read_fixtures(
     The surviving specs are returned in file order.
 
     Args:
-        path: The fixtures JSON file path (e.g. ``"fixtures.json"``).
+        path: The fixtures JSON file path (e.g.
+            ``"upcoming_fixtures.json"`` or ``"fixtures.json"``).
         as_of: The run's as-of cutoff (D8) as a naive ``datetime``;
             a fixture is dropped iff its parsed ``scheduled_at`` is
             strictly less than this.
@@ -594,6 +656,10 @@ def read_fixtures(
             f'fixtures file "fixtures" must be a list, got '
             f"{type(records).__name__}"
         )
+
+    scraped_at = raw.get("scraped_at")
+    if isinstance(scraped_at, str) and scraped_at:
+        logger.info("fixtures file %s scraped_at=%s", path, scraped_at)
 
     specs: list[FixtureSpec] = []
     invalid_ids: list[str] = []
@@ -1087,8 +1153,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     Returns:
         An ``argparse.Namespace`` with nine attributes, in declaration
         order: ``version`` (``str``, default ``"v1"``), ``output_dir``
-        (``str``, default ``"data"``), ``fixtures`` (``str``, default
-        :data:`DEFAULT_FIXTURES_PATH`), ``as_of_date`` (``str`` or
+        (``str``, default ``"data"``), ``fixtures`` (``str | None``,
+        default ``None``; ``None`` means the D25 default — the scraped
+        ``<output-dir>/<version>/upcoming_fixtures.json`` written by
+        ``drivers.scrape_fixtures``), ``as_of_date`` (``str`` or
         ``None``; ``None`` means D8's run time — assumption A5),
         ``n_samples`` (``int``, default
         :data:`drivers.predict.DEFAULT_N_SAMPLES`), ``seed`` (``int``,
@@ -1108,8 +1176,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(
         description=(
-            "Build the presentation artifact from fixtures.json: read "
-            "the hand-maintained fixture list, build one Predictor, "
+            "Build the presentation artifact from the scraped "
+            "upcoming_fixtures.json (or an explicit --fixtures path): "
+            "read the fixture list, build one Predictor, "
             "predict/derive/reshape/assemble one fixture at a time, "
             "validate the result against the wire contract, and write "
             "predictions.json atomically to <output-dir>/<version>/."
@@ -1131,13 +1200,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--fixtures",
-        default=DEFAULT_FIXTURES_PATH,
+        default=None,
         help=(
-            "path to the hand-maintained fixtures.json fixture list "
-            f"(default: {DEFAULT_FIXTURES_PATH}); each fixture's "
-            "'event' string is passed through as event_name so a "
-            "genuinely future fixture predicts end to end (P17b) — "
-            "the event must contain a parseable 'Stage N' token"
+            "explicit path override for the fixture list (default: "
+            "<output-dir>/<version>/upcoming_fixtures.json, written by "
+            "drivers.scrape_fixtures); each fixture's 'event' string "
+            "is passed through as event_name so a genuinely future "
+            "fixture predicts end to end (P17b) — the event must "
+            "contain a parseable 'Stage N' token"
         ),
     )
     parser.add_argument(
@@ -1208,9 +1278,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     validated (naive; unparseable or timezone-aware → ``ValueError``)
     **before any I/O**; the resolved ``as_of``'s
     ``isoformat(timespec="seconds")`` becomes the shared as-of string
-    (D8/A5). The fixtures are then read and past-dropped
-    (:func:`read_fixtures` — the drop happens before the predictor is
-    built, so a fully-past list costs no per-fixture work), the
+    (D8/A5). The fixture path is resolved — the scraped default
+    (:func:`default_fixtures_path`) when ``--fixtures`` is ``None``,
+    else the explicit override — and the fixtures are read and
+    past-dropped (:func:`read_fixtures` — the drop happens before the
+    predictor is built, so a fully-past list costs no per-fixture
+    work; a missing default file is logged with the
+    ``drivers.scrape_fixtures`` hint before its ``FileNotFoundError``
+    propagates unchanged). The
     ``matches.parquet`` table is loaded and the name map built (D6),
     the single :class:`drivers.predict.Predictor` is constructed
     **unconditionally** (D13's fatal path — no ``try`` around it, so
@@ -1254,7 +1329,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             guard (D13's fatal path).
         FileNotFoundError: If the fixtures file, ``matches.parquet`` or
             a required fitted artifact does not exist — propagated
-            unchanged.
+            unchanged (a missing *default* fixtures file is first
+            logged with an ERROR hint naming
+            ``python -m drivers.scrape_fixtures``).
         FixtureFileError: If the fixtures file is unreadable or
             malformed at file level (propagated from
             :func:`read_fixtures`).
@@ -1299,7 +1376,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     as_of_iso = as_of.isoformat(timespec="seconds")
 
     output_dir = Path(args.output_dir)
-    specs, stats = read_fixtures(Path(args.fixtures), as_of)
+    if args.fixtures is None:
+        fixtures_path = default_fixtures_path(output_dir, args.version)
+    else:
+        fixtures_path = Path(args.fixtures)
+
+    try:
+        specs, stats = read_fixtures(fixtures_path, as_of)
+    except FileNotFoundError:
+        if args.fixtures is None:
+            logger.error(
+                "fixtures file %s not found; run 'python -m "
+                "drivers.scrape_fixtures --output-dir %s --version %s' "
+                "first",
+                fixtures_path,
+                output_dir,
+                args.version,
+            )
+        raise
 
     matches_df = evaluate.load_matches_table(output_dir, args.version)
     team_names = reshape.build_team_name_map(matches_df)

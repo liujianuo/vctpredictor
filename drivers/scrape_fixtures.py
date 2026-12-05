@@ -40,8 +40,8 @@ from utils.table_io import DEFAULT_OUTPUT_DIR
 
 logger = logging.getLogger(__name__)
 
-# D8: the output filename under <output-dir>/<version>/. P18 decides
-# whether the export's default switches to this file.
+# D8: the output filename under <output-dir>/<version>/. P18 made this
+# the export's default fixture input.
 UPCOMING_FIXTURES_FILENAME = "upcoming_fixtures.json"
 
 

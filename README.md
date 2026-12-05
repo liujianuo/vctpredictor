@@ -1105,11 +1105,14 @@ python -m drivers.predict --version v1 --team-a 397 --team-b 20085 \
 printf '%s\n' '{"team_a":"397","team_b":"20085","best_of":"Bo3","as_of_date":"..."}' \
   | python -m drivers.predict --version v1 --stream
 
-python -m drivers.export_predictions --version v1 --fixtures fixtures.json
+# scrape the upcoming schedule first, then export it by default
+python -m drivers.scrape_fixtures --version v1
+python -m drivers.export_predictions --version v1
 cd web && npm install && npm run dev
 ```
 
-`fixtures.example.json` documents the fixture-file shape.
+`--fixtures PATH` (e.g. the hand-maintained `fixtures.json`) overrides the
+default. `fixtures.example.json` documents the fixture-file shape.
 
 ### 14.5a Upcoming fixtures (P17)
 
@@ -1142,8 +1145,8 @@ every fetch but the first).
 
 The write is all-or-nothing. Exit codes: `0` success (including off-season
 `"fixtures": []`), `1` fetch/parse failure, `2` robots.txt fetch failure,
-`3` robots-disallowed-only; any nonzero code writes nothing. The export does
-**not** read this file until P18 wires it in.
+`3` robots-disallowed-only; any nonzero code writes nothing. This file is the
+export's default input (`python -m drivers.export_predictions --version v1`).
 
 ### 14.6 Tests
 

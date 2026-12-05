@@ -237,7 +237,7 @@ def test_parse_args_defaults():
     args = ep.parse_args([])
     assert args.version == "v1"
     assert args.output_dir == "data"
-    assert args.fixtures == ep.DEFAULT_FIXTURES_PATH
+    assert args.fixtures is None
     assert args.as_of_date is None
     assert args.n_samples == predict.DEFAULT_N_SAMPLES
     assert args.seed == predict.DEFAULT_SEED
