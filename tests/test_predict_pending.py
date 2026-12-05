@@ -291,9 +291,37 @@ def test_pending_fixture_feature_vector_invariance():
         )
 
 
+def _real_v1_available_with_artifacts():
+    """Report whether the real v1 tables and fitted artifacts exist.
+
+    The skip guard for the P17b real-v1 test: the materialised v1
+    tables (via :func:`tests._shared._real_v1_available`) plus the four
+    fitted artifacts ``make_predictor`` loads — the ordinal,
+    temperature-scaling and ban/pick conditional-logit model JSON
+    files. Without the artifact half, a checkout holding the parquet
+    tables but not the fitted models would raise ``FileNotFoundError``
+    from ``make_predictor`` instead of skipping cleanly.
+
+    Returns:
+        A bool: ``True`` iff every required ``data/v1`` file exists.
+
+    Raises:
+        Nothing.
+    """
+    return _real_v1_available() and all(
+        Path(f"data/v1/{name}").exists()
+        for name in (
+            "ordinal_logit_model.json",
+            "temperature_scaling_model.json",
+            "conditional_logit_ban_model.json",
+            "conditional_logit_pick_model.json",
+        )
+    )
+
+
 @pytest.mark.slow
 @pytest.mark.skipif(
-    not _real_v1_available(),
+    not _real_v1_available_with_artifacts(),
     reason="real v1 tables/artifacts not present",
 )
 def test_real_v1_pending_fixture_matches_anchor_and_extends(monkeypatch):
@@ -306,6 +334,7 @@ def test_real_v1_pending_fixture_matches_anchor_and_extends(monkeypatch):
     matches_df = pred.evaluate.load_matches_table(Path("data"), "v1")
     anchor = matches_df[
         matches_df["best_of"].isin(("Bo1", "Bo3", "Bo5"))
+        & (matches_df["status"] == "completed")
     ].sort_values("date").iloc[-1]
     anchor_event = str(anchor["event_name"])
     anchor_date = str(anchor["date"])

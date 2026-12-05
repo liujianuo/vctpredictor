@@ -2269,15 +2269,26 @@ def _install_pending_recording_stubs(monkeypatch):
         A ``(matches_df, recorded)`` tuple: the closed-over original
         matches frame (for identity/length/non-mutation asserts) and
         the ``recorded`` dict with keys ``greedy``, ``map_model``,
-        ``veto`` and ``m31``, each a list of the ``matches_df`` frames
-        that callee received.
+        ``veto``, ``m31``, ``bootstrap``, ``backing`` and
+        ``ranked_veto``, each a list of the ``matches_df`` frames
+        that callee received. ``bootstrap`` stays empty unless the
+        caller passes non-empty ``bootstrap_models`` (the replicate
+        path only runs then).
 
     Raises:
         Nothing.
     """
     matches_df = _pending_matches_df()
     _, maps_df, player_map_stats_df = _league_tables()
-    recorded = {"greedy": [], "map_model": [], "veto": [], "m31": []}
+    recorded = {
+        "greedy": [],
+        "map_model": [],
+        "veto": [],
+        "m31": [],
+        "bootstrap": [],
+        "backing": [],
+        "ranked_veto": [],
+    }
     monkeypatch.setattr(
         pred.evaluate,
         "load_matches_table",
@@ -2368,6 +2379,68 @@ def _install_pending_recording_stubs(monkeypatch):
         "predict_series_outcome_via_veto_marginalization",
         recording_m31,
     )
+
+    original_backing = pred._n_games_backing_for_map
+
+    def recording_backing(
+        team_a_id, team_b_id, map_name, date, matches_df_arg, maps_df_arg
+    ):
+        recorded["backing"].append(matches_df_arg)
+        return original_backing(
+            team_a_id, team_b_id, map_name, date, matches_df_arg,
+            maps_df_arg,
+        )
+
+    monkeypatch.setattr(pred, "_n_games_backing_for_map", recording_backing)
+
+    original_ranked_veto = pred._build_ranked_veto_entries
+
+    def recording_ranked_veto(
+        sequences,
+        team_a,
+        team_b,
+        as_of_date,
+        matches_df_arg,
+        maps_df_arg,
+        player_map_stats_df_arg,
+        map_model_fn,
+        best_of_int,
+        outcome_order,
+        ci_level,
+        bootstrap_models,
+    ):
+        recorded["ranked_veto"].append(matches_df_arg)
+        return original_ranked_veto(
+            sequences,
+            team_a,
+            team_b,
+            as_of_date,
+            matches_df_arg,
+            maps_df_arg,
+            player_map_stats_df_arg,
+            map_model_fn,
+            best_of_int,
+            outcome_order,
+            ci_level,
+            bootstrap_models,
+        )
+
+    monkeypatch.setattr(
+        pred, "_build_ranked_veto_entries", recording_ranked_veto
+    )
+
+    def recording_replicate_make_model_fn(model, player_map_stats_df):
+        def recording_replicate(
+            team1_id, team2_id, map_name, date, matches_df_arg, maps_df_arg
+        ):
+            recorded["bootstrap"].append(matches_df_arg)
+            return (0.5, 0.2, 0.15, 0.15)
+
+        return recording_replicate
+
+    monkeypatch.setattr(
+        pred.ordinal_logit, "make_model_fn", recording_replicate_make_model_fn
+    )
     return matches_df, recorded
 
 
@@ -2386,7 +2459,7 @@ def test_pending_fixture_appends_row_and_keeps_original_intact(
     original_dtypes = matches_df.dtypes
     predictor = pred.make_predictor(
         "data", "v1", n_samples=3, seed=2026, ci_level=0.9,
-        bootstrap_models=(),
+        bootstrap_models=(_synthetic_ordinal_model(),),
     )
     result = predictor(
         "A", "B", "Bo3", _STUB_POOL, "2026-01-03T00:00:00",
@@ -2395,22 +2468,24 @@ def test_pending_fixture_appends_row_and_keeps_original_intact(
     assert result.series.best_of == 3
     for frames in recorded.values():
         assert frames, "a callee was never called"
-        augmented = frames[0]
-        assert len(augmented) == original_len + 1
-        extra = augmented[
-            augmented["match_id"].astype(str).str.startswith("pending:")
-        ]
-        assert len(extra) == 1
-        row = extra.iloc[0]
-        assert row["event_name"] == "VCT 2026: EMEA Stage 2"
-        assert row["date"] == "2026-01-03T00:00:00"
-        assert row["team1_id"] == "A"
-        assert row["team2_id"] == "B"
-        assert row["status"] == "upcoming"
-        assert row["best_of"] == "Bo3"
-        # Dtype preservation (f): every pre-existing column's dtype is
-        # unchanged in the augmented frame.
-        assert (augmented.dtypes == original_dtypes).all()
+        for augmented in frames:
+            assert len(augmented) == original_len + 1
+            extra = augmented[
+                augmented["match_id"].astype(str).str.startswith(
+                    "pending:"
+                )
+            ]
+            assert len(extra) == 1
+            row = extra.iloc[0]
+            assert row["event_name"] == "VCT 2026: EMEA Stage 2"
+            assert row["date"] == "2026-01-03T00:00:00"
+            assert row["team1_id"] == "A"
+            assert row["team2_id"] == "B"
+            assert row["status"] == "upcoming"
+            assert row["best_of"] == "Bo3"
+            # Dtype preservation (f): every pre-existing column's
+            # dtype is unchanged in the augmented frame.
+            assert (augmented.dtypes == original_dtypes).all()
     # The closed-over frame was never mutated.
     assert len(matches_df) == original_len
     assert id(matches_df) == original_id
@@ -2426,8 +2501,11 @@ def test_pending_fixture_none_uses_closed_over_frame_unchanged(
         "data", "v1", n_samples=3, bootstrap_models=()
     )
     predictor("A", "B", "Bo3", _STUB_POOL, "2026-01-03T00:00:00")
-    for frames in recorded.values():
-        assert frames
+    assert recorded["bootstrap"] == []
+    for key, frames in recorded.items():
+        if key == "bootstrap":
+            continue
+        assert frames, f"{key} was never called"
         assert frames[0] is matches_df
 
 
@@ -2444,8 +2522,11 @@ def test_pending_fixture_existing_row_no_placeholder(
         "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00",
         event_name="VCT 2026: EMEA Stage 2",
     )
-    for frames in recorded.values():
-        assert frames
+    assert recorded["bootstrap"] == []
+    for key, frames in recorded.items():
+        if key == "bootstrap":
+            continue
+        assert frames, f"{key} was never called"
         assert frames[0] is matches_df
 
 
@@ -2477,8 +2558,11 @@ def test_pending_fixture_swapped_side_row_no_placeholder(
         "A", "B", "Bo3", _STUB_POOL, "2026-01-03T00:00:00",
         event_name="VCT 2026: EMEA Stage 2",
     )
-    for frames in recorded.values():
-        assert frames
+    assert recorded["bootstrap"] == []
+    for key, frames in recorded.items():
+        if key == "bootstrap":
+            continue
+        assert frames, f"{key} was never called"
         assert frames[0] is combined
 
 
@@ -2502,6 +2586,9 @@ def test_pending_fixture_rejects_blank_or_non_str_event_name(
     assert recorded["map_model"] == []
     assert recorded["veto"] == []
     assert recorded["m31"] == []
+    assert recorded["bootstrap"] == []
+    assert recorded["backing"] == []
+    assert recorded["ranked_veto"] == []
 
 
 def test_pending_fixture_deterministic_repeat(
