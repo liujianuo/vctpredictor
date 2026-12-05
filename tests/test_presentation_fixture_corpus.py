@@ -213,7 +213,8 @@ def test_edge_stale_generated_at_older_than_cutoff():
     # far in the past that the assertion cannot flake.
     artifact = _load_artifact("edge_stale_generated_at.json")
     generated_at = datetime.fromisoformat(artifact["generated_at"])
-    now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)  # noqa: UP017
+    utc = timezone.utc  # noqa: UP017
+    now = datetime.now(utc).replace(tzinfo=None, microsecond=0)
     assert (now - generated_at).days > STALE_CUTOFF_DAYS
 
 

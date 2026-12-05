@@ -10,7 +10,8 @@
 // pieces (`generateStaticParams`, `generateMetadata`, `findFixture`) are
 // also exercised directly.
 
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { render } from "@testing-library/react";
@@ -202,6 +203,30 @@ describe("MatchPage — default happy path", () => {
           `averaged over ${artifact.knobs.n_samples} sampled vetos`,
         );
       }
+    }
+  });
+
+  it("passes a non-default knobs.n_samples through the page", async () => {
+    // Every committed corpus artifact uses n_samples = 30, so the gate
+    // above cannot catch a hard-coded 30 in the page. Write a temp copy
+    // with a distinct value to prove the page reads the real knob.
+    const dir = mkdtempSync(path.join(tmpdir(), "match-page-"));
+    const tempPath = path.join(dir, "dev_artifact.json");
+    const altered = { ...DEV, knobs: { ...DEV.knobs, n_samples: 17 } };
+    writeFileSync(tempPath, JSON.stringify(altered));
+    try {
+      process.env.PRESENTATION_ARTIFACT_PATH = tempPath;
+      const fixture = DEV.fixtures[0];
+      const { container } = render(
+        await MatchPage({
+          params: Promise.resolve({ matchId: fixture.match_id }),
+        }),
+      );
+      expect(
+        container.querySelector("[data-reconciliation-note]")?.textContent,
+      ).toContain("averaged over 17 sampled vetos");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
