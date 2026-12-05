@@ -1106,6 +1106,40 @@ cd web && npm install && npm run dev
 
 `fixtures.example.json` documents the fixture-file shape.
 
+### 14.5a Upcoming fixtures (P17)
+
+```bash
+python -m drivers.scrape_fixtures \
+    [--event-url URL ...] [--output-dir data] [--version v1] [--out PATH]
+```
+
+Resolves the scheduled (not yet played) matches for the configured
+`fixture_event_urls` (the `?group=upcoming` variants in `config.json`) and
+writes them to `data/<version>/upcoming_fixtures.json`:
+
+```json
+{"fixtures": [{"match_id": "...", "event": "...", "scheduled_at": "...",
+               "best_of": "Bo3", "team_a_id": "...", "team_b_id": "...",
+               "team_a_name": "...", "team_b_name": "...", "url": "..."}],
+ "scraped_at": "...", "source_event_urls": [...]}
+```
+
+The six `match_id`/`event`/`scheduled_at`/`best_of`/`team_a_id`/`team_b_id`
+keys are exactly the P5 export's D2 fixture shape; the extra
+`team_a_name`/`team_b_name`/`url` keys are ignored by the export.
+
+The resolver never reads or writes the M7 page/match caches
+(`fetch_page(..., use_cache=False)`): schedules move and a listed match
+becomes completed once played, so a cached upcoming page would poison the
+completed-match scraper. Politeness is otherwise unchanged (one robots.txt
+fetch per run, `assert_allowed` on every URL, `POLITE_DELAY_SECONDS` before
+every fetch but the first).
+
+The write is all-or-nothing. Exit codes: `0` success (including off-season
+`"fixtures": []`), `1` fetch/parse failure, `2` robots.txt fetch failure,
+`3` robots-disallowed-only; any nonzero code writes nothing. The export does
+**not** read this file until P18 wires it in.
+
 ### 14.6 Tests
 
 ```bash
