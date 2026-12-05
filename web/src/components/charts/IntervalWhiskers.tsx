@@ -29,6 +29,14 @@
  * suppress the whole overlay when the interval vectors are null. The
  * null-rendering path has a dedicated test.
  *
+ * ## Test selector (P16)
+ *
+ * The root `<g>` carries the stable `data-interval-whiskers` attribute so
+ * the P16 every-screen artifact-state test can count whiskers with a plain
+ * attribute selector instead of matching on the SVG `<title>` text (which
+ * is locale/content-fragile). The attribute is present exactly when the
+ * component renders a glyph, i.e. exactly when the interval is non-null.
+ *
  * ## Geometry contract
  *
  * The glyph is decoupled from any one parent bar's coordinate system: the
@@ -75,7 +83,8 @@ import {
  * @param props.unitsPerProbability - Axis scale: how many viewBox units
  *   one probability point spans (e.g. the bar's viewBox width).
  * @param props.y - Vertical centre line of the whisker in viewBox units.
- * @returns A `<g>` with an SVG `<title>` ("interval 0.38–0.63" style, the
+ * @returns A `<g>` with the stable `data-interval-whiskers` attribute and an
+ *   SVG `<title>` ("interval 0.38–0.63" style, the
  *   §9 numeric fallback) plus the main line and two perpendicular cap
  *   lines, or null when either endpoint is null. Must be rendered within
  *   an `<svg>` context.
@@ -98,7 +107,7 @@ export function IntervalWhiskers({
   const x2 = roundSvg(centreX + halfSpan);
   const capHalf = WHISKER_CAP_LENGTH / 2;
   return (
-    <g>
+    <g data-interval-whiskers>
       <title>{`interval ${fmt2(low)}–${fmt2(high)}`}</title>
       <line
         x1={x1}
