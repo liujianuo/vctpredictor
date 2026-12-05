@@ -996,6 +996,14 @@ provides a fixture list and a match detail view carrying the overall result, the
 ranked veto list, and its expanded per-veto detail, covered by 130 tests across
 23 files.
 
+Every screen also carries a client-side stale-data banner: when the artifact's
+`generated_at` is more than 14 days old against the viewer's clock, the page
+warns that the automatic update may have stopped. The cutoff is judged in the
+browser after hydration (not at build time, which would keep serving a "fresh"
+page after a broken export), so without JavaScript there is no banner by
+design — the always-visible `generated_at` freshness line is a separate
+milestone.
+
 ---
 
 ## 14. Reproducing the results
