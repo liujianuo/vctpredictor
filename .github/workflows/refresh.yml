@@ -1,0 +1,276 @@
+# Scheduled prediction refresh (roadmap P23, decision F).
+#
+# Runs decision F's re-export chain (`scripts/pipeline.sh refresh`) against
+# the frozen fitted artifacts once a week, then gates the fresh
+# `data/v1/predictions.json` before committing it, so git history is the
+# prediction log. The gates, in order:
+#
+#   1. pipeline       scrape -> materialize -> labels -> scrape_fixtures ->
+#                     export_predictions (5 steps; stops at the first
+#                     nonzero exit and propagates its code).
+#   2. tracked-guard  the refresh chain must not modify any tracked path
+#                     other than data/v1/predictions.json.
+#   3. delta          drivers/check_artifact_delta.py classifies the
+#                     old->new change (D6) and fails the job on FAIL.
+#   4. build-gate     `next build` against the fresh artifact (via
+#                     PRESENTATION_ARTIFACT_PATH); skipped loudly when the
+#                     web project no longer declares a static-export build.
+#
+# Only when every gate passes does `commit` stage and push exactly
+# data/v1/predictions.json (D14). `notify-alert` and `notify-failure` file
+# GitHub issues through `gh`; robots exit 3 is deliberately not special-
+# cased in control flow — it fails the job like any nonzero code and is
+# labelled in the notification (D9). Decisions are recorded in README 14.8.
+#
+# P24 owns the deploy's artifact read path and removing the build-gate skip
+# branch; P25 owns auto-closing these notification issues.
+name: Refresh
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      baseline_reset:
+        description: "Accept any delta as the new baseline (D6 rule 3)"
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: refresh-predictions
+  cancel-in-progress: false
+
+env:
+  DATASET_VERSION: v1
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # D12: capture the previously committed artifact BEFORE the pipeline
+      # overwrites it. `git show` failure (e.g. the very first run) is
+      # tolerated; an empty file means "no previous" to the delta driver.
+      - name: Capture previous committed artifact
+        id: previous
+        run: |
+          set +e
+          git show "HEAD:data/${DATASET_VERSION}/predictions.json" \
+            > "$RUNNER_TEMP/previous.json" 2>/dev/null
+          rc=$?
+          set -e
+          if [[ $rc -ne 0 ]]; then
+            : > "$RUNNER_TEMP/previous.json"
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      # D10: restore the SQLite scrape cache (evicted by GitHub after 7
+      # days, so a cold week just re-scrapes politely — see README 14.8).
+      - name: Restore scrape cache
+        id: cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: cache/vlr_cache.sqlite3
+          key: vlr-cache-${{ github.run_id }}
+          restore-keys: vlr-cache-
+
+      - name: Run the refresh pipeline
+        id: pipeline
+        env:
+          PYTHON: python
+        run: |
+          set +e
+          scripts/pipeline.sh refresh --version "$DATASET_VERSION"
+          rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+      # Save the cache even when a later step failed, so a partial scrape's
+      # progress is not lost.
+      - name: Save scrape cache
+        id: cache-save
+        if: always() && hashFiles('cache/vlr_cache.sqlite3') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: cache/vlr_cache.sqlite3
+          key: vlr-cache-${{ github.run_id }}
+
+      # D13: the refresh chain must not touch fitted artifacts or code.
+      - name: Guard tracked files
+        id: tracked-guard
+        run: |
+          allowed="data/${DATASET_VERSION}/predictions.json"
+          unexpected="$(git status --porcelain --untracked-files=no \
+            | awk '{print $2}' | grep -vxF "$allowed" || true)"
+          if [[ -n "$unexpected" ]]; then
+            echo "::error::refresh changed tracked files it must not touch:" >&2
+            printf '%s\n' "$unexpected" >&2
+            exit 1
+          fi
+
+      - name: Delta-check the fresh artifact
+        id: delta
+        env:
+          BASELINE_RESET: ${{ github.event_name == 'workflow_dispatch' && inputs.baseline_reset }}
+        run: |
+          extra=()
+          if [[ "$BASELINE_RESET" == "true" ]]; then
+            extra+=(--baseline-reset)
+          fi
+          python -m drivers.check_artifact_delta \
+            --version "$DATASET_VERSION" \
+            --previous "$RUNNER_TEMP/previous.json" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --github-output "$GITHUB_OUTPUT" \
+            "${extra[@]}"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # D3: a hard gate only when the web project still declares a static
+      # export build; otherwise a loud skip (P24 removes this branch).
+      - name: Frontend build gate
+        id: build-gate
+        working-directory: web
+        env:
+          PRESENTATION_ARTIFACT_PATH: ../data/${{ env.DATASET_VERSION }}/predictions.json
+        run: |
+          if grep -q '"build"[[:space:]]*:' package.json && \
+             grep -qE "output:[[:space:]]*[\"']export[\"']" next.config.*; then
+            npm ci
+            npm run build
+          else
+            reason="missing scripts.build or output: export"
+            echo "::warning::Frontend build gate: SKIPPED — $reason"
+            echo "**Frontend build gate: SKIPPED — $reason**" \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # D14: commit only data/v1/predictions.json (the .gitignore negation
+      # makes it addable). A no-op when nothing is staged.
+      - name: Commit the fresh predictions.json
+        id: commit
+        env:
+          DELTA_STATUS: ${{ steps.delta.outputs.status }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "data/${DATASET_VERSION}/predictions.json"
+          if git diff --cached --quiet; then
+            echo "no staged changes; skipping commit" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          generated_at="$(python -c \
+            'import json, sys; print(json.load(open(sys.argv[1]))["generated_at"])' \
+            "data/${DATASET_VERSION}/predictions.json")"
+          git commit -m "refresh: predictions ${generated_at} (${DELTA_STATUS})"
+          git push origin HEAD:master
+
+      - name: Notify zero-fixture alert
+        id: notify-alert
+        if: success() && steps.delta.outputs.status == 'alert'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELTA_REASON: ${{ steps.delta.outputs.reason }}
+        run: |
+          body_file="$RUNNER_TEMP/alert-body.md"
+          {
+            echo "Scheduled refresh produced an ALERT:"
+            echo ""
+            echo "> ${DELTA_REASON}"
+            echo ""
+            echo "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$body_file"
+          gh label create refresh-alert --color "d73a4a" --force \
+            >/dev/null 2>&1 || true
+          issue_number="$(gh issue list --label refresh-alert --state open \
+            --json number --jq '.[0].number' || true)"
+          if [[ -n "$issue_number" ]]; then
+            gh issue comment "$issue_number" --body-file "$body_file"
+          else
+            gh issue create --title "Refresh alert: zero fixtures" \
+              --label refresh-alert --body-file "$body_file"
+          fi
+
+      - name: Notify on failure
+        id: notify-failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIPELINE_OUTCOME: ${{ steps.pipeline.outcome }}
+          CACHE_SAVE_OUTCOME: ${{ steps.cache-save.outcome }}
+          TRACKED_OUTCOME: ${{ steps.tracked-guard.outcome }}
+          DELTA_OUTCOME: ${{ steps.delta.outcome }}
+          BUILD_OUTCOME: ${{ steps.build-gate.outcome }}
+          COMMIT_OUTCOME: ${{ steps.commit.outcome }}
+          PIPELINE_RC: ${{ steps.pipeline.outputs.rc }}
+        run: |
+          stage="unknown"
+          if [[ "$PIPELINE_OUTCOME" == "failure" ]]; then
+            stage="pipeline"
+          elif [[ "$CACHE_SAVE_OUTCOME" == "failure" ]]; then
+            stage="cache-save"
+          elif [[ "$TRACKED_OUTCOME" == "failure" ]]; then
+            stage="tracked-guard"
+          elif [[ "$DELTA_OUTCOME" == "failure" ]]; then
+            stage="delta"
+          elif [[ "$BUILD_OUTCOME" == "failure" ]]; then
+            stage="build-gate"
+          elif [[ "$COMMIT_OUTCOME" == "failure" ]]; then
+            stage="commit"
+          fi
+          rc_line=""
+          if [[ "$stage" == "pipeline" ]]; then
+            case "${PIPELINE_RC:-}" in
+              1) rc_label="driver error" ;;
+              2) rc_label="robots.txt fetch failed or delta/config usage error" ;;
+              3) rc_label="robots.txt disallowed — policy question (see P23 robots note)" ;;
+              64) rc_label="pipeline usage error" ;;
+              *) rc_label="unknown" ;;
+            esac
+            rc_line="- Pipeline exit code: ${PIPELINE_RC:-n/a} (${rc_label})"
+          fi
+          body_file="$RUNNER_TEMP/failure-body.md"
+          {
+            echo "Scheduled refresh failed."
+            echo ""
+            echo "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "- Failing stage: ${stage}"
+            if [[ -n "$rc_line" ]]; then
+              echo "$rc_line"
+            fi
+          } > "$body_file"
+          gh label create refresh-failure --color "d73a4a" --force \
+            >/dev/null 2>&1 || true
+          issue_number="$(gh issue list --label refresh-failure --state open \
+            --json number --jq '.[0].number' || true)"
+          if [[ -n "$issue_number" ]]; then
+            gh issue comment "$issue_number" --body-file "$body_file"
+          else
+            gh issue create --title "Scheduled refresh failed" \
+              --label refresh-failure --body-file "$body_file"
+          fi
