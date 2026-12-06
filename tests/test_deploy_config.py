@@ -1,0 +1,120 @@
+"""Deploy-config structural tests for the P24 Vercel setup (task 082).
+
+The config is JSON/JSON-ish text plus the workflow env, and there is no
+Vercel CLI here, so these tests parse the checked-in files with the stdlib
+and pin the deploy contract: one `build:live` entry point shared by
+Vercel, P23's scheduled gate and local dev, the Node version parity, and
+the absence of a public fabricated-artifact copy.
+"""
+
+import json
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WEB = REPO_ROOT / "web"
+VERCEL_JSON = WEB / "vercel.json"
+PACKAGE_JSON = WEB / "package.json"
+NEXT_CONFIG = WEB / "next.config.ts"
+REFRESH_YML = REPO_ROOT / ".github" / "workflows" / "refresh.yml"
+CI_YML = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def _load_json(path):
+    """Parse and return a JSON file's contents.
+
+    Args:
+        path: The JSON file path.
+
+    Returns:
+        The parsed JSON value.
+
+    Raises:
+        FileNotFoundError: If ``path`` is missing.
+        json.JSONDecodeError: If ``path`` is not valid JSON.
+    """
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _dataset_version_from_workflow():
+    """Extract the ``DATASET_VERSION`` value from ``refresh.yml``.
+
+    Returns:
+        The version string (e.g. ``"v1"``).
+
+    Raises:
+        AssertionError: If no ``DATASET_VERSION:`` line is found.
+    """
+    text = REFRESH_YML.read_text(encoding="utf-8")
+    match = re.search(r"^\s*DATASET_VERSION:\s*(\S+)\s*$", text, re.MULTILINE)
+    assert match is not None, "DATASET_VERSION not found in refresh.yml"
+    return match.group(1)
+
+
+def test_vercel_json_shape():
+    # (a) web/vercel.json is valid JSON with the Next.js preset, the shared
+    # build:live command, npm ci, and no env/outputDirectory override (D5:
+    # the artifact path must come from the repo, not the dashboard).
+    config = _load_json(VERCEL_JSON)
+    assert config["framework"] == "nextjs"
+    assert config["buildCommand"] == "npm run build:live"
+    assert config["installCommand"] == "npm ci"
+    assert "env" not in config
+    assert "build.env" not in config
+    assert "outputDirectory" not in config
+
+
+def test_build_live_scripts_point_at_real_artifact():
+    # (b) build:live and dev:live both read ../data/<v>/predictions.json via
+    # the env var, with the same <v> in both scripts.
+    pkg = _load_json(PACKAGE_JSON)
+    build_live = pkg["scripts"]["build:live"]
+    dev_live = pkg["scripts"]["dev:live"]
+    pattern = (
+        r"^PRESENTATION_ARTIFACT_PATH=\.\./data/(?P<v>[^/]+)/"
+        r"predictions\.json next build$"
+    )
+    match = re.match(pattern, build_live)
+    assert match is not None, f"build:live = {build_live!r}"
+    version = match.group("v")
+    dev_pattern = (
+        r"^PRESENTATION_ARTIFACT_PATH=\.\./data/"
+        + re.escape(version)
+        + r"/predictions\.json next dev$"
+    )
+    assert re.match(dev_pattern, dev_live), f"dev:live = {dev_live!r}"
+
+
+def test_build_live_version_matches_workflow():
+    # (c) The version hard-coded in build:live equals the workflow's
+    # DATASET_VERSION, so the scheduled gate and Vercel cannot drift.
+    pkg = _load_json(PACKAGE_JSON)
+    build_live = pkg["scripts"]["build:live"]
+    match = re.search(
+        r"PRESENTATION_ARTIFACT_PATH=\.\./data/([^/]+)/", build_live
+    )
+    assert match is not None
+    assert match.group(1) == _dataset_version_from_workflow()
+
+
+def test_node_version_parity():
+    # (d) web/package.json pins Node 22.x, matching both workflows' Node 22.
+    pkg = _load_json(PACKAGE_JSON)
+    assert pkg["engines"]["node"] == "22.x"
+    for workflow in (REFRESH_YML, CI_YML):
+        text = workflow.read_text(encoding="utf-8")
+        assert 'node-version: "22"' in text
+
+
+def test_no_public_json_artifact():
+    # (e) The fabricated placeholder no longer lives under public/, so no
+    # deploy serves a .json there (D3).
+    assert not (WEB / "public" / "data").exists()
+    json_files = list((WEB / "public").rglob("*.json"))
+    assert json_files == []
+
+
+def test_next_config_still_exports_static():
+    # (f) The static-export contract is unchanged by the deploy work.
+    text = NEXT_CONFIG.read_text(encoding="utf-8")
+    assert re.search(r'output:\s*"export"', text) is not None
