@@ -8,6 +8,7 @@ with explicit argv, writing artifacts/configs/provenance into
 
 import copy
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -416,12 +417,45 @@ def test_schema_invalid_new_fails(tmp_path, capsys):
     assert "schema validation failed" in out
 
 
+def test_schema_invalid_github_output_is_two_single_line_entries(
+    tmp_path, capsys
+):
+    # Finding 2: a schema-invalid artifact's reason must collapse to one
+    # line (and stay a legal `key=value` value), so $GITHUB_OUTPUT is a
+    # two-line file instead of a hundreds-of-lines sub-schema dump.
+    artifact = _make_artifact([("a", "b")])
+    del artifact["fixtures"][0]["team_a"]
+    _write_new(tmp_path, artifact)
+    out_path = tmp_path / "ghout.txt"
+    code, _, _ = _run_main(
+        capsys, _base_args(tmp_path) + ["--github-output", str(out_path)]
+    )
+    assert code == 1
+    lines = out_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    for line in lines:
+        assert re.match(r"^\w+=", line)
+
+
 def test_missing_new_artifact_exits_2(tmp_path, capsys):
     # Exit 2 for a missing new file (no predictions.json written).
     code, out, err = _run_main(capsys, _base_args(tmp_path))
     assert code == 2
     assert out == ""
     assert "cannot read new artifact" in err
+
+
+def test_invalid_today_is_usage_error(tmp_path, capsys):
+    # Finding 6: a malformed --today must be a usage error (SystemExit 2
+    # with a stderr message), not a traceback carrying the FAIL code 1.
+    _write_new(tmp_path, _make_artifact([("a", "b")]))
+    with pytest.raises(SystemExit) as excinfo:
+        check_artifact_delta.main(
+            _base_args(tmp_path) + ["--today", "2026-13-01"]
+        )
+    assert excinfo.value.code == 2
+    captured = capsys.readouterr()
+    assert "invalid --today" in captured.err
 
 
 def test_unparseable_new_artifact_exits_2(tmp_path, capsys):

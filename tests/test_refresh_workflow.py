@@ -141,6 +141,18 @@ def test_pipeline_step_invokes_refresh_chain():
     assert "scripts/pipeline.sh refresh" in _load()
 
 
+def test_job_gated_on_master_ref():
+    # Finding 3: a workflow_dispatch on a feature branch must not
+    # fast-forward master to that branch; gate the whole job on master.
+    assert "github.ref == 'refs/heads/master'" in _load()
+
+
+def test_pipeline_has_step_level_timeout():
+    # Finding 5: a step-level timeout fails (so notify-failure runs),
+    # unlike the job-level timeout which cancels and skips notify-failure.
+    assert "timeout-minutes: 240" in _load()
+
+
 def test_presentation_artifact_path_is_set():
     # D2: the build gate targets the fresh data/<v>/predictions.json.
     assert "PRESENTATION_ARTIFACT_PATH:" in _load()
@@ -168,6 +180,32 @@ def test_concurrency_and_timeout_present():
     text = _load()
     assert "concurrency:" in text
     assert "timeout-minutes: 300" in text
+
+
+def test_no_python311_only_datetime_utc_imports():
+    # The refresh workflow and ci.yml both pin Python 3.10, and
+    # `datetime.UTC` is 3.11+. Any `from datetime import UTC` or
+    # `datetime.UTC` use on the run path would ImportError on 3.10
+    # (finding 1). Guard every module against reintroducing it.
+    dirs = [
+        "drivers",
+        "scraper",
+        "utils",
+        "presentation",
+        "features",
+        "models",
+        "evaluation",
+    ]
+    offenders = []
+    for dirname in dirs:
+        base = REPO_ROOT / dirname
+        if not base.is_dir():
+            continue
+        for py in sorted(base.rglob("*.py")):
+            text = py.read_text(encoding="utf-8")
+            if "from datetime import UTC" in text or "datetime.UTC" in text:
+                offenders.append(str(py.relative_to(REPO_ROOT)))
+    assert offenders == []
 
 
 def test_git_check_ignore_behaviour():

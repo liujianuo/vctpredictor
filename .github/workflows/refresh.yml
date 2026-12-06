@@ -51,6 +51,7 @@ env:
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/master'
     timeout-minutes: 300
     steps:
       - name: Check out repository
@@ -93,8 +94,12 @@ jobs:
           key: vlr-cache-${{ github.run_id }}
           restore-keys: vlr-cache-
 
+      # D15: a step timeout *fails* the step (unlike the job timeout,
+      # which cancels and would skip notify-failure), so the stuck-scrape
+      # case still files an issue.
       - name: Run the refresh pipeline
         id: pipeline
+        timeout-minutes: 240
         env:
           PYTHON: python
         run: |
@@ -188,6 +193,10 @@ jobs:
             'import json, sys; print(json.load(open(sys.argv[1]))["generated_at"])' \
             "data/${DATASET_VERSION}/predictions.json")"
           git commit -m "refresh: predictions ${generated_at} (${DELTA_STATUS})"
+          # D14: only the bot writes predictions.json, so a rebase cannot
+          # conflict; it only absorbs commits that landed on master while
+          # this multi-minute run was in flight.
+          git pull --rebase origin master
           git push origin HEAD:master
 
       - name: Notify zero-fixture alert
@@ -245,13 +254,17 @@ jobs:
           fi
           rc_line=""
           if [[ "$stage" == "pipeline" ]]; then
-            case "${PIPELINE_RC:-}" in
-              1) rc_label="driver error" ;;
-              2) rc_label="robots.txt fetch failed or delta/config usage error" ;;
-              3) rc_label="robots.txt disallowed — policy question (see P23 robots note)" ;;
-              64) rc_label="pipeline usage error" ;;
-              *) rc_label="unknown" ;;
-            esac
+            if [[ -z "${PIPELINE_RC:-}" ]]; then
+              rc_label="timed out / killed"
+            else
+              case "${PIPELINE_RC}" in
+                1) rc_label="driver error" ;;
+                2) rc_label="robots.txt fetch failed or delta/config usage error" ;;
+                3) rc_label="robots.txt disallowed — policy question (see P23 robots note)" ;;
+                64) rc_label="pipeline usage error" ;;
+                *) rc_label="unknown" ;;
+              esac
+            fi
             rc_line="- Pipeline exit code: ${PIPELINE_RC:-n/a} (${rc_label})"
           fi
           body_file="$RUNNER_TEMP/failure-body.md"

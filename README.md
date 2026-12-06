@@ -1214,7 +1214,9 @@ result and commits `predictions.json` is §14.8.
 once a week — Monday 06:00 UTC — against the frozen fitted artifacts, gates the
 fresh `data/v1/predictions.json`, and commits it so git history is the
 prediction log. It can also be run manually from the Actions tab via
-`workflow_dispatch`, with a `baseline_reset` boolean input.
+`workflow_dispatch`, with a `baseline_reset` boolean input. The job is gated
+on `refs/heads/master`, so a dispatch on a feature branch skips the job rather
+than fast-forwarding `master` to that branch.
 
 ```bash
 scripts/pipeline.sh refresh --version v1   # scrape -> materialize -> labels
@@ -1238,7 +1240,10 @@ The steps and gates, in order:
    a static-export build, the step emits a warning and a summary line instead
    (P24 removes this skip branch).
 6. **commit** — stage only `data/v1/predictions.json`, commit as
-   `refresh: predictions <generated_at> (<status>)`, and push to `master`.
+   `refresh: predictions <generated_at> (<status>)`, run
+   `git pull --rebase origin master` (only the bot writes
+   `predictions.json`, so a rebase cannot conflict — it just absorbs commits
+   that landed during the multi-minute run), then push to `master`.
 7. **notify** — on failure (or a zero-fixture `ALERT`), file a GitHub issue via
    `gh`.
 

@@ -49,9 +49,11 @@ import json
 import logging
 import sys
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from jsonschema.exceptions import ValidationError
 
 from presentation.contract import validate_artifact
 
@@ -322,6 +324,49 @@ def load_previous(path: str) -> dict | None:
     return data
 
 
+def _validation_error_reason(exc: BaseException) -> str:
+    """Render a validation exception as a concise one-line reason.
+
+    ``str(jsonschema.ValidationError)`` embeds the whole sub-schema and
+    the offending instance, which can be hundreds of lines and contains
+    scraped strings — too big for a step-output value and a potential
+    key-injection source. This helper reduces it to the exception's own
+    human ``message`` plus its JSON path, or the first line of
+    ``str(exc)`` for anything else.
+
+    Args:
+        exc: The exception raised by
+            :func:`presentation.contract.validate_artifact`.
+
+    Returns:
+        A single-line string of the form ``schema validation failed:
+        <message> (at <json_path>)`` (the ``(at ...)`` part is omitted
+        when there is no path).
+    """
+    if isinstance(exc, ValidationError):
+        detail = exc.message
+        if exc.json_path:
+            detail = f"{detail} (at {exc.json_path})"
+        return f"schema validation failed: {detail}"
+    return f"schema validation failed: {str(exc).splitlines()[0]}"
+
+
+def _sanitize_reason(text: str) -> str:
+    """Collapse a reason string to one line and a bounded length.
+
+    Collapses every whitespace run (including ``\r``/``\n``) to a single
+    space and truncates to 300 characters, so the reason is always a
+    legal single-line ``$GITHUB_OUTPUT`` value and a tidy summary line.
+
+    Args:
+        text: The raw reason string.
+
+    Returns:
+        The sanitised one-line reason, at most 300 characters.
+    """
+    return " ".join(text.split())[:300]
+
+
 def _invalid_new_reason(new: dict) -> str | None:
     """Return why the new artifact is invalid, or ``None`` if valid.
 
@@ -335,13 +380,15 @@ def _invalid_new_reason(new: dict) -> str | None:
         new: The parsed new artifact dict.
 
     Returns:
-        A human-readable reason string when the artifact is invalid,
-        otherwise ``None``.
+        A concise one-line reason string when the artifact is invalid,
+        otherwise ``None``. Schema failures are rendered via
+        :func:`_validation_error_reason` so the full sub-schema/instance
+        dump never reaches a sink.
     """
     try:
         validate_artifact(new)
     except Exception as exc:  # noqa: BLE001 — any validation failure = invalid
-        return f"schema validation failed: {exc}"
+        return _validation_error_reason(exc)
     for fixture in new.get("fixtures", []):
         for team_key in ("team_a", "team_b"):
             team = fixture.get(team_key)
@@ -587,6 +634,32 @@ def _append_text(path: str, text: str) -> None:
         fh.write(text)
 
 
+def _parse_today_arg(value: str) -> date:
+    """Parse a ``--today`` value, raising an argparse usage error on bad input.
+
+    Argparse ``type=`` callables that raise
+    :class:`argparse.ArgumentTypeError` make a bad value a usage error
+    (exit 2), which is what the driver's contract promises for a
+    malformed ``--today`` — not a Python traceback.
+
+    Args:
+        value: The ``--today`` string to parse.
+
+    Returns:
+        The parsed :class:`datetime.date`.
+
+    Raises:
+        argparse.ArgumentTypeError: If ``value`` is not a valid
+            ISO-8601 ``YYYY-MM-DD`` date.
+    """
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid --today value {value!r}: expected YYYY-MM-DD"
+        ) from exc
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse the check_artifact_delta.py command line.
 
@@ -596,7 +669,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     Returns:
         An ``argparse.Namespace`` with ``version`` (``str``), ``output_dir``
         (``str``), ``previous`` (``str``), ``config`` (``str``),
-        ``baseline_reset`` (``bool``), ``today`` (``str | None``),
+        ``baseline_reset`` (``bool``), ``today`` (``date | None``),
         ``summary`` (``str | None``) and ``github_output`` (``str | None``).
 
     Raises:
@@ -641,6 +714,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--today",
+        type=_parse_today_arg,
         default=None,
         help="reference date for off-season evaluation and the fitted-"
         "artifact age (YYYY-MM-DD; default: the UTC date at run time)",
@@ -682,10 +756,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=logging.INFO, format="%(levelname)s: %(message)s"
     )
 
+    # `timezone.utc` (not the 3.11+ `UTC` alias) keeps Python 3.10 parity
+    # with ci.yml / refresh.yml; ruff's UP017 disagrees, so it is suppressed.
     today = (
-        date.fromisoformat(args.today)
+        args.today
         if args.today
-        else datetime.now(UTC).date()
+        else datetime.now(timezone.utc).date()  # noqa: UP017
     )
 
     try:
@@ -712,6 +788,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     status, reason, details = classify(
         new, previous, config, args.baseline_reset, today
     )
+    reason = _sanitize_reason(reason)
 
     print(f"artifact-delta: {status} — {reason}")
 

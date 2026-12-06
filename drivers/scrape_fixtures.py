@@ -31,7 +31,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from scraper import upcoming, vlr
@@ -277,7 +277,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     run = upcoming.get_upcoming_fixtures(event_urls, robots_parser)
-    scraped_at = datetime.now(UTC).replace(
+    # `timezone.utc` (not the 3.11+ `UTC` alias) keeps Python 3.10 parity
+    # with ci.yml / refresh.yml; ruff's UP017 disagrees, so it is suppressed.
+    scraped_at = datetime.now(timezone.utc).replace(  # noqa: UP017
         tzinfo=None, microsecond=0
     ).isoformat(timespec="seconds")
 
