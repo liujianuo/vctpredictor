@@ -468,11 +468,57 @@ def test_get_matches_from_event(monkeypatch, tmp_path):
     # 1 event page fetch + 1 fetch per match
     assert calls["n"] == len(matches) + 1
 
-    # Second call: everything (event page + matches) comes from cache.
+    # Second call: match pages come from cache, but the event listing
+    # is re-fetched (D1) so a run never replays a stale listing.
     calls["n"] = 0
     matches2 = vlr.get_matches_from_event(EVENT_URL)
-    assert calls["n"] == 0
+    assert calls["n"] == 1  # just the listing; every match is cached
     assert matches2 == matches
+
+
+def test_get_matches_from_event_refetches_listing_on_cached_run(
+    monkeypatch, tmp_path
+):
+    # D1: the event listing changes as matches complete, so a cached
+    # run must re-fetch it rather than replaying the first run's stale
+    # listing. Match pages stay cached. Seed a stale listing that only
+    # links match A, pre-cache A, then serve a fresh listing linking A
+    # and B. The result must contain both, with exactly two HTTP GETs
+    # (the listing and B; A comes from cache), and the cache must now
+    # hold the new listing HTML.
+    monkeypatch.setattr(cache, "DEFAULT_DB_PATH", tmp_path / "c.sqlite3")
+    monkeypatch.setattr(vlr, "POLITE_DELAY_SECONDS", 0)
+
+    a_url = "https://www.vlr.gg/111111/team-a-vs-team-b"
+    old_listing = (
+        '<a class="wf-module-item match-item" '
+        'href="/111111/team-a-vs-team-b">A</a>'
+    )
+    new_listing = (
+        '<a class="wf-module-item match-item" '
+        'href="/111111/team-a-vs-team-b">A</a>'
+        '<a class="wf-module-item match-item" '
+        'href="/222222/team-c-vs-team-d">B</a>'
+    )
+    cache.set_cached_page(EVENT_URL, old_listing)
+    cache.set_cached_match(vlr.parse_match(MATCH_HTML, a_url))
+
+    calls = {"n": 0}
+
+    def fake_get(url, **kwargs):
+        calls["n"] += 1
+        if "event/matches" in url:
+            return _FakeResponse(new_listing)
+        if "222222" in url:
+            return _FakeResponse(MATCH_HTML)
+        raise AssertionError("match A must be served from cache")
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+
+    matches = vlr.get_matches_from_event(EVENT_URL)
+    assert {m.match_id for m in matches} == {"111111", "222222"}
+    assert calls["n"] == 2  # the listing + B; A is served from cache
+    assert cache.get_cached_page(EVENT_URL) == new_listing
 
 
 # --------------------------------------------------------------------------
@@ -795,7 +841,8 @@ def test_get_matches_from_event_cached_match_served_despite_tighter_robots(
 
     # Run 2: robots.txt now disallows the first match's path. The row
     # is already cached, so it must still be served — every match comes
-    # from cache, no HTTP request is made, and nothing is skipped.
+    # from cache (no match-page HTTP request), only the listing is
+    # re-fetched (D1), and nothing is skipped.
     rp_tight = RobotFileParser()
     rp_tight.parse(["User-agent: *", f"Disallow: /{blocked_id}/"])
     calls["n"] = 0
@@ -803,7 +850,7 @@ def test_get_matches_from_event_cached_match_served_despite_tighter_robots(
     matches2 = vlr.get_matches_from_event(
         EVENT_URL, robots_parser=rp_tight, robots_skipped=robots_skipped
     )
-    assert calls["n"] == 0
+    assert calls["n"] == 1  # the listing only; cached matches make no request
     assert len(matches2) == len(links)
     assert robots_skipped == []
     assert matches2 == matches1

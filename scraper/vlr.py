@@ -1224,9 +1224,12 @@ def get_matches_from_event(
 ) -> List[Match]:
     """Fetch (or load from cache) every match listed on an event page.
 
-    Fetches the event page, extracts its match links
-    (:func:`parse_event_match_links`), then fetches/parses each match
-    in page order (:func:`get_match`). A small delay
+    Re-fetches the event page on every cached call, extracts its
+    match links (:func:`parse_event_match_links`), then fetches/parses
+    each match in page order (:func:`get_match`). The event listing is
+    always re-fetched (and re-cached) because it changes as matches
+    complete; completed match pages are immutable and still served
+    from cache. A small delay
     (``POLITE_DELAY_SECONDS``) is inserted between consecutive
     *uncached* match fetch attempts to be polite to vlr.gg; cached
     matches incur no delay. Two per-match gates sit between the event
@@ -1263,8 +1266,12 @@ def get_matches_from_event(
     Args:
         event_url: The vlr.gg event matches page URL.
         use_cache: When ``True`` (the default), read from and write to
-            the page and match caches for both the event page and
-            every individual match. When ``False``, always fetch
+            the page and match caches for every individual match, and
+            re-fetch the event listing page fresh on every call
+            (writing the new listing back to the cache). The listing
+            is always re-fetched because it changes as matches
+            complete, whereas completed match pages are immutable and
+            safe to serve from cache. When ``False``, always fetch
             fresh and never touch either cache (and every match fetch
             is treated as uncached, so the polite delay applies
             between all of them).
@@ -1321,7 +1328,10 @@ def get_matches_from_event(
             It can still escape :func:`get_match` when that function is
             called directly.
     """
-    html = fetch_page(event_url, use_cache=use_cache)
+    # D1: the event listing page changes as matches complete, so it is
+    # re-fetched on every cached call (and written back to the cache);
+    # only immutable completed match pages keep the cached fast path.
+    html = fetch_page(event_url, use_cache=use_cache, force_refresh=use_cache)
     links = parse_event_match_links(html)
     matches: List[Match] = []
     fetched = False
