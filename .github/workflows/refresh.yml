@@ -12,9 +12,8 @@
 #                     other than data/v1/predictions.json.
 #   3. delta          drivers/check_artifact_delta.py classifies the
 #                     old->new change (D6) and fails the job on FAIL.
-#   4. build-gate     `next build` against the fresh artifact (via
-#                     PRESENTATION_ARTIFACT_PATH); skipped loudly when the
-#                     web project no longer declares a static-export build.
+#   4. build-gate     `npm run build:live` — the same command Vercel runs
+#                     (hard gate, P24 removed P23's skip branch).
 #
 # Only when every gate passes does `commit` stage and push exactly
 # data/v1/predictions.json (D14). `notify-alert` and `notify-failure` file
@@ -155,24 +154,14 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      # D3: a hard gate only when the web project still declares a static
-      # export build; otherwise a loud skip (P24 removes this branch).
+      # D4: a hard gate — the same `npm run build:live` Vercel runs
+      # (P24 removed P23's conditional skip branch).
       - name: Frontend build gate
         id: build-gate
         working-directory: web
-        env:
-          PRESENTATION_ARTIFACT_PATH: ../data/${{ env.DATASET_VERSION }}/predictions.json
         run: |
-          if grep -q '"build"[[:space:]]*:' package.json && \
-             grep -qE "output:[[:space:]]*[\"']export[\"']" next.config.*; then
-            npm ci
-            npm run build
-          else
-            reason="missing scripts.build or output: export"
-            echo "::warning::Frontend build gate: SKIPPED — $reason"
-            echo "**Frontend build gate: SKIPPED — $reason**" \
-              >> "$GITHUB_STEP_SUMMARY"
-          fi
+          npm ci
+          npm run build:live
 
       # D14: commit only data/v1/predictions.json (the .gitignore negation
       # makes it addable). A no-op when nothing is staged.

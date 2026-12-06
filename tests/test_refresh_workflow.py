@@ -153,9 +153,27 @@ def test_pipeline_has_step_level_timeout():
     assert "timeout-minutes: 240" in _load()
 
 
-def test_presentation_artifact_path_is_set():
-    # D2: the build gate targets the fresh data/<v>/predictions.json.
-    assert "PRESENTATION_ARTIFACT_PATH:" in _load()
+def test_build_gate_is_hard_and_uses_build_live():
+    # D4/P24: the build gate is now unconditional and runs the same
+    # `build:live` command Vercel runs — no skip branch, no warning.
+    lines = _load().splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if line.strip() == "id: build-gate":
+            start = i
+            break
+    assert start is not None
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if lines[j].lstrip().startswith("- name:"):
+            end = j
+            break
+    block = "\n".join(lines[start:end])
+    assert "npm ci" in block
+    assert "npm run build:live" in block
+    assert "SKIPPED" not in block
+    assert "::warning::" not in block
+    assert "grep -q" not in block
 
 
 def test_conditional_steps_have_expected_if():
