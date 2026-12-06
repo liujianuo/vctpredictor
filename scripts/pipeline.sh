@@ -117,15 +117,18 @@ while [[ $# -gt 0 ]]; do
 done
 
 # D10: --version becomes a path component in the stale-stamp removal
-# below, so reject empty, dot, dot-dot and anything outside the safe set.
-if [[ ! "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]] \
+# below, so reject empty, dot, dot-dot, a leading dash and anything
+# outside the safe set. A leading dash would otherwise be re-parsed as
+# a flag by the drivers' argparse, so it must be rejected here before
+# any driver runs.
+if [[ ! "$VERSION" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] \
     || [[ "$VERSION" == "." || "$VERSION" == ".." ]]; then
   printf 'pipeline: invalid --version: %s\n' "$VERSION" >&2
   usage >&2
   exit 64
 fi
-if [[ -z "$OUTPUT_DIR" ]]; then
-  printf 'pipeline: --output-dir must not be empty\n' >&2
+if [[ -z "$OUTPUT_DIR" || "$OUTPUT_DIR" == -* ]]; then
+  printf 'pipeline: invalid --output-dir: %s\n' "$OUTPUT_DIR" >&2
   usage >&2
   exit 64
 fi

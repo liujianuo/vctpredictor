@@ -230,8 +230,13 @@ def test_stop_on_failure(tmp_path, subcommand, fail_module, code):
     failing = "drivers." + fail_module
     assert failing in modules
     assert modules[modules.index(failing) + 1 :] == []
-    assert "FAILED at" in proc.stderr
-    assert fail_module in proc.stderr
+    total = 5 if subcommand == "refresh" else 12
+    failing_idx = modules.index(failing) + 1
+    expected_line = (
+        f"pipeline: FAILED at [{failing_idx}/{total}] "
+        f"{fail_module} (exit {code})"
+    )
+    assert expected_line in proc.stderr.splitlines()
 
 
 def test_scrape_fixtures_failure_stops_export(tmp_path):
@@ -312,6 +317,10 @@ def test_refresh_never_removes_stamp(tmp_path):
         ["refresh", "--version", "../x"],
         ["refresh", "--version", ".."],
         ["refresh", "--output-dir", ""],
+        ["refresh", "--output-dir", "--version"],
+        ["refresh", "--version", "--output-dir", "x"],
+        ["refresh", "--version=-x"],
+        ["refresh", "--output-dir=-x"],
     ],
 )
 def test_usage_errors(args, tmp_path):
