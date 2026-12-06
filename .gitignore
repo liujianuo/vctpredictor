@@ -12,6 +12,7 @@ data/*/*
 !data/*/*_model.json
 !data/*/ordinal_bootstrap_replicates.json
 !data/*/model_provenance.json
+!data/*/predictions.json
 
 # python artifacts
 __pycache__/
