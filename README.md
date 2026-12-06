@@ -1112,7 +1112,7 @@ printf '%s\n' '{"team_a":"397","team_b":"20085","best_of":"Bo3","as_of_date":"..
 # scrape the upcoming schedule first, then export it by default
 python -m drivers.scrape_fixtures --version v1
 python -m drivers.export_predictions --version v1
-cd web && npm install && npm run dev
+cd web && npm install && npm run dev:live   # reads ../data/v1/predictions.json
 ```
 
 `--fixtures PATH` (e.g. the hand-maintained `fixtures.json`) overrides the
@@ -1234,11 +1234,10 @@ The steps and gates, in order:
    than `data/v1/predictions.json`.
 4. **delta** — `python -m drivers.check_artifact_delta` classifies the
    old→new change (rules below) and fails the job on `FAIL`.
-5. **build-gate** — `npm ci && npm run build` in `web/` with
-   `PRESENTATION_ARTIFACT_PATH=../data/v1/predictions.json`, so the static
-   export validates the fresh artifact. When the web project no longer declares
-   a static-export build, the step emits a warning and a summary line instead
-   (P24 removes this skip branch).
+5. **build-gate** — `npm ci && npm run build:live` in `web/` (a hard gate;
+   `build:live` sets `PRESENTATION_ARTIFACT_PATH=../data/v1/predictions.json`
+   in the npm script), so the static export validates the fresh artifact with
+   the exact command Vercel runs (see §14.9).
 6. **commit** — stage only `data/v1/predictions.json`, commit as
    `refresh: predictions <generated_at> (<status>)`, run
    `git pull --rebase origin master` (only the bot writes
@@ -1326,10 +1325,60 @@ nonzero code; the notification and summary make the policy question visible
 
 **Commit scope.** The workflow commits `data/v1/predictions.json` and nothing
 else (the `.gitignore` negation `!data/*/predictions.json` makes it addable).
-The frontend build gate reads the fresh artifact through
-`PRESENTATION_ARTIFACT_PATH`, not by overwriting `web/public/data/`; what the
-deploy reads at build time is P24's decision (P24 must repoint that read or P23's
-commits never reach the site).
+The frontend build gate reads the fresh artifact through `build:live`'s
+`PRESENTATION_ARTIFACT_PATH`, not by overwriting a committed placeholder; the
+deploy reads the same path (see §14.9).
+
+### 14.9 Deployment (Vercel)
+
+`web/vercel.json` makes the repo deployable with Vercel's Next.js preset:
+`npm ci` then `npm run build:live` — the same static-export build the P23
+scheduled gate runs, so a weekly bot commit that passes the gate deploys
+identically. The preset handles `output: 'export'`; the artifact and schema
+both live outside `web/`, so the Vercel project must keep **"Include files
+outside the Root Directory in the Build Step" enabled** (the default). If it
+is disabled, the build fails with
+`Failed to read bundled presentation artifact at …/data/v1/predictions.json`
+(`ArtifactLoadError`, an `ENOENT`).
+
+**Order of operations for the first deploy** (do these in order):
+
+1. Push `master`.
+2. Run the Refresh workflow once (`Actions → Refresh → Run workflow`), and
+   wait for its commit of `data/v1/predictions.json`. Its build gate is the
+   first proof the real artifact renders.
+3. In Vercel: **Add New → Project → import this repo**, set
+   **Root Directory** to `web`, and **Deploy**. The commands come from
+   `web/vercel.json`; `engines.node: "22.x"` pins the runtime.
+4. Confirm the production deploy, and open one preview deploy from a scratch
+   branch.
+5. Optionally add a domain (Project → Settings → Domains, then the DNS
+   records Vercel shows).
+
+If the order is reversed, the first Vercel build fails with the
+`ArtifactLoadError` above until step 2 lands — loud and harmless.
+
+**Environments.** Production is the `master` branch; every other branch and
+PR is a preview. Both run `build:live` against that ref's committed artifact.
+Every weekly bot commit therefore auto-deploys to production. **Do not set any
+environment variables in the Vercel dashboard** — especially not
+`PRESENTATION_ARTIFACT_PATH`, which would silently override the in-repo
+`build:live` script and break the shared-command contract.
+
+**Local flow** (what the deploy reads, locally):
+
+```bash
+scripts/pipeline.sh refresh        # writes data/v1/predictions.json
+cd web && npm run dev:live         # reads ../data/v1/predictions.json
+cd web && npm run build:live       # the exact production build
+```
+
+Plain `npm run dev` / `npm run build` keep using the committed placeholder
+`web/src/data/placeholder-artifact.json` for frontend work that needs no
+export.
+
+Production URL: <!-- fill in after the first deploy, e.g.
+`https://<project>.vercel.app` -->
 
 ---
 
