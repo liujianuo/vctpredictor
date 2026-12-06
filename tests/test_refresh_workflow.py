@@ -1,0 +1,211 @@
+"""Text-level structural tests for ``.github/workflows/refresh.yml`` (P23).
+
+The workflow is YAML but PyYAML is not a dependency (and the repo does not
+ship it), so these tests read the file as text and assert the structural
+properties the plan's checklist pins: triggers, permissions, step order,
+the injection guard, and the .gitignore negation that makes the commit step
+work. No live GitHub run is performed.
+"""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "refresh.yml"
+
+
+def _load():
+    """Read the refresh workflow file and return its text.
+
+    Returns:
+        The workflow file's full text as a string.
+
+    Raises:
+        FileNotFoundError: If the workflow file does not exist.
+    """
+    return WORKFLOW.read_text(encoding="utf-8")
+
+
+def _run_blocks(text):
+    """Yield the content of each ``run:`` block, in file order.
+
+    A ``run: |`` block is the line itself plus every following line that
+    is indented more deeply than the ``run:`` line. Blank lines inside the
+    block are kept. This is used to assert the Actions injection guard
+    (script text must not embed ``${{ }}`` step/input interpolations).
+
+    Args:
+        text: The workflow file text.
+
+    Returns:
+        A list of run-block body strings (the indented content following
+        each ``run:`` line, joined with newlines).
+    """
+    lines = text.splitlines()
+    blocks = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.lstrip()
+        if stripped.startswith("run:"):
+            indent = len(line) - len(stripped)
+            content = []
+            i += 1
+            while i < len(lines):
+                nxt = lines[i]
+                if nxt.strip() == "":
+                    content.append(nxt)
+                    i += 1
+                    continue
+                nxt_indent = len(nxt) - len(nxt.lstrip())
+                if nxt_indent <= indent:
+                    break
+                content.append(nxt)
+                i += 1
+            blocks.append("\n".join(content))
+        else:
+            i += 1
+    return blocks
+
+
+def test_workflow_file_exists():
+    # The scheduled refresh workflow is checked in.
+    assert WORKFLOW.is_file()
+
+
+def test_triggers():
+    # One weekly cron and a workflow_dispatch with a baseline_reset bool.
+    text = _load()
+    assert "schedule:" in text
+    cron_lines = [line for line in text.splitlines() if "cron:" in line]
+    assert len(cron_lines) == 1
+    assert "workflow_dispatch:" in text
+    assert "baseline_reset" in text
+    assert "type: boolean" in text
+
+
+def test_permissions_are_exactly_contents_and_issues():
+    # D11: contents: write (commit) and issues: write (gh notify) only.
+    text = _load()
+    lines = text.splitlines()
+    block = []
+    in_block = False
+    for line in lines:
+        if line.rstrip() == "permissions:":
+            in_block = True
+            continue
+        if in_block:
+            if line.strip() == "":
+                continue
+            if not line.startswith(" "):
+                break
+            block.append(line.strip())
+    assert block == ["contents: write", "issues: write"]
+
+
+def test_fetch_depth_is_two():
+    # D12 needs HEAD~1 to `git show` the previous committed artifact.
+    assert "fetch-depth: 2" in _load()
+
+
+def test_step_id_order():
+    # The gate steps appear in D-order (item 6).
+    ids = [
+        "previous",
+        "pipeline",
+        "cache-save",
+        "tracked-guard",
+        "delta",
+        "build-gate",
+        "commit",
+        "notify-alert",
+        "notify-failure",
+    ]
+    lines = _load().splitlines()
+    positions = {}
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        for step_id in ids:
+            if stripped == f"id: {step_id}":
+                positions[step_id] = i
+    assert set(positions) == set(ids)
+    ordered = [positions[step_id] for step_id in ids]
+    assert ordered == sorted(ordered)
+
+
+def test_pipeline_step_invokes_refresh_chain():
+    # The pipeline step must run the P22 refresh sequencer.
+    assert "scripts/pipeline.sh refresh" in _load()
+
+
+def test_presentation_artifact_path_is_set():
+    # D2: the build gate targets the fresh data/<v>/predictions.json.
+    assert "PRESENTATION_ARTIFACT_PATH:" in _load()
+
+
+def test_conditional_steps_have_expected_if():
+    # notify-failure fires on failure; cache-save always runs (when the
+    # scrape cache file exists) so a partial scrape is still saved.
+    text = _load()
+    assert "if: failure()" in text
+    assert "always()" in text
+
+
+def test_no_input_or_reason_interpolation_into_run_blocks():
+    # The Actions injection guard: script text must not embed ${{ }}
+    # interpolations for dispatch inputs or the free-text delta reason.
+    text = _load()
+    for block in _run_blocks(text):
+        assert "${{ github.event.inputs" not in block
+        assert "${{ steps.delta.outputs.reason" not in block
+
+
+def test_concurrency_and_timeout_present():
+    # One run at a time (no cancellation) and under GitHub's 6 h limit.
+    text = _load()
+    assert "concurrency:" in text
+    assert "timeout-minutes: 300" in text
+
+
+def test_git_check_ignore_behaviour():
+    # A3: predictions.json must be addable (not ignored) while the other
+    # data artifacts stay ignored. Skips outside a git work tree.
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git not available")
+    inside = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if inside.returncode != 0:
+        pytest.skip("not inside a git work tree")
+    not_ignored = subprocess.run(
+        ["git", "check-ignore", "data/v1/predictions.json"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert not_ignored.returncode == 1
+    ignored_fixtures = subprocess.run(
+        ["git", "check-ignore", "data/v1/upcoming_fixtures.json"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert ignored_fixtures.returncode == 0
+    ignored_parquet = subprocess.run(
+        ["git", "check-ignore", "data/v1/matches.parquet"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert ignored_parquet.returncode == 0

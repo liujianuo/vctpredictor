@@ -39,11 +39,13 @@ import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
  *
  * `web/public/data/predictions.json` is a deliberate, committed copy of the
  * P7b fixture `tests/fixtures/presentation/dev_artifact.json`. It is a
- * PLACEHOLDER, not a second source of truth: it stands in for what P23's
- * real scheduled export will write to this same path, and local development
- * will overwrite it with `python -m drivers.export_predictions` output
- * (presentation_layer.md §11 local-dev story). It is intentionally NOT
- * gitignored so Stage 1 deploys read the committed copy at build time.
+ * PLACEHOLDER, not a second source of truth. P23's scheduled workflow
+ * writes the real export to `data/v1/predictions.json` (repo root) and its
+ * build gate targets that file through `PRESENTATION_ARTIFACT_PATH`, not by
+ * overwriting this copy; local development still overwrites it with
+ * `python -m drivers.export_predictions` output (presentation_layer.md §11
+ * local-dev story). It is intentionally NOT gitignored so Stage 1 deploys
+ * read the committed copy at build time.
  *
  * ## Build-time validation semantics (bundled branch)
  *

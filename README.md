@@ -1027,7 +1027,8 @@ python -m drivers.splits     --version v1     # chronological train/test split
 ```
 
 These four steps are the data head of `scripts/pipeline.sh refresh` and
-`retrain` (see §14.7).
+`retrain` (see §14.7). The weekly GitHub Actions workflow that runs the
+`refresh` chain end to end, gates the result and commits it is §14.8.
 
 ### 14.2 Training
 
@@ -1203,6 +1204,127 @@ Contract and options:
   code. A nonzero exit from any driver stops the chain — including
   `scrape`/`scrape_fixtures` exit `3` (robots-disallowed only) — so the export
   never runs on a stale `upcoming_fixtures.json`.
+
+The scheduled GitHub Actions workflow that runs `refresh`, delta-checks the
+result and commits `predictions.json` is §14.8.
+
+### 14.8 Scheduled refresh workflow
+
+`.github/workflows/refresh.yml` (roadmap P23) runs decision F's re-export chain
+once a week — Monday 06:00 UTC — against the frozen fitted artifacts, gates the
+fresh `data/v1/predictions.json`, and commits it so git history is the
+prediction log. It can also be run manually from the Actions tab via
+`workflow_dispatch`, with a `baseline_reset` boolean input.
+
+```bash
+scripts/pipeline.sh refresh --version v1   # scrape -> materialize -> labels
+                                           #   -> scrape_fixtures -> export_predictions
+```
+
+The steps and gates, in order:
+
+1. **previous** — `git show HEAD:data/v1/predictions.json` into a temp file
+   *before* the pipeline overwrites it (failure tolerated: an empty file means
+   "no previous").
+2. **pipeline** — `scripts/pipeline.sh refresh --version v1`; the driver's exit
+   code is captured and propagated.
+3. **tracked-guard** — the refresh chain must not modify any tracked path other
+   than `data/v1/predictions.json`.
+4. **delta** — `python -m drivers.check_artifact_delta` classifies the
+   old→new change (rules below) and fails the job on `FAIL`.
+5. **build-gate** — `npm ci && npm run build` in `web/` with
+   `PRESENTATION_ARTIFACT_PATH=../data/v1/predictions.json`, so the static
+   export validates the fresh artifact. When the web project no longer declares
+   a static-export build, the step emits a warning and a summary line instead
+   (P24 removes this skip branch).
+6. **commit** — stage only `data/v1/predictions.json`, commit as
+   `refresh: predictions <generated_at> (<status>)`, and push to `master`.
+7. **notify** — on failure (or a zero-fixture `ALERT`), file a GitHub issue via
+   `gh`.
+
+**Delta rules (D6), evaluated top to bottom, first match wins.**
+
+| Order | Condition | Status | Exit |
+|---|---|---|---|
+| 1 | new artifact invalid (schema validation fails, or any team id is empty/whitespace) | `FAIL` | 1 |
+| 2 | no previous committed artifact (absent, empty, or unparseable/invalid) | `SKIP` | 0 |
+| 3 | `--baseline-reset` given | `RESET` | 0 |
+| 4 | new fixtures `0`, old `> 0`, inside an off-season window | `QUIET` | 0 |
+| 4 | new fixtures `0`, old `> 0`, outside any window | `ALERT` | 0 |
+| 5 | new `0`, old `0` | `PASS` | 0 |
+| 6 | old `0`, new `> 0` (season resumed) | `PASS` | 0 |
+| 7 | `|new - old| > max(min_count_change_abs, max_count_change_fraction * old)` | `FAIL` | 1 |
+| 8 | team-set Jaccard `< min_team_jaccard` | `FAIL` | 1 |
+| 9 | otherwise | `PASS` | 0 |
+
+Exit `0` means the artifact is acceptable (commit + continue); `1` means `FAIL`
+(no commit); `2` means a usage/config/unreadable-new-artifact error.
+
+The driver prints one `artifact-delta: <STATUS> — <reason>` line and appends a
+markdown block to the job summary, including the **fitted-artifact age line** —
+`Fitted artifacts: trained <date>, git <sha12>, age N days` — read from
+`data/v1/model_provenance.json` (`UNSTAMPED` when the file is missing or
+malformed). That line is the decision-F cadence signal: it shows how old the
+fitted artifacts behind this week's export are. A `retrain` (see §14.7) resets
+it, and decision F makes retrain a manual `workflow_dispatch`, not a schedule.
+
+**Configuration** lives in `automation.json` (separate from `config.json` so it
+never perturbs `utils.config` or anything hashed off it):
+
+```json
+{
+  "artifact_delta": {
+    "max_count_change_fraction": 0.6,
+    "min_count_change_abs": 4,
+    "min_team_jaccard": 0.2,
+    "off_season_windows": [{"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}]
+  }
+}
+```
+
+The defaults are chosen before any real run: an EMEA league's week-to-week
+fixture count moves by at most about half between group stage and playoffs
+(`0.6`), the 12-team league's team set overlaps heavily week to week (`0.2`),
+and `min_count_change_abs` of `4` keeps the ratio rule from firing on small
+week-to-week noise. Zero-fixture and empty-id cases are caught by rules 1 and 4,
+not the margins. `off_season_windows` is shipped empty because VCT 2026
+inter-split dates are not in `config.json` (its eras are map-pool eras, not
+competitive splits); fill it with inclusive `[start, end]` windows once the
+calendar is known. A drop to zero inside a window is `QUIET` (commit, no
+notify); outside a window it is `ALERT` (commit, notify).
+
+**`baseline_reset`** accepts any delta unconditionally (rule 3), for the
+occasion when a deliberate structural change — a fixture-source swap, a new
+season's roster turnover — should re-anchor the log rather than fail the job.
+It is consumed per run (a dispatch input, not a persisted setting).
+
+**Scrape cache.** The workflow restores `cache/vlr_cache.sqlite3` before the
+pipeline and saves it after (`if: always()`), so a run that scraped and then
+failed later still keeps its scrape progress. GitHub evicts caches unused for
+7 days, so a weekly cadence can sometimes start cold; a cold start is correct
+but slower (a full polite re-scrape of the two completed-match events takes
+minutes). The scraper still re-fetches the event *listing* pages every cached
+run (only completed match pages stay cached), so the weekly run is never a data
+no-op.
+
+**Notifications.** `gh` files issues through `GITHUB_TOKEN` (`issues: write`).
+On failure it uses the label `refresh-failure`; on a zero-fixture `ALERT`,
+`refresh-alert`. Each is created idempotently (`gh label create … --force`) and
+the step comments on an existing open issue of that label rather than opening a
+duplicate. The failure body names the first failed step, the run URL, and the
+pipeline exit code with its label: `1` driver error, `2` robots.txt fetch
+failed or a delta/config usage error, `3` robots.txt disallowed (with a "policy
+question — see P23 robots note" tag), `64` pipeline usage error. Robots exit `3`
+is **not** special-cased in the control flow — it fails the job like any other
+nonzero code; the notification and summary make the policy question visible
+(D9). Auto-closing these issues on recovery is P25, out of scope here.
+
+**Commit scope.** The workflow commits `data/v1/predictions.json` and nothing
+else (the `.gitignore` negation `!data/*/predictions.json` makes it addable).
+The frontend build gate reads the fresh artifact through
+`PRESENTATION_ARTIFACT_PATH`, not by overwriting `web/public/data/`; what the
+deploy reads at build time is P24's decision (P24 must repoint that read or P23's
+commits never reach the site).
 
 ---
 
