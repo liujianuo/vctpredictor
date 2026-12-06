@@ -21,12 +21,12 @@ const SCHEMA_PATH = path.join(
 );
 
 // The committed placeholder artifact that web/ actually reads at build
-// time (a deliberate copy of the P7b dev_artifact.json fixture).
+// time (a byte-identical copy of the P7b dev_artifact.json fixture).
 const ARTIFACT_PATH = path.join(
   process.cwd(),
-  "public",
+  "src",
   "data",
-  "predictions.json",
+  "placeholder-artifact.json",
 );
 
 function compileCanonicalSchema(): ValidateFunction<unknown> {

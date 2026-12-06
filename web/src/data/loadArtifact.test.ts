@@ -14,9 +14,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // from which `npm test` runs).
 const BUNDLED_PATH = path.join(
   process.cwd(),
-  "public",
+  "src",
   "data",
-  "predictions.json",
+  "placeholder-artifact.json",
 );
 
 beforeEach(() => {
@@ -91,6 +91,25 @@ describe("getArtifact — bundled source (default path)", () => {
     expect(driftGuardArtifact.dataset_version).toBe("v1");
   });
 
+  // The placeholder must stay byte-identical to the P7b dev_artifact
+  // fixture so `npm run build` (placeholder) and `npm run build:live`
+  // (real export) exercise the same corpus shape.
+  it("placeholder artifact is byte-identical to dev_artifact.json", () => {
+    const placeholder = readFileSync(BUNDLED_PATH, "utf8");
+    const dev = readFileSync(
+      path.join(
+        process.cwd(),
+        "..",
+        "tests",
+        "fixtures",
+        "presentation",
+        "dev_artifact.json",
+      ),
+      "utf8",
+    );
+    expect(placeholder).toBe(dev);
+  });
+
   // A missing bundled file must surface as ArtifactLoadError carrying the
   // resolved path (the loud build-time failure mode for a missing
   // artifact), not as a partial value or a bare ENOENT.
@@ -98,7 +117,7 @@ describe("getArtifact — bundled source (default path)", () => {
     const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue("/nonexistent/web");
     await expect(getArtifact()).rejects.toBeInstanceOf(ArtifactLoadError);
     await expect(getArtifact()).rejects.toThrow(
-      /Failed to read bundled presentation artifact at .*predictions\.json/,
+      /Failed to read bundled presentation artifact at .*placeholder-artifact\.json/,
     );
     cwdSpy.mockRestore();
   });

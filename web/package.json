@@ -2,9 +2,14 @@
   "name": "web",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "next dev",
+    "dev:live": "PRESENTATION_ARTIFACT_PATH=../data/v1/predictions.json next dev",
     "build": "next build",
+    "build:live": "PRESENTATION_ARTIFACT_PATH=../data/v1/predictions.json next build",
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",

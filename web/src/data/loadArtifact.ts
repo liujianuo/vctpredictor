@@ -14,12 +14,13 @@ import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
  *
  * `PRESENTATION_DATA_SOURCE` selects the branch:
  * - `"bundled"` (default, also used when the variable is unset): read and
- *   validate the committed artifact at `public/data/predictions.json`
- *   (relative to `process.cwd()`, which must be the `web/` directory when
- *   running `next dev` / `next build` / `npm test`). When
- *   `PRESENTATION_ARTIFACT_PATH` is set and non-empty, it overrides that
- *   default: the value is resolved against `process.cwd()` and read in its
- *   place, so a build can target another committed corpus fixture (e.g.
+ *   validate the committed placeholder artifact at
+ *   `src/data/placeholder-artifact.json` (relative to `process.cwd()`,
+ *   which must be the `web/` directory when running `next dev` /
+ *   `next build` / `npm test`). When `PRESENTATION_ARTIFACT_PATH` is set
+ *   and non-empty, it overrides that default: the value is resolved
+ *   against `process.cwd()` and read in its place, so a build can target
+ *   another committed corpus fixture (e.g.
  *   `../tests/fixtures/presentation/edge_off_season.json`) without
  *   overwriting the tracked default.
  * - `"http"`: `fetch` the endpoint named by `PRESENTATION_DATA_URL` and
@@ -37,15 +38,20 @@ import Ajv, { type ErrorObject, type ValidateFunction } from "ajv";
  *
  * ## Bundled-artifact status
  *
- * `web/public/data/predictions.json` is a deliberate, committed copy of the
- * P7b fixture `tests/fixtures/presentation/dev_artifact.json`. It is a
- * PLACEHOLDER, not a second source of truth. P23's scheduled workflow
- * writes the real export to `data/v1/predictions.json` (repo root) and its
- * build gate targets that file through `PRESENTATION_ARTIFACT_PATH`, not by
- * overwriting this copy; local development still overwrites it with
- * `python -m drivers.export_predictions` output (presentation_layer.md §11
- * local-dev story). It is intentionally NOT gitignored so Stage 1 deploys
- * read the committed copy at build time.
+ * `src/data/placeholder-artifact.json` is a deliberate, committed,
+ * byte-identical copy of the P7b fixture
+ * `tests/fixtures/presentation/dev_artifact.json`. It is a PLACEHOLDER,
+ * not a second source of truth, and it lives OUTSIDE `public/` so no
+ * deploy serves fabricated predictions at `/data/predictions.json`.
+ *
+ * The real export lands at `data/v1/predictions.json` (repo root) via
+ * P23's scheduled workflow. The `build:live` and `dev:live` npm scripts
+ * point `PRESENTATION_ARTIFACT_PATH` at `../data/v1/predictions.json`, so
+ * the production build and the local story read exactly what the deploy
+ * reads; plain `build`/`dev` keep this placeholder for frontend work that
+ * needs no export. A manual `PRESENTATION_ARTIFACT_PATH` override still
+ * wins, so a build can target another committed corpus fixture (e.g.
+ * `../tests/fixtures/presentation/edge_off_season.json`).
  *
  * ## Build-time validation semantics (bundled branch)
  *
@@ -335,11 +341,11 @@ export class ArtifactLoadError extends Error {
 /** Valid values for PRESENTATION_DATA_SOURCE. */
 type DataSource = "bundled" | "http";
 
-/** Relative path (from `web/` cwd) of the committed bundled artifact. */
+/** Relative path (from `web/` cwd) of the committed placeholder artifact. */
 const BUNDLED_ARTIFACT_RELATIVE_PATH = path.join(
-  "public",
+  "src",
   "data",
-  "predictions.json",
+  "placeholder-artifact.json",
 );
 
 /** Relative path (from `web/` cwd) of the canonical wire schema. */
@@ -458,7 +464,7 @@ function validateArtifact(data: unknown, sourceLabel: string): Artifact {
  * source branch.
  *
  * When `PRESENTATION_ARTIFACT_PATH` is set and non-empty, it overrides the
- * committed default (`public/data/predictions.json`): the value is
+ * committed default (`src/data/placeholder-artifact.json`): the value is
  * resolved against `process.cwd()` (the `web/` directory when running
  * `next dev` / `next build` / `npm test`) and read in place of the
  * default, so a build can target another committed corpus fixture (e.g.
@@ -480,7 +486,7 @@ function resolveBundledArtifactPath(): string {
 /**
  * Loads and validates the bundled artifact from disk (the
  * `PRESENTATION_ARTIFACT_PATH` override when set, otherwise
- * `public/data/predictions.json` under `process.cwd()`). This branch runs
+ * `src/data/placeholder-artifact.json` under `process.cwd()`). This branch runs
  * at build time during `next build` static generation; an uncaught failure
  * here fails the build loudly.
  *

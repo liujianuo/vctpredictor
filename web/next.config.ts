@@ -15,10 +15,8 @@ import type { NextConfig } from "next";
  *   export build from failing if a later milestone introduces one.
  * - `trailingSlash: true`: every route resolves as a directory path
  *   (`/fixtures/1/` rather than `/fixtures/1`). Chosen so that relative
- *   asset/JSON references under a route resolve identically on Vercel's
- *   static hosting and on a plain file server, and so the committed
- *   bundled artifact at `/data/predictions.json` is reachable at a stable
- *   URL regardless of the enclosing route.
+ *   asset references under a route resolve identically on Vercel's static
+ *   hosting and on a plain file server.
  */
 const nextConfig: NextConfig = {
   output: "export",

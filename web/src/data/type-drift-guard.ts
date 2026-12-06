@@ -1,5 +1,5 @@
 import type { Artifact } from "./loadArtifact";
-import bundledArtifactJson from "../../public/data/predictions.json";
+import bundledArtifactJson from "./placeholder-artifact.json";
 
 /**
  * Compile-time schema-drift guard (plan Q1).
@@ -11,8 +11,8 @@ import bundledArtifactJson from "../../public/data/predictions.json";
  * guards against is the TS type silently drifting away from the schema.
  *
  * `bundledArtifactJson` is the committed placeholder artifact
- * (`web/public/data/predictions.json`, a copy of the P7b
- * `tests/fixtures/presentation/dev_artifact.json`). Requiring it to be
+ * (`web/src/data/placeholder-artifact.json`, a byte-identical copy of the
+ * P7b `tests/fixtures/presentation/dev_artifact.json`). Requiring it to be
  * assignable to `Artifact` here means a schema field rename that removes
  * or renames a REQUIRED field — and that is reflected in the regenerated
  * artifact but forgotten in the interfaces below — fails `tsc --noEmit`
