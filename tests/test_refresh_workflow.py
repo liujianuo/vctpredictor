@@ -121,6 +121,7 @@ def test_step_id_order():
         "delta",
         "build-gate",
         "commit",
+        "deploy-hook",
         "notify-alert",
         "notify-failure",
     ]
@@ -191,6 +192,15 @@ def test_no_input_or_reason_interpolation_into_run_blocks():
     for block in _run_blocks(text):
         assert "${{ github.event.inputs" not in block
         assert "${{ steps.delta.outputs.reason" not in block
+
+
+def test_no_secret_interpolation_into_run_blocks():
+    # The Vercel deploy-hook URL reaches the script only through env:, so
+    # a secret can never be interpolated directly into a `run:` block.
+    text = _load()
+    assert "VERCEL_DEPLOY_HOOK_URL:" in text
+    for block in _run_blocks(text):
+        assert "${{ secrets." not in block
 
 
 def test_concurrency_and_timeout_present():

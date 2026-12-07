@@ -188,6 +188,23 @@ jobs:
           git pull --rebase origin master
           git push origin HEAD:master
 
+      # P24 finding 1: Vercel's Git integration may block bot-authored
+      # commits on a Hobby project. An optional Deploy Hook builds the
+      # just-pushed head and bypasses the author check. When unset, fall
+      # back to the Git integration. The URL is never echoed.
+      - name: Trigger Vercel deploy hook (optional)
+        id: deploy-hook
+        if: success()
+        env:
+          VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+        run: |
+          if [[ -z "${VERCEL_DEPLOY_HOOK_URL:-}" ]]; then
+            echo "no deploy hook configured — relying on Vercel's Git integration" \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          curl -fsS -X POST "$VERCEL_DEPLOY_HOOK_URL"
+
       - name: Notify zero-fixture alert
         id: notify-alert
         if: success() && steps.delta.outputs.status == 'alert'
@@ -225,6 +242,7 @@ jobs:
           DELTA_OUTCOME: ${{ steps.delta.outcome }}
           BUILD_OUTCOME: ${{ steps.build-gate.outcome }}
           COMMIT_OUTCOME: ${{ steps.commit.outcome }}
+          DEPLOY_HOOK_OUTCOME: ${{ steps.deploy-hook.outcome }}
           PIPELINE_RC: ${{ steps.pipeline.outputs.rc }}
         run: |
           stage="unknown"
@@ -240,6 +258,8 @@ jobs:
             stage="build-gate"
           elif [[ "$COMMIT_OUTCOME" == "failure" ]]; then
             stage="commit"
+          elif [[ "$DEPLOY_HOOK_OUTCOME" == "failure" ]]; then
+            stage="deploy-hook"
           fi
           rc_line=""
           if [[ "$stage" == "pipeline" ]]; then

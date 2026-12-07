@@ -1333,11 +1333,10 @@ deploy reads the same path (see §14.9).
 
 `web/vercel.json` makes the repo deployable with Vercel's Next.js preset:
 `npm ci` then `npm run build:live` — the same static-export build the P23
-scheduled gate runs, so a weekly bot commit that passes the gate deploys
-identically. The preset handles `output: 'export'`; the artifact and schema
-both live outside `web/`, so the Vercel project must keep **"Include files
-outside the Root Directory in the Build Step" enabled** (the default). If it
-is disabled, the build fails with
+scheduled gate runs. The preset handles `output: 'export'`; the artifact and
+schema both live outside `web/`, so the Vercel project must keep **"Include
+files outside the Root Directory in the Build Step" enabled** (the default).
+If it is disabled, the build fails with
 `Failed to read bundled presentation artifact at …/data/v1/predictions.json`
 (`ArtifactLoadError`, an `ENOENT`).
 
@@ -1350,9 +1349,18 @@ is disabled, the build fails with
 3. In Vercel: **Add New → Project → import this repo**, set
    **Root Directory** to `web`, and **Deploy**. The commands come from
    `web/vercel.json`; `engines.node: "22.x"` pins the runtime.
-4. Confirm the production deploy, and open one preview deploy from a scratch
-   branch.
-5. Optionally add a domain (Project → Settings → Domains, then the DNS
+4. **Run Refresh again** (`Actions → Refresh → Run workflow`) and confirm
+   that the *bot-authored* commit produced a production deploy. Vercel's Git
+   integration may block `github-actions[bot]` commits on a Hobby project
+   ("commit author does not have contributing access"). If the bot commit
+   shows as blocked, create a Deploy Hook (Project → Settings → Git →
+   Deploy Hooks, branch `master`), store its URL as the repo secret
+   `VERCEL_DEPLOY_HOOK_URL`, and re-run Refresh — its `deploy-hook` step
+   then POSTs the hook and fails the job loudly if the POST fails.
+   Optionally set the project's Ignored Build Step to skip bot-authored
+   commits so the hook is the sole trigger.
+5. Open one preview deploy from a scratch branch, and confirm production.
+6. Optionally add a domain (Project → Settings → Domains, then the DNS
    records Vercel shows).
 
 If the order is reversed, the first Vercel build fails with the
@@ -1360,10 +1368,12 @@ If the order is reversed, the first Vercel build fails with the
 
 **Environments.** Production is the `master` branch; every other branch and
 PR is a preview. Both run `build:live` against that ref's committed artifact.
-Every weekly bot commit therefore auto-deploys to production. **Do not set any
-environment variables in the Vercel dashboard** — especially not
-`PRESENTATION_ARTIFACT_PATH`, which would silently override the in-repo
-`build:live` script and break the shared-command contract.
+Whether each weekly bot commit auto-deploys depends on Vercel's Git
+integration (see step 4); the optional `VERCEL_DEPLOY_HOOK_URL` deploy hook
+makes that path deterministic. **Do not set any environment variables in the
+Vercel dashboard** — especially not `PRESENTATION_ARTIFACT_PATH`, which
+would silently override the in-repo `build:live` script and break the
+shared-command contract.
 
 **Local flow** (what the deploy reads, locally):
 
@@ -1377,8 +1387,8 @@ Plain `npm run dev` / `npm run build` keep using the committed placeholder
 `web/src/data/placeholder-artifact.json` for frontend work that needs no
 export.
 
-Production URL: <!-- fill in after the first deploy, e.g.
-`https://<project>.vercel.app` -->
+Production URL: _(fill in after the first deploy, e.g.
+`https://<project>.vercel.app`)_
 
 ---
 
