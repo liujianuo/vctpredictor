@@ -3,7 +3,8 @@
  * one match view (roadmap P15; presentation_layer.md §7.2 and §8).
  *
  * DOM order (P19's Bo5 caveat first, then §7.2's A → B → C):
- *   Bo5Caveat (flagged fixtures only) → OverallResultPanel (Tier A) →
+ *   Bo5Caveat (flagged fixtures only) → OverallResultPanel (Tier A, with
+ *   the P20 narrative line above its panels when non-empty) →
  *   ReconciliationNote → MapLeveragePanel (Tier B) → RankedVetoPanel
  *   (Tier C).
  *
@@ -150,6 +151,11 @@ export function MatchDetailView({
           <h2 id={OVERALL_HEADING_ID} className="text-base font-medium">
             {OVERALL_RESULT_LABEL}
           </h2>
+        ) : null}
+        {fixture.narrative !== "" ? (
+          <p data-narrative className="max-w-prose text-base">
+            {fixture.narrative}
+          </p>
         ) : null}
         <OverallResultPanel
           fixture={fixture}

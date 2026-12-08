@@ -309,8 +309,9 @@ class Fixture(TypedDict):
         coverage_mass: Derived — the summed ``veto_probability`` over
             the top-N listing.
         map_leverage: The map-leverage attribution table (§5.4).
-        narrative: The deterministic template narrative (§10); P5
-            emits ``""`` until P20/P21a fill it (decision D).
+        narrative: The deterministic template narrative (§10), filled
+            by the P20 generator (``presentation/narrative.py``); never
+            null.
     """
 
     match_id: str

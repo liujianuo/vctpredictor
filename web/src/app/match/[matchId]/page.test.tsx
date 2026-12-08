@@ -250,6 +250,19 @@ describe("MatchPage — Bo5 caveat in the server markup (P19)", () => {
   });
 });
 
+describe("MatchPage — narrative in the server markup (P20)", () => {
+  it("renders the fixture's narrative text in the static markup", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/dev_artifact.json";
+
+    const markup = renderToStaticMarkup(
+      await MatchPage({ params: Promise.resolve({ matchId: "9101" }) }),
+    );
+    expect(markup).toContain("data-narrative");
+    expect(markup).toContain("Team Alpha is favoured at 55%.");
+  });
+});
+
 describe("fixture-list link drift guard", () => {
   // The links the fixture list renders must target exactly the ids this
   // route generates, so a list row and its detail page can never drift.

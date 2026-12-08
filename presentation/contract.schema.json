@@ -189,7 +189,7 @@
         },
         "narrative": {
           "type": "string",
-          "description": "Deterministic template narrative (§10); P5 emits \"\" until P20/P21a fill it (decision D)."
+          "description": "Deterministic template narrative (§10), filled by the P20 generator (presentation/narrative.py); never null."
         }
       }
     },

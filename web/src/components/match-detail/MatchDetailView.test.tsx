@@ -225,6 +225,39 @@ describe("MatchDetailView — Bo5 caveat (P19)", () => {
   });
 });
 
+describe("MatchDetailView — narrative (P20)", () => {
+  it("renders exactly one narrative element with the fixture's text", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+    const narratives = container.querySelectorAll("[data-narrative]");
+    expect(narratives).toHaveLength(1);
+    expect(narratives[0].textContent).toBe(UNANIMOUS_FIXTURE.narrative);
+  });
+
+  it("places the narrative inside the first section before the headline", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+    const narrative = container.querySelector("[data-narrative]");
+    const firstSection = container.querySelector("section");
+    const headline = container.querySelector(".text-xl.font-semibold");
+    expect(narrative).not.toBeNull();
+    expect(firstSection).not.toBeNull();
+    expect(headline).not.toBeNull();
+    if (narrative === null || firstSection === null || headline === null) {
+      throw new Error("narrative/section/headline missing");
+    }
+    expect(firstSection.contains(narrative)).toBe(true);
+    expect(
+      narrative.compareDocumentPosition(headline) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+  });
+
+  it("renders no narrative element for an empty narrative", () => {
+    const fixture = { ...UNANIMOUS_FIXTURE, narrative: "" };
+    const container = renderView(fixture, false, 30);
+    expect(container.querySelector("[data-narrative]")).toBeNull();
+  });
+});
+
 describe("MatchDetailView — §8 constraint 2 and decision 7 guards", () => {
   it("has no addition affordance anywhere in the view", () => {
     const container = renderView(UNANIMOUS_FIXTURE, false, 30);

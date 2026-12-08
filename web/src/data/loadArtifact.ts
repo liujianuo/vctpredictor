@@ -260,7 +260,7 @@ export interface Fixture {
   coverage_mass: number;
   /** Per-map leverage attribution. */
   map_leverage: MapLeverage[];
-  /** Deterministic template narrative (§10); "" until P20/P21a fill it. */
+  /** Deterministic template narrative (§10), filled by the P20 generator; never null. */
   narrative: string;
 }
 

@@ -998,12 +998,20 @@ decomposition that ought to sum to one.
 A Next.js and TypeScript frontend under `web/`, in strict mode with no `any` and
 hand-rolled SVG charts rather than a charting library, consumes the artifact. It
 provides a fixture list and a match detail view carrying the overall result, the
-ranked veto list, and its expanded per-veto detail, covered by 130 tests across
-23 files. Fixtures the export flags with `bo5_unvalidated` are **marked, not
+ranked veto list, and its expanded per-veto detail, covered by the Vitest suite
+under `web/`. Fixtures the export flags with `bo5_unvalidated` are **marked, not
 omitted**: the fixture list appends a muted "experimental format" suffix, and
 the match detail view shows a short caveat above the numbers. Both key on the
 exported flag (never on the literal `best_of`), so validating Bo5 later needs
 no frontend change.
+
+Each fixture also carries a one-or-two sentence **narrative**, generated in the
+export by `presentation/narrative.py` and shown at the top of the match view's
+Tier A. It picks one of four deterministic branches — decline, a map that flips
+the favourite, an odds range across the ranked vetos, or "little effect" — from
+the same numbers the page already shows. The thresholds live in `config.json`
+under `narrative`, fixed in advance and deliberately not tuned to real output;
+an LLM layer, if ever built, is a separate endpoint (§10).
 
 Every screen also carries a client-side stale-data banner: when the artifact's
 `generated_at` is more than 14 days old against the viewer's clock, the page
