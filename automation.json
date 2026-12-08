@@ -4,5 +4,10 @@
     "min_count_change_abs": 4,
     "min_team_jaccard": 0.2,
     "off_season_windows": []
+  },
+  "event_window": {
+    "enabled": true,
+    "cron_interval_hours": 6,
+    "lead_hours": 6
   }
 }

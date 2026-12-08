@@ -145,7 +145,9 @@ def load_config(path: str) -> dict:
         A dict with keys ``max_count_change_fraction`` (``float``),
         ``min_count_change_abs`` (``int``/``float``, >= 0),
         ``min_team_jaccard`` (``float``) and ``off_season_windows`` (a
-        list of ``{"start": date, "end": date}`` dicts).
+        list of ``{"start": date, "end": date}`` dicts). The unrelated
+        ``event_window`` top-level section (P25) is accepted but not
+        validated here — :mod:`drivers.check_event_window` owns it.
 
     Raises:
         FileNotFoundError: If ``path`` does not exist.
@@ -163,7 +165,7 @@ def load_config(path: str) -> dict:
             f"automation config root must be an object, got "
             f"{type(raw).__name__}"
         )
-    unknown_top = set(raw) - {"artifact_delta"}
+    unknown_top = set(raw) - {"artifact_delta", "event_window"}
     if unknown_top:
         raise ValueError(
             f"unknown top-level config key(s): {sorted(unknown_top)}"
