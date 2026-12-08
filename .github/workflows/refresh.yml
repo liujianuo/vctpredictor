@@ -83,6 +83,7 @@ jobs:
       - name: Decide whether to refresh
         id: decide
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
         run: |
           trigger="weekly"
@@ -111,7 +112,7 @@ jobs:
               --status queued,in_progress,waiting,pending,requested \
               --json databaseId --limit 100 \
               --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID)] | length" \
-              > "$RUNNER_TEMP/active.txt" 2>/dev/null; then
+              > "$RUNNER_TEMP/active.txt"; then
             other="$(cat "$RUNNER_TEMP/active.txt")"
           else
             echo "::warning::in-progress check failed (gh); continuing" >&2

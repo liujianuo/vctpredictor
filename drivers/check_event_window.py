@@ -170,11 +170,13 @@ def load_config(path: str) -> dict:
     Raises:
         FileNotFoundError: If ``path`` does not exist.
         json.JSONDecodeError: If ``path`` is not valid JSON.
-        TypeError: If the root, the ``event_window`` section, ``enabled``
-            or an interval/lead value is not the right JSON type.
-        ValueError: On any semantic violation — an unknown top-level or
-            ``event_window`` key, an interval not in
-            :data:`_ALLOWED_INTERVALS`, or a lead outside ``[0, 48]``.
+        TypeError: If the root or the ``event_window`` section is not a
+            JSON object.
+        ValueError: On any other validation failure — an unknown
+            top-level or ``event_window`` key, a non-bool ``enabled``, a
+            non-int (or bool) ``cron_interval_hours``/``lead_hours``, an
+            interval not in :data:`_ALLOWED_INTERVALS`, or a lead outside
+            ``[0, 48]``.
     """
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
@@ -441,6 +443,11 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         ``0`` for any run/skip decision, ``1`` for a configuration
         error, ``2`` for a usage error.
+
+    Raises:
+        OSError: Propagated from :func:`_append_text` when the
+            ``--summary`` or ``--github-output`` file cannot be opened
+            for append.
     """
     args = parse_args(argv)
 

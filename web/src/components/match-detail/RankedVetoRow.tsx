@@ -187,8 +187,9 @@ function mapsPlayedLabel(veto: RankedVeto): string {
  *   carrying the five always-visible summary fields, the conditional flip
  *   indicator, a `<button aria-expanded aria-controls>` toggle whose visible
  *   text switches between "Show detail" and "Hide detail", and a
- *   hidden panel (no landmark role) whose body is `RankedVetoDetail`. Team names use the A/B position+colour+label
- *   channel; the flip indicator is the row's single accent application.
+ *   hidden panel (no landmark role) whose body is `RankedVetoDetail`.
+ *   Team names use the A/B position+colour+label channel; the flip
+ *   indicator is the row's single accent application.
  * @throws Error — propagated from `RankedVetoDetail` when the veto's vectors
  *   are malformed or a ban/pick step has no team (the row itself reads only
  *   total functions; `onNavigate` is required not to throw).

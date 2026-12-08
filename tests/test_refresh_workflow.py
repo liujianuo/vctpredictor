@@ -73,6 +73,33 @@ def _run_blocks(text):
     return blocks
 
 
+def _step_blocks(text):
+    """Yield each step's text block, in file order.
+
+    A step block starts at a ``- name:`` list item and runs to the next
+    ``- name:`` item (or the end of the file). This is used to associate
+    a step's ``run:`` script with the ``env:`` keys declared on the same
+    step (finding 1's GH_TOKEN guard).
+
+    Args:
+        text: The workflow file text.
+
+    Returns:
+        A list of step-block strings, one per ``- name:`` step.
+    """
+    lines = text.splitlines()
+    starts = [
+        i
+        for i, line in enumerate(lines)
+        if line.lstrip().startswith("- name:")
+    ]
+    blocks = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(lines)
+        blocks.append("\n".join(lines[start:end]))
+    return blocks
+
+
 def test_workflow_file_exists():
     # The scheduled refresh workflow is checked in.
     assert WORKFLOW.is_file()
@@ -304,6 +331,23 @@ def test_no_event_schedule_interpolation_into_run_blocks():
     for block in _run_blocks(text):
         assert "${{ github.event.schedule" not in block
         assert "${{ needs.gate.outputs" not in block
+
+
+def test_every_gh_step_declares_gh_token():
+    # Finding 1: the gh CLI refuses to run without GH_TOKEN (or
+    # GITHUB_TOKEN) in the environment, so every step whose run: block
+    # invokes gh must declare GH_TOKEN in its env:. Deleting GH_TOKEN
+    # from any gh step must fail this test.
+    text = _load()
+    gh_steps = 0
+    for block in _step_blocks(text):
+        run_blocks = _run_blocks(block)
+        invokes_gh = any("gh " in rb for rb in run_blocks)
+        if invokes_gh:
+            gh_steps += 1
+            assert "GH_TOKEN:" in block
+    # The gate decide step plus the three notify/close steps.
+    assert gh_steps == 4
 
 
 def test_no_python311_only_datetime_utc_imports():
