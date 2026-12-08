@@ -999,7 +999,11 @@ A Next.js and TypeScript frontend under `web/`, in strict mode with no `any` and
 hand-rolled SVG charts rather than a charting library, consumes the artifact. It
 provides a fixture list and a match detail view carrying the overall result, the
 ranked veto list, and its expanded per-veto detail, covered by 130 tests across
-23 files.
+23 files. Fixtures the export flags with `bo5_unvalidated` are **marked, not
+omitted**: the fixture list appends a muted "experimental format" suffix, and
+the match detail view shows a short caveat above the numbers. Both key on the
+exported flag (never on the literal `best_of`), so validating Bo5 later needs
+no frontend change.
 
 Every screen also carries a client-side stale-data banner: when the artifact's
 `generated_at` is more than 14 days old against the viewer's clock, the page

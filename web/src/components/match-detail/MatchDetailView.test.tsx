@@ -185,6 +185,46 @@ describe("MatchDetailView — composition", () => {
   });
 });
 
+describe("MatchDetailView — Bo5 caveat (P19)", () => {
+  const flaggedBo5: Fixture = {
+    ...UNANIMOUS_FIXTURE,
+    best_of: "Bo5",
+    bo5_unvalidated: true,
+  };
+  const unflaggedBo5: Fixture = {
+    ...UNANIMOUS_FIXTURE,
+    best_of: "Bo5",
+    bo5_unvalidated: false,
+  };
+
+  it("renders the caveat before the first section for a flagged fixture", () => {
+    const container = renderView(flaggedBo5, false, 30);
+    const caveat = container.querySelector("[data-bo5-caveat]");
+    const firstSection = container.querySelector("section");
+    expect(caveat).not.toBeNull();
+    expect(firstSection).not.toBeNull();
+    if (caveat === null || firstSection === null) {
+      throw new Error("caveat or first section missing");
+    }
+    expect(
+      caveat.compareDocumentPosition(firstSection) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+  });
+
+  it("renders no caveat for an unflagged fixture", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+    expect(container.querySelector("[data-bo5-caveat]")).toBeNull();
+  });
+
+  it("renders no caveat for a Bo5 fixture with the flag false", () => {
+    // D2/D6: key on the flag, never best_of. A validated Bo5 (flag false)
+    // renders exactly like a Bo3 — no caveat.
+    const container = renderView(unflaggedBo5, false, 30);
+    expect(container.querySelector("[data-bo5-caveat]")).toBeNull();
+  });
+});
+
 describe("MatchDetailView — §8 constraint 2 and decision 7 guards", () => {
   it("has no addition affordance anywhere in the view", () => {
     const container = renderView(UNANIMOUS_FIXTURE, false, 30);

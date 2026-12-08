@@ -199,3 +199,44 @@ describe("FixtureRow — dev_artifact 9101", () => {
     expect(text).toContain("55%");
   });
 });
+
+describe("FixtureRow — Bo5 experimental-format marker (P19)", () => {
+  it("marks a flagged Bo5 fixture with the muted text suffix", () => {
+    const fixture = DEV.fixtures[1]; // 9102: Bo5, bo5_unvalidated true
+    const { container } = render(
+      <ul>
+        <FixtureRow fixture={fixture} />
+      </ul>,
+    );
+    const marker = container.querySelector("[data-bo5-marker]");
+    expect(marker).not.toBeNull();
+    expect(marker?.textContent).toBe(" · experimental format");
+    // The meta line reads "… · Bo5 · experimental format".
+    expect(container.textContent ?? "").toContain(
+      "Bo5 · experimental format",
+    );
+  });
+
+  it("renders no marker for an unflagged Bo3 fixture", () => {
+    const fixture = DEV.fixtures[0]; // 9101: Bo3, bo5_unvalidated false
+    const { container } = render(
+      <ul>
+        <FixtureRow fixture={fixture} />
+      </ul>,
+    );
+    expect(container.querySelector("[data-bo5-marker]")).toBeNull();
+  });
+
+  it("renders no marker for a Bo5 fixture with the flag false", () => {
+    // D2/D6: key on the flag, never best_of. A Bo5 with the flag false is
+    // a validated (post-Phase-8) fixture and must render unmarked.
+    const unflagged = { ...DEV.fixtures[1], bo5_unvalidated: false };
+    const { container } = render(
+      <ul>
+        <FixtureRow fixture={unflagged} />
+      </ul>,
+    );
+    expect(container.querySelector("[data-bo5-marker]")).toBeNull();
+    expect(container.textContent ?? "").toContain("Bo5");
+  });
+});

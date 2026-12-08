@@ -248,6 +248,17 @@ describe("freshness line (P25)", () => {
   });
 });
 
+describe("Bo5 marker in the list (P19)", () => {
+  it("marks exactly the two flagged dev fixtures in the server markup", async () => {
+    const artifact = readArtifact("dev_artifact.json");
+    setArtifact("dev_artifact.json");
+    setClock(artifact.generated_at, 1);
+
+    const markup = renderToStaticMarkup(await Home());
+    expect(markup.split("data-bo5-marker").length - 1).toBe(2);
+  });
+});
+
 describe("intervals_present switch across every screen", () => {
   // The two sides of D5: dev_artifact (true) and edge_intervals_absent
   // (false). The corpus consistency guard (interval-consistency.test.ts) has

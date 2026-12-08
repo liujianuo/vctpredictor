@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { render } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FixtureList } from "@/components/fixtures";
@@ -228,6 +229,24 @@ describe("MatchPage — default happy path", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("MatchPage — Bo5 caveat in the server markup (P19)", () => {
+  it("renders the caveat for a flagged fixture and not for an unflagged one", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/dev_artifact.json";
+
+    // 9102 is Bo5 / bo5_unvalidated true; 9101 is Bo3 / false.
+    const flagged = renderToStaticMarkup(
+      await MatchPage({ params: Promise.resolve({ matchId: "9102" }) }),
+    );
+    expect(flagged).toContain("data-bo5-caveat");
+
+    const unflagged = renderToStaticMarkup(
+      await MatchPage({ params: Promise.resolve({ matchId: "9101" }) }),
+    );
+    expect(unflagged).not.toContain("data-bo5-caveat");
   });
 });
 

@@ -2,9 +2,10 @@
  * MatchDetailView.tsx — the P15 composition of the Tier A/B/C panels into
  * one match view (roadmap P15; presentation_layer.md §7.2 and §8).
  *
- * DOM order (§7.2's A → B → C):
- *   OverallResultPanel (Tier A) → ReconciliationNote → MapLeveragePanel
- *   (Tier B) → RankedVetoPanel (Tier C).
+ * DOM order (P19's Bo5 caveat first, then §7.2's A → B → C):
+ *   Bo5Caveat (flagged fixtures only) → OverallResultPanel (Tier A) →
+ *   ReconciliationNote → MapLeveragePanel (Tier B) → RankedVetoPanel
+ *   (Tier C).
  *
  * ## Reconciliation note placement (decision 5)
  *
@@ -45,6 +46,7 @@ import type { JSX } from "react";
 
 import type { Fixture } from "@/data/loadArtifact";
 
+import { Bo5Caveat } from "./Bo5Caveat";
 import {
   MapLeveragePanel,
   SECTION_LABEL as MAP_LEVERAGE_LABEL,
@@ -74,8 +76,8 @@ const VETOS_HEADING_ID = "match-likely-vetos";
 export interface MatchDetailViewProps {
   /**
    * The fixture to render: one entry of `Artifact.fixtures`. Each tier
-   * reads its own narrow slice of it; nothing here re-derives from the
-   * probabilities.
+   * reads its own narrow slice of it; `Bo5Caveat` reads
+   * `bo5_unvalidated`; nothing here re-derives from the probabilities.
    */
   fixture: Fixture;
   /**
@@ -109,11 +111,12 @@ export interface MatchDetailViewProps {
  * @param props.sampleCount - `artifact.knobs.n_samples` for the note.
  * @param props.headings - When `true`, render one `<h2>` per tier and use
  *   `aria-labelledby` instead of `aria-label` (default `false`).
- * @returns A `<div>` stacking the three `<section>` tiers in A → B → C
- *   order, with exactly one `ReconciliationNote` between Tier A and Tier B.
- *   Without `headings` the sections use `aria-label`; with `headings` they
- *   use `aria-labelledby` pointing at an `<h2>` per tier. No page `<h1>`,
- *   team header or route chrome is rendered.
+ * @returns A `<div>` stacking the P19 `Bo5Caveat` (only for a flagged
+ *   fixture) before the three `<section>` tiers in A → B → C order, with
+ *   exactly one `ReconciliationNote` between Tier A and Tier B. Without
+ *   `headings` the sections use `aria-label`; with `headings` they use
+ *   `aria-labelledby` pointing at an `<h2>` per tier. No page `<h1>`, team
+ *   header or route chrome is rendered.
  * @throws Error — propagated from any tier panel when the fixture's
  *   vectors are malformed or a veto step is missing a team (those are
  *   "payload and view disagree" failures that must not render silently
@@ -141,6 +144,7 @@ export function MatchDetailView({
 
   return (
     <div className="flex flex-col gap-8">
+      <Bo5Caveat unvalidated={fixture.bo5_unvalidated} />
       <section {...overallSectionProps}>
         {headings ? (
           <h2 id={OVERALL_HEADING_ID} className="text-base font-medium">

@@ -40,7 +40,8 @@ export interface FixtureRowProps {
   /**
    * The fixture to render: one entry of `Artifact.fixtures`. Only the §7.1
    * fields shown here are read (teams, event, best_of, scheduled_at,
-   * `overall.p_a_wins_series`, `overall.veto_sensitivity.mean_band_width`).
+   * `overall.p_a_wins_series`, `overall.veto_sensitivity.mean_band_width`,
+   * `bo5_unvalidated` for the P19 experimental-format marker).
    */
   fixture: Fixture;
 }
@@ -50,9 +51,11 @@ export interface FixtureRowProps {
  *
  * @param props.fixture - The fixture record to render.
  * @returns An `<li>` (must be placed inside the `FixtureList` `<ul>`) with the
- *   team names (a single link to the match detail page), event, best-of,
- *   favourite badge, local-aware scheduled time, and veto-sensitivity
- *   indicator. `match_id` drives the row's `matchHref` link target.
+ *   team names (a single link to the match detail page), event, best-of
+ *   (plus a muted `data-bo5-marker` "experimental format" suffix when
+ *   `bo5_unvalidated` is true), favourite badge, local-aware scheduled
+ *   time, and veto-sensitivity indicator. `match_id` drives the row's
+ *   `matchHref` link target.
  * @throws Nothing — every child component handles its own malformed-input
  *   cases internally; this is pure composition.
  */
@@ -74,6 +77,9 @@ export function FixtureRow({ fixture }: FixtureRowProps): JSX.Element {
         </Link>
         <p className="text-sm text-muted">
           {fixture.event} · {fixture.best_of}
+          {fixture.bo5_unvalidated ? (
+            <span data-bo5-marker> · experimental format</span>
+          ) : null}
         </p>
       </div>
       <div className="flex flex-col gap-1 sm:items-end">
