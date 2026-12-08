@@ -7,6 +7,8 @@ the injection guard, and the .gitignore negation that makes the commit step
 work. No live GitHub run is performed.
 """
 
+import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -77,18 +79,39 @@ def test_workflow_file_exists():
 
 
 def test_triggers():
-    # One weekly cron and a workflow_dispatch with a baseline_reset bool.
+    # One weekly cron, one six-hourly cron, and a workflow_dispatch with
+    # a baseline_reset bool.
     text = _load()
     assert "schedule:" in text
     cron_lines = [line for line in text.splitlines() if "cron:" in line]
-    assert len(cron_lines) == 1
+    assert len(cron_lines) == 2
     assert "workflow_dispatch:" in text
     assert "baseline_reset" in text
     assert "type: boolean" in text
 
 
-def test_permissions_are_exactly_contents_and_issues():
-    # D11: contents: write (commit) and issues: write (gh notify) only.
+def test_both_cron_strings_present():
+    # The weekly cron and the six-hourly event-window cron are both there.
+    text = _load()
+    assert 'cron: "0 6 * * 1"' in text
+    assert 'cron: "17 */6 * * *"' in text
+
+
+def test_cron_interval_matches_config():
+    # The */N minute field equals automation.json's cron_interval_hours.
+    config = json.loads(
+        (REPO_ROOT / "automation.json").read_text(encoding="utf-8")
+    )
+    interval = config["event_window"]["cron_interval_hours"]
+    text = _load()
+    match = re.search(r'cron: "17 \*/(\d+) \* \* \*"', text)
+    assert match is not None
+    assert int(match.group(1)) == interval
+
+
+def test_permissions_are_exactly_contents_issues_and_actions():
+    # D11: contents: write (commit), issues: write (gh notify) and
+    # actions: read (the gate job's in-progress check).
     text = _load()
     lines = text.splitlines()
     block = []
@@ -103,7 +126,7 @@ def test_permissions_are_exactly_contents_and_issues():
             if not line.startswith(" "):
                 break
             block.append(line.strip())
-    assert block == ["contents: write", "issues: write"]
+    assert block == ["contents: write", "issues: write", "actions: read"]
 
 
 def test_fetch_depth_is_two():
@@ -123,6 +146,7 @@ def test_step_id_order():
         "commit",
         "deploy-hook",
         "notify-alert",
+        "close-recovered",
         "notify-failure",
     ]
     lines = _load().splitlines()
@@ -208,6 +232,78 @@ def test_concurrency_and_timeout_present():
     text = _load()
     assert "concurrency:" in text
     assert "timeout-minutes: 300" in text
+
+
+def test_gate_job_precedes_refresh():
+    # The gate job is defined before the refresh job (D2).
+    lines = _load().splitlines()
+    gate_idx = next(i for i, l in enumerate(lines) if l.strip() == "gate:")
+    refresh_idx = next(
+        i for i, l in enumerate(lines) if l.strip() == "refresh:"
+    )
+    assert gate_idx < refresh_idx
+
+
+def test_refresh_job_gated_on_gate_output():
+    # refresh runs only when the gate job outputs run=true (D2).
+    text = _load()
+    assert "needs: gate" in text
+    assert "needs.gate.outputs.run == 'true'" in text
+
+
+def test_master_ref_if_is_on_gate_job():
+    # The master-branch gate sits on the gate job, not refresh (D2).
+    lines = _load().splitlines()
+    gate_idx = next(i for i, l in enumerate(lines) if l.strip() == "gate:")
+    refresh_idx = next(
+        i for i, l in enumerate(lines) if l.strip() == "refresh:"
+    )
+    gate_block = "\n".join(lines[gate_idx:refresh_idx])
+    refresh_block = "\n".join(lines[refresh_idx:])
+    assert "github.ref == 'refs/heads/master'" in gate_block
+    assert "github.ref == 'refs/heads/master'" not in refresh_block
+
+
+def test_concurrency_is_inside_refresh_job():
+    # concurrency moved to the refresh job so no-op gate runs never queue
+    # behind a long refresh (D2).
+    text = _load()
+    assert text.count("concurrency:") == 1
+    lines = text.splitlines()
+    refresh_idx = next(
+        i for i, l in enumerate(lines) if l.strip() == "refresh:"
+    )
+    concurrency_idx = next(
+        i for i, l in enumerate(lines) if l.strip() == "concurrency:"
+    )
+    assert refresh_idx < concurrency_idx
+    assert "cancel-in-progress: false" in text
+
+
+def test_close_recovered_has_expected_conditions():
+    # P25 D5: close-recovered runs only on success and never fails the
+    # job (continue-on-error).
+    lines = _load().splitlines()
+    start = next(
+        i for i, l in enumerate(lines) if l.strip() == "id: close-recovered"
+    )
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if lines[j].lstrip().startswith("- name:"):
+            end = j
+            break
+    block = "\n".join(lines[start:end])
+    assert "if: success()" in block
+    assert "continue-on-error: true" in block
+
+
+def test_no_event_schedule_interpolation_into_run_blocks():
+    # github.event.schedule and needs.gate.outputs reach the script only
+    # through env:, never as ${{ }} inside a run: block (D2).
+    text = _load()
+    for block in _run_blocks(text):
+        assert "${{ github.event.schedule" not in block
+        assert "${{ needs.gate.outputs" not in block
 
 
 def test_no_python311_only_datetime_utc_imports():

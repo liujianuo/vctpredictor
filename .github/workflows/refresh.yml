@@ -1,33 +1,48 @@
-# Scheduled prediction refresh (roadmap P23, decision F).
+# Scheduled prediction refresh (roadmap P23, decision F) plus the P25
+# event-window gate job.
 #
-# Runs decision F's re-export chain (`scripts/pipeline.sh refresh`) against
-# the frozen fitted artifacts once a week, then gates the fresh
-# `data/v1/predictions.json` before committing it, so git history is the
-# prediction log. The gates, in order:
+# Two jobs run under the master-ref gate:
 #
-#   1. pipeline       scrape -> materialize -> labels -> scrape_fixtures ->
-#                     export_predictions (5 steps; stops at the first
-#                     nonzero exit and propagates its code).
-#   2. tracked-guard  the refresh chain must not modify any tracked path
-#                     other than data/v1/predictions.json.
-#   3. delta          drivers/check_artifact_delta.py classifies the
-#                     old->new change (D6) and fails the job on FAIL.
-#   4. build-gate     `npm run build:live` — the same command Vercel runs
-#                     (hard gate, P24 removed P23's skip branch).
+#   gate      runs weekly, on workflow_dispatch, and every six hours
+#             ("17 */6 * * *"). It is a cheap stdlib-only decision:
+#             weekly and manual always run; the six-hourly schedule runs
+#             the full refresh only when a fixture starts soon and no
+#             run has happened yet in this window (D1), and skips while
+#             another refresh run is active (fail-open).
+#   refresh   `scripts/pipeline.sh refresh` against the frozen fitted
+#             artifacts, then gates the fresh data/v1/predictions.json
+#             before committing it, so git history is the prediction
+#             log. The gates, in order:
+#               1. pipeline       scrape -> materialize -> labels ->
+#                                 scrape_fixtures -> export_predictions
+#                                 (5 steps; stops at the first nonzero
+#                                 exit and propagates its code).
+#               2. tracked-guard  the refresh chain must not modify any
+#                                 tracked path other than
+#                                 data/v1/predictions.json.
+#               3. delta          drivers/check_artifact_delta.py
+#                                 classifies the old->new change (D6)
+#                                 and fails the job on FAIL.
+#               4. build-gate     `npm run build:live` — the same
+#                                 command Vercel runs (hard gate, P24).
 #
 # Only when every gate passes does `commit` stage and push exactly
-# data/v1/predictions.json (D14). `notify-alert` and `notify-failure` file
-# GitHub issues through `gh`; robots exit 3 is deliberately not special-
-# cased in control flow — it fails the job like any nonzero code and is
-# labelled in the notification (D9). Decisions are recorded in README 14.8.
+# data/v1/predictions.json (D14). `notify-alert` and `notify-failure`
+# file GitHub issues through `gh`; `close-recovered` (P25) closes those
+# issues again once a later run succeeds. robots exit 3 is deliberately
+# not special-cased in control flow — it fails the job like any nonzero
+# code and is labelled in the notification (D9). Decisions are recorded
+# in README 14.8/14.9.
 #
-# P24 owns the deploy's artifact read path and removing the build-gate skip
-# branch; P25 owns auto-closing these notification issues.
+# P24 owns the deploy's artifact read path and removing the build-gate
+# skip branch; P25 owns the gate job, auto-closing, and the freshness
+# line / 404 / headers in web/.
 name: Refresh
 
 on:
   schedule:
     - cron: "0 6 * * 1"
+    - cron: "17 */6 * * *"
   workflow_dispatch:
     inputs:
       baseline_reset:
@@ -39,19 +54,95 @@ on:
 permissions:
   contents: write
   issues: write
-
-concurrency:
-  group: refresh-predictions
-  cancel-in-progress: false
+  actions: read
 
 env:
   DATASET_VERSION: v1
 
 jobs:
-  refresh:
+  gate:
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/master'
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      trigger: ${{ steps.decide.outputs.trigger }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      # D1/D2: cheap stdlib-only decision. weekly/manual always run; the
+      # six-hourly schedule runs the in-progress check (fail-open) and
+      # the event-window driver (drivers/check_event_window.py).
+      - name: Decide whether to refresh
+        id: decide
+        env:
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          trigger="weekly"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            trigger="manual"
+          elif [[ "$EVENT_SCHEDULE" == "17 */6 * * *" ]]; then
+            trigger="event-window"
+          fi
+
+          if [[ "$trigger" != "event-window" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "trigger=$trigger" >> "$GITHUB_OUTPUT"
+            {
+              echo "## Event-window gate"
+              echo ""
+              echo "- **Trigger:** ${trigger}"
+              echo "- **Decision:** run (weekly/manual runs unconditionally)"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # (a) In-progress check, fail-open: a duplicate refresh is only
+          # wasted minutes (the refresh job's concurrency serialises it).
+          other=""
+          if gh run list --workflow refresh.yml \
+              --status queued,in_progress,waiting,pending,requested \
+              --json databaseId --limit 100 \
+              --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID)] | length" \
+              > "$RUNNER_TEMP/active.txt" 2>/dev/null; then
+            other="$(cat "$RUNNER_TEMP/active.txt")"
+          else
+            echo "::warning::in-progress check failed (gh); continuing" >&2
+          fi
+          if [[ -n "$other" && "$other" != "0" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "trigger=$trigger" >> "$GITHUB_OUTPUT"
+            {
+              echo "## Event-window gate"
+              echo ""
+              echo "- **Trigger:** event-window"
+              echo "- **Decision:** skip (another refresh run active)"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # (b) The stdlib driver (rules 1-4 of D1).
+          python -m drivers.check_event_window \
+            --artifact "data/${DATASET_VERSION}/predictions.json" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --github-output "$GITHUB_OUTPUT"
+          echo "trigger=$trigger" >> "$GITHUB_OUTPUT"
+
+  refresh:
+    runs-on: ubuntu-latest
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     timeout-minutes: 300
+    concurrency:
+      group: refresh-predictions
+      cancel-in-progress: false
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -231,11 +322,38 @@ jobs:
               --label refresh-alert --body-file "$body_file"
           fi
 
+      # P25 D5: once a run succeeds, close any open refresh-failure
+      # (and, when this run is not itself an alert, refresh-alert) issues.
+      # continue-on-error keeps a GitHub API hiccup from turning a good
+      # refresh into a failure issue.
+      - name: Close recovered issues
+        id: close-recovered
+        if: success()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELTA_STATUS: ${{ steps.delta.outputs.status }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          for label in refresh-failure refresh-alert; do
+            if [[ "$label" == "refresh-alert" && "$DELTA_STATUS" == "alert" ]]; then
+              continue
+            fi
+            numbers="$(gh issue list --label "$label" --state open \
+              --json number --jq '.[].number' || true)"
+            for n in $numbers; do
+              gh issue close "$n" --comment "Recovered: $run_url" \
+                >/dev/null 2>&1 \
+                || echo "::warning::could not close $label #$n" >&2
+            done
+          done
+
       - name: Notify on failure
         id: notify-failure
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
+          TRIGGER: ${{ needs.gate.outputs.trigger }}
           PIPELINE_OUTCOME: ${{ steps.pipeline.outcome }}
           CACHE_SAVE_OUTCOME: ${{ steps.cache-save.outcome }}
           TRACKED_OUTCOME: ${{ steps.tracked-guard.outcome }}
@@ -281,6 +399,7 @@ jobs:
             echo "Scheduled refresh failed."
             echo ""
             echo "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "- Trigger: ${TRIGGER}"
             echo "- Failing stage: ${stage}"
             if [[ -n "$rc_line" ]]; then
               echo "$rc_line"
