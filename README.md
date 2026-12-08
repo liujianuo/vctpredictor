@@ -1210,18 +1210,66 @@ result and commits `predictions.json` is §14.8.
 
 ### 14.8 Scheduled refresh workflow
 
-`.github/workflows/refresh.yml` (roadmap P23) runs decision F's re-export chain
-once a week — Monday 06:00 UTC — against the frozen fitted artifacts, gates the
-fresh `data/v1/predictions.json`, and commits it so git history is the
-prediction log. It can also be run manually from the Actions tab via
-`workflow_dispatch`, with a `baseline_reset` boolean input. The job is gated
-on `refs/heads/master`, so a dispatch on a feature branch skips the job rather
-than fast-forwarding `master` to that branch.
+`.github/workflows/refresh.yml` (roadmap P23, extended by P25) runs
+decision F's re-export chain, gates the fresh `data/v1/predictions.json`,
+and commits it so git history is the prediction log. It has two jobs,
+both gated on `refs/heads/master`:
+
+- **gate** — a cheap, stdlib-only decision that runs weekly (Monday 06:00
+  UTC), every six hours (`17 */6 * * *`), and on `workflow_dispatch`. A
+  weekly or manual run always proceeds; a six-hourly run proceeds only
+  when a fixture starts soon and no run has happened yet in this window
+  (see **Event-window gate** below).
+- **refresh** — the full re-export chain (§14.7), which runs only when the
+  gate outputs `run=true`. It can be run manually from the Actions tab via
+  `workflow_dispatch`, with a `baseline_reset` boolean input.
 
 ```bash
 scripts/pipeline.sh refresh --version v1   # scrape -> materialize -> labels
                                            #   -> scrape_fixtures -> export_predictions
 ```
+
+**Event-window gate (D1).** The six-hourly schedule is a self-gating
+pre-check that starts the full refresh only when a fixture is about to
+start, so predictions are exported in time for the match rather than only
+once a week. Let `S` be the current UTC time floored to the six-hour
+boundary (00/06/12/18), `L = lead_hours` and `I = cron_interval_hours`;
+the gate, in order:
+
+1. `event_window.enabled` is false → skip ("disabled").
+2. the committed artifact is missing, invalid JSON, or has no `fixtures`
+   list → skip. The weekly run bootstraps/repairs it; the gate never acts
+   on an artifact it cannot read.
+3. `generated_at` parses as UTC and is `>= S` → skip ("already refreshed
+   this window"). This dedupes against the weekly run, a manual dispatch,
+   and a fixture rescheduled across a window boundary. An unparseable
+   `generated_at` does not skip — a refresh repairs it.
+4. at least one fixture has a parseable `scheduled_at` in
+   `[S + L, S + L + I)` → run; otherwise → skip ("no fixture in window",
+   with a count of any unparseable `scheduled_at` values). An offset in
+   `scheduled_at` is converted to UTC; a naive value is read as UTC.
+
+The shipped `L = I = 6` means every fixture triggers in exactly one
+six-hour window that starts 6–12 hours before its start — a deliberate
+departure from the roadmap's literal "within the next N hours", because a
+refresh takes tens of minutes (the export alone is about 104 s per
+fixture) and a match at `S + 0:30` must not get its pre-match prediction
+after it has started. The off-hour minute (`17`) avoids GitHub's
+top-of-the-hour backlog; flooring `S` to the hour boundary means a delayed
+start still falls in the right window.
+
+The six-hourly gate also checks, fail-open, that no other `refresh.yml`
+run is active (`gh run list … --status queued,in_progress,…`, excluding
+this run) and skips with "another refresh run active" if one is; if `gh`
+errors, a `::warning::` is emitted and the check is skipped. A duplicate
+refresh is only wasted minutes, because the refresh job's `concurrency`
+group serialises it. The gate job runs with no `pip install`
+(`drivers/check_event_window.py` is stdlib-only).
+
+**Cost note.** During event weeks expect roughly one or two extra refreshes
+a day. On a private repo those extra runs count against GitHub's free
+Actions minutes; set `event_window.enabled: false` in `automation.json` to
+turn the six-hourly schedule off without editing the YAML.
 
 The steps and gates, in order:
 
@@ -1282,9 +1330,17 @@ never perturbs `utils.config` or anything hashed off it):
     "min_count_change_abs": 4,
     "min_team_jaccard": 0.2,
     "off_season_windows": [{"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}]
+  },
+  "event_window": {
+    "enabled": true,
+    "cron_interval_hours": 6,
+    "lead_hours": 6
   }
 }
 ```
+
+`event_window.enabled` must be a bool; `cron_interval_hours` an int in
+`{1,2,3,4,6,8,12}` (so it divides 24); `lead_hours` an int in `[0, 48]`.
 
 The defaults are chosen before any real run: an EMEA league's week-to-week
 fixture count moves by at most about half between group stage and playoffs
@@ -1315,13 +1371,21 @@ no-op.
 On failure it uses the label `refresh-failure`; on a zero-fixture `ALERT`,
 `refresh-alert`. Each is created idempotently (`gh label create … --force`) and
 the step comments on an existing open issue of that label rather than opening a
-duplicate. The failure body names the first failed step, the run URL, and the
+duplicate. The failure body names the run URL, the trigger (`weekly`,
+`event-window` or `manual`, from the gate job), the first failed step, and the
 pipeline exit code with its label: `1` driver error, `2` robots.txt fetch
 failed or a delta/config usage error, `3` robots.txt disallowed (with a "policy
 question — see P23 robots note" tag), `64` pipeline usage error. Robots exit `3`
 is **not** special-cased in the control flow — it fails the job like any other
 nonzero code; the notification and summary make the policy question visible
-(D9). Auto-closing these issues on recovery is P25, out of scope here.
+(D9).
+
+**Auto-close on recovery (D5).** After a successful run, a `close-recovered`
+step (with `continue-on-error: true`) closes every open `refresh-failure`
+issue — and every open `refresh-alert` issue, unless this run is itself an
+`ALERT` — with a `Recovered: <run URL>` comment. A GitHub API hiccup in that
+step emits a `::warning::` rather than turning a good refresh into a failure
+issue.
 
 **Commit scope.** The workflow commits `data/v1/predictions.json` and nothing
 else (the `.gitignore` negation `!data/*/predictions.json` makes it addable).
@@ -1387,8 +1451,89 @@ Plain `npm run dev` / `npm run build` keep using the committed placeholder
 `web/src/data/placeholder-artifact.json` for frontend work that needs no
 export.
 
+**Headers (P25 D7).** Next's `headers()` does not work with
+`output: "export"`, so `web/vercel.json` carries the response headers Vercel
+serves:
+
+- `/_next/static/(.*)` → `Cache-Control: public, max-age=31536000,
+  immutable` (the content-hashed assets, Vercel's default made explicit);
+- everything else (`/((?!_next/static/).*)`) →
+  `Cache-Control: public, max-age=0, must-revalidate` (a new deploy's HTML
+  is seen at once) plus `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: strict-origin-when-cross-origin`, and
+  `X-Frame-Options: DENY`. The negative lookahead keeps the two
+  `Cache-Control` rules disjoint.
+
+There is **no CSP**: the static export inlines bootstrap scripts, so a
+useful Content-Security-Policy needs per-build hashes or `'unsafe-inline'`.
+That is a known, deliberate gap (out of scope for P25).
+
 Production URL: _(fill in after the first deploy, e.g.
 `https://<project>.vercel.app`)_
+
+### 14.10 Production hardening (P25)
+
+What only matters once the site is public.
+
+**Freshness line.** Every screen renders the artifact's `generated_at` as an
+always-visible server-rendered line — `Predictions generated 2026-09-01
+00:00 UTC.` — with the date wrapped in a `<time>` element and the row marked
+`data-freshness-line`. It works without JavaScript, unlike P16's client-only
+stale banner (which still appears after 14 days and carries the relative "N
+days ago" wording). An unparseable value renders
+`Predictions generated at an unreadable time ("<raw>").`.
+
+**Designed 404.** `web/src/app/not-found.tsx` renders a "Match not found"
+page with one explanation — predictions cover upcoming fixtures only, so a
+match drops off after it is played or rescheduled — and a link back to `/`.
+Every weekly refresh drops completed fixtures, so every shared
+`/match/<id>/` link eventually 404s; the static export's `out/404.html`
+serves this page for unknown paths (including the off-season placeholder
+`/match/_none/`).
+
+**No `error.tsx` / `global-error.tsx` (D3).** A missing or schema-invalid
+artifact already fails `next build` (decision Q3), so the last good deploy
+keeps serving — with the stale banner plus the freshness line — and the
+maintainer gets P23's failure issue. Shipping an error boundary instead
+would mask a broken artifact; the only error a real visitor hits is the
+dead match link, which the designed 404 covers.
+
+**Automated audit (D8).** `npm test` runs an axe-core audit over every
+screen (with `color-contrast` off, since happy-dom has no layout) and a
+token contrast test that computes WCAG ratios from `tokens.css` for both
+palettes: text colours (text, muted, accent) reach ≥ 4.5:1 against both
+surfaces, and the data-mark colours (team-a/b, regulation, overtime) reach
+≥ 3:1 (WCAG 1.4.11); `border` is decorative. A build-size baseline lives in
+`tasks/083-production-hardening/measurements.md` (no CI size budget — chunk
+sizes shift across Next patch releases).
+
+**Manual audit checklist (run on production after deploy):**
+
+- Lighthouse (mobile) on `/` and one match page — no red accessibility or
+  performance scores.
+- Keyboard-only pass on both screens (tab, Enter/Space on every disclosure
+  and link, Escape on the veto rows).
+- Screen-reader spot check (VoiceOver or TalkBack): fixture list, one match
+  page, the 404 page.
+- 320 px reflow and 200 % zoom on both screens.
+- Dark mode (both screens).
+- Header checks (see the expected values in §14.9):
+
+  ```bash
+  curl -sI https://<project>.vercel.app/ \
+    | grep -i 'cache-control\|x-content-type-options\|referrer-policy\|x-frame-options'
+  curl -sI https://<project>.vercel.app/_next/static/<chunk>.js \
+    | grep -i cache-control
+  ```
+
+  The HTML response must show
+  `cache-control: public, max-age=0, must-revalidate` plus `nosniff`,
+  `strict-origin-when-cross-origin` and `DENY`; a `/_next/static/` asset
+  must show `public, max-age=31536000, immutable`.
+- Confirm a dead link (e.g. `/match/999999/`) serves the designed 404 page.
+
+Anything the checklist turns up becomes a new task; `REVIEW|CLEAN` does not
+depend on the manual pass (as with P24's live deploy).
 
 ---
 
