@@ -11,6 +11,7 @@
 
 import type { JSX } from "react";
 
+import { FreshnessLine } from "./FreshnessLine";
 import { StaleArtifactBanner } from "./StaleArtifactBanner";
 
 /** Props of the artifact-state notices wrapper (see component doc). */
@@ -23,18 +24,24 @@ export interface ArtifactStateNoticesProps {
 }
 
 /**
- * Renders the whole-artifact state notices for a page. As of P16 that is the
- * stale-artifact banner alone; later artifact-level notices (e.g. the P25
- * always-visible freshness line) slot in here as siblings so every page picks
- * them up at once.
+ * Renders the whole-artifact state notices for a page. P16 added the
+ * stale-artifact banner; P25 adds the always-visible server-rendered
+ * freshness line as a sibling, so every page picks up both through one
+ * code path.
  *
  * @param props.generatedAt - The artifact's `generated_at` wire value.
- * @returns The `StaleArtifactBanner` (which renders nothing on the server and
- *   nothing when the artifact is fresh on the client).
- * @throws Nothing — the banner is total over its inputs.
+ * @returns The `StaleArtifactBanner` (which renders nothing on the server
+ *   and nothing when the artifact is fresh on the client) followed by the
+ *   `FreshnessLine` (which always renders, server-side).
+ * @throws Nothing — both leaves are total over their inputs.
  */
 export function ArtifactStateNotices({
   generatedAt,
 }: ArtifactStateNoticesProps): JSX.Element {
-  return <StaleArtifactBanner generatedAt={generatedAt} />;
+  return (
+    <>
+      <StaleArtifactBanner generatedAt={generatedAt} />
+      <FreshnessLine generatedAt={generatedAt} />
+    </>
+  );
 }

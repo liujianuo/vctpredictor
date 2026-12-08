@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { fireEvent, render } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { INTERVALS_ABSENT_NOTE } from "@/components/match-detail/EpistemicMapUncertainty";
@@ -223,6 +224,27 @@ describe("stale artifact banner", () => {
         ).toBeNull();
       }
     }
+  });
+});
+
+describe("freshness line (P25)", () => {
+  it("is present in the server markup of the list and a match page", async () => {
+    const artifact = readArtifact("dev_artifact.json");
+    setArtifact("dev_artifact.json");
+    setClock(artifact.generated_at, 1);
+
+    const listMarkup = renderToStaticMarkup(await Home());
+    expect(listMarkup).toContain("data-freshness-line");
+    expect(listMarkup).toContain("2026-09-01 00:00");
+
+    const fixture = artifact.fixtures[0];
+    const pageMarkup = renderToStaticMarkup(
+      await MatchPage({
+        params: Promise.resolve({ matchId: fixture.match_id }),
+      }),
+    );
+    expect(pageMarkup).toContain("data-freshness-line");
+    expect(pageMarkup).toContain("2026-09-01 00:00");
   });
 });
 

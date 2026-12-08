@@ -53,12 +53,15 @@ def _dataset_version_from_workflow():
 
 def test_vercel_json_shape():
     # (a) web/vercel.json is valid JSON with the Next.js preset, the shared
-    # build:live command, npm ci, and no env/outputDirectory override (D5:
-    # the artifact path must come from the repo, not the dashboard).
+    # build:live command, npm ci, the P25 headers array, and no
+    # env/outputDirectory override (D5: the artifact path must come from
+    # the repo, not the dashboard).
     config = _load_json(VERCEL_JSON)
     assert config["framework"] == "nextjs"
     assert config["buildCommand"] == "npm run build:live"
     assert config["installCommand"] == "npm ci"
+    assert "headers" in config
+    assert isinstance(config["headers"], list)
     assert "env" not in config
     assert "build.env" not in config
     assert "outputDirectory" not in config
@@ -112,6 +115,39 @@ def test_no_public_json_artifact():
     assert not (WEB / "public" / "data").exists()
     json_files = list((WEB / "public").rglob("*.json"))
     assert json_files == []
+
+
+def test_header_rules():
+    # (P25 D7) the two header rules: immutable _next/static assets, then
+    # revalidate-now plus the three security headers for HTML/everything
+    # else.
+    config = _load_json(VERCEL_JSON)
+    headers = config["headers"]
+    assert len(headers) == 2
+
+    static = headers[0]
+    assert static["source"] == "/_next/static/(.*)"
+    static_kv = {h["key"]: h["value"] for h in static["headers"]}
+    assert static_kv == {
+        "Cache-Control": "public, max-age=31536000, immutable",
+    }
+
+    html = headers[1]
+    assert html["source"] == "/((?!_next/static/).*)"
+    html_kv = {h["key"]: h["value"] for h in html["headers"]}
+    assert html_kv["Cache-Control"] == "public, max-age=0, must-revalidate"
+    assert html_kv["X-Content-Type-Options"] == "nosniff"
+    assert html_kv["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert html_kv["X-Frame-Options"] == "DENY"
+
+
+def test_html_header_source_excludes_next_static():
+    # (P25 D7) the negative lookahead keeps the two Cache-Control rules
+    # disjoint: the HTML rule never matches a _next/static asset path.
+    config = _load_json(VERCEL_JSON)
+    html_source = config["headers"][1]["source"]
+    assert re.fullmatch(html_source, "/_next/static/x.js") is None
+    assert re.fullmatch(html_source, "/match/9101/") is not None
 
 
 def test_next_config_still_exports_static():

@@ -78,3 +78,20 @@ export function parseNaiveUtc(value: string): Date | null {
 export function formatUtcDate(instant: Date): string {
   return instant.toISOString().slice(0, 10);
 }
+
+/**
+ * Formats an instant as the locale-independent `YYYY-MM-DD HH:MM` UTC
+ * date-time label used by the P25 freshness line. Hand-built from
+ * `toISOString()` (an intrinsic method independent of locale and
+ * timezone) rather than `Intl`, exactly like `formatUtcDate` but with
+ * the hour and minute included.
+ *
+ * @param instant - A valid `Date` whose UTC date-time is wanted.
+ * @returns The `YYYY-MM-DD HH:MM` UTC rendering.
+ * @throws RangeError — `Date.prototype.toISOString` throws for an
+ *   invalid date; callers must pass a `Date` already known to be valid
+ *   (e.g. one returned non-null from `parseNaiveUtc`).
+ */
+export function formatUtcDateTime(instant: Date): string {
+  return instant.toISOString().slice(0, 16).replace("T", " ");
+}

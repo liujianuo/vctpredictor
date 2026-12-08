@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { formatUtcDate, parseNaiveUtc } from "./time";
+import { formatUtcDate, formatUtcDateTime, parseNaiveUtc } from "./time";
 
 describe("parseNaiveUtc", () => {
   it("reads an offset-less value as UTC, not local time", () => {
@@ -57,6 +57,21 @@ describe("formatUtcDate", () => {
     // 23:30 UTC on the 13th must stay on the 13th (no local-time drift).
     expect(formatUtcDate(new Date("2026-09-13T23:30:00.000Z"))).toBe(
       "2026-09-13",
+    );
+  });
+});
+
+describe("formatUtcDateTime", () => {
+  it("formats the UTC date-time as YYYY-MM-DD HH:MM", () => {
+    expect(formatUtcDateTime(new Date("2026-09-13T10:00:00.000Z"))).toBe(
+      "2026-09-13 10:00",
+    );
+  });
+
+  it("keeps the hour and minute UTC (no local-time drift)", () => {
+    // 23:30 UTC must render 23:30, not a shifted local hour.
+    expect(formatUtcDateTime(new Date("2026-09-13T23:30:00.000Z"))).toBe(
+      "2026-09-13 23:30",
     );
   });
 });
