@@ -23,10 +23,13 @@
  *
  * As of P13b the panel body is the real `RankedVetoDetail` (sequence, then
  * per-map, then scoreline). The panel remains a real, addressable DOM node
- * (`role="region"`, `aria-labelledby` pointing at this row's toggle id, an
- * `id` the toggle's `aria-controls` references) and `RankedVetoDetail`
- * carries no focusable content, so the disclosure mechanics below are
- * unchanged from P13a.
+ * (an `id` the toggle's `aria-controls` references, hidden with the HTML
+ * `hidden` attribute) and `RankedVetoDetail` carries no focusable content,
+ * so the disclosure mechanics below are unchanged from P13a. P25 removed
+ * the `role="region"`/`aria-labelledby` pair from this panel: a `region`
+ * with a label is a *landmark*, and one landmark per veto row — every one
+ * named "Show detail" — fails the `landmark-unique` rule (the panel is an
+ * inline disclosure, not a document region).
  *
  * ## `aria-expanded` lives on the toggle `<button>` (assumption 5)
  *
@@ -184,8 +187,7 @@ function mapsPlayedLabel(veto: RankedVeto): string {
  *   carrying the five always-visible summary fields, the conditional flip
  *   indicator, a `<button aria-expanded aria-controls>` toggle whose visible
  *   text switches between "Show detail" and "Hide detail", and a
- *   `role="region"` panel whose body is `RankedVetoDetail` and which is
- *   hidden while collapsed. Team names use the A/B position+colour+label
+ *   hidden panel (no landmark role) whose body is `RankedVetoDetail`. Team names use the A/B position+colour+label
  *   channel; the flip indicator is the row's single accent application.
  * @throws Error — propagated from `RankedVetoDetail` when the veto's vectors
  *   are malformed or a ban/pick step has no team (the row itself reads only
@@ -298,13 +300,10 @@ export function RankedVetoRow({
           {open ? "Hide detail" : "Show detail"}
         </button>
         {/* The P13b expanded detail. The disclosure wiring around it
-            (id/role/labelledby/hidden) is untouched from P13a; no display
-            utility is on this node, so the HTML `hidden` attribute is what
-            hides it. */}
+            (id/hidden) is untouched from P13a; no display utility is on
+            this node, so the HTML `hidden` attribute is what hides it. */}
         <div
           id={panelId}
-          role="region"
-          aria-labelledby={buttonId}
           hidden={!open}
           className="pt-2 text-sm text-muted"
         >

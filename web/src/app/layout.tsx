@@ -15,7 +15,10 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "VCT Predictor",
-  description: "Presentation layer for VCT match-outcome predictions (roadmap P8 scaffold)",
+  description:
+    "Model-based match-outcome predictions for the VCT, updated on a " +
+    "schedule: win probabilities, veto sensitivity and per-map leverage " +
+    "for upcoming fixtures.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

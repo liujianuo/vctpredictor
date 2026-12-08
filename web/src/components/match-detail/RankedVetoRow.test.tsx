@@ -113,6 +113,27 @@ function renderRow(
   );
 }
 
+/**
+ * Returns the disclosure panel element referenced by a toggle's
+ * ``aria-controls``, or null when the attribute is absent.
+ *
+ * The P25 fix removed ``role="region"`` from the panel, so it can no
+ * longer be located with ``[role="region"]``; the panel's id is the
+ * value of the button's ``aria-controls`` instead.
+ *
+ * @param button - The toggle button element.
+ * @returns The panel element with the id named by ``aria-controls``, or
+ *   null when there is no such attribute.
+ * @throws Nothing.
+ */
+function panelOf(button: HTMLElement): HTMLElement | null {
+  const panelId = button.getAttribute("aria-controls");
+  if (panelId === null) {
+    return null;
+  }
+  return document.getElementById(panelId);
+}
+
 const LOW = readArtifact("edge_low_coverage.json");
 const LOW_FIXTURE = LOW.fixtures[0];
 const DEV = readArtifact("dev_artifact.json");
@@ -186,7 +207,7 @@ describe("RankedVetoRow — flip indicator", () => {
 });
 
 describe("RankedVetoRow — disclosure wiring", () => {
-  it("starts collapsed and wires aria-expanded/aria-controls/labelledby/hidden", () => {
+  it("starts collapsed and wires aria-expanded/aria-controls/hidden", () => {
     const { container } = renderRow(
       LOW_FIXTURE.top_vetos[0],
       LOW_FIXTURE.team_a.name,
@@ -194,17 +215,19 @@ describe("RankedVetoRow — disclosure wiring", () => {
       LOW_FIXTURE.scoreline_labels,
     );
     const button = container.querySelector("button");
-    const panel = container.querySelector<HTMLElement>('[role="region"]');
     expect(button).not.toBeNull();
+    if (button === null) {
+      throw new Error("toggle button missing");
+    }
+    const panel = panelOf(button);
     expect(panel).not.toBeNull();
-    if (button === null || panel === null) {
-      throw new Error("toggle button or panel missing");
+    if (panel === null) {
+      throw new Error("disclosure panel missing");
     }
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(button.textContent).toBe("Show detail");
     expect(button.id).not.toBe("");
     expect(button.getAttribute("aria-controls")).toBe(panel.id);
-    expect(panel.getAttribute("aria-labelledby")).toBe(button.id);
     expect(panel.hasAttribute("hidden")).toBe(true);
 
     // P13b replaced the placeholder body with real content: the first veto
@@ -225,9 +248,12 @@ describe("RankedVetoRow — disclosure wiring", () => {
       LOW_FIXTURE.scoreline_labels,
     );
     const button = container.querySelector("button");
-    const panel = container.querySelector<HTMLElement>('[role="region"]');
-    if (button === null || panel === null) {
-      throw new Error("toggle button or panel missing");
+    if (button === null) {
+      throw new Error("toggle button missing");
+    }
+    const panel = panelOf(button);
+    if (panel === null) {
+      throw new Error("disclosure panel missing");
     }
     fireEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("true");
@@ -249,9 +275,12 @@ describe("RankedVetoRow — disclosure wiring", () => {
       1,
     );
     const button = container.querySelector("button");
-    const panel = container.querySelector<HTMLElement>('[role="region"]');
-    if (button === null || panel === null) {
-      throw new Error("toggle button or panel missing");
+    if (button === null) {
+      throw new Error("toggle button missing");
+    }
+    const panel = panelOf(button);
+    if (panel === null) {
+      throw new Error("disclosure panel missing");
     }
     fireEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("true");
