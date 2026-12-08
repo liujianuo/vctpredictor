@@ -281,7 +281,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from drivers import evaluate, model_provenance, predict, scrape_fixtures
-from presentation import contract, derived, leverage, reshape
+from presentation import contract, derived, leverage, narrative, reshape
 from utils.config import ConfigError
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
@@ -696,6 +696,8 @@ def build_fixture(
     result,
     spec: FixtureSpec,
     team_names: Mapping[str, str],
+    *,
+    thresholds=None,
 ) -> contract.Fixture:
     """Assemble one fixture's full fifteen-key wire record (D4).
 
@@ -705,10 +707,15 @@ def build_fixture(
     ``team_b``, ``outcome_order``, ``scoreline_labels``, ``overall``,
     ``top_vetos``, ``coverage_mass``), the one P4-owned key
     ``map_leverage`` from
-    :func:`presentation.leverage.compute_map_leverage`, and the seven
-    P5-owned identity keys (``match_id``, ``event``, ``scheduled_at``,
-    ``best_of``, ``best_of_int``, ``bo5_unvalidated`` per D5, and
-    ``narrative`` per decision D — ``""`` until P20/P21a fill it).
+    :func:`presentation.leverage.compute_map_leverage`, the six P5-owned
+    identity keys (``match_id``, ``event``, ``scheduled_at``,
+    ``best_of``, ``best_of_int``, ``bo5_unvalidated`` per D5), and the
+    P20-owned ``narrative`` from
+    :func:`presentation.narrative.build_narrative`.
+
+    The narrative is built **last**, over the assembled fourteen-key
+    dict, so it is a pure function of the exact numbers the page shows
+    (D2).
 
     Args:
         result: The top-level
@@ -717,10 +724,16 @@ def build_fixture(
             keys and the derived ``best_of_int``.
         team_names: The ``team_id → display name`` mapping (see
             :func:`presentation.reshape.build_team_name_map`).
+        thresholds: The validated
+            :class:`presentation.narrative.NarrativeThresholds`, or
+            ``None`` to load them once via
+            :func:`presentation.narrative.load_thresholds` (the
+            default, so existing three-argument callers keep working).
 
     Returns:
         The assembled :class:`presentation.contract.Fixture` dict with
-        exactly the fifteen schema-required keys.
+        exactly the fifteen schema-required keys and a non-empty
+        ``narrative``.
 
     Raises:
         UnknownTeamError: If a team id (fixture-level or inside a veto
@@ -734,8 +747,11 @@ def build_fixture(
             :func:`presentation.reshape.reshape_fixture_core`.
         AttributeError: Propagated unchanged from the reshaping helpers
             for a malformed action record (never caught — D13).
+        ConfigError: If ``thresholds`` is ``None`` and the config file
+            is missing or malformed — propagated unchanged from
+            :func:`presentation.narrative.load_thresholds`.
     """
-    return {
+    fixture = {
         **reshape.reshape_fixture_core(
             result, spec.team_a_id, spec.team_b_id, team_names
         ),
@@ -746,8 +762,11 @@ def build_fixture(
         "best_of_int": spec.best_of_int,
         "bo5_unvalidated": spec.best_of_int == 5,
         "map_leverage": leverage.compute_map_leverage(result.top_vetos),
-        "narrative": "",
     }
+    if thresholds is None:
+        thresholds = narrative.load_thresholds()
+    fixture["narrative"] = narrative.build_narrative(fixture, thresholds)
+    return fixture
 
 
 def count_null_interval_maps(per_map: Sequence[contract.PerMap]) -> int:
@@ -894,6 +913,7 @@ def export_fixtures(
     as_of_iso: str,
     top_n: int,
     timings: dict[str, float] | None = None,
+    thresholds=None,
 ) -> tuple[list[contract.Fixture], int, bool]:
     """Run the per-fixture predict → derive → reshape → assemble loop.
 
@@ -945,6 +965,10 @@ def export_fixtures(
             successful fixtures — so ``main()`` can read them without a
             return-type change. ``None`` (the default) means the totals
             are only logged, not returned.
+        thresholds: The validated
+            :class:`presentation.narrative.NarrativeThresholds`
+            forwarded to :func:`build_fixture`; ``None`` (the default)
+            lets :func:`build_fixture` load them itself.
 
     Returns:
         A ``(fixtures, failures, intervals_present)`` tuple: the
@@ -991,7 +1015,9 @@ def export_fixtures(
             )
             predict_elapsed = time.perf_counter() - predict_started
             assemble_started = time.perf_counter()
-            fixture = build_fixture(result, spec, team_names)
+            fixture = build_fixture(
+                result, spec, team_names, thresholds=thresholds
+            )
             assemble_elapsed = time.perf_counter() - assemble_started
             predict_seconds += predict_elapsed
             assemble_seconds += assemble_elapsed
@@ -1327,6 +1353,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             before any I/O); or if the ``Predictor`` constructor
             rejects ``n_samples``/``ci_level`` or trips a staleness
             guard (D13's fatal path).
+        ConfigError: If the ``narrative`` config section is missing or
+            malformed — propagated from
+            :func:`presentation.narrative.load_thresholds`, called once
+            before the fixture loop.
         FileNotFoundError: If the fixtures file, ``matches.parquet`` or
             a required fitted artifact does not exist — propagated
             unchanged (a missing *default* fixtures file is first
@@ -1358,7 +1388,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     if args.as_of_date is None:
-        as_of = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+        # `timezone.utc` (not 3.11+'s UTC) keeps Python 3.10 parity with
+        # ci.yml / refresh.yml; ruff's UP017 disagrees, so it is suppressed.
+        as_of = datetime.now(timezone.utc).replace(  # noqa: UP017
+            tzinfo=None, microsecond=0
+        )
     else:
         try:
             as_of = datetime.fromisoformat(args.as_of_date)
@@ -1416,6 +1450,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir, args.version
     )
 
+    # D4: load the P20 narrative thresholds once, before the fixture
+    # loop, so a malformed config aborts up front rather than once per
+    # fixture.
+    thresholds = narrative.load_thresholds()
+
     timings: dict[str, float] = {}
     fixtures, failures, intervals_present = export_fixtures(
         predictor,
@@ -1424,6 +1463,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         as_of_iso=as_of_iso,
         top_n=args.top_n,
         timings=timings,
+        thresholds=thresholds,
     )
 
     null_maps = 0

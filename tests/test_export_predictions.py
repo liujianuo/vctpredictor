@@ -40,7 +40,7 @@ from jsonschema.exceptions import ValidationError
 from drivers import export_predictions as ep
 from drivers import model_provenance, predict
 from models.greedy_veto_simulator import SimulatedVetoAction
-from presentation import contract
+from presentation import contract, narrative
 from tests._presentation_fixture_builders import (
     _load_matches_table_stub,
     _make_actions,
@@ -526,12 +526,13 @@ _FIXTURE_KEYS = {
 
 def test_build_fixture_exact_fifteen_keys():
     # Exactly the fifteen schema-required keys; identity fields verbatim
-    # from the spec; narrative ""; map_leverage [] for an empty listing.
+    # from the spec; narrative is the decline headline for an empty
+    # listing; map_leverage [] for an empty listing.
     result = _make_result()
     spec = _make_spec("1")
     fixture = ep.build_fixture(result, spec, _team_names())
     assert set(fixture) == _FIXTURE_KEYS
-    assert fixture["narrative"] == ""
+    assert fixture["narrative"] == "Team A is favoured at 70%."
     assert fixture["bo5_unvalidated"] is False
     assert fixture["best_of_int"] == 3
     assert fixture["best_of_int"] == len(fixture["outcome_order"]) - 1
@@ -555,6 +556,135 @@ def test_build_fixture_bo5_flag(best_of, best_of_int, flag):
     assert fixture["bo5_unvalidated"] is flag
     assert fixture["best_of_int"] == best_of_int
     assert len(fixture["outcome_order"]) == best_of_int + 1
+
+
+# --------------------------------------------------------------------------
+# Narrative (P20)
+# --------------------------------------------------------------------------
+
+
+def _narrative_three_entry_result():
+    """Build a result whose map-leverage table has eligible maps.
+
+    Three ranked entries play overlapping-but-not-identical map sets, so
+    ``Lotus``/``Pearl``/``Sunset`` each reach ``n_vetos_backing`` 2
+    (non-degenerate, above the minimum) and the narrative leaves the
+    decline branch. Used to prove that explicit thresholds change the
+    branch.
+
+    Returns:
+        A synthetic top-level result with three ranked entries.
+
+    Raises:
+        Nothing.
+    """
+    pearl = tuple(
+        SimulatedVetoAction(index, team, action, map_name)
+        for index, team, action, map_name in [
+            (0, "A", "ban", "Haven"),
+            (1, "B", "ban", "Lotus"),
+            (2, "A", "pick", "Pearl"),
+            (3, "B", "pick", "Split"),
+            (4, "A", "ban", "Summit"),
+            (5, "B", "ban", "Abyss"),
+            (6, None, "decider", "Sunset"),
+        ]
+    )
+    third = tuple(
+        SimulatedVetoAction(index, team, action, map_name)
+        for index, team, action, map_name in [
+            (0, "A", "ban", "Haven"),
+            (1, "B", "ban", "Sunset"),
+            (2, "A", "pick", "Lotus"),
+            (3, "B", "pick", "Pearl"),
+            (4, "A", "ban", "Abyss"),
+            (5, "B", "ban", "Summit"),
+            (6, None, "decider", "Split"),
+        ]
+    )
+    greedy = _make_ranked_entry(
+        _make_actions("Ascent"),
+        _make_series((0.5, 0.25, 0.125, 0.125), 3),
+        veto_probability=0.5,
+    )
+    pearl_entry = _make_ranked_entry(
+        pearl,
+        _make_series((0.125, 0.25, 0.375, 0.25), 3),
+        veto_probability=0.25,
+    )
+    third_entry = _make_ranked_entry(
+        third,
+        _make_series((0.5, 0.25, 0.125, 0.125), 3),
+        veto_probability=0.25,
+    )
+    return _make_result(
+        series=_make_series((0.4, 0.3, 0.2, 0.1), 3),
+        top_vetos=(greedy, pearl_entry, third_entry),
+    )
+
+
+def test_build_fixture_narrative_matches_generator():
+    # D2/D4: build_fixture fills narrative by calling build_narrative on
+    # the assembled fourteen-key dict with the loaded thresholds.
+    result = _make_result()
+    fixture = ep.build_fixture(result, _make_spec("1"), _team_names())
+    assert fixture["narrative"] != ""
+    assert fixture["narrative"] == narrative.build_narrative(
+        fixture, narrative.load_thresholds()
+    )
+
+
+def test_build_fixture_explicit_thresholds_change_branch():
+    # D4: passing explicit thresholds is honoured — swing_min=0.99 turns
+    # the range branch into little effect for the same result.
+    result = _narrative_three_entry_result()
+    default = ep.build_fixture(result, _make_spec("1"), _team_names())
+    forced = ep.build_fixture(
+        result,
+        _make_spec("1"),
+        _team_names(),
+        thresholds=narrative.NarrativeThresholds(
+            min_vetos_backing=2, flip_min_p_played=0.25, swing_min=0.99
+        ),
+    )
+    assert default["narrative"] == (
+        "Team A is favoured at 70%. Across the 3 most likely vetos, "
+        "the odds for Team A range from 38% to 75%."
+    )
+    assert forced["narrative"] == (
+        "Team A is favoured at 70%. The veto has little effect on the "
+        "outcome."
+    )
+
+
+def test_main_broken_narrative_config_aborts_before_predict(
+    tmp_path, monkeypatch
+):
+    # D4: load_thresholds runs once before the loop, so a broken config
+    # aborts before any predict call.
+    stub = _StubPredictor(results=[_make_result()])
+    fixtures_path = tmp_path / "fixtures.json"
+    _write_json(fixtures_path, {"fixtures": [_good_record()]})
+    monkeypatch.setattr(
+        ep.evaluate,
+        "load_matches_table",
+        partial(_load_matches_table_stub, _stub_matches_df()),
+    )
+    monkeypatch.setattr(ep.predict, "Predictor", stub)
+
+    def boom():
+        raise ep.ConfigError("narrative config broken")
+
+    monkeypatch.setattr(ep.narrative, "load_thresholds", boom)
+    with pytest.raises(ep.ConfigError, match="broken"):
+        ep.main(
+            [
+                "--output-dir", str(tmp_path),
+                "--version", "v1",
+                "--fixtures", str(fixtures_path),
+            ]
+        )
+    assert stub.calls == []
 
 
 # --------------------------------------------------------------------------
@@ -751,12 +881,15 @@ def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
     # sidecar reader's "unstamped" fallback (no sidecar in tmp_path),
     # and knobs to the five fixed literals above.
     assert artifact == golden
-    # (e) metrics/narrative stay pinned at their decision-D placeholders
-    # (P21a/P20 have not landed) — full equality already covers them,
-    # but keep explicit pins so an accidental early write to either
-    # field fails readably here rather than only inside (d)'s diff.
+    # (e) metrics stay pinned at their decision-D placeholder and each
+    # narrative equals the P20 headline for that fixture (full equality
+    # already covers them, but keep explicit pins so an accidental wrong
+    # write fails readably here).
     assert artifact["metrics"] == {}
-    assert all(f["narrative"] == "" for f in artifact["fixtures"])
+    assert all(
+        f["narrative"] == "Team A is favoured at 63%."
+        for f in artifact["fixtures"]
+    )
 
 
 # --------------------------------------------------------------------------

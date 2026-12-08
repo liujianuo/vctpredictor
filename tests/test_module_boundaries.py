@@ -153,6 +153,7 @@ PRESENTATION_MODULES = (
     "contract.py",
     "derived.py",
     "leverage.py",
+    "narrative.py",
     "reshape.py",
 )
 
