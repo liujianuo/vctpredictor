@@ -234,6 +234,30 @@ pairing check that `t1_atk + t2_def` and `t1_def + t2_atk` each partition the
 regulation rounds. A scrape that mislabels sides then fails at derivation rather
 than silently producing a plausible but wrong feature.
 
+### 3.5 Team identity resolution (M43b)
+
+Every match side gets a stable `team_identity_id` under the standing
+three-player rule: a side's roster is its five distinct non-null
+`player_id`s on that match's **first finished map**, and it continues an
+identity when at least three of those ids overlap that identity's last
+roster — regardless of team id, name, organisation or vlr.gg page. Zero
+candidates founds a new identity (`<team_id>@<match_id>`); two or more
+makes the side unresolved, as does an incomplete roster or both sides of
+one match claiming the same identity.
+
+`python -m drivers.resolve_identities` writes
+`data/<v>/team_identities.parquet` (one row per side) **only when every
+side resolves**, and always writes `data/<v>/identity_transitions.json`
+(events plus the unresolved list). Exit codes: `0` all resolved, `1` input
+error, `2` invalid overrides, `3` unresolved. The checked-in
+`team_identity_overrides.json` lets a human force a `roster` (replace an
+incomplete five), a `new` identity (a deliberate split), or a `continue`
+(a deliberate merge), each with a required `reason`.
+
+Runbook: `python -m drivers.reparse_cache` (M43a backfill), then
+`scripts/pipeline.sh retrain`, then `python -m drivers.resolve_identities`,
+fixing overrides until it exits 0. This is not yet in the pipeline (M43d).
+
 ---
 
 ## 4. Evaluation protocol
