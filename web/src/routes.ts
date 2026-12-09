@@ -27,3 +27,11 @@
 export function matchHref(matchId: string): string {
   return `/match/${encodeURIComponent(matchId)}/`;
 }
+
+/**
+ * The absolute href of the methodology page (P21b).
+ *
+ * A constant (not a function) because the route has no parameters, and
+ * the trailing slash matches `next.config.ts`'s `trailingSlash: true`.
+ */
+export const METHODOLOGY_HREF = "/methodology/";

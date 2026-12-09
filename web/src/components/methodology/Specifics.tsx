@@ -1,0 +1,93 @@
+/*
+ * Specifics.tsx — the "Four things that look like bugs but aren't"
+ * section of the methodology page (P21b, D5).
+ */
+
+import type { JSX } from "react";
+
+/** The fixed `id` the section's `aria-labelledby` points at. */
+export const SPECIFICS_HEADING_ID = "methodology-four-things";
+
+/** Props of the four-specifics section (see component doc). */
+export interface SpecificsProps {
+  /** `artifact.knobs.n_samples` (the sampled-veto count). */
+  nSamples: number;
+  /** `artifact.knobs.top_n` (the ranked-list length). */
+  topN: number;
+  /** `artifact.intervals_present` (whether bands ship). */
+  intervalsPresent: boolean;
+}
+
+/**
+ * Renders the four specifics and the trailing Bo5/narrative paragraph.
+ *
+ * @param props.nSamples - `artifact.knobs.n_samples`.
+ * @param props.topN - `artifact.knobs.top_n`.
+ * @param props.intervalsPresent - `artifact.intervals_present`.
+ * @returns A `<section aria-labelledby>` with an `<h2>` and four `<h3>`
+ *   specifics (each with a `data-specific` hook), then one post-paragraph.
+ * @throws Nothing — pure copy with interpolated knob values.
+ */
+export function Specifics({
+  nSamples,
+  topN,
+  intervalsPresent,
+}: SpecificsProps): JSX.Element {
+  return (
+    <section aria-labelledby={SPECIFICS_HEADING_ID}>
+      <h2 id={SPECIFICS_HEADING_ID} className="text-lg font-semibold">
+        Four things that look like bugs but aren&apos;t
+      </h2>
+
+      <div data-specific="sampled">
+        <h3 className="text-base font-medium">Sampled versus exact</h3>
+        <p className="text-sm text-muted">
+          The overall series figure averages over {nSamples} sampled veto
+          sequences. Each ranked veto on a match page uses an exact
+          calculation. The two do not match exactly, and the match page&apos;s
+          reconciliation note explains why.
+        </p>
+      </div>
+
+      <div data-specific="asymmetry">
+        <h3 className="text-base font-medium">Interval asymmetry</h3>
+        <p className="text-sm text-muted">
+          Headline probabilities are temperature-scaled. The uncertainty
+          bands come from bootstrap replicates of the uncalibrated ordinal
+          model, so a band can sit slightly off-centre from its point.
+          {intervalsPresent ? null : " This build ships no bands."}
+        </p>
+      </div>
+
+      <div data-specific="coverage">
+        <h3 className="text-base font-medium">Coverage</h3>
+        <p className="text-sm text-muted">
+          The match page lists the {topN} most likely of the 5,040 possible
+          veto sequences. (5,040 is a structural constant: every format&apos;s
+          veto is a full ordering of the seven-map pool, and 7! = 5,040.)
+          Map leverage and the ranked list cover only that share; the match
+          page shows the share.
+        </p>
+      </div>
+
+      <div data-specific="discrepancy">
+        <h3 className="text-base font-medium">
+          Evaluation versus live discrepancy
+        </h3>
+        <p className="text-sm text-muted">
+          The series evaluation fed the uncalibrated per-map model into the
+          series simulation, while the live predictions use the
+          temperature-scaled one. The series numbers in the table above
+          therefore differ slightly from what the same pipeline would
+          produce live. This is expected and documented, not a bug.
+        </p>
+      </div>
+
+      <p className="text-sm text-muted">
+        Best-of-five forecasts are marked experimental on the match pages.
+        The one-line match summaries come from fixed templates, not a
+        language model.
+      </p>
+    </section>
+  );
+}

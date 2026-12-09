@@ -62,6 +62,7 @@ import { FixtureTimestamp } from "@/components/fixtures";
 import { MatchDetailView } from "@/components/match-detail";
 import { getArtifact } from "@/data/loadArtifact";
 import type { Artifact, Fixture } from "@/data/loadArtifact";
+import { METHODOLOGY_HREF } from "@/routes";
 
 /**
  * When `false`, an id missing from `generateStaticParams` resolves to a
@@ -197,6 +198,11 @@ export function MatchPageBody({
         sampleCount={sampleCount}
         headings
       />
+      <p className="text-sm text-muted">
+        <Link href={METHODOLOGY_HREF} className="hover:underline">
+          How the predictions work
+        </Link>
+      </p>
     </main>
   );
 }

@@ -1,0 +1,174 @@
+// @vitest-environment happy-dom
+// page.test.tsx — P21b tests for the methodology page and its body.
+
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { render } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type { Artifact } from "@/data/loadArtifact";
+import { readMetricsSummary } from "@/components/methodology";
+
+import Home from "../page";
+import MatchPage from "../match/[matchId]/page";
+import MethodologyPage, { MethodologyBody } from "./page";
+
+/**
+ * Reads one committed presentation fixture from the repo-root corpus.
+ *
+ * @param fileName - Basename of the fixture JSON.
+ * @returns The parsed artifact cast to `Artifact`.
+ * @throws Propagates the fs error / JSON.parse error on missing/malformed
+ *   content.
+ */
+function readArtifact(fileName: string): Artifact {
+  const fixturePath = path.join(
+    process.cwd(),
+    "..",
+    "tests",
+    "fixtures",
+    "presentation",
+    fileName,
+  );
+  return JSON.parse(readFileSync(fixturePath, "utf8")) as Artifact;
+}
+
+beforeEach(() => {
+  process.env.PRESENTATION_DATA_SOURCE = "bundled";
+  delete process.env.PRESENTATION_ARTIFACT_PATH;
+});
+
+afterEach(() => {
+  delete process.env.PRESENTATION_DATA_SOURCE;
+  delete process.env.PRESENTATION_ARTIFACT_PATH;
+});
+
+describe("MethodologyBody — numbered branch (dev_artifact)", () => {
+  const artifact = readArtifact("dev_artifact.json");
+  const summary = readMetricsSummary(artifact.metrics);
+  if (summary === null) {
+    throw new Error("dev_artifact metrics should be non-empty");
+  }
+
+  it("renders the three tables with fixture-derived values", () => {
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    expect(container.querySelectorAll("table")).toHaveLength(3);
+    expect(container.querySelector('[data-metrics-table="per-map"]')).not.toBeNull();
+    expect(container.querySelector('[data-metrics-table="series"]')).not.toBeNull();
+    expect(container.querySelector('[data-metrics-table="veto"]')).not.toBeNull();
+
+    const rps = summary.per_map.model.mean_rps;
+    expect(container.textContent).toContain(rps.toFixed(4));
+
+    const acc = summary.per_map.model.marginal_binary_accuracy;
+    expect(container.textContent).toContain(`${Math.round(acc * 100)}%`);
+  });
+
+  it("states the series caption and the ±13 scale caveat from the fixture", () => {
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    expect(container.textContent).toContain(
+      `${summary.series.n_eval} held-out series`,
+    );
+    expect(container.textContent).toContain(
+      `±${Math.round(summary.series.match_accuracy_se * 100)}`,
+    );
+    expect(container.textContent).toContain("±13");
+  });
+
+  it("reads the knobs and the 5,040 constant into the specifics", () => {
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    expect(container.textContent).toContain(
+      `${artifact.knobs.n_samples} sampled veto`,
+    );
+    expect(container.textContent).toContain(`${artifact.knobs.top_n} most likely`);
+    expect(container.textContent).toContain("5,040");
+  });
+
+  it("shows no mismatch note when model versions agree", () => {
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    expect(container.textContent).not.toContain(
+      "different model build than the predictions",
+    );
+  });
+});
+
+describe("MethodologyBody — empty branch (edge_off_season)", () => {
+  const artifact = readArtifact("edge_off_season.json");
+
+  it("renders the empty state and no table", () => {
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    expect(container.querySelector("[data-metrics-empty]")).not.toBeNull();
+    expect(container.querySelector("table")).toBeNull();
+  });
+
+  it("still renders all four specifics and a numberless caveat", () => {
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    for (const id of ["sampled", "asymmetry", "coverage", "discrepancy"]) {
+      expect(container.querySelector(`[data-specific="${id}"]`)).not.toBeNull();
+    }
+    const caveat = container.querySelector("[data-scale-caveat]");
+    expect(caveat).not.toBeNull();
+    expect(caveat?.textContent).not.toMatch(/\d/);
+  });
+});
+
+describe("MethodologyBody — mismatch note", () => {
+  it("shows the note when model versions differ", () => {
+    const base = readArtifact("dev_artifact.json");
+    const artifact = {
+      ...base,
+      model_version: "abc1234",
+      metrics: { ...base.metrics, model_version: "deadbeef" },
+    };
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    expect(container.textContent).toContain(
+      "different model build than the predictions",
+    );
+  });
+
+  it("hides the note when either side is unstamped", () => {
+    const artifact = readArtifact("dev_artifact.json"); // model_version "unstamped"
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    expect(container.textContent).not.toContain(
+      "different model build than the predictions",
+    );
+  });
+});
+
+describe("MethodologyBody — intervals-absent sentence", () => {
+  it("adds the no-bands sentence when intervals_present is false", () => {
+    const artifact = readArtifact("edge_intervals_absent.json");
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    expect(container.textContent).toContain("This build ships no bands.");
+  });
+});
+
+describe("MethodologyBody — drifted shape", () => {
+  it("throws on a non-empty malformed metrics object", () => {
+    const artifact = { ...readArtifact("dev_artifact.json"), metrics: { schema_version: 2 } };
+    expect(() => render(<MethodologyBody artifact={artifact} />)).toThrow();
+  });
+});
+
+describe("MethodologyPage — route-level static markup", () => {
+  it("renders the metrics tables in the server markup", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/dev_artifact.json";
+    const markup = renderToStaticMarkup(await MethodologyPage());
+    expect(markup).toContain("data-metrics-table");
+  });
+
+  it("is linked from Home and a match page", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/dev_artifact.json";
+    const home = renderToStaticMarkup(await Home());
+    expect(home).toContain("/methodology");
+
+    const match = renderToStaticMarkup(
+      await MatchPage({ params: Promise.resolve({ matchId: "9101" }) }),
+    );
+    expect(match).toContain("/methodology");
+  });
+});

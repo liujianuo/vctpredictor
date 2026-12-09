@@ -1,6 +1,8 @@
 import { ArtifactStateNotices } from "@/components/artifact-state";
 import { FixtureList } from "@/components/fixtures";
 import { getArtifact } from "@/data/loadArtifact";
+import Link from "next/link";
+import { METHODOLOGY_HREF } from "@/routes";
 
 /**
  * Home page — the P11 fixture list screen (roadmap P11;
@@ -42,6 +44,11 @@ export default async function Home() {
     <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 p-8 font-sans">
       <ArtifactStateNotices generatedAt={artifact.generated_at} />
       <h1 className="text-2xl font-semibold">Upcoming fixtures</h1>
+      <p className="text-sm text-muted">
+        <Link href={METHODOLOGY_HREF} className="hover:underline">
+          How the predictions work
+        </Link>
+      </p>
       <FixtureList fixtures={artifact.fixtures} />
     </main>
   );

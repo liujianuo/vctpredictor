@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { matchHref } from "./routes";
+import { METHODOLOGY_HREF, matchHref } from "./routes";
 
 describe("matchHref", () => {
   it("builds a trailing-slash href for a numeric match id", () => {
@@ -15,5 +15,11 @@ describe("matchHref", () => {
 
   it("percent-encodes ids that contain URL metacharacters", () => {
     expect(matchHref("a/b?c#d")).toBe("/match/a%2Fb%3Fc%23d/");
+  });
+});
+
+describe("METHODOLOGY_HREF", () => {
+  it("is the trailing-slash methodology route", () => {
+    expect(METHODOLOGY_HREF).toBe("/methodology/");
   });
 });

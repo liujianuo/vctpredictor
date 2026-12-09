@@ -1,0 +1,243 @@
+/*
+ * MetricsTables.tsx — the three held-out evaluation tables plus the
+ * provenance line (P21b, D3).
+ *
+ * All values are rendered verbatim from the narrowed summary, formatted
+ * only (toFixed(4) for proper scores/cross-entropy, whole percent for
+ * accuracies). No delta or derived number is computed here — Python owns
+ * derivation (AGENTS).
+ */
+
+import type { JSX } from "react";
+
+import { formatUtcDateTime, parseNaiveUtc } from "@/time";
+
+import type { MetricsSummaryV1 } from "./metricsSummary";
+
+/** Formats a proper score or cross-entropy with four decimals. */
+function fmtScore(value: number): string {
+  return value.toFixed(4);
+}
+
+/** Formats an accuracy in [0, 1] as a whole percent. */
+function fmtAccuracy(value: number): string {
+  return `${Math.round(value * 100)}%`;
+}
+
+/**
+ * Formats a `summarized_at` ISO string as a UTC date-time.
+ *
+ * @param value - The ISO string.
+ * @returns The `YYYY-MM-DD HH:MM` UTC rendering, or the raw string when
+ *   unparseable.
+ * @throws Nothing.
+ */
+function fmtSummarizedAt(value: string): string {
+  const parsed = parseNaiveUtc(value);
+  return parsed === null ? value : formatUtcDateTime(parsed);
+}
+
+/** Props of the metrics tables (see component doc). */
+export interface MetricsTablesProps {
+  /** The narrowed v1 summary to render. */
+  summary: MetricsSummaryV1;
+  /** `artifact.model_version`, for the provenance mismatch note. */
+  artifactModelVersion: string;
+}
+
+/**
+ * Renders the three metrics tables and the provenance line.
+ *
+ * @param props.summary - The narrowed summary.
+ * @param props.artifactModelVersion - The artifact's model version.
+ * @returns Three `<table>`s with `data-metrics-table` hooks, then a
+ *   provenance paragraph and, when the model versions differ (and neither
+ *   is "unstamped"), a muted mismatch note.
+ * @throws Nothing — every value is already narrowed to a finite number.
+ */
+export function MetricsTables({
+  summary,
+  artifactModelVersion,
+}: MetricsTablesProps): JSX.Element {
+  const showMismatch =
+    summary.model_version !== artifactModelVersion &&
+    summary.model_version !== "unstamped" &&
+    artifactModelVersion !== "unstamped";
+
+  return (
+    <div className="flex flex-col gap-6">
+      <table
+        data-metrics-table="per-map"
+        className="border-collapse text-sm"
+      >
+        <caption className="text-left text-xs text-muted">
+          Per-map, four-way outcome — {summary.per_map.n_eval} held-out maps.
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col" className="text-left font-medium">
+              Metric
+            </th>
+            <th scope="col" className="text-left font-medium">
+              Deployed model
+            </th>
+            <th scope="col" className="text-left font-medium">
+              Four-way baseline
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Ranked probability score (lower is better)
+            </th>
+            <td>{fmtScore(summary.per_map.model.mean_rps)}</td>
+            <td>{fmtScore(summary.per_map.baseline.mean_rps)}</td>
+          </tr>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Log loss (lower is better)
+            </th>
+            <td>{fmtScore(summary.per_map.model.mean_log_loss)}</td>
+            <td>{fmtScore(summary.per_map.baseline.mean_log_loss)}</td>
+          </tr>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Marginal accuracy (higher is better)
+            </th>
+            <td>{fmtAccuracy(summary.per_map.model.marginal_binary_accuracy)}</td>
+            <td>
+              {fmtAccuracy(summary.per_map.baseline.marginal_binary_accuracy)}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <table
+        data-metrics-table="series"
+        className="border-collapse text-sm"
+      >
+        <caption className="text-left text-xs text-muted">
+          Series (Bo3) — {summary.series.n_eval} held-out series,{" "}
+          {summary.series.n_samples} sampled vetos per series, seed{" "}
+          {summary.series.seed}.
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col" className="text-left font-medium">
+              Metric
+            </th>
+            <th scope="col" className="text-left font-medium">
+              Two-stage pipeline
+            </th>
+            <th scope="col" className="text-left font-medium">
+              Flat scoreline baseline
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Ranked probability score (lower is better)
+            </th>
+            <td>{fmtScore(summary.series.two_stage.mean_rps)}</td>
+            <td>{fmtScore(summary.series.flat_baseline.mean_rps)}</td>
+          </tr>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Log loss (lower is better)
+            </th>
+            <td>{fmtScore(summary.series.two_stage.mean_log_loss)}</td>
+            <td>{fmtScore(summary.series.flat_baseline.mean_log_loss)}</td>
+          </tr>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Marginal accuracy (higher is better)
+            </th>
+            <td>
+              {fmtAccuracy(summary.series.two_stage.marginal_binary_accuracy)}
+            </td>
+            <td>
+              {fmtAccuracy(summary.series.flat_baseline.marginal_binary_accuracy)}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <table data-metrics-table="veto" className="border-collapse text-sm">
+        <caption className="text-left text-xs text-muted">
+          Veto steps — ban {summary.veto.ban.n_steps} steps, pick{" "}
+          {summary.veto.pick.n_steps} steps.
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col" className="text-left font-medium">
+              Metric
+            </th>
+            <th scope="col" className="text-left font-medium">
+              Conditional logit
+            </th>
+            <th scope="col" className="text-left font-medium">
+              Frequency baseline
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Ban cross-entropy (lower is better)
+            </th>
+            <td>{fmtScore(summary.veto.ban.model.mean_cross_entropy)}</td>
+            <td>{fmtScore(summary.veto.ban.baseline.mean_cross_entropy)}</td>
+          </tr>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Ban top-1 accuracy (higher is better)
+            </th>
+            <td>{fmtAccuracy(summary.veto.ban.model.top1_accuracy)}</td>
+            <td>{fmtAccuracy(summary.veto.ban.baseline.top1_accuracy)}</td>
+          </tr>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Ban top-3 accuracy (higher is better)
+            </th>
+            <td>{fmtAccuracy(summary.veto.ban.model.top3_accuracy)}</td>
+            <td>{fmtAccuracy(summary.veto.ban.baseline.top3_accuracy)}</td>
+          </tr>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Pick cross-entropy (lower is better)
+            </th>
+            <td>{fmtScore(summary.veto.pick.model.mean_cross_entropy)}</td>
+            <td>{fmtScore(summary.veto.pick.baseline.mean_cross_entropy)}</td>
+          </tr>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Pick top-1 accuracy (higher is better)
+            </th>
+            <td>{fmtAccuracy(summary.veto.pick.model.top1_accuracy)}</td>
+            <td>{fmtAccuracy(summary.veto.pick.baseline.top1_accuracy)}</td>
+          </tr>
+          <tr>
+            <th scope="row" className="text-left font-normal">
+              Pick top-3 accuracy (higher is better)
+            </th>
+            <td>{fmtAccuracy(summary.veto.pick.model.top3_accuracy)}</td>
+            <td>{fmtAccuracy(summary.veto.pick.baseline.top3_accuracy)}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p className="text-sm text-muted">
+        Computed on {fmtSummarizedAt(summary.summarized_at)} for dataset{" "}
+        {summary.dataset_version}, model <code>{summary.model_version}</code>.
+      </p>
+      {showMismatch ? (
+        <p className="text-sm text-muted">
+          These evaluation numbers were computed for a different model build
+          than the predictions on this site.
+        </p>
+      ) : null}
+    </div>
+  );
+}
