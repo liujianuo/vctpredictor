@@ -1051,6 +1051,17 @@ def test_main_malformed_metrics_summary_raises(tmp_path, monkeypatch):
         _run_export_main(tmp_path, monkeypatch, [_good_record()], [], stub)
 
 
+def test_main_metrics_summary_string_metric_raises(tmp_path, monkeypatch):
+    # A present summary with a non-numeric metric value aborts the export
+    # (finding 1: value validation, not just key sets).
+    summary = _metrics_summary()
+    summary["per_map"]["model"]["mean_rps"] = "x"
+    _write_metrics_summary(tmp_path, summary)
+    stub = _StubPredictor(results=[_make_result()])
+    with pytest.raises(ValueError):
+        _run_export_main(tmp_path, monkeypatch, [_good_record()], [], stub)
+
+
 def test_main_metrics_model_version_mismatch_warns(
     tmp_path, monkeypatch, caplog
 ):

@@ -91,6 +91,60 @@ def _dotted(report_name: str, path: Sequence[str]) -> str:
     return ".".join((report_name, *path))
 
 
+def _check_leaf(dotted: str, value: Any, *, integer: bool = False) -> Any:
+    """Type-check one leaf value (shared by ``_get`` and validation).
+
+    A ``bool`` is always rejected (it is an ``int`` subclass and must
+    never pass as a count or a probability); ``integer`` values must be
+    ``int``; other values must be numeric and finite.
+
+    Args:
+        dotted: The diagnostic dotted path (for error messages).
+        value: The value to check.
+        integer: When true, the value must be an ``int`` (not a bool);
+            when false, it must be a finite ``int``/``float``.
+
+    Returns:
+        ``value`` unchanged.
+
+    Raises:
+        ValueError: If ``value`` is a bool, is not the right numeric
+            kind, or is not finite.
+    """
+    if isinstance(value, bool):
+        raise ValueError(  # noqa: TRY004 — shape violations are ValueError
+            f"{dotted} must not be a bool"
+        )
+    if integer:
+        if not isinstance(value, int):
+            raise ValueError(f"{dotted} must be an int")
+    else:
+        if not isinstance(value, (int, float)):
+            raise ValueError(f"{dotted} must be numeric")
+        if not math.isfinite(value):
+            raise ValueError(f"{dotted} must be finite")
+    return value
+
+
+def _check_positive_int(dotted: str, value: Any) -> None:
+    """Check that a count-like value is a positive ``int``.
+
+    Args:
+        dotted: The diagnostic dotted path.
+        value: The value to check.
+
+    Returns:
+        ``None``.
+
+    Raises:
+        ValueError: If ``value`` is a bool, is not an ``int``, or is
+            below 1.
+    """
+    _check_leaf(dotted, value, integer=True)
+    if value < 1:
+        raise ValueError(f"{dotted} must be >= 1")
+
+
 def _get(
     report_name: str,
     report: Mapping[str, Any],
@@ -102,9 +156,7 @@ def _get(
 
     Navigates ``path`` through ``report``; a missing key raises
     :class:`KeyError` naming the full dotted path. The terminal value is
-    then type-checked: a ``bool`` is always rejected (it is an ``int``
-    subclass and must never pass as a count or a probability); ``integer``
-    values must be ``int``; other values must be numeric and finite.
+    then type-checked by :func:`_check_leaf`.
 
     Args:
         report_name: The source report filename (for error messages).
@@ -120,8 +172,9 @@ def _get(
         KeyError: If any key along ``path`` is missing (message names
             the full dotted path).
         TypeError: If an intermediate node is not a mapping.
-        ValueError: If the terminal value is a bool, is not the right
-            numeric kind, or is not finite.
+        ValueError: If the terminal value fails
+            :func:`_check_leaf` (a bool, not the right numeric kind, or
+            not finite).
     """
     dotted = _dotted(report_name, path)
     node: Any = report
@@ -129,22 +182,15 @@ def _get(
         if not isinstance(node, Mapping) or key not in node:
             raise KeyError(dotted)
         node = node[key]
-    if isinstance(node, bool):
-        raise ValueError(  # noqa: TRY004 — shape violations are ValueError
-            f"{dotted} must not be a bool"
-        )
-    if integer:
-        if not isinstance(node, int):
-            raise ValueError(f"{dotted} must be an int")
-    else:
-        if not isinstance(node, (int, float)):
-            raise ValueError(f"{dotted} must be numeric")
-        if not math.isfinite(node):
-            raise ValueError(f"{dotted} must be finite")
-    return node
+    return _check_leaf(dotted, node, integer=integer)
 
 
-def _metric_block(report_name, report, path, metric_keys):
+def _metric_block(
+    report_name: str,
+    report: Mapping[str, Any],
+    path: Sequence[str],
+    metric_keys: Sequence[str],
+) -> dict:
     """Copy a ``{metric: value}`` block from one report at ``path``.
 
     Args:
@@ -162,6 +208,41 @@ def _metric_block(report_name, report, path, metric_keys):
     """
     return {
         key: _get(report_name, report, (*path, key)) for key in metric_keys
+    }
+
+
+def _veto_block(
+    report_name: str,
+    report: Mapping[str, Any],
+    model_arm: str,
+) -> dict:
+    """Build one veto summary block (ban or pick).
+
+    Args:
+        report_name: The source report filename.
+        report: The parsed report dict.
+        model_arm: The model arm's key (``conditional_logit_ban`` or
+            ``conditional_logit_pick``).
+
+    Returns:
+        A dict with ``n_steps`` (int), ``model`` and ``baseline`` (each
+        a ``{mean_cross_entropy, top1_accuracy, top3_accuracy}`` dict).
+
+    Raises:
+        KeyError / TypeError / ValueError: Propagated from :func:`_get`
+            and :func:`_metric_block` for a missing key or malformed
+            value.
+    """
+    return {
+        "n_steps": _get(
+            report_name, report, (model_arm, "n_steps"), integer=True
+        ),
+        "model": _metric_block(
+            report_name, report, (model_arm,), _VETO_METRICS
+        ),
+        "baseline": _metric_block(
+            report_name, report, ("baseline",), _VETO_METRICS
+        ),
     }
 
 
@@ -218,23 +299,15 @@ def build_metrics_summary(
         _SERIES, series_report, ("veto_marginalized_series", "Bo3", "n_eval"),
         integer=True,
     )
+    _check_positive_int(
+        _dotted(
+            _SERIES, ("veto_marginalized_series", "Bo3", "n_eval")
+        ),
+        series_n,
+    )
     match_accuracy_se = math.sqrt(
         two_stage_accuracy * (1 - two_stage_accuracy) / series_n
     )
-
-    def veto_block(report_name, report, model_arm):
-        """Build one veto summary block (ban or pick)."""
-        return {
-            "n_steps": _get(
-                report_name, report, (model_arm, "n_steps"), integer=True
-            ),
-            "model": _metric_block(
-                report_name, report, (model_arm,), _VETO_METRICS
-            ),
-            "baseline": _metric_block(
-                report_name, report, ("baseline",), _VETO_METRICS
-            ),
-        }
 
     return {
         "schema_version": _SCHEMA_VERSION,
@@ -274,8 +347,10 @@ def build_metrics_summary(
             "match_accuracy_se": match_accuracy_se,
         },
         "veto": {
-            "ban": veto_block(_VETO_BAN, ban_report, "conditional_logit_ban"),
-            "pick": veto_block(
+            "ban": _veto_block(
+                _VETO_BAN, ban_report, "conditional_logit_ban"
+            ),
+            "pick": _veto_block(
                 _VETO_PICK, pick_report, "conditional_logit_pick"
             ),
         },
@@ -296,15 +371,42 @@ _EXPECTED_TOP_LEVEL = frozenset(
 )
 
 
+def _check_metric_block(
+    prefix: str, block: Any, metric_keys: Sequence[str]
+) -> None:
+    """Validate one metric block's key set and leaf values.
+
+    Args:
+        prefix: The dotted path prefix (for error messages).
+        block: The block to check (must be a mapping).
+        metric_keys: The metric key names it must contain.
+
+    Returns:
+        ``None``.
+
+    Raises:
+        ValueError: If ``block`` is not a mapping, its key set is wrong,
+            or any leaf fails :func:`_check_leaf`.
+    """
+    if not isinstance(block, Mapping):
+        raise ValueError(  # noqa: TRY004 — shape violations are ValueError
+            f"{prefix} must be an object"
+        )
+    if set(block) != set(metric_keys):
+        raise ValueError(f"{prefix} has wrong keys")
+    for key in metric_keys:
+        _check_leaf(f"{prefix}.{key}", block[key])
+
+
 def validate_metrics_summary(obj: Any) -> None:
-    """Validate a ``metrics_summary`` dict's shape and ``schema_version``.
+    """Validate a ``metrics_summary`` dict's shape, version and values.
 
     Checks the top-level keys exactly, the ``schema_version``, the
-    ``source_reports`` list, the three string provenance fields, and the
-    nested block shapes. It does not re-check numeric finiteness (that
-    is :func:`build_metrics_summary`'s job at build time); it guards
-    against a hand-edited or structurally-wrong committed file being
-    silently read.
+    ``source_reports`` list, the three string provenance fields, the
+    nested block key sets, and every leaf value with the same rules
+    :func:`build_metrics_summary` applies (:func:`_check_leaf` and
+    :func:`_check_positive_int`). A hand-edited or structurally-wrong
+    committed file is therefore never silently shipped verbatim.
 
     Args:
         obj: The parsed summary value to validate.
@@ -315,9 +417,9 @@ def validate_metrics_summary(obj: Any) -> None:
     Raises:
         ValueError: If ``obj`` is not an object, has an extra or missing
             top-level key, has the wrong ``schema_version`` or
-            ``source_reports``, a non-string provenance field, or a
-            nested block with the wrong keys.
-        TypeError: If a nested block is not a mapping.
+            ``source_reports``, a non-string provenance field, a nested
+            block with the wrong keys, or any leaf value that is a bool,
+            non-numeric, non-finite, or a non-positive/ non-int count.
     """
     if not isinstance(obj, Mapping):
         raise ValueError(  # noqa: TRY004 — shape violations are ValueError
@@ -353,13 +455,15 @@ def validate_metrics_summary(obj: Any) -> None:
         "baseline",
     }:
         raise ValueError("metrics_summary.per_map has wrong keys")
-    for block_key in ("model", "baseline"):
-        block = per_map[block_key]
-        if (
-            not isinstance(block, Mapping)
-            or set(block) != set(_PER_MAP_METRICS)
-        ):
-            raise ValueError(f"metrics_summary.per_map.{block_key} wrong keys")
+    _check_positive_int("metrics_summary.per_map.n_eval", per_map["n_eval"])
+    _check_metric_block(
+        "metrics_summary.per_map.model", per_map["model"], _PER_MAP_METRICS
+    )
+    _check_metric_block(
+        "metrics_summary.per_map.baseline",
+        per_map["baseline"],
+        _PER_MAP_METRICS,
+    )
 
     series = obj["series"]
     if not isinstance(series, Mapping) or set(series) != {
@@ -371,15 +475,27 @@ def validate_metrics_summary(obj: Any) -> None:
         "match_accuracy_se",
     }:
         raise ValueError("metrics_summary.series has wrong keys")
-    for block_key in ("two_stage", "flat_baseline"):
-        block = series[block_key]
-        if (
-            not isinstance(block, Mapping)
-            or set(block) != set(_SERIES_METRICS)
-        ):
-            raise ValueError(
-                f"metrics_summary.series.{block_key} wrong keys"
-            )
+    _check_positive_int("metrics_summary.series.n_eval", series["n_eval"])
+    _check_metric_block(
+        "metrics_summary.series.two_stage",
+        series["two_stage"],
+        _SERIES_METRICS,
+    )
+    _check_metric_block(
+        "metrics_summary.series.flat_baseline",
+        series["flat_baseline"],
+        _SERIES_METRICS,
+    )
+    _check_leaf(
+        "metrics_summary.series.n_samples", series["n_samples"], integer=True
+    )
+    _check_leaf(
+        "metrics_summary.series.seed", series["seed"], integer=True
+    )
+    _check_leaf(
+        "metrics_summary.series.match_accuracy_se",
+        series["match_accuracy_se"],
+    )
 
     veto = obj["veto"]
     if not isinstance(veto, Mapping) or set(veto) != {"ban", "pick"}:
@@ -392,14 +508,19 @@ def validate_metrics_summary(obj: Any) -> None:
             "baseline",
         }:
             raise ValueError(f"metrics_summary.veto.{arm} has wrong keys")
-        for block_key in ("model", "baseline"):
-            block = arm_block[block_key]
-            if not isinstance(block, Mapping) or set(block) != set(
-                _VETO_METRICS
-            ):
-                raise ValueError(
-                    f"metrics_summary.veto.{arm}.{block_key} wrong keys"
-                )
+        _check_positive_int(
+            f"metrics_summary.veto.{arm}.n_steps", arm_block["n_steps"]
+        )
+        _check_metric_block(
+            f"metrics_summary.veto.{arm}.model",
+            arm_block["model"],
+            _VETO_METRICS,
+        )
+        _check_metric_block(
+            f"metrics_summary.veto.{arm}.baseline",
+            arm_block["baseline"],
+            _VETO_METRICS,
+        )
 
 
 def load_metrics_summary(path: str | Path) -> dict | None:

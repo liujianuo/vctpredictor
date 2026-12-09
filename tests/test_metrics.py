@@ -281,3 +281,55 @@ def test_load_valid_round_trips(tmp_path):
     path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",
                     encoding="utf-8")
     assert metrics.load_metrics_summary(path) == summary
+
+
+# --- finding 1/2: value validation and the n_eval edge case -----------
+
+
+def _set_path(summary, path, value):
+    """Set one nested key in ``summary`` to ``value`` and return it.
+
+    Args:
+        summary: The summary dict to mutate.
+        path: The sequence of keys to the leaf.
+        value: The replacement value.
+
+    Returns:
+        The same (mutated) summary dict.
+
+    Raises:
+        Nothing.
+    """
+    node = summary
+    for key in path[:-1]:
+        node = node[key]
+    node[path[-1]] = value
+    return summary
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        (("per_map", "model", "mean_rps"), "x"),
+        (("series", "match_accuracy_se"), None),
+        (("series", "n_eval"), "15"),
+        (("veto", "ban", "n_steps"), True),
+    ],
+)
+def test_validate_rejects_malformed_leaf_values(tmp_path, path, value):
+    # Each malformed leaf must make load_metrics_summary raise ValueError.
+    summary = _set_path(_build(), path, value)
+    path_file = tmp_path / "metrics_summary.json"
+    path_file.write_text(
+        json.dumps(summary, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        metrics.load_metrics_summary(path_file)
+
+
+def test_build_metrics_summary_zero_series_n_eval_raises_valueerror():
+    # A series n_eval of 0 would divide by zero; require >= 1 instead.
+    reports = _make_reports(series_n=0)
+    with pytest.raises(ValueError, match="n_eval"):
+        _build(reports)
