@@ -2,7 +2,7 @@
 #
 # scripts/pipeline.sh — sequence the prediction pipeline end to end.
 #
-# Two entry points (decision F):
+# Three entry points (decision F):
 #   refresh  the scheduled chain that runs against already-fitted
 #            artifacts: scrape, materialize, labels, scrape_fixtures,
 #            export_predictions (5 steps).
@@ -14,6 +14,10 @@
 #            train_conditional_logit_ban, train_conditional_logit_pick,
 #            train_bootstrap_replicates, model_provenance,
 #            scrape_fixtures, export_predictions.
+#   report   the reproducible-results chain (M42), run after `retrain`:
+#            refits the two comparison-only trainers, then runs every
+#            evaluation/diagnostic driver and summarize_metrics last
+#            (19 steps). It never touches the provenance stamp.
 #
 # The script only sequences the existing `python -m drivers.*` CLIs; it
 # stops at the first nonzero exit and propagates that code. The drivers
@@ -25,13 +29,17 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/pipeline.sh <refresh|retrain> [--version V] [--output-dir D]
+Usage: scripts/pipeline.sh <refresh|retrain|report> \
+                        [--version V] [--output-dir D]
 
 Sequence the existing python -m drivers.* CLIs end to end.
 
   refresh  data head + fixture scrape + export (5 steps)
   retrain  data head, splits, the five export-consumed trainers, the
            provenance stamp, then the refresh tail (12 steps)
+  report   re-train the two comparison-only models, run every
+           evaluation/diagnostic driver, then summarize_metrics
+           (19 steps); run after retrain
 
 Options:
   --version V      dataset version subdirectory (default: v1)
@@ -62,7 +70,7 @@ case "$1" in
     usage
     exit 0
     ;;
-  refresh|retrain)
+  refresh|retrain|report)
     SUBCOMMAND="$1"
     shift
     ;;
@@ -152,12 +160,18 @@ run_step() {
   local total="$2"
   local module="$3"
   shift 3
-  printf 'pipeline: [%s/%s] %s %s\n' "$index" "$total" "$module" "$*" >&2
+  local -a argv=("$@")
+  local args_label=""
+  if (( ${#argv[@]} > 0 )); then
+    args_label=" ${argv[*]}"
+  fi
+  printf 'pipeline: [%s/%s] %s%s\n' \
+    "$index" "$total" "$module" "$args_label" >&2
   local rc=0
-  "$PY" -m "drivers.$module" "$@" || rc=$?
+  "$PY" -m "drivers.$module" "${argv[@]}" || rc=$?
   if (( rc != 0 )); then
-    printf 'pipeline: FAILED at [%s/%s] %s (exit %s)\n' \
-      "$index" "$total" "$module" "$rc" >&2
+    printf 'pipeline: FAILED at [%s/%s] %s%s (exit %s)\n' \
+      "$index" "$total" "$module" "$args_label" "$rc" >&2
     exit "$rc"
   fi
 }
@@ -165,20 +179,27 @@ run_step() {
 run_chain() {
   local subcommand="$1"
   shift
-  local -a modules=("$@")
-  local total=${#modules[@]}
+  local -a entries=("$@")
+  local total=${#entries[@]}
   local index=0
-  local module
-  for module in "${modules[@]}"; do
+  local entry
+  for entry in "${entries[@]}"; do
     index=$((index + 1))
+    # Each entry is a whitespace-separated "module [extra-args]"
+    # string (refresh/retrain use bare module names; report adds
+    # per-step args such as `evaluate --model X`). Word-split with
+    # `read`, never `eval`.
+    read -r -a parts <<< "$entry"
+    local module="${parts[0]}"
+    local -a extra=("${parts[@]:1}")
     if [[ "$subcommand" == "retrain" \
         && "$module" == "train_ordinal_logit" ]]; then
       rm_stale_stamp
     fi
     if [[ "$module" == "scrape" ]]; then
-      run_step "$index" "$total" "$module"
+      run_step "$index" "$total" "$module" "${extra[@]}"
     else
-      run_step "$index" "$total" "$module" \
+      run_step "$index" "$total" "$module" "${extra[@]}" \
         --version "$VERSION" --output-dir "$OUTPUT_DIR"
     fi
   done
@@ -193,9 +214,32 @@ retrain_modules=(
   train_bootstrap_replicates model_provenance
   scrape_fixtures export_predictions
 )
+report_steps=(
+  train_binary_logit
+  train_multinomial_logit
+  "evaluate --model four_way_baseline"
+  "evaluate --model ordinal_logit"
+  "evaluate --model ordinal_logit_temperature"
+  "evaluate --model multinomial_logit"
+  diagnose_proportional_odds
+  ablate_granularity
+  evaluate_temperature_calibration
+  evaluate_veto
+  evaluate_conditional_logit_ban
+  evaluate_conditional_logit_pick
+  evaluate_series
+  evaluate_stage_isolation
+  evaluate_compounding_diagnostics
+  evaluate_veto_conditional_variance
+  evaluate_reliability_diagrams
+  evaluate_bootstrap_intervals
+  summarize_metrics
+)
 
 if [[ "$SUBCOMMAND" == "refresh" ]]; then
   run_chain "refresh" "${refresh_modules[@]}"
-else
+elif [[ "$SUBCOMMAND" == "retrain" ]]; then
   run_chain "retrain" "${retrain_modules[@]}"
+else
+  run_chain "report" "${report_steps[@]}"
 fi
