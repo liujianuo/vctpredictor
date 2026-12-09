@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Optional
 from urllib.robotparser import RobotFileParser
@@ -26,6 +27,7 @@ from bs4 import BeautifulSoup
 from .cache import (
     get_cached_match,
     get_cached_page,
+    list_cached_match_ids,
     set_cached_match,
     set_cached_page,
 )
@@ -56,6 +58,7 @@ ROBOTS_URL = BASE_URL + "/robots.txt"
 _MATCH_ID_RE = re.compile(r"/(\d+)/")
 _BO_RE = re.compile(r"Bo\d+")
 _TEAM_ID_RE = re.compile(r"/team/(\d+)")
+_PLAYER_ID_RE = re.compile(r"/player/(\d+)")
 # A veto-note segment naming an acting team and an action, e.g.
 # "NAVI ban Haven" / "FUT pick Split". The team token is any
 # non-empty run of characters before the action keyword (vlr.gg uses
@@ -234,7 +237,10 @@ def _parse_player_stats_table(table_el, team_name: str) -> List[PlayerStats]:
         ``_parse_int``/``_parse_float`` (e.g. a future ``"-"`` value),
         never raising; ``agents`` holds every agent image's ``alt``
         text in render order (an agent swap mid-map yields more than
-        one entry).
+        one entry). ``player_id`` is parsed from the row's
+        ``/player/<id>/`` link, or ``None`` when no such link exists
+        (a best-effort miss, surfaced later by M43b rather than
+        failing the parse here).
 
     Raises:
         VlrParseError: If a player row has no ``.ovw-player-name``
@@ -253,6 +259,13 @@ def _parse_player_stats_table(table_el, team_name: str) -> List[PlayerStats]:
             raise VlrParseError(
                 "player stats row without a player name (.ovw-player-name)"
             )
+        player_id = None
+        for link_el in row_el.select("a[href]"):
+            href = link_el.get("href") or ""
+            id_match = _PLAYER_ID_RE.search(href)
+            if id_match:
+                player_id = id_match.group(1)
+                break
         cells = {}
         for el in row_el.select("[data-col]"):
             side_el = el.select_one(".side.mod-both")
@@ -266,6 +279,7 @@ def _parse_player_stats_table(table_el, team_name: str) -> List[PlayerStats]:
             PlayerStats(
                 player_name=player_name,
                 team_name=team_name,
+                player_id=player_id,
                 rating=_parse_float(cells.get("rating2", "")),
                 acs=_parse_float(cells.get("acs", "")),
                 kills=_parse_int(cells.get("kills", "")),
@@ -1178,6 +1192,84 @@ def get_match(url: str, use_cache: bool = True) -> Match:
     if use_cache:
         set_cached_match(match)
     return match
+
+
+@dataclass(frozen=True)
+class ReparseSummary:
+    """Outcome of :func:`reparse_cached_matches` (M43a backfill).
+
+    Attributes:
+        reparsed: Number of cached matches re-parsed from their cached
+            page HTML and written back with player IDs.
+        missing_page: Number of cached matches whose page HTML is not
+            in the page cache (left untouched; their player IDs stay
+            ``None``).
+        failed: Number of cached matches that failed re-parsing (a
+            corrupt cached row or an unparseable page); their rows are
+            left untouched.
+        failed_ids: The match ids that failed, sorted.
+    """
+
+    reparsed: int
+    missing_page: int
+    failed: int
+    failed_ids: tuple[str, ...]
+
+
+def reparse_cached_matches(db_path: str | None = None) -> ReparseSummary:
+    """Re-parse every cached match from its cached page HTML (M43a).
+
+    Offline backfill for the player-ID column: a normal ``scrape``
+    returns the cached parsed ``Match`` before touching HTML
+    (:func:`get_match`), so rows cached before M43a would keep
+    ``player_id=None`` forever. This walks every cached match id,
+    loads the raw page from the page cache, and re-runs
+    :func:`parse_match` to populate ``player_id``, then overwrites the
+    cached match. It never calls :func:`fetch_page` and never touches
+    the network.
+
+    Args:
+        db_path: Path to the SQLite cache database, forwarded to every
+            :func:`scraper.cache` accessor. ``None`` uses the cache's
+            default path.
+
+    Returns:
+        A :class:`ReparseSummary` with the counts and the sorted
+        ``failed_ids``.
+
+    Raises:
+        sqlite3.OperationalError: If the cache database cannot be
+            opened or queried (propagated from the cache accessors).
+    """
+    reparsed = 0
+    missing_page = 0
+    failed: list[str] = []
+    for match_id in list_cached_match_ids(db_path):
+        try:
+            cached = get_cached_match(match_id, db_path)
+        except IllegalScoreError:
+            failed.append(match_id)
+            continue
+        if cached is None:
+            failed.append(match_id)
+            continue
+        html = get_cached_page(cached.url, db_path)
+        if html is None:
+            missing_page += 1
+            continue
+        try:
+            new_match = parse_match(html, cached.url)
+        except RECOVERABLE_EXCEPTIONS:
+            failed.append(match_id)
+            continue
+        set_cached_match(new_match, db_path)
+        reparsed += 1
+    return ReparseSummary(
+        reparsed=reparsed,
+        missing_page=missing_page,
+        failed=len(failed),
+        failed_ids=tuple(sorted(failed)),
+    )
 
 
 def _record_match_skip(

@@ -111,6 +111,10 @@ class PlayerStats:
             vlr.gg lists them (an agent swap mid-map yields more than
             one entry, in swap order — plan assumption 1). Defaults
             to an empty list.
+        player_id: The player's numeric vlr.gg id (from the row's
+            ``/player/<id>/`` link), or ``None`` when the link is
+            missing or unmatched. Added in M43a; rows cached before
+            that deserialize with ``None``.
     """
 
     player_name: str
@@ -126,6 +130,7 @@ class PlayerStats:
     first_kills: Optional[int] = None
     first_deaths: Optional[int] = None
     agents: list[str] = field(default_factory=list)
+    player_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize these stats to a JSON-compatible dict.
@@ -134,9 +139,9 @@ class PlayerStats:
             A dict with keys ``"player_name"``, ``"team_name"``,
             ``"rating"``, ``"acs"``, ``"kills"``, ``"deaths"``,
             ``"assists"``, ``"adr"``, ``"kast"``, ``"hs_pct"``,
-            ``"first_kills"``, ``"first_deaths"`` and ``"agents"``
-            (a copy of the agents list), suitable for ``json.dumps``
-            and for round-tripping via :meth:`from_dict`.
+            ``"first_kills"``, ``"first_deaths"``, ``"agents"`` (a
+            copy of the agents list) and ``"player_id"``, suitable for
+            ``json.dumps`` and for round-tripping via :meth:`from_dict`.
         """
         return {
             "player_name": self.player_name,
@@ -152,6 +157,7 @@ class PlayerStats:
             "first_kills": self.first_kills,
             "first_deaths": self.first_deaths,
             "agents": list(self.agents),
+            "player_id": self.player_id,
         }
 
     @classmethod
@@ -163,8 +169,9 @@ class PlayerStats:
                 containing required ``"player_name"`` and
                 ``"team_name"`` keys and optional keys for every
                 other field (``"agents"`` defaults to an empty list
-                when absent, so rows cached before this task parsed
-                stats still deserialize).
+                when absent, and ``"player_id"`` defaults to ``None``
+                when absent, so rows cached before M43a still
+                deserialize).
 
         Returns:
             The reconstructed ``PlayerStats``.
@@ -187,6 +194,7 @@ class PlayerStats:
             first_kills=data.get("first_kills"),
             first_deaths=data.get("first_deaths"),
             agents=list(data.get("agents", [])),
+            player_id=data.get("player_id"),
         )
 
 

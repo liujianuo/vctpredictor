@@ -43,7 +43,9 @@ Design rules:
   place (``--version``, default ``v1``); a schema change or a
   re-scrape gets a new version directory instead of silently
   clobbering the old one, so a downstream consumer can pin an exact
-  path.
+  path. Additive columns such as M43a's ``player_id`` keep ``v1``
+  because no existing consumer reads them; the new-version rule is
+  about breaking changes.
 
 Exit codes:
 
@@ -114,6 +116,7 @@ PLAYER_MAP_STATS_COLUMNS = (
     "match_id",
     "map_index",
     "player_name",
+    "player_id",
     "team_name",
     "rating",
     "acs",
@@ -485,10 +488,11 @@ def build_player_map_stats_table(matches: list[Match]) -> pd.DataFrame:
 
     Returns:
         A ``pandas.DataFrame`` with one row per player-map stat line
-        and columns ``match_id, map_index, player_name, team_name,
-        rating, acs, kills, deaths, assists, adr, kast, hs_pct,
-        first_kills, first_deaths, agents_json``. Optional numeric
-        stats materialize as ``NaN``.
+        and columns ``match_id, map_index, player_name, player_id,
+        team_name, rating, acs, kills, deaths, assists, adr, kast,
+        hs_pct, first_kills, first_deaths, agents_json``. Optional
+        numeric stats materialize as ``NaN``; ``player_id`` is a
+        nullable object column (``str`` or ``None``).
 
     Raises:
         Nothing (pandas type-inference errors would surface as
@@ -503,6 +507,7 @@ def build_player_map_stats_table(matches: list[Match]) -> pd.DataFrame:
                         "match_id": match.match_id,
                         "map_index": map_index,
                         "player_name": player.player_name,
+                        "player_id": player.player_id,
                         "team_name": player.team_name,
                         "rating": player.rating,
                         "acs": player.acs,
@@ -576,9 +581,11 @@ def build_sanity_report(
         excluded from ``ot_rate`` because ``team1_score`` or
         ``team2_score`` was null), ``ot_rate`` (a fraction in
         ``[0, 1]`` — ``0.083`` means 8.3% — or ``None`` when there is
-        no classifiable map) and ``format_mix`` (dict
+        no classifiable map), ``format_mix`` (dict
         mapping each ``best_of`` value to its match count, with the
-        key ``"unknown"`` for matches whose ``best_of`` is ``None``).
+        key ``"unknown"`` for matches whose ``best_of`` is ``None``)
+        and ``player_rows_missing_id`` (the number of
+        ``player_map_stats`` rows whose ``player_id`` is ``None``).
 
     Raises:
         KeyError: If ``tables`` is missing any of the four expected
@@ -615,6 +622,9 @@ def build_sanity_report(
     for value in tables["matches"]["best_of"]:
         key = "unknown" if pd.isna(value) else str(value)
         format_mix[key] = format_mix.get(key, 0) + 1
+    player_rows_missing_id = int(
+        tables["player_map_stats"]["player_id"].isna().sum()
+    )
     return {
         "row_counts": row_counts,
         "total_cached": load_counts["total_cached"],
@@ -627,6 +637,7 @@ def build_sanity_report(
         "maps_skipped_null_score": maps_skipped_null_score,
         "ot_rate": ot_rate,
         "format_mix": format_mix,
+        "player_rows_missing_id": player_rows_missing_id,
     }
 
 
