@@ -275,10 +275,11 @@ def build_narrative(
 
     if max(abs(entry["swing"]) for entry in eligible) >= thresholds.swing_min:
         n = len(fixture["top_vetos"])
-        favourite = team_a if p >= 0.5 else team_b
+        a_side = p >= 0.5
+        favourite = team_a if a_side else team_b
         per_entry = [
             float(entry["p_a_wins_series"])
-            if favourite == team_a
+            if a_side
             else 1 - float(entry["p_a_wins_series"])
             for entry in fixture["top_vetos"]
         ]

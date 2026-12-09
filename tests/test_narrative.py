@@ -302,6 +302,25 @@ def test_range_level_case_uses_a():
     )
 
 
+def test_range_identical_team_names_b_favourite():
+    # Finding 1: the side is chosen by p, never by display-name equality,
+    # so identical team names still take B's (1 - p_a) range.
+    fixture = _fixture(
+        p=0.3,
+        a="Same",
+        b="Same",
+        top_vetos=[_veto(0.2), _veto(0.4)],
+        map_leverage=[
+            _map("Ascent", p_played=0.3, p_a_given_played=0.2, swing=-0.2,
+                 n_vetos_backing=2),
+        ],
+    )
+    assert narrative.build_narrative(fixture, THRESHOLDS) == (
+        "Same is favoured at 70%. Across the 2 most likely vetos, "
+        "the odds for Same range from 60% to 80%."
+    )
+
+
 @pytest.mark.parametrize("swing", [0.05, -0.05])
 def test_range_swing_boundary_absolute(swing):
     # Exactly 0.05 qualifies in either sign (|swing| is compared).

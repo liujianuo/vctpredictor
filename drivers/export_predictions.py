@@ -697,7 +697,7 @@ def build_fixture(
     spec: FixtureSpec,
     team_names: Mapping[str, str],
     *,
-    thresholds=None,
+    thresholds: narrative.NarrativeThresholds | None = None,
 ) -> contract.Fixture:
     """Assemble one fixture's full fifteen-key wire record (D4).
 
@@ -913,7 +913,7 @@ def export_fixtures(
     as_of_iso: str,
     top_n: int,
     timings: dict[str, float] | None = None,
-    thresholds=None,
+    thresholds: narrative.NarrativeThresholds | None = None,
 ) -> tuple[list[contract.Fixture], int, bool]:
     """Run the per-fixture predict → derive → reshape → assemble loop.
 
