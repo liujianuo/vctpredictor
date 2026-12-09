@@ -265,9 +265,11 @@ export interface Fixture {
 }
 
 /**
- * Headline evaluation numbers for the methodology page. Loosely typed at
- * P1 (decision D): the schema declares no properties and permits
- * additionalProperties, so any JSON object validates.
+ * Headline evaluation numbers for the methodology page, filled by the
+ * P21a generator (presentation/metrics.py) from metrics_summary.json.
+ * Loosely typed at P1 (decision D): the schema declares no properties
+ * and permits additionalProperties, so any JSON object validates; P21b
+ * narrows this type.
  */
 export type MetricsSummary = Record<string, unknown>;
 

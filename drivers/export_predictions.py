@@ -281,7 +281,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from drivers import evaluate, model_provenance, predict, scrape_fixtures
-from presentation import contract, derived, leverage, narrative, reshape
+from presentation import (
+    contract,
+    derived,
+    leverage,
+    metrics,
+    narrative,
+    reshape,
+)
 from utils.config import ConfigError
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
@@ -1063,6 +1070,7 @@ def build_artifact(
     dataset_version: str,
     knobs: dict,
     intervals_present: bool,
+    metrics: Mapping[str, object] | None = None,
 ) -> contract.Artifact:
     """Assemble the top-level seven-key artifact dict.
 
@@ -1070,10 +1078,9 @@ def build_artifact(
     keys (``additionalProperties: false`` on the schema means nothing
     else may be present): the assembled ``fixtures``, the shared
     ``generated_at``/``model_version``/``dataset_version``, the
-    ``knobs`` block, the D12 ``intervals_present`` bool, and
-    ``metrics={}`` per decision D — an empty stub object (P21a's to
-    fill; the schema types ``MetricsSummary`` as an open object, so
-    ``{}`` validates today).
+    ``knobs`` block, the D12 ``intervals_present`` bool, and ``metrics``
+    — the P21a summary block (``{}`` when ``metrics`` is ``None``, the
+    soft-missing default).
 
     Args:
         fixtures: The assembled per-fixture wire records.
@@ -1085,6 +1092,9 @@ def build_artifact(
             (keyword-only).
         knobs: The four-key ``Knobs`` dict (keyword-only; D11).
         intervals_present: The D12 artifact-level boolean (keyword-only).
+        metrics: The P21a metrics summary mapping to embed verbatim
+            (keyword-only); ``None`` means ``{}`` (the soft-missing
+            default, so existing callers keep working).
 
     Returns:
         The assembled :class:`presentation.contract.Artifact` dict with
@@ -1100,7 +1110,7 @@ def build_artifact(
         "knobs": knobs,
         "intervals_present": intervals_present,
         "fixtures": list(fixtures),
-        "metrics": {},
+        "metrics": {} if metrics is None else metrics,
     }
 
 
@@ -1357,6 +1367,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             malformed — propagated from
             :func:`presentation.narrative.load_thresholds`, called once
             before the fixture loop.
+        ValueError: If the committed ``metrics_summary.json`` is present
+            but malformed (invalid JSON or wrong shape) — propagated
+            from :func:`presentation.metrics.load_metrics_summary`; a
+            corrupt committed summary is a bug, not a soft miss.
         FileNotFoundError: If the fixtures file, ``matches.parquet`` or
             a required fitted artifact does not exist — propagated
             unchanged (a missing *default* fixtures file is first
@@ -1450,6 +1464,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir, args.version
     )
 
+    # D5: read the committed P21a metrics summary, softly. Absent -> {}
+    # plus a warning; malformed -> ValueError (a corrupt committed file is
+    # a bug); a model_version mismatch only warns.
+    metrics_summary = metrics.load_metrics_summary(
+        output_dir / args.version / metrics.SUMMARY_FILENAME
+    )
+    if metrics_summary is None:
+        logger.warning(
+            "%s is missing; the artifact's metrics will be {} (run the "
+            "evaluation drivers then `python -m drivers.summarize_metrics` "
+            "to populate it)",
+            output_dir / args.version / metrics.SUMMARY_FILENAME,
+        )
+        metrics_block: Mapping[str, object] = {}
+    else:
+        metrics_block = metrics_summary
+        summary_model_version = metrics_summary.get("model_version")
+        if (
+            summary_model_version != model_version
+            and summary_model_version != "unstamped"
+            and model_version != "unstamped"
+        ):
+            logger.warning(
+                "metrics_summary.json model_version %r differs from the "
+                "artifact's model_version %r; the metrics describe a "
+                "different model build",
+                summary_model_version,
+                model_version,
+            )
+
     # D4: load the P20 narrative thresholds once, before the fixture
     # loop, so a malformed config aborts up front rather than once per
     # fixture.
@@ -1524,6 +1568,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dataset_version=args.version,
         knobs=knobs,
         intervals_present=intervals_present,
+        metrics=metrics_block,
     )
     artifact_path = output_dir / args.version / ARTIFACT_FILENAME
     write_artifact(artifact, artifact_path)

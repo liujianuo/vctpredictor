@@ -56,7 +56,7 @@
     },
     "MetricsSummary": {
       "type": "object",
-      "description": "Headline evaluation numbers for the methodology page. Loosely-typed at P1 (decision D): P5 emits a stub object and P21a populates the real fields later without a schema change, so no properties are declared and additionalProperties is permitted."
+      "description": "Headline evaluation numbers for the methodology page, filled by the P21a generator (presentation/metrics.py) from the committed metrics_summary.json. Loosely-typed (decision D): no properties are declared and additionalProperties is permitted."
     },
     "Fixture": {
       "type": "object",

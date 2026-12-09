@@ -96,11 +96,12 @@ class Knobs(TypedDict):
 class MetricsSummary(TypedDict):
     """Headline evaluation numbers for the methodology page.
 
-    Intentionally empty at P1 (decision D): P5 emits a stub object and
-    P21a populates the real fields later without a schema change, so
-    the JSON Schema types this as a plain object with no declared
-    properties and ``additionalProperties`` permitted. Any stub object
-    P5 emits validates.
+    Filled by P21a from the committed ``metrics_summary.json``
+    (:mod:`presentation.metrics` maps the raw evaluation reports into
+    the v1 shape, with ``per_map``/``series``/``veto`` blocks plus the
+    provenance keys). Loosely-typed at P1 (decision D): the JSON Schema
+    declares no properties and permits ``additionalProperties``, so any
+    object validates and P21b narrows the TypeScript type.
     """
 
 

@@ -4,8 +4,9 @@ cache/
 # materialised dataset output (Parquet tables, report.json and the
 # eval/diagnostic reports) stays ignored — CI regenerates it. The
 # fitted model artifacts, the bootstrap replicates, decision I's
-# model_provenance.json sidecar and the exported predictions.json are
-# committed (presentation roadmap P5/P23), so they are negated back in.
+# model_provenance.json sidecar, the exported predictions.json and
+# P21a's curated metrics_summary.json are committed (presentation
+# roadmap P5/P23/P21a), so they are negated back in.
 data/*
 !data/*/
 data/*/*
@@ -13,6 +14,7 @@ data/*/*
 !data/*/ordinal_bootstrap_replicates.json
 !data/*/model_provenance.json
 !data/*/predictions.json
+!data/*/metrics_summary.json
 
 # python artifacts
 __pycache__/

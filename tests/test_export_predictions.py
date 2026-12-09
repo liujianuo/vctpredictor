@@ -40,7 +40,7 @@ from jsonschema.exceptions import ValidationError
 from drivers import export_predictions as ep
 from drivers import model_provenance, predict
 from models.greedy_veto_simulator import SimulatedVetoAction
-from presentation import contract, narrative
+from presentation import contract, metrics, narrative
 from tests._presentation_fixture_builders import (
     _load_matches_table_stub,
     _make_actions,
@@ -890,6 +890,197 @@ def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
         f["narrative"] == "Team A is favoured at 63%."
         for f in artifact["fixtures"]
     )
+
+
+# --------------------------------------------------------------------------
+# Metrics block (P21a)
+# --------------------------------------------------------------------------
+
+
+def _metrics_summary(model_version="abc1234"):
+    """Return a minimal, shape-valid metrics summary dict.
+
+    Args:
+        model_version: The ``model_version`` provenance string.
+
+    Returns:
+        A dict matching :func:`presentation.metrics.validate_metrics_summary`.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "schema_version": 1,
+        "dataset_version": "v1",
+        "model_version": model_version,
+        "summarized_at": "2026-09-15T00:00:00",
+        "source_reports": list(metrics.SOURCE_REPORTS),
+        "per_map": {
+            "n_eval": 35,
+            "model": {
+                "mean_rps": 0.12,
+                "mean_log_loss": 0.45,
+                "marginal_binary_accuracy": 0.71,
+            },
+            "baseline": {
+                "mean_rps": 0.13,
+                "mean_log_loss": 0.48,
+                "marginal_binary_accuracy": 0.68,
+            },
+        },
+        "series": {
+            "n_eval": 15,
+            "two_stage": {
+                "mean_rps": 0.20,
+                "mean_log_loss": 0.55,
+                "marginal_binary_accuracy": 0.60,
+            },
+            "flat_baseline": {
+                "mean_rps": 0.22,
+                "mean_log_loss": 0.58,
+                "marginal_binary_accuracy": 0.53,
+            },
+            "n_samples": 50,
+            "seed": 2026,
+            "match_accuracy_se": 0.126,
+        },
+        "veto": {
+            "ban": {
+                "n_steps": 20,
+                "model": {
+                    "mean_cross_entropy": 1.2,
+                    "top1_accuracy": 0.5,
+                    "top3_accuracy": 0.8,
+                },
+                "baseline": {
+                    "mean_cross_entropy": 1.5,
+                    "top1_accuracy": 0.4,
+                    "top3_accuracy": 0.7,
+                },
+            },
+            "pick": {
+                "n_steps": 18,
+                "model": {
+                    "mean_cross_entropy": 1.1,
+                    "top1_accuracy": 0.55,
+                    "top3_accuracy": 0.85,
+                },
+                "baseline": {
+                    "mean_cross_entropy": 1.4,
+                    "top1_accuracy": 0.45,
+                    "top3_accuracy": 0.75,
+                },
+            },
+        },
+    }
+
+
+def _write_metrics_summary(tmp_path, summary, version="v1"):
+    """Write a metrics summary dict to ``tmp_path/<v>/metrics_summary.json``.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        summary: The summary dict to serialize.
+        version: The version subdirectory name.
+
+    Returns:
+        The path written.
+
+    Raises:
+        OSError: If the file cannot be written.
+    """
+    version_dir = tmp_path / version
+    version_dir.mkdir(parents=True, exist_ok=True)
+    path = version_dir / metrics.SUMMARY_FILENAME
+    path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def _write_provenance_sidecar(tmp_path, git_sha, version="v1"):
+    """Write a model_provenance.json sidecar with a git SHA.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        git_sha: The ``git_sha`` value to stamp.
+        version: The version subdirectory name.
+
+    Returns:
+        The path written.
+
+    Raises:
+        OSError: If the file cannot be written.
+    """
+    version_dir = tmp_path / version
+    version_dir.mkdir(parents=True, exist_ok=True)
+    path = version_dir / "model_provenance.json"
+    path.write_text(json.dumps({"git_sha": git_sha}), encoding="utf-8")
+    return path
+
+
+def test_main_absent_metrics_summary_logs_warning(
+    tmp_path, monkeypatch, caplog
+):
+    # Absent summary -> metrics {} plus one WARNING naming the summary file.
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(tmp_path, monkeypatch, [_good_record()], [], stub)
+    artifact_path = tmp_path / "v1" / "predictions.json"
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert artifact["metrics"] == {}
+    assert "metrics_summary.json" in caplog.text
+
+
+def test_main_present_metrics_summary_is_embedded(tmp_path, monkeypatch):
+    # Present summary -> metrics equals the file content and validates.
+    summary = _metrics_summary()
+    _write_metrics_summary(tmp_path, summary)
+    stub = _StubPredictor(results=[_make_result()])
+    _run_export_main(tmp_path, monkeypatch, [_good_record()], [], stub)
+    artifact_path = tmp_path / "v1" / "predictions.json"
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert artifact["metrics"] == summary
+    assert contract.validate_artifact(artifact) is None
+
+
+def test_main_malformed_metrics_summary_raises(tmp_path, monkeypatch):
+    # A present-but-shape-invalid summary aborts the export.
+    _write_metrics_summary(tmp_path, {"schema_version": 2})
+    stub = _StubPredictor(results=[_make_result()])
+    with pytest.raises(ValueError):
+        _run_export_main(tmp_path, monkeypatch, [_good_record()], [], stub)
+
+
+def test_main_metrics_model_version_mismatch_warns(
+    tmp_path, monkeypatch, caplog
+):
+    # A mismatched model_version warns but still emits the metrics.
+    _write_provenance_sidecar(tmp_path, "abc1234")
+    _write_metrics_summary(
+        tmp_path, _metrics_summary(model_version="deadbeef")
+    )
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(tmp_path, monkeypatch, [_good_record()], [], stub)
+    artifact_path = tmp_path / "v1" / "predictions.json"
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert artifact["metrics"]["model_version"] == "deadbeef"
+    assert "differs from the artifact" in caplog.text
+
+
+def test_main_metrics_unstamped_skips_mismatch_warning(
+    tmp_path, monkeypatch, caplog
+):
+    # When the summary is unstamped (or the artifact is), no mismatch
+    # warning is emitted.
+    _write_provenance_sidecar(tmp_path, "abc1234")
+    _write_metrics_summary(
+        tmp_path, _metrics_summary(model_version="unstamped")
+    )
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(tmp_path, monkeypatch, [_good_record()], [], stub)
+    assert "differs from the artifact" not in caplog.text
 
 
 # --------------------------------------------------------------------------
