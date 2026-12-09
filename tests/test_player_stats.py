@@ -358,19 +358,22 @@ def test_parse_match_player_ids_are_the_expected_links():
 
 def test_parse_player_stats_table_missing_player_link_gives_none():
     # A player row whose link is not a /player/<id>/ href parses with
-    # player_id None while the other fields are unchanged (best-effort,
+    # player_id None while every other field is unchanged (best-effort,
     # not an error).
     soup = BeautifulSoup(MATCH_HTML, "lxml")
     table_el = soup.select_one(
         ".vm-stats-game:not([data-game-id='all']) .ovw-table"
     )
     assert table_el is not None
+    original = vlr._parse_player_stats_table(table_el, "FUT Esports")
     link = table_el.select_one('a[href*="/player/"]')
     assert link is not None
     link["href"] = "/team/123"
-    players = vlr._parse_player_stats_table(table_el, "FUT Esports")
-    assert players[0].player_id is None
-    assert players[0].player_name
+    modified = vlr._parse_player_stats_table(table_el, "FUT Esports")
+    assert modified[0].player_id is None
+    expected = PlayerStats.from_dict(original[0].to_dict())
+    expected.player_id = None
+    assert modified[0] == expected
 
 
 def test_player_stats_round_trip_preserves_player_id():

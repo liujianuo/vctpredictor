@@ -105,7 +105,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     total = summary.reparsed + summary.missing_page + summary.failed
     if total == 0:
         logger.error(
-            "cache contains zero matches; is --db-path correct?"
+            "cache contains zero matches; is --db-path correct? "
+            "(a new empty database may have been created at that path)"
         )
         return 2
     if summary.failed:

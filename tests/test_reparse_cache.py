@@ -52,22 +52,26 @@ def _strip_player_ids(match):
 def test_reparse_restores_ids_and_reports_missing_and_failed(
     tmp_path, monkeypatch
 ):
-    # Seed three cached matches: one with a page (IDs stripped), one
-    # with no cached page, and one with garbage HTML. The backfill
-    # restores the first, skips the second, and fails the third — all
-    # without touching the network.
+    # Seed three cached matches, each with player IDs stripped so
+    # "untouched" is distinguishable from "re-parsed": match 1 has a
+    # page (re-parsed -> IDs restored), match 2 has no cached page
+    # (missing_page, row untouched), match 3 has garbage HTML (failed,
+    # row untouched). The backfill must never touch the network.
     db_path = str(tmp_path / "cache.sqlite3")
 
     match1 = _strip_player_ids(_parse("https://www.vlr.gg/1/x"))
     cache.set_cached_page(match1.url, MATCH_HTML, db_path)
     cache.set_cached_match(match1, db_path)
 
-    match2 = _parse("https://www.vlr.gg/2/x")
+    match2 = _strip_player_ids(_parse("https://www.vlr.gg/2/x"))
     cache.set_cached_match(match2, db_path)  # no page
 
-    match3 = _parse("https://www.vlr.gg/3/x")
+    match3 = _strip_player_ids(_parse("https://www.vlr.gg/3/x"))
     cache.set_cached_page(match3.url, "not html", db_path)
     cache.set_cached_match(match3, db_path)
+
+    match2_before = match2.to_dict()
+    match3_before = match3.to_dict()
 
     def boom(*args, **kwargs):
         raise AssertionError("network must not be touched")
@@ -83,6 +87,13 @@ def test_reparse_restores_ids_and_reports_missing_and_failed(
     restored = cache.get_cached_match("1", db_path)
     assert restored is not None
     assert restored.maps[0].player_stats[0].player_id == "8369"
+
+    # The missing-page and failed rows are byte-for-byte untouched (their
+    # player IDs are still None, with the same maps).
+    untouched2 = cache.get_cached_match("2", db_path)
+    untouched3 = cache.get_cached_match("3", db_path)
+    assert untouched2 is not None and untouched2.to_dict() == match2_before
+    assert untouched3 is not None and untouched3.to_dict() == match3_before
 
 
 def test_driver_exit_codes(tmp_path, monkeypatch):
