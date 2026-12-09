@@ -56,6 +56,10 @@ def _write_shim(tmp_path):
         "&& \"$2\" == \"drivers.$FAKE_FAIL_MODULE\" ]]; then\n"
         "  exit \"${FAKE_FAIL_CODE:-1}\"\n"
         "fi\n"
+        "if [[ \"${FAKE_FAIL_MATCH:-}\" != \"\" "
+        "&& \"$*\" == *\"${FAKE_FAIL_MATCH}\"* ]]; then\n"
+        "  exit \"${FAKE_FAIL_CODE:-1}\"\n"
+        "fi\n"
         "exit 0\n"
     )
     shim.chmod(0o755)
@@ -214,6 +218,8 @@ def test_refresh_defaults(tmp_path):
         ("refresh", "export_predictions", "1"),
         ("retrain", "train_temperature_scaling", "1"),
         ("retrain", "model_provenance", "1"),
+        ("report", "ablate_granularity", "7"),
+        ("report", "summarize_metrics", "1"),
     ],
 )
 def test_stop_on_failure(tmp_path, subcommand, fail_module, code):
@@ -230,11 +236,16 @@ def test_stop_on_failure(tmp_path, subcommand, fail_module, code):
     failing = "drivers." + fail_module
     assert failing in modules
     assert modules[modules.index(failing) + 1 :] == []
-    total = 5 if subcommand == "refresh" else 12
+    total = {"refresh": 5, "retrain": 12, "report": 19}[subcommand]
     failing_idx = modules.index(failing) + 1
+    args_part = (
+        ""
+        if fail_module == "scrape"
+        else f" --version v9 --output-dir {out}"
+    )
     expected_line = (
         f"pipeline: FAILED at [{failing_idx}/{total}] "
-        f"{fail_module} (exit {code})"
+        f"{fail_module}{args_part} (exit {code})"
     )
     assert expected_line in proc.stderr.splitlines()
 
@@ -321,6 +332,8 @@ def test_refresh_never_removes_stamp(tmp_path):
         ["refresh", "--version", "--output-dir", "x"],
         ["refresh", "--version=-x"],
         ["refresh", "--output-dir=-x"],
+        ["report", "--bogus"],
+        ["report", "--version", "../x"],
     ],
 )
 def test_usage_errors(args, tmp_path):
@@ -339,6 +352,14 @@ def test_help(args, tmp_path):
     assert log == []
 
 
+def test_help_lists_report(tmp_path):
+    # The usage text names the report subcommand (D5).
+    proc, log = _run(["--help"], tmp_path)
+    assert proc.returncode == 0
+    assert "report" in proc.stdout
+    assert log == []
+
+
 def test_flag_equals_form(tmp_path):
     # --flag=value threads identically to the space-separated form.
     out = tmp_path / "out"
@@ -354,6 +375,141 @@ def test_flag_equals_form(tmp_path):
         "--output-dir",
         str(out),
     ]
+
+
+def _report_expected(version, output_dir):
+    """Build the expected 19 report argv lists in D3 order.
+
+    Args:
+        version: The ``--version`` value.
+        output_dir: The ``--output-dir`` value.
+
+    Returns:
+        A list of 19 lists, each ``[drivers.<module>, ...args,
+        --version <version>, --output-dir <output_dir>]``.
+
+    Raises:
+        Nothing.
+    """
+    steps = [
+        "train_binary_logit",
+        "train_multinomial_logit",
+        "evaluate --model four_way_baseline",
+        "evaluate --model ordinal_logit",
+        "evaluate --model ordinal_logit_temperature",
+        "evaluate --model multinomial_logit",
+        "diagnose_proportional_odds",
+        "ablate_granularity",
+        "evaluate_temperature_calibration",
+        "evaluate_veto",
+        "evaluate_conditional_logit_ban",
+        "evaluate_conditional_logit_pick",
+        "evaluate_series",
+        "evaluate_stage_isolation",
+        "evaluate_compounding_diagnostics",
+        "evaluate_veto_conditional_variance",
+        "evaluate_reliability_diagrams",
+        "evaluate_bootstrap_intervals",
+        "summarize_metrics",
+    ]
+    expected = []
+    for entry in steps:
+        parts = entry.split()
+        expected.append(
+            [
+                "drivers." + parts[0],
+                *parts[1:],
+                "--version",
+                version,
+                "--output-dir",
+                output_dir,
+            ]
+        )
+    return expected
+
+
+def test_report_argv_exact(tmp_path):
+    # The 19 report steps, including the four evaluate --model lines.
+    proc, log = _run(["report"], tmp_path)
+    assert proc.returncode == 0
+    assert [_driver_argv(line) for line in log] == _report_expected(
+        "v1", "data"
+    )
+    assert "[19/19]" in proc.stderr
+    assert "report ok (19 steps)" in proc.stderr
+
+
+def test_report_custom_version(tmp_path):
+    # report threads both flags to every step.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["report", "--version", "v9", "--output-dir", str(out)], tmp_path
+    )
+    assert proc.returncode == 0
+    assert [_driver_argv(line) for line in log] == _report_expected(
+        "v9", str(out)
+    )
+
+
+def test_report_order_invariant(tmp_path):
+    # The two trainers are first and summarize_metrics is last.
+    proc, log = _run(["report"], tmp_path)
+    assert proc.returncode == 0
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules[0] == "drivers.train_binary_logit"
+    assert modules[1] == "drivers.train_multinomial_logit"
+    assert modules[-1] == "drivers.summarize_metrics"
+
+
+def test_report_evaluate_model_failure_names_model(tmp_path):
+    # A failure inside `evaluate --model ordinal_logit_temperature` must
+    # name that model and stop step 6 onwards.
+    proc, log = _run(
+        ["report"],
+        tmp_path,
+        FAKE_FAIL_MATCH="--model ordinal_logit_temperature",
+        FAKE_FAIL_CODE="4",
+    )
+    assert proc.returncode == 4
+    assert (
+        "FAILED at [5/19] evaluate --model ordinal_logit_temperature"
+        in proc.stderr
+    )
+    modules = [_driver_argv(line)[0] for line in log]
+    assert len(modules) == 5
+    assert modules.count("drivers.evaluate") == 3
+
+
+def test_report_never_removes_stamp(tmp_path):
+    # report never deletes model_provenance.json, success or failure.
+    out_dir = tmp_path / "out"
+    version_dir = out_dir / "v9"
+    version_dir.mkdir(parents=True)
+    stamp = version_dir / "model_provenance.json"
+    stamp.write_text("{}\n")
+    proc, _ = _run(
+        ["report", "--version", "v9", "--output-dir", str(out_dir)], tmp_path
+    )
+    assert proc.returncode == 0
+    assert stamp.exists()
+    assert "removed stale" not in proc.stderr
+
+
+def test_report_failure_never_removes_stamp(tmp_path):
+    out_dir = tmp_path / "out"
+    version_dir = out_dir / "v9"
+    version_dir.mkdir(parents=True)
+    stamp = version_dir / "model_provenance.json"
+    stamp.write_text("{}\n")
+    proc, _ = _run(
+        ["report", "--version", "v9", "--output-dir", str(out_dir)],
+        tmp_path,
+        FAKE_FAIL_MODULE="ablate_granularity",
+        FAKE_FAIL_CODE="7",
+    )
+    assert proc.returncode == 7
+    assert stamp.exists()
+    assert "removed stale" not in proc.stderr
 
 
 def test_script_executable_in_git():
