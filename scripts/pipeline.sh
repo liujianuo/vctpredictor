@@ -168,7 +168,7 @@ run_step() {
   printf 'pipeline: [%s/%s] %s%s\n' \
     "$index" "$total" "$module" "$args_label" >&2
   local rc=0
-  "$PY" -m "drivers.$module" "${argv[@]}" || rc=$?
+  "$PY" -m "drivers.$module" ${argv[@]+"${argv[@]}"} || rc=$?
   if (( rc != 0 )); then
     printf 'pipeline: FAILED at [%s/%s] %s%s (exit %s)\n' \
       "$index" "$total" "$module" "$args_label" "$rc" >&2
@@ -189,6 +189,7 @@ run_chain() {
     # string (refresh/retrain use bare module names; report adds
     # per-step args such as `evaluate --model X`). Word-split with
     # `read`, never `eval`.
+    local -a parts
     read -r -a parts <<< "$entry"
     local module="${parts[0]}"
     local -a extra=("${parts[@]:1}")
@@ -197,9 +198,9 @@ run_chain() {
       rm_stale_stamp
     fi
     if [[ "$module" == "scrape" ]]; then
-      run_step "$index" "$total" "$module" "${extra[@]}"
+      run_step "$index" "$total" "$module" ${extra[@]+"${extra[@]}"}
     else
-      run_step "$index" "$total" "$module" "${extra[@]}" \
+      run_step "$index" "$total" "$module" ${extra[@]+"${extra[@]}"} \
         --version "$VERSION" --output-dir "$OUTPUT_DIR"
     fi
   done

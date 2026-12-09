@@ -429,11 +429,15 @@ def _report_expected(version, output_dir):
 
 
 def test_report_argv_exact(tmp_path):
-    # The 19 report steps, including the four evaluate --model lines.
-    proc, log = _run(["report"], tmp_path)
+    # The 19 report steps, including the four evaluate --model lines. Uses
+    # a tmp --output-dir so the script never touches the real repo data/.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["report", "--version", "v9", "--output-dir", str(out)], tmp_path
+    )
     assert proc.returncode == 0
     assert [_driver_argv(line) for line in log] == _report_expected(
-        "v1", "data"
+        "v9", str(out)
     )
     assert "[19/19]" in proc.stderr
     assert "report ok (19 steps)" in proc.stderr
@@ -452,8 +456,12 @@ def test_report_custom_version(tmp_path):
 
 
 def test_report_order_invariant(tmp_path):
-    # The two trainers are first and summarize_metrics is last.
-    proc, log = _run(["report"], tmp_path)
+    # The two trainers are first and summarize_metrics is last. Uses a
+    # tmp --output-dir so the script never touches the real repo data/.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["report", "--version", "v9", "--output-dir", str(out)], tmp_path
+    )
     assert proc.returncode == 0
     modules = [_driver_argv(line)[0] for line in log]
     assert modules[0] == "drivers.train_binary_logit"
@@ -463,9 +471,10 @@ def test_report_order_invariant(tmp_path):
 
 def test_report_evaluate_model_failure_names_model(tmp_path):
     # A failure inside `evaluate --model ordinal_logit_temperature` must
-    # name that model and stop step 6 onwards.
+    # name that model and stop step 6 onwards. Uses a tmp --output-dir.
+    out = tmp_path / "out"
     proc, log = _run(
-        ["report"],
+        ["report", "--version", "v9", "--output-dir", str(out)],
         tmp_path,
         FAKE_FAIL_MATCH="--model ordinal_logit_temperature",
         FAKE_FAIL_CODE="4",
@@ -496,6 +505,7 @@ def test_report_never_removes_stamp(tmp_path):
 
 
 def test_report_failure_never_removes_stamp(tmp_path):
+    # A failing report still must not delete model_provenance.json.
     out_dir = tmp_path / "out"
     version_dir = out_dir / "v9"
     version_dir.mkdir(parents=True)
