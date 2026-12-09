@@ -40,7 +40,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from presentation import contract
+from presentation import contract, metrics
+from tests.fixtures.presentation import generate_fixtures
 
 # The committed-corpus directory, resolved relative to this file so
 # the module never depends on the process CWD.
@@ -306,3 +307,18 @@ def test_all_fixtures_have_parallel_veto_sensitivity_vectors():
                     f"{len(vector)} != series_probabilities length "
                     f"{series_len}"
                 )
+
+
+def test_metrics_block_populated_only_in_dev_artifact():
+    # P21b D8: dev_artifact carries a validated, generator-authored
+    # metrics block; every edge fixture keeps the {} empty state.
+    for name in _ARTIFACT_NAMES:
+        artifact = _load_artifact(name)
+        if name == "dev_artifact.json":
+            metrics.validate_metrics_summary(artifact["metrics"])
+            assert (
+                artifact["metrics"]
+                == generate_fixtures.dev_metrics_summary()
+            )
+        else:
+            assert artifact["metrics"] == {}

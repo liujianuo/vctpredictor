@@ -60,6 +60,7 @@ from pathlib import Path
 from drivers import export_predictions as ep
 from drivers import predict
 from models.greedy_veto_simulator import SimulatedVetoAction
+from presentation import metrics
 from tests._presentation_fixture_builders import (
     _make_per_map,
     _make_ranked_entry,
@@ -199,7 +200,9 @@ def _make_veto_sequence(pick_a, pick_b, decider, *, team_a_id="A",
     )
 
 
-def _export_artifact(entries, team_names, *, generated_at, output_name):
+def _export_artifact(
+    entries, team_names, *, generated_at, output_name, metrics=None
+):
     """Run the real P5 assembly chain for one artifact and write it.
 
     Drives the same code path ``ep.main`` uses, minus the CLI: one
@@ -226,6 +229,8 @@ def _export_artifact(entries, team_names, *, generated_at, output_name):
             the as-of string passed to every ``predict`` call, D8).
         output_name: The committed JSON filename under ``FIXTURE_DIR``
             (e.g. ``"edge_off_season.json"``).
+        metrics: The P21a metrics summary dict to embed, or ``None``
+            for the empty ``{}`` default (the six edge fixtures).
 
     Returns:
         The written artifact's path (``FIXTURE_DIR / output_name``).
@@ -264,6 +269,7 @@ def _export_artifact(entries, team_names, *, generated_at, output_name):
         dataset_version=_DATASET_VERSION,
         knobs=dict(_KNOBS),
         intervals_present=intervals_present,
+        metrics=metrics,
     )
     path = FIXTURE_DIR / output_name
     ep.write_artifact(artifact, path)
@@ -756,6 +762,96 @@ def _dev_fixture(match_id, scheduled_at, team_a_id, team_b_id, best_of,
     return spec, result
 
 
+def dev_metrics_summary():
+    """Build the dev artifact's populated P21a ``metrics`` block (D8).
+
+    Authors the summary shape through the real
+    :func:`presentation.metrics.build_metrics_summary` from five
+    hand-written synthetic reports, so the committed dev artifact carries
+    a schema-valid, value-complete metrics object for the methodology
+    page's numbered branch. Fixed provenance: ``dataset_version "v1"``,
+    ``model_version "unstamped"`` (equal to the dev artifact's own, so no
+    mismatch note renders) and ``summarized_at "2026-01-15T00:00:00"``.
+
+    Args:
+        Nothing.
+
+    Returns:
+        The assembled metrics summary dict.
+
+    Raises:
+        KeyError / TypeError / ValueError: Propagated from
+            :func:`presentation.metrics.build_metrics_summary` if a
+            synthetic report were malformed (a generator bug).
+    """
+    reports = {
+        "eval_report_ordinal_logit_temperature.json": {
+            "n_eval": 60,
+            "mean_rps": 0.72,
+            "mean_log_loss": 1.08,
+            "marginal_binary_accuracy": 0.55,
+        },
+        "eval_report_four_way_baseline.json": {
+            "n_eval": 60,
+            "mean_rps": 0.73,
+            "mean_log_loss": 1.12,
+            "marginal_binary_accuracy": 0.53,
+        },
+        "series_evaluation_report.json": {
+            "veto_marginalized_series": {
+                "Bo3": {
+                    "n_eval": 15,
+                    "mean_rps": 0.71,
+                    "mean_log_loss": 1.05,
+                    "marginal_binary_accuracy": 0.6,
+                },
+            },
+            "flat_series_baseline": {
+                "Bo3": {
+                    "n_eval": 15,
+                    "mean_rps": 0.75,
+                    "mean_log_loss": 1.14,
+                    "marginal_binary_accuracy": 0.5,
+                },
+            },
+            "n_samples": predict.DEFAULT_N_SAMPLES,
+            "seed": predict.DEFAULT_SEED,
+        },
+        "conditional_logit_ban_evaluation_report.json": {
+            "conditional_logit_ban": {
+                "n_steps": 60,
+                "mean_cross_entropy": 1.6,
+                "top1_accuracy": 0.45,
+                "top3_accuracy": 0.72,
+            },
+            "baseline": {
+                "mean_cross_entropy": 1.9,
+                "top1_accuracy": 0.32,
+                "top3_accuracy": 0.60,
+            },
+        },
+        "conditional_logit_pick_evaluation_report.json": {
+            "conditional_logit_pick": {
+                "n_steps": 30,
+                "mean_cross_entropy": 1.5,
+                "top1_accuracy": 0.50,
+                "top3_accuracy": 0.78,
+            },
+            "baseline": {
+                "mean_cross_entropy": 1.8,
+                "top1_accuracy": 0.38,
+                "top3_accuracy": 0.66,
+            },
+        },
+    }
+    return metrics.build_metrics_summary(
+        reports,
+        dataset_version=_DATASET_VERSION,
+        model_version=_MODEL_VERSION,
+        summarized_at="2026-01-15T00:00:00",
+    )
+
+
 def generate_dev_artifact():
     """Generate ``dev_artifact.json``: the ordinary four-fixture artifact.
 
@@ -953,6 +1049,7 @@ def generate_dev_artifact():
         _DEV_TEAM_NAMES,
         generated_at=RUN_GENERATED_AT,
         output_name="dev_artifact.json",
+        metrics=dev_metrics_summary(),
     )
 
 

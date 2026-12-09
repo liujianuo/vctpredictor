@@ -1013,6 +1013,11 @@ the same numbers the page already shows. The thresholds live in `config.json`
 under `narrative`, fixed in advance and deliberately not tuned to real output;
 an LLM layer, if ever built, is a separate endpoint (§10).
 
+A `/methodology/` page explains the two-stage architecture and the four things
+that look like bugs but aren't. It renders the held-out evaluation numbers only
+from `artifact.metrics` (the committed `metrics_summary.json`, P21a), and shows
+an empty state until that file is committed.
+
 Every screen also carries a client-side stale-data banner: when the artifact's
 `generated_at` is more than 14 days old against the viewer's clock, the page
 warns that the automatic update may have stopped. The cutoff is judged in the

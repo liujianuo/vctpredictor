@@ -2012,6 +2012,75 @@
     "seed": 2026,
     "top_n": 10
   },
-  "metrics": {},
+  "metrics": {
+    "dataset_version": "v1",
+    "model_version": "unstamped",
+    "per_map": {
+      "baseline": {
+        "marginal_binary_accuracy": 0.53,
+        "mean_log_loss": 1.12,
+        "mean_rps": 0.73
+      },
+      "model": {
+        "marginal_binary_accuracy": 0.55,
+        "mean_log_loss": 1.08,
+        "mean_rps": 0.72
+      },
+      "n_eval": 60
+    },
+    "schema_version": 1,
+    "series": {
+      "flat_baseline": {
+        "marginal_binary_accuracy": 0.5,
+        "mean_log_loss": 1.14,
+        "mean_rps": 0.75
+      },
+      "match_accuracy_se": 0.12649110640673517,
+      "n_eval": 15,
+      "n_samples": 30,
+      "seed": 2026,
+      "two_stage": {
+        "marginal_binary_accuracy": 0.6,
+        "mean_log_loss": 1.05,
+        "mean_rps": 0.71
+      }
+    },
+    "source_reports": [
+      "conditional_logit_ban_evaluation_report.json",
+      "conditional_logit_pick_evaluation_report.json",
+      "eval_report_four_way_baseline.json",
+      "eval_report_ordinal_logit_temperature.json",
+      "series_evaluation_report.json"
+    ],
+    "summarized_at": "2026-01-15T00:00:00",
+    "veto": {
+      "ban": {
+        "baseline": {
+          "mean_cross_entropy": 1.9,
+          "top1_accuracy": 0.32,
+          "top3_accuracy": 0.6
+        },
+        "model": {
+          "mean_cross_entropy": 1.6,
+          "top1_accuracy": 0.45,
+          "top3_accuracy": 0.72
+        },
+        "n_steps": 60
+      },
+      "pick": {
+        "baseline": {
+          "mean_cross_entropy": 1.8,
+          "top1_accuracy": 0.38,
+          "top3_accuracy": 0.66
+        },
+        "model": {
+          "mean_cross_entropy": 1.5,
+          "top1_accuracy": 0.5,
+          "top3_accuracy": 0.78
+        },
+        "n_steps": 30
+      }
+    }
+  },
   "model_version": "unstamped"
 }

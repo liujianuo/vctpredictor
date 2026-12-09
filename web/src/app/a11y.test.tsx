@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import Home from "./page";
 import MatchPage from "./match/[matchId]/page";
+import MethodologyPage from "./methodology/page";
 import NotFound from "./not-found";
 
 /**
@@ -108,6 +109,18 @@ describe("axe-core audit", () => {
 
   it("NotFound has no violations", async () => {
     const { container } = render(<NotFound />);
+    await expectNoViolations(container);
+  });
+
+  it("Methodology (dev_artifact.json) has no violations", async () => {
+    setArtifact("dev_artifact.json");
+    const { container } = render(await MethodologyPage());
+    await expectNoViolations(container);
+  });
+
+  it("Methodology (edge_off_season.json) has no violations", async () => {
+    setArtifact("edge_off_season.json");
+    const { container } = render(await MethodologyPage());
     await expectNoViolations(container);
   });
 });
