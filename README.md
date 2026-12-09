@@ -1047,6 +1047,16 @@ These four steps are the data head of `scripts/pipeline.sh refresh` and
 `retrain` (see §14.7). The weekly GitHub Actions workflow that runs the
 `refresh` chain end to end, gates the result and commits it is §14.8.
 
+`player_map_stats` carries an additive `player_id` column (the player's
+numeric vlr.gg id from its `/player/<id>/` link, or null when the link is
+missing), and `report.json` gains `player_rows_missing_id` — the count of
+player rows whose id is null.
+
+**Backfilling player IDs (M43a).** A cache scraped before the player-id
+column keeps `player_id` null until re-parsed, so run
+`python -m drivers.reparse_cache` (offline, no network) then
+`scripts/pipeline.sh retrain`.
+
 ### 14.2 Training
 
 ```bash

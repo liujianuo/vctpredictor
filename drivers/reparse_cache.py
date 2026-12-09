@@ -1,0 +1,117 @@
+"""Offline backfill driver: re-parse cached matches for player IDs (M43a).
+
+Runs :func:`scraper.vlr.reparse_cached_matches` over the local SQLite
+page/match cache and logs the resulting :class:`ReparseSummary`. It
+never fetches from the network — every row is re-parsed from its
+already-cached page HTML, so an existing cache gains the M43a
+``player_id`` column without a single request to vlr.gg.
+
+Runbook: ``python -m drivers.reparse_cache``, then
+``scripts/pipeline.sh retrain`` (materialise then emits ``player_id``
+and ``report.json`` gains ``player_rows_missing_id``).
+
+Exit codes:
+
+- ``0`` — no re-parse failed. A nonzero ``missing_page`` count is only
+  a warning (those rows keep ``player_id=None`` and M43b surfaces
+  them).
+- ``1`` — at least one re-parse failed (a corrupt cached row or an
+  unparseable page); those rows are left untouched.
+- ``2`` — the cache contains zero matches, which is almost certainly a
+  wrong ``--db-path``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from collections.abc import Sequence
+
+from scraper import vlr
+
+logger = logging.getLogger(__name__)
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse the reparse_cache.py command line.
+
+    Args:
+        argv: The argument list to parse; ``None`` uses ``sys.argv[1:]``.
+
+    Returns:
+        An ``argparse.Namespace`` with ``db_path`` (``str | None``,
+        the cache database path; ``None`` means ``scraper.cache``'s own
+        default).
+
+    Raises:
+        SystemExit: On invalid arguments (argparse's standard behaviour).
+    """
+    parser = argparse.ArgumentParser(
+        description=(
+            "Re-parse every cached match from its cached page HTML to "
+            "populate player_id, without touching the network."
+        )
+    )
+    parser.add_argument(
+        "--db-path",
+        default=None,
+        help=(
+            "path to the cache SQLite database (default: scraper.cache's "
+            "own default)"
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the player-ID reparse backfill and return its exit code.
+
+    Args:
+        argv: The argument list; ``None`` uses ``sys.argv[1:]``.
+
+    Returns:
+        ``0`` on success (``missing_page`` alone is a warning), ``1``
+        when any re-parse failed, ``2`` when the cache is empty.
+
+    Raises:
+        sqlite3.OperationalError: If the cache database cannot be
+            opened or queried (propagated from
+            :func:`scraper.vlr.reparse_cached_matches`).
+    """
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO, format="%(levelname)s: %(message)s"
+    )
+
+    summary = vlr.reparse_cached_matches(db_path=args.db_path)
+    logger.info(
+        "reparse summary: reparsed=%d missing_page=%d failed=%d",
+        summary.reparsed,
+        summary.missing_page,
+        summary.failed,
+    )
+    if summary.failed_ids:
+        logger.warning(
+            "failed match ids: %s", ", ".join(summary.failed_ids)
+        )
+    if summary.missing_page:
+        logger.warning(
+            "%d cached match(es) have no cached page HTML; their "
+            "player_id stays None",
+            summary.missing_page,
+        )
+
+    total = summary.reparsed + summary.missing_page + summary.failed
+    if total == 0:
+        logger.error(
+            "cache contains zero matches; is --db-path correct?"
+        )
+        return 2
+    if summary.failed:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -314,3 +314,73 @@ def test_map_result_from_dict_defaults_player_stats_to_empty():
     }
     mr = MapResult.from_dict(d)
     assert mr.player_stats == []
+
+
+# M43a: player IDs
+# --------------------------------------------------------------------------
+
+_M43A_FIXTURES = [
+    ("match_page.html", "712803"),
+    ("match_page_bo5.html", "724645"),
+    ("match_page_upcoming.html", "731400"),
+    ("match_page_bo1.html", "999001"),
+    ("match_page_blowout_multi_ot.html", "999002"),
+    ("match_page_close.html", "999003"),
+    ("match_page_multi_ot.html", "999004"),
+    ("match_page_single_ot.html", "999005"),
+]
+
+
+@pytest.mark.parametrize("filename,match_id", _M43A_FIXTURES)
+def test_parse_match_every_player_has_player_id(filename, match_id):
+    # Every per-map player row across all 8 fixtures carries a non-None,
+    # all-digit player_id parsed from its /player/<id>/ link (M43a).
+    html = (FIXTURES / filename).read_text(encoding="utf-8")
+    url = f"https://www.vlr.gg/{match_id}/x"
+    m = vlr.parse_match(html, url)
+    for map_result in m.maps:
+        for ps in map_result.player_stats:
+            assert ps.player_id is not None
+            assert ps.player_id.isdigit()
+
+
+def test_parse_match_player_ids_are_the_expected_links():
+    # match_page.html's Split map: yetujey -> "8369", xeus -> "12793",
+    # and the 10 player ids within that map are all distinct.
+    m = vlr.parse_match(MATCH_HTML, MATCH_URL)
+    split = m.maps[0]
+    by_name = {ps.player_name: ps.player_id for ps in split.player_stats}
+    assert by_name["yetujey"] == "8369"
+    assert by_name["xeus"] == "12793"
+    ids = [ps.player_id for ps in split.player_stats]
+    assert len(set(ids)) == len(ids) == 10
+
+
+def test_parse_player_stats_table_missing_player_link_gives_none():
+    # A player row whose link is not a /player/<id>/ href parses with
+    # player_id None while the other fields are unchanged (best-effort,
+    # not an error).
+    soup = BeautifulSoup(MATCH_HTML, "lxml")
+    table_el = soup.select_one(
+        ".vm-stats-game:not([data-game-id='all']) .ovw-table"
+    )
+    assert table_el is not None
+    link = table_el.select_one('a[href*="/player/"]')
+    assert link is not None
+    link["href"] = "/team/123"
+    players = vlr._parse_player_stats_table(table_el, "FUT Esports")
+    assert players[0].player_id is None
+    assert players[0].player_name
+
+
+def test_player_stats_round_trip_preserves_player_id():
+    # to_dict/from_dict preserve player_id.
+    ps = PlayerStats(player_name="x", team_name="T", player_id="8369")
+    assert PlayerStats.from_dict(ps.to_dict()).player_id == "8369"
+
+
+def test_player_stats_from_dict_defaults_player_id_none():
+    # A stats dict without player_id (written before M43a) deserializes
+    # with player_id None rather than raising.
+    d = {"player_name": "x", "team_name": "T"}
+    assert PlayerStats.from_dict(d).player_id is None

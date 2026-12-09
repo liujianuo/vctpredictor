@@ -1,0 +1,120 @@
+"""Tests for the M43a player-ID backfill (``scraper.vlr`` +
+``drivers.reparse_cache``).
+
+Every test uses a tmp SQLite cache through ``scraper.cache``'s own
+``db_path`` accessors; no network is involved (``fetch_page`` is
+monkeypatched to raise).
+"""
+
+import logging
+from pathlib import Path
+
+from drivers import reparse_cache
+from scraper import cache, vlr
+
+FIXTURES = Path(__file__).parent / "fixtures"
+MATCH_HTML = (FIXTURES / "match_page.html").read_text(encoding="utf-8")
+
+
+def _parse(url: str):
+    """Parse ``match_page.html`` under a given URL (sets the match id).
+
+    Args:
+        url: The match URL; its numeric id becomes ``match.match_id``.
+
+    Returns:
+        The parsed :class:`scraper.models.Match`.
+
+    Raises:
+        vlr.VlrParseError: If the fixture cannot be parsed (a test bug).
+    """
+    return vlr.parse_match(MATCH_HTML, url)
+
+
+def _strip_player_ids(match):
+    """Set every player's ``player_id`` to ``None`` on a match, in place.
+
+    Args:
+        match: The match to mutate.
+
+    Returns:
+        The same (mutated) match.
+
+    Raises:
+        Nothing.
+    """
+    for map_result in match.maps:
+        for player in map_result.player_stats:
+            player.player_id = None
+    return match
+
+
+def test_reparse_restores_ids_and_reports_missing_and_failed(
+    tmp_path, monkeypatch
+):
+    # Seed three cached matches: one with a page (IDs stripped), one
+    # with no cached page, and one with garbage HTML. The backfill
+    # restores the first, skips the second, and fails the third — all
+    # without touching the network.
+    db_path = str(tmp_path / "cache.sqlite3")
+
+    match1 = _strip_player_ids(_parse("https://www.vlr.gg/1/x"))
+    cache.set_cached_page(match1.url, MATCH_HTML, db_path)
+    cache.set_cached_match(match1, db_path)
+
+    match2 = _parse("https://www.vlr.gg/2/x")
+    cache.set_cached_match(match2, db_path)  # no page
+
+    match3 = _parse("https://www.vlr.gg/3/x")
+    cache.set_cached_page(match3.url, "not html", db_path)
+    cache.set_cached_match(match3, db_path)
+
+    def boom(*args, **kwargs):
+        raise AssertionError("network must not be touched")
+
+    monkeypatch.setattr(vlr, "fetch_page", boom)
+
+    summary = vlr.reparse_cached_matches(db_path)
+    assert summary.reparsed == 1
+    assert summary.missing_page == 1
+    assert summary.failed == 1
+    assert summary.failed_ids == ("3",)
+
+    restored = cache.get_cached_match("1", db_path)
+    assert restored is not None
+    assert restored.maps[0].player_stats[0].player_id == "8369"
+
+
+def test_driver_exit_codes(tmp_path, monkeypatch):
+    # Exit 2 for an empty cache; 0 for a clean run and for a
+    # missing-page-only run; 1 when any match fails.
+    db_path = str(tmp_path / "cache.sqlite3")
+    assert reparse_cache.main(["--db-path", db_path]) == 2
+
+    match1 = _strip_player_ids(_parse("https://www.vlr.gg/1/x"))
+    cache.set_cached_page(match1.url, MATCH_HTML, db_path)
+    cache.set_cached_match(match1, db_path)
+    assert reparse_cache.main(["--db-path", db_path]) == 0
+
+    # A second match with no page: missing_page is a warning, not a
+    # failure, so the exit stays 0.
+    match2 = _parse("https://www.vlr.gg/2/x")
+    cache.set_cached_match(match2, db_path)
+    assert reparse_cache.main(["--db-path", db_path]) == 0
+
+    # A third with garbage HTML: failed -> exit 1.
+    match3 = _parse("https://www.vlr.gg/3/x")
+    cache.set_cached_page(match3.url, "not html", db_path)
+    cache.set_cached_match(match3, db_path)
+    assert reparse_cache.main(["--db-path", db_path]) == 1
+
+
+def test_driver_logs_summary(tmp_path, caplog):
+    # A clean run logs the summary counts.
+    db_path = str(tmp_path / "cache.sqlite3")
+    match1 = _strip_player_ids(_parse("https://www.vlr.gg/1/x"))
+    cache.set_cached_page(match1.url, MATCH_HTML, db_path)
+    cache.set_cached_match(match1, db_path)
+    caplog.set_level(logging.INFO)
+    assert reparse_cache.main(["--db-path", db_path]) == 0
+    assert "reparsed=1" in caplog.text

@@ -421,6 +421,55 @@ def test_build_player_map_stats_drops_unfinished_map_stats():
     assert set(df["map_index"]) == {0}
 
 
+def test_player_id_column_order_and_values():
+    # M43a: player_id sits immediately after player_name, and its
+    # values flow from PlayerStats (str or None).
+    columns = materialize.PLAYER_MAP_STATS_COLUMNS
+    assert columns.index("player_id") == columns.index("player_name") + 1
+    match = _make_match("1", scores=[(13, 11)], player_stats=True)
+    match.maps[0].player_stats[0].player_id = "8369"
+    match.maps[0].player_stats[1].player_id = None
+    df = materialize.build_player_map_stats_table([match])
+    assert df.iloc[0]["player_id"] == "8369"
+    assert pd.isna(df.iloc[1]["player_id"])
+
+
+def test_sanity_report_player_rows_missing_id():
+    # M43a: player_rows_missing_id counts rows whose player_id is None.
+    match = _make_match("1", scores=[(13, 11)], player_stats=True)
+    match.maps[0].player_stats[0].player_id = "8369"
+    match.maps[0].player_stats[1].player_id = None
+    df = materialize.build_player_map_stats_table([match])
+    report = materialize.build_sanity_report(
+        {
+            "matches": pd.DataFrame([{"best_of": "Bo3"}], columns=["best_of"]),
+            "maps": pd.DataFrame(
+                [{"team1_score": 13, "team2_score": 11}],
+                columns=["team1_score", "team2_score"],
+            ),
+            "veto_actions": pd.DataFrame(
+                columns=materialize.VETO_ACTIONS_COLUMNS
+            ),
+            "player_map_stats": df,
+        },
+        {
+            "total_cached": 1,
+            "matches_skipped_invalid": 0,
+            "matches_skipped_not_completed": 0,
+        },
+        maps_skipped_incomplete=0,
+    )
+    assert report["player_rows_missing_id"] == 1
+
+
+def test_build_player_map_stats_empty_table_has_player_id_column():
+    # An empty run yields a 0-row table that still has the player_id
+    # column (and it is part of the canonical column tuple).
+    df = materialize.build_player_map_stats_table([])
+    assert len(df) == 0
+    assert "player_id" in df.columns
+
+
 # --------------------------------------------------------------------------
 # build_sanity_report
 # --------------------------------------------------------------------------
