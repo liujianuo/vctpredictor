@@ -77,9 +77,11 @@ export function Specifics({
         <p className="text-sm text-muted">
           The series evaluation fed the uncalibrated per-map model into the
           series simulation, while the live predictions use the
-          temperature-scaled one. The series numbers in the table above
+          temperature-scaled one. The published series evaluation numbers
           therefore differ slightly from what the same pipeline would
-          produce live. This is expected and documented, not a bug.
+          produce live; the per-map numbers are for the deployed,
+          temperature-scaled model. This is expected and documented, not a
+          bug.
         </p>
       </div>
 

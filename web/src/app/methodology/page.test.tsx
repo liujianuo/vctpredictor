@@ -111,6 +111,17 @@ describe("MethodologyBody — empty branch (edge_off_season)", () => {
     const caveat = container.querySelector("[data-scale-caveat]");
     expect(caveat).not.toBeNull();
     expect(caveat?.textContent).not.toMatch(/\d/);
+
+    // Finding 2: the discrepancy copy must not reference a table that
+    // does not render in the empty state, and must name the per-map
+    // table as the deployed model.
+    const discrepancy = container.querySelector(
+      '[data-specific="discrepancy"]',
+    );
+    expect(discrepancy?.textContent).not.toContain("table above");
+    expect(discrepancy?.textContent).toContain(
+      "deployed, temperature-scaled model",
+    );
   });
 });
 
@@ -135,6 +146,25 @@ describe("MethodologyBody — mismatch note", () => {
       "different model build than the predictions",
     );
   });
+
+  it.each([
+    ["artifact stamped, metrics unstamped", "abc1234", "unstamped"],
+    ["artifact unstamped, metrics stamped", "unstamped", "abc1234"],
+  ])(
+    "hides the note when one side is unstamped (%s)",
+    (_label, artifactVersion, metricsVersion) => {
+      const base = readArtifact("dev_artifact.json");
+      const artifact = {
+        ...base,
+        model_version: artifactVersion,
+        metrics: { ...base.metrics, model_version: metricsVersion },
+      };
+      const { container } = render(<MethodologyBody artifact={artifact} />);
+      expect(container.textContent).not.toContain(
+        "different model build than the predictions",
+      );
+    },
+  );
 });
 
 describe("MethodologyBody — intervals-absent sentence", () => {
