@@ -3,6 +3,36 @@
   "active_era": "2026-abyss",
   "eras": [
     {
+      "name": "2024-s1",
+      "start": "2024-04-03",
+      "end": "2024-06-25",
+      "map_pool": ["Ascent", "Bind", "Breeze", "Icebox", "Lotus", "Split", "Sunset"]
+    },
+    {
+      "name": "2024-s2-haven",
+      "start": "2024-06-25",
+      "end": "2024-07-15",
+      "map_pool": ["Ascent", "Bind", "Haven", "Icebox", "Lotus", "Split", "Sunset"]
+    },
+    {
+      "name": "2024-s2-abyss",
+      "start": "2024-07-15",
+      "end": "2025-03-26",
+      "map_pool": ["Abyss", "Ascent", "Bind", "Haven", "Icebox", "Lotus", "Sunset"]
+    },
+    {
+      "name": "2025-s1-fracture",
+      "start": "2025-03-26",
+      "end": "2025-07-16",
+      "map_pool": ["Ascent", "Fracture", "Haven", "Icebox", "Lotus", "Pearl", "Split"]
+    },
+    {
+      "name": "2025-s2-bind",
+      "start": "2025-07-16",
+      "end": "2026-04-01",
+      "map_pool": ["Ascent", "Bind", "Corrode", "Haven", "Icebox", "Lotus", "Sunset"]
+    },
+    {
       "name": "2026-s1-bind",
       "start": "2026-04-01",
       "end": "2026-05-02",

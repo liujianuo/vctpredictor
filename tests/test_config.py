@@ -95,15 +95,38 @@ def test_active_is_lazy_and_cached(monkeypatch):
     assert len(calls) == 1
 
 
-def test_real_config_has_four_eras_and_rotation():
-    # The v1 window (Stage 1 + Stage 2) straddles real pool rotations;
-    # each era must exist so every match date resolves to its pool.
+def test_real_config_has_nine_eras_and_rotation():
+    # The 2024-2026 window straddles real pool rotations; each era must
+    # exist so every match date resolves to its pool. The five
+    # pre-2026 eras come from veto evidence (M43c2); the four 2026 eras
+    # are unchanged.
     cfg = load_config()
-    assert len(cfg.eras) == 4
+    assert len(cfg.eras) == 9
     pools = {e.name: e.map_pool for e in cfg.eras}
-    assert pools["2026-s1-bind"] == ("Bind", "Breeze", "Fracture", "Haven", "Lotus", "Pearl", "Split")
-    assert pools["2026-s1-ascent"] == ("Ascent", "Breeze", "Fracture", "Haven", "Lotus", "Pearl", "Split")
-    assert pools["2026-s2-breeze"] == ("Ascent", "Breeze", "Haven", "Lotus", "Split", "Summit", "Sunset")
+    assert pools["2024-s1"] == (
+        "Ascent", "Bind", "Breeze", "Icebox", "Lotus", "Split", "Sunset"
+    )
+    assert pools["2024-s2-haven"] == (
+        "Ascent", "Bind", "Haven", "Icebox", "Lotus", "Split", "Sunset"
+    )
+    assert pools["2024-s2-abyss"] == (
+        "Abyss", "Ascent", "Bind", "Haven", "Icebox", "Lotus", "Sunset"
+    )
+    assert pools["2025-s1-fracture"] == (
+        "Ascent", "Fracture", "Haven", "Icebox", "Lotus", "Pearl", "Split"
+    )
+    assert pools["2025-s2-bind"] == (
+        "Ascent", "Bind", "Corrode", "Haven", "Icebox", "Lotus", "Sunset"
+    )
+    assert pools["2026-s1-bind"] == (
+        "Bind", "Breeze", "Fracture", "Haven", "Lotus", "Pearl", "Split"
+    )
+    assert pools["2026-s1-ascent"] == (
+        "Ascent", "Breeze", "Fracture", "Haven", "Lotus", "Pearl", "Split"
+    )
+    assert pools["2026-s2-breeze"] == (
+        "Ascent", "Breeze", "Haven", "Lotus", "Split", "Summit", "Sunset"
+    )
     assert pools["2026-abyss"] == EXPECTED_ACTIVE_POOL
 
 
@@ -159,10 +182,30 @@ def test_era_as_of_inside_window():
 
 def test_era_as_of_raises_outside_window():
     cfg = load_config()
+    # The earliest era now starts 2024-04-03, so dates before it are out
+    # of window.
     with pytest.raises(ConfigError):
-        cfg.era_as_of(date(2026, 1, 1))
+        cfg.era_as_of(date(2023, 12, 31))
     with pytest.raises(ConfigError):
-        cfg.era_as_of(date(2025, 12, 31))
+        cfg.era_as_of(date(2024, 4, 2))
+
+
+def test_era_as_of_new_2024_2025_boundaries():
+    # Each new pre-2026 era boundary resolves to the era whose window
+    # contains it (half-open [start, end)), and the 2026 boundaries are
+    # unchanged.
+    cfg = load_config()
+    assert cfg.era_as_of(date(2024, 4, 3)).name == "2024-s1"
+    assert cfg.era_as_of(date(2024, 6, 24)).name == "2024-s1"
+    assert cfg.era_as_of(date(2024, 6, 25)).name == "2024-s2-haven"
+    assert cfg.era_as_of(date(2024, 7, 14)).name == "2024-s2-haven"
+    assert cfg.era_as_of(date(2024, 7, 15)).name == "2024-s2-abyss"
+    assert cfg.era_as_of(date(2025, 3, 25)).name == "2024-s2-abyss"
+    assert cfg.era_as_of(date(2025, 3, 26)).name == "2025-s1-fracture"
+    assert cfg.era_as_of(date(2025, 7, 15)).name == "2025-s1-fracture"
+    assert cfg.era_as_of(date(2025, 7, 16)).name == "2025-s2-bind"
+    assert cfg.era_as_of(date(2026, 3, 31)).name == "2025-s2-bind"
+    assert cfg.era_as_of(date(2026, 4, 1)).name == "2026-s1-bind"
 
 
 def test_era_as_of_resolves_fixture_date_to_breeze_pool():
