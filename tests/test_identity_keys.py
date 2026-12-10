@@ -297,10 +297,14 @@ def _write_rebrand_dataset(tmp_path):
     identities.to_parquet(
         version_dir / "team_identities.parquet", index=False
     )
-    pd.DataFrame(columns=["match_id", "map_index", "player_id", "team_name"]).to_parquet(
+    pd.DataFrame(
+        columns=["match_id", "map_index", "player_id", "team_name"]
+    ).to_parquet(
         version_dir / "player_map_stats.parquet", index=False
     )
-    pd.DataFrame(columns=["map_name", "team1_score", "team2_score"]).to_parquet(
+    pd.DataFrame(
+        columns=["map_name", "team1_score", "team2_score"]
+    ).to_parquet(
         version_dir / "maps.parquet", index=False
     )
     return matches, identities, pool
@@ -317,7 +321,9 @@ def test_predictor_maps_page_to_identity_key(tmp_path, monkeypatch):
         recorded.append((team_a, team_b))
         return (0.25, 0.25, 0.25, 0.25)
 
-    def step_stub(acting_team_id, action, remaining_maps, date, matches_df, maps_df):
+    def step_stub(
+        acting_team_id, action, remaining_maps, date, matches_df, maps_df
+    ):
         probs = [0.0] * len(remaining_maps)
         probs[0] = 0.6
         if len(remaining_maps) > 1:
@@ -325,7 +331,10 @@ def test_predictor_maps_page_to_identity_key(tmp_path, monkeypatch):
         return probs
 
     def win_rate(team_id, map_name, date, matches_df, maps_df, k):
-        return SimpleNamespace(games=10)
+        return SimpleNamespace(
+            wins=5, games=10, prior=0.5, raw_rate=0.5,
+            alpha=10.0, beta=10.0, mean=0.5, variance=0.01,
+        )
 
     monkeypatch.setitem(
         predict.evaluate.MODEL_REGISTRY,
@@ -421,3 +430,105 @@ def test_teardown_i2_empty_history():
     rekeyed = identity_keys.rekey_matches(matches, identities)
     assert asof.matches_as_of("p@m2", "2026-01-08", rekeyed).empty
     assert not asof.matches_as_of("p@m1", "2026-01-08", rekeyed).empty
+
+
+def _stub_predict_models(monkeypatch, recorded):
+    """Stub the Stage-2/Stage-1/M31/enumeration wiring for ``predict``.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+        recorded: A list the recording map model appends ``(team_a,
+            team_b)`` tuples to.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        Nothing.
+    """
+    def map_model_fn(team_a, team_b, map_name, as_of_date, matches_df, pms_df):
+        recorded.append((team_a, team_b))
+        return (0.25, 0.25, 0.25, 0.25)
+
+    def step_stub(
+        acting_team_id, action, remaining_maps, date, matches_df, maps_df
+    ):
+        probs = [0.0] * len(remaining_maps)
+        probs[0] = 0.6
+        if len(remaining_maps) > 1:
+            probs[1] = 0.4
+        return probs
+
+    def win_rate(team_id, map_name, date, matches_df, maps_df, k):
+        return SimpleNamespace(
+            wins=5, games=10, prior=0.5, raw_rate=0.5,
+            alpha=10.0, beta=10.0, mean=0.5, variance=0.01,
+        )
+
+    monkeypatch.setitem(
+        predict.evaluate.MODEL_REGISTRY,
+        predict._TEMPERATURE_MAP_MODEL_KEY,
+        lambda output_dir, version: map_model_fn,
+    )
+    monkeypatch.setattr(
+        predict, "_load_veto_models", lambda output_dir, version: (None, None)
+    )
+    monkeypatch.setattr(
+        predict.conditional_logit_ban,
+        "make_veto_step_predictor_fn",
+        lambda model: step_stub,
+    )
+    monkeypatch.setattr(
+        predict.conditional_logit_pick,
+        "make_veto_step_predictor_fn",
+        lambda model: step_stub,
+    )
+    monkeypatch.setattr(
+        predict.map_win_rate, "team_map_win_rate", win_rate
+    )
+    monkeypatch.setattr(
+        predict.veto_marginalized_series,
+        "predict_series_outcome_via_veto_marginalization",
+        lambda *args, **kwargs: SimpleNamespace(
+            probabilities=(0.25, 0.25, 0.25, 0.25),
+            best_of=3,
+            outcome_order=((2, 0), (2, 1), (1, 2), (0, 2)),
+            samples=(),
+        ),
+    )
+    monkeypatch.setattr(
+        predict,
+        "_veto_sensitivity_from_prediction",
+        lambda prediction, ci_level: predict.VetoSensitivity(
+            unweighted_band_low=(0.0, 0.0, 0.0, 0.0),
+            unweighted_band_high=(0.0, 0.0, 0.0, 0.0),
+            band_widths=(0.0, 0.0, 0.0, 0.0),
+            mean_band_width=0.0,
+            weighted_mean=(0.0, 0.0, 0.0, 0.0),
+            weighted_variance=(0.0, 0.0, 0.0, 0.0),
+        ),
+    )
+    monkeypatch.setattr(
+        predict.ancestral_veto_sampler,
+        "enumerate_veto_sequences",
+        lambda *args, **kwargs: [],
+    )
+
+
+def test_predict_maps_page_to_identity_key(tmp_path, monkeypatch):
+    # make_predictor's predict closure maps the page id before the
+    # stage callables, so a P2 query after the rebrand reaches the map
+    # model with the identity's @ key.
+    _matches, _identities, pool = _write_rebrand_dataset(tmp_path)
+    recorded = []
+    _stub_predict_models(monkeypatch, recorded)
+
+    predictor = predict.make_predictor(
+        tmp_path, "v1", n_samples=2, bootstrap_models=()
+    )
+    predictor(
+        "p2", "q", "Bo3", pool, "2026-01-08T00:00:00", top_n=2,
+        event_name="VCT 2026 EMEA Stage 3",
+    )
+    assert recorded
+    assert all(team_a == "p1@m1" for team_a, _team_b in recorded)
