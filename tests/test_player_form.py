@@ -762,6 +762,7 @@ def test_no_drivers_import_in_player_form():
     assert "import drivers" not in source
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     not (
         Path("data/v1/matches.parquet").exists()

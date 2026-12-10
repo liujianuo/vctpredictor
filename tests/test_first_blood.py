@@ -1030,6 +1030,7 @@ def test_invalid_k_raises_from_both_public_functions(k):
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     not (
         Path("data/v1/matches.parquet").exists()

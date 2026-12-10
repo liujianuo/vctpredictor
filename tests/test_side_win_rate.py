@@ -1075,6 +1075,7 @@ def test_invalid_phase_raises_from_every_public_function(phase):
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     not (
         Path("data/v1/matches.parquet").exists()

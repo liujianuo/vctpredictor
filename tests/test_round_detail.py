@@ -504,6 +504,7 @@ def test_empty_input_yields_empty_schema_frame():
     assert list(result.records.columns) == [field.name for field in fields(rd.MapRoundDetail)]
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     not Path("data/v1/maps.parquet").exists(),
     reason="materialised v1 dataset not present (run materialize.py first)",

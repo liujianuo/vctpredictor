@@ -634,12 +634,12 @@ def test_default_map_pool_resolves_from_config_era():
 
 
 def test_default_map_pool_raises_config_error_when_no_era_covers_date():
-    # QUERY_DATE (2026-01-06) predates the first configured era
-    # (2026-04-01), so the config-era resolution has no pool to answer
-    # with and must fail loudly rather than guess today's pool.
+    # A cutoff before the earliest configured era (2024-04-03) has no
+    # pool to answer with, so the config-era resolution must fail
+    # loudly rather than guess today's pool.
     matches_df, maps_df = _league_tables()
     with pytest.raises(config.ConfigError):
         simulate_veto(
-            "A", "B", "Bo3", QUERY_DATE, matches_df, maps_df,
+            "A", "B", "Bo3", "2024-01-06T00:00:00", matches_df, maps_df,
             map_win_rate.DEFAULT_K,
         )
