@@ -280,6 +280,8 @@ def stub_loaders_and_refit(monkeypatch):
 
     monkeypatch.setattr(tbr.evaluate, "load_matches_table",
                         lambda output_dir, version: matches_df)
+    monkeypatch.setattr(tbr.evaluate, "load_feature_matches_table",
+                        lambda output_dir, version: matches_df)
     monkeypatch.setattr(tbr.evaluate, "load_maps_table",
                         lambda output_dir, version: maps_df)
     monkeypatch.setattr(tbr.evaluate, "load_labels_table",

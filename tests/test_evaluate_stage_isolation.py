@@ -194,6 +194,10 @@ def stub_everything(monkeypatch):
         lambda output_dir, version: matches_df,
     )
     monkeypatch.setattr(
+        evaluate_stage_isolation.evaluate, "load_feature_matches_table",
+        lambda output_dir, version: matches_df,
+    )
+    monkeypatch.setattr(
         evaluate_stage_isolation.evaluate, "load_maps_table",
         lambda output_dir, version: maps_df,
     )

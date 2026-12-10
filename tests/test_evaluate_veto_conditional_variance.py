@@ -374,6 +374,8 @@ def stub_everything(monkeypatch):
 
     monkeypatch.setattr(ecv.evaluate, "load_matches_table",
                         lambda output_dir, version: matches_df)
+    monkeypatch.setattr(ecv.evaluate, "load_feature_matches_table",
+                        lambda output_dir, version: matches_df)
     monkeypatch.setattr(ecv.evaluate, "load_maps_table",
                         lambda output_dir, version: maps_df)
     monkeypatch.setattr(ecv.evaluate, "load_splits_table",

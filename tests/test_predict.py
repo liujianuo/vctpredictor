@@ -191,6 +191,7 @@ def _install_table_stubs(monkeypatch):
         "load_matches_table",
         lambda output_dir, version: matches_df,
     )
+    _stub_identity_loaders(monkeypatch, matches_df)
     monkeypatch.setattr(
         pred.evaluate,
         "load_maps_table",
@@ -200,6 +201,45 @@ def _install_table_stubs(monkeypatch):
         pred.evaluate,
         "load_player_map_stats_table",
         lambda output_dir, version: player_map_stats_df,
+    )
+
+
+def _stub_identity_loaders(monkeypatch, matches_df):
+    """Stub the M43d2 identity loaders for 1:1 synthetic data.
+
+    The synthetic league uses raw page ids as its keys, which is exactly
+    the 1:1 identity case: the re-keyed frame equals the input and the
+    page->key mapping is the identity function. Stubs
+    ``load_feature_matches_table`` to return ``matches_df``,
+    ``load_identities_table`` to an empty identity frame, and
+    ``identity_keys.build_page_key_lookup`` to an empty lookup.
+
+    Args:
+        monkeypatch: pytest's built-in monkeypatch fixture.
+        matches_df: The 1:1 synthetic matches frame.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        Nothing.
+    """
+    monkeypatch.setattr(
+        pred.evaluate, "load_feature_matches_table",
+        lambda output_dir, version: matches_df,
+    )
+    monkeypatch.setattr(
+        pred.evaluate, "load_identities_table",
+        lambda output_dir, version: pd.DataFrame(
+            columns=[
+                "match_id", "side", "team_id", "team_name",
+                "team_identity_id", "decision", "retained",
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        pred.identity_keys, "build_page_key_lookup",
+        lambda raw_matches_df, identities_df: {},
     )
 
 
@@ -1437,6 +1477,7 @@ def test_make_predictor_missing_model_artifact_raises_file_not_found(
         "load_matches_table",
         lambda output_dir, version: matches_df,
     )
+    _stub_identity_loaders(monkeypatch, matches_df)
     monkeypatch.setattr(
         pred.evaluate,
         "load_maps_table",
@@ -2294,6 +2335,7 @@ def _install_pending_recording_stubs(monkeypatch):
         "load_matches_table",
         lambda output_dir, version: matches_df,
     )
+    _stub_identity_loaders(monkeypatch, matches_df)
     monkeypatch.setattr(
         pred.evaluate,
         "load_maps_table",
@@ -2551,6 +2593,7 @@ def test_pending_fixture_swapped_side_row_no_placeholder(
         "load_matches_table",
         lambda output_dir, version: combined,
     )
+    _stub_identity_loaders(monkeypatch, combined)
     predictor = pred.make_predictor(
         "data", "v1", n_samples=3, bootstrap_models=()
     )
@@ -3242,6 +3285,7 @@ def test_predictor_real_wiring_loads_once(tmp_path, monkeypatch):
     monkeypatch.setattr(
         pred.evaluate, "load_matches_table", counting_matches
     )
+    _stub_identity_loaders(monkeypatch, matches_df)
     monkeypatch.setattr(pred.evaluate, "load_maps_table", counting_maps)
     monkeypatch.setattr(
         pred.evaluate, "load_player_map_stats_table", counting_stats

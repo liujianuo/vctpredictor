@@ -353,6 +353,10 @@ def stub_everything(monkeypatch):
         lambda output_dir, version: matches_df,
     )
     monkeypatch.setattr(
+        erd.evaluate, "load_feature_matches_table",
+        lambda output_dir, version: matches_df,
+    )
+    monkeypatch.setattr(
         erd.evaluate, "load_maps_table",
         lambda output_dir, version: maps_df,
     )
@@ -611,6 +615,10 @@ def test_main_end_to_end_synthetic_map_arm_nonzero_ece_detects_wiring(tmp_path):
         lambda output_dir, version: matches_df,
     )
     monkeypatch.setattr(
+        erd.evaluate, "load_feature_matches_table",
+        lambda output_dir, version: matches_df,
+    )
+    monkeypatch.setattr(
         erd.evaluate, "load_maps_table",
         lambda output_dir, version: maps_df,
     )
@@ -682,6 +690,10 @@ def test_main_missing_prerequisite_artifact_raises_file_not_found(
     )
     monkeypatch.setattr(
         erd.evaluate, "load_matches_table",
+        lambda output_dir, version: matches_df,
+    )
+    monkeypatch.setattr(
+        erd.evaluate, "load_feature_matches_table",
         lambda output_dir, version: matches_df,
     )
     monkeypatch.setattr(

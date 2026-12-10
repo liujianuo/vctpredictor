@@ -542,7 +542,9 @@ def load_player_form_tables(
 
     Returns:
         A ``(matches_df, maps_df, player_map_stats_df)`` tuple of the
-        three loaded DataFrames, in that order.
+        three loaded DataFrames, in that order. ``matches_df`` is keyed
+        by the raw vlr.gg page id; production feature paths use
+        :func:`drivers.evaluate.load_feature_matches_table` instead.
 
     Raises:
         FileNotFoundError: If any Parquet file does not exist for this

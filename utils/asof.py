@@ -796,7 +796,9 @@ def load_asof_tables(
 
     Returns:
         A ``(matches_df, maps_df)`` tuple of the two loaded DataFrames,
-        in that order.
+        in that order. Both are keyed by the raw vlr.gg page id;
+        production feature paths use
+        :func:`drivers.evaluate.load_feature_matches_table` instead.
 
     Raises:
         FileNotFoundError: If either Parquet file does not exist for

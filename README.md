@@ -264,6 +264,16 @@ after this change, run `scripts/pipeline.sh refresh` locally, read
 commit the overrides — the first CI run will fail loudly (exit 3) if any
 real roster is incomplete.
 
+Every team-level feature is now keyed on the identity, not the vlr.gg
+page id. `drivers.evaluate.load_feature_matches_table` re-keys
+`matches.parquet`'s `team1_id`/`team2_id` to a feature key: an identity
+whose every side sits on one page and whose page hosts only it collapses
+to the raw page id, and anything else keeps its `team_identity_id` (which
+contains `@`). The loader raises on a missing `team_identities.parquet`
+(telling you to run the resolver), a missing side row, an extra
+`match_id`, or a `team_id` mismatch — a stale table fails rather than
+mis-keying.
+
 ---
 
 ## 4. Evaluation protocol
@@ -1177,6 +1187,13 @@ cd web && npm install && npm run dev:live   # reads ../data/v1/predictions.json
 default. `fixtures.example.json` documents the fixture-file shape. The
 scrape-fixtures-then-export pair above is the tail of
 `scripts/pipeline.sh refresh` (see §14.7).
+
+`--team-a`/`--team-b` are vlr.gg **page ids**; the predictor maps each to
+its identity feature key at the as-of date (same-date side, else the
+latest strictly-before side, else the id unchanged). A teardown that
+happens after a team's last scraped match and before a fixture cannot be
+seen (fixtures have no rosters), so that fixture uses the last known
+identity.
 
 **Metrics block (P21a).** The artifact's `metrics` object is the committed
 `data/<version>/metrics_summary.json`, embedded verbatim — the one curated

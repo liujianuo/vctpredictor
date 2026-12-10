@@ -240,6 +240,10 @@ def stub_everything(monkeypatch):
         lambda output_dir, version: matches_df,
     )
     monkeypatch.setattr(
+        evaluate_series.evaluate, "load_feature_matches_table",
+        lambda output_dir, version: matches_df,
+    )
+    monkeypatch.setattr(
         evaluate_series.evaluate, "load_maps_table",
         lambda output_dir, version: maps_df,
     )
