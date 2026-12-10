@@ -388,36 +388,91 @@ def test_override_continue_links_at_zero_retained():
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    "overrides,fragment",
     [
-        {"schema_version": 2, "overrides": []},
-        {"schema_version": 1, "overrides": [
-            {"match_id": "m1", "side": 1, "action": "bogus", "reason": "x"},
-        ]},
-        {"schema_version": 1, "overrides": [
-            {"match_id": "m1", "side": 1, "action": "new", "reason": ""},
-        ]},
-        {"schema_version": 1, "overrides": [
-            {"match_id": "m1", "side": 1, "action": "new", "reason": "x"},
-            {"match_id": "m1", "side": 1, "action": "new", "reason": "y"},
-        ]},
-        {"schema_version": 1, "overrides": [
-            {"match_id": "m1", "side": 1, "action": "roster",
-             "reason": "x", "player_ids": ["a", "b", "c", "d", "a"]},
-        ]},
-        {"schema_version": 1, "overrides": [
-            {"match_id": "m1", "side": 1, "action": "continue",
-             "reason": "x"},
-        ]},
+        ({"schema_version": 2, "overrides": []}, "schema_version"),
+        (
+            {"schema_version": 1, "overrides": [
+                {"match_id": "m1", "side": 1, "action": "bogus",
+                 "reason": "x"},
+            ]},
+            "overrides[0]",
+        ),
+        (
+            {"schema_version": 1, "overrides": [
+                {"match_id": "m1", "side": 1, "action": "new",
+                 "reason": ""},
+            ]},
+            "overrides[0]",
+        ),
+        (
+            {"schema_version": 1, "overrides": [
+                {"match_id": "m1", "side": 1, "action": "new",
+                 "reason": "x"},
+                {"match_id": "m1", "side": 1, "action": "new",
+                 "reason": "y"},
+            ]},
+            "overrides[1]",
+        ),
+        (
+            {"schema_version": 1, "overrides": [
+                {"match_id": "m1", "side": 1, "action": "roster",
+                 "reason": "x", "player_ids": ["a", "b", "c", "d", "a"]},
+            ]},
+            "distinct",
+        ),
+        (
+            {"schema_version": 1, "overrides": [
+                {"match_id": "m1", "side": 1, "action": "continue",
+                 "reason": "x"},
+            ]},
+            "from_match_id",
+        ),
+        (
+            {"schema_version": 1, "overrides": [
+                {"match_id": "m1", "side": 1, "action": "new",
+                 "reason": "x", "player_ids": ["a", "b", "c", "d"]},
+            ]},
+            "5",
+        ),
+        (
+            {"schema_version": 1, "overrides": ["not-an-object"]},
+            "overrides[0]",
+        ),
+        (
+            {"schema_version": 1, "overrides": [
+                {"match_id": "m1", "side": 3, "action": "new",
+                 "reason": "x"},
+            ]},
+            "side",
+        ),
+        (
+            {"schema_version": 1, "overrides": [
+                {"match_id": "m1", "side": True, "action": "new",
+                 "reason": "x"},
+            ]},
+            "side",
+        ),
     ],
 )
-def test_override_validation_exits_2(tmp_path, overrides):
-    # Each structural override error gives exit 2 with the entry index
-    # (or schema) in the message.
+def test_override_validation_exits_2(tmp_path, capsys, overrides, fragment):
+    # Each structural override error gives exit 2 and names the entry
+    # index (or field) in the stderr message. Uses a tmp output dir with
+    # valid synthetic tables, never the real repo data/.
     path = tmp_path / "overrides.json"
     path.write_text(json.dumps(overrides))
-    code = ri.main(["--overrides", str(path)])
+    _write_tables(
+        tmp_path,
+        [("m1", "2026-01-01", "tA", "Alpha", A, "tB", "Beta", B)],
+    )
+    code = ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", str(path)]
+    )
     assert code == 2
+    err = capsys.readouterr().err
+    assert "invalid overrides" in err
+    assert fragment in err
 
 
 def test_override_continue_source_unresolved():
@@ -537,3 +592,147 @@ def _empty_overrides(tmp_path):
         json.dumps({"schema_version": 1, "overrides": []})
     )
     return str(path)
+
+
+def _write_tables(tmp_path, specs, version="v1"):
+    """Write ``matches`` and ``player_map_stats`` parquet under tmp.
+
+    Args:
+        tmp_path: The pytest tmp dir.
+        specs: The compact match specs (see :func:`_frames`).
+        version: The version subdirectory name.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If the parquet files cannot be written.
+    """
+    matches_df, pms_df = _frames(specs)
+    version_dir = tmp_path / version
+    version_dir.mkdir(parents=True, exist_ok=True)
+    matches_df.to_parquet(
+        version_dir / "matches.parquet", index=False
+    )
+    pms_df.to_parquet(
+        version_dir / "player_map_stats.parquet", index=False
+    )
+
+
+def test_override_target_not_in_data_exits_2(tmp_path, capsys):
+    # A target (match_id, side) not in the data is an exit-2 error.
+    _write_tables(
+        tmp_path,
+        [("m1", "2026-01-01", "tA", "Alpha", A, "tB", "Beta", B)],
+    )
+    path = tmp_path / "overrides.json"
+    path.write_text(json.dumps({
+        "schema_version": 1,
+        "overrides": [{"match_id": "m9", "side": 1, "action": "new",
+                       "reason": "x"}],
+    }))
+    code = ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", str(path)]
+    )
+    assert code == 2
+    assert "not in data" in capsys.readouterr().err
+
+
+def test_override_from_not_earlier_exits_2(tmp_path, capsys):
+    # A continue whose from side is not chronologically earlier is an
+    # exit-2 error.
+    _write_tables(
+        tmp_path,
+        [
+            ("m1", "2026-01-01", "tA", "Alpha", A, "tB", "Beta", B),
+            ("m2", "2026-01-08", "tA", "Alpha", A, "tB", "Beta", B),
+        ],
+    )
+    path = tmp_path / "overrides.json"
+    path.write_text(json.dumps({
+        "schema_version": 1,
+        "overrides": [{
+            "match_id": "m1", "side": 1, "action": "continue",
+            "reason": "x", "from_match_id": "m2", "from_side": 1,
+        }],
+    }))
+    code = ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", str(path)]
+    )
+    assert code == 2
+    assert "not before" in capsys.readouterr().err
+
+
+def test_stale_table_removed_on_early_exit(tmp_path):
+    # A successful run writes the table; a later exit-2 run (bad
+    # overrides) removes it, and so does an exit-1 run (missing pms).
+    _write_tables(
+        tmp_path,
+        [("m1", "2026-01-01", "tA", "Alpha", A, "tB", "Beta", B)],
+    )
+    empty = _empty_overrides(tmp_path)
+    assert ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", empty]
+    ) == 0
+    table = tmp_path / "v1" / "team_identities.parquet"
+    assert table.exists()
+
+    bad = tmp_path / "bad_overrides.json"
+    bad.write_text(json.dumps({"schema_version": 2, "overrides": []}))
+    assert ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", str(bad)]
+    ) == 2
+    assert not table.exists()
+
+    # Re-create a stale table, then an input error removes it too.
+    pd.DataFrame(columns=ri._TABLE_COLUMNS).to_parquet(table, index=False)
+    (tmp_path / "v1" / "player_map_stats.parquet").unlink()
+    assert ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", empty]
+    ) == 1
+    assert not table.exists()
+
+
+def test_shuffle_determinism(tmp_path):
+    # Shuffling the input frames' row order gives an identical table and
+    # report (the resolver sorts chronologically).
+    specs = [
+        ("m1", "2026-01-01", "tA", "Alpha", A, "tB", "Beta", B),
+        ("m2", "2026-01-08", "tA", "Alpha", A, "tB", "Beta", B),
+    ]
+    _write_tables(tmp_path, specs, version="v1")
+    empty = _empty_overrides(tmp_path)
+    assert ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", empty]
+    ) == 0
+    table1 = pd.read_parquet(tmp_path / "v1" / "team_identities.parquet")
+    report1 = json.loads(
+        (tmp_path / "v1" / "identity_transitions.json").read_text()
+    )
+
+    matches_df, pms_df = _frames(specs)
+    matches_df = matches_df.sample(frac=1, random_state=0).reset_index(
+        drop=True
+    )
+    pms_df = pms_df.sample(frac=1, random_state=1).reset_index(drop=True)
+    (tmp_path / "v2").mkdir(parents=True)
+    matches_df.to_parquet(tmp_path / "v2" / "matches.parquet", index=False)
+    pms_df.to_parquet(
+        tmp_path / "v2" / "player_map_stats.parquet", index=False
+    )
+    assert ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v2",
+         "--overrides", empty]
+    ) == 0
+    table2 = pd.read_parquet(tmp_path / "v2" / "team_identities.parquet")
+    report2 = json.loads(
+        (tmp_path / "v2" / "identity_transitions.json").read_text()
+    )
+    assert table1.equals(table2)
+    assert report1 == report2

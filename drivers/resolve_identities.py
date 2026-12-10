@@ -256,7 +256,7 @@ def load_overrides(path: str | Path) -> dict[tuple[str, int], dict[str, Any]]:
         reason = entry.get("reason")
         if not isinstance(match_id, str) or not match_id:
             raise OverridesError(f"overrides[{index}] match_id missing")
-        if side not in (1, 2):
+        if side not in (1, 2) or type(side) is not int:
             raise OverridesError(f"overrides[{index}] side must be 1 or 2")
         if action not in ("roster", "new", "continue"):
             raise OverridesError(
@@ -280,7 +280,9 @@ def load_overrides(path: str | Path) -> dict[tuple[str, int], dict[str, Any]]:
         if action == "continue":
             from_match_id = entry.get("from_match_id")
             from_side = entry.get("from_side")
-            if not isinstance(from_match_id, str) or from_side not in (1, 2):
+            if not isinstance(from_match_id, str) or (
+                from_side not in (1, 2) or type(from_side) is not int
+            ):
                 raise OverridesError(
                     f"overrides[{index}] continue needs "
                     "from_match_id and from_side"
@@ -635,6 +637,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=logging.INFO, format="%(levelname)s: %(message)s"
     )
 
+    output_dir = Path(args.output_dir)
+    version_dir = output_dir / args.version
+
+    # D4 stale-output safety: drop any previous table before anything
+    # else, so an early exit (invalid overrides, missing tables) can
+    # never leave a usable-looking table behind.
+    table_path = version_dir / _TABLE_FILENAME
+    if table_path.exists():
+        table_path.unlink()
+
     try:
         overrides = load_overrides(args.overrides)
     except (OSError, ValueError, OverridesError) as exc:
@@ -644,8 +656,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
-    output_dir = Path(args.output_dir)
-    version_dir = output_dir / args.version
     matches_path = version_dir / "matches.parquet"
     pms_path = version_dir / "player_map_stats.parquet"
     try:
@@ -722,12 +732,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         encoding="utf-8",
     )
 
-    # Stale-output safety: always drop a previous table, then write only
-    # on a fully-resolved run.
-    table_path = version_dir / _TABLE_FILENAME
-    if table_path.exists():
-        table_path.unlink()
-
+    # Stale-output safety was handled at the top of main; write only on
+    # a fully-resolved run.
     logger.info(
         "resolved %d matches (%d sides) into %d identities; "
         "overrides_applied=%d unresolved=%d",
