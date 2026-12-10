@@ -254,10 +254,11 @@ error, `2` invalid overrides, `3` unresolved. The checked-in
 incomplete five), a `new` identity (a deliberate split), or a `continue`
 (a deliberate merge), each with a required `reason`.
 
-The resolver and the M43a cache backfill now run automatically in
-`refresh` and `retrain`, right after `materialize`; an exit `3` stops the
-chain. Fix it by editing `team_identity_overrides.json` until the resolver
-exits 0, then commit the overrides. **Before the first scheduled run**
+The M43a cache backfill (`reparse_cache`) now runs automatically after
+`scrape` in `refresh` and `retrain`, and the resolver runs right after
+`materialize`; an exit `3` stops the chain. Fix it by editing
+`team_identity_overrides.json` until the resolver exits 0, then commit the
+overrides. **Before the first scheduled run**
 after this change, run `scripts/pipeline.sh refresh` locally, read
 `data/v1/identity_transitions.json`, add overrides until it exits 0, and
 commit the overrides — the first CI run will fail loudly (exit 3) if any
@@ -1286,8 +1287,8 @@ Contract and options:
   code. A nonzero exit from any driver stops the chain — including
   `scrape`/`scrape_fixtures` exit `3` (robots-disallowed only), the resolver's
   `2` (invalid overrides) and `3` (unresolved team identities), and
-  `reparse_cache`'s `2` (empty cache) — so the export never runs on a stale
-  `upcoming_fixtures.json`.
+  `reparse_cache`'s `2` (empty cache) — so nothing downstream runs on stale
+  or unresolved inputs.
 
 The scheduled GitHub Actions workflow that runs `refresh`, delta-checks the
 result and commits `predictions.json` is §14.8.

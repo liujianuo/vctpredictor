@@ -195,12 +195,19 @@ def test_pipeline_step_invokes_refresh_chain():
 
 def test_rc_labels_name_resolver_and_reparse_sources():
     # M43d1: exit 2 can now be an invalid overrides or empty cache, and
-    # exit 3 an unresolved team identity, so the notify-failure labels
-    # must point the reader at those sources.
-    text = _load()
-    assert "overrides" in text
-    assert "identities" in text
-    assert "empty cache" in text
+    # exit 3 an unresolved team identity. Assert on the exact `case`
+    # arms so a revert of either label fails, not on whole-file
+    # substrings ("identities" also appears in the header comment).
+    lines = _load().splitlines()
+    rc2 = next(
+        line for line in lines if line.strip().startswith("2) rc_label=")
+    )
+    rc3 = next(
+        line for line in lines if line.strip().startswith("3) rc_label=")
+    )
+    assert "overrides" in rc2
+    assert "empty cache" in rc2
+    assert "identities" in rc3
 
 
 def test_job_gated_on_master_ref():
