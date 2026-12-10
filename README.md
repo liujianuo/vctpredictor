@@ -254,9 +254,14 @@ error, `2` invalid overrides, `3` unresolved. The checked-in
 incomplete five), a `new` identity (a deliberate split), or a `continue`
 (a deliberate merge), each with a required `reason`.
 
-Runbook: `python -m drivers.reparse_cache` (M43a backfill), then
-`scripts/pipeline.sh retrain`, then `python -m drivers.resolve_identities`,
-fixing overrides until it exits 0. This is not yet in the pipeline (M43d).
+The resolver and the M43a cache backfill now run automatically in
+`refresh` and `retrain`, right after `materialize`; an exit `3` stops the
+chain. Fix it by editing `team_identity_overrides.json` until the resolver
+exits 0, then commit the overrides. **Before the first scheduled run**
+after this change, run `scripts/pipeline.sh refresh` locally, read
+`data/v1/identity_transitions.json`, add overrides until it exits 0, and
+commit the overrides — the first CI run will fail loudly (exit 3) if any
+real roster is incomplete.
 
 ---
 
@@ -1062,12 +1067,14 @@ pip install -r requirements.txt
 
 ```bash
 python -m drivers.scrape                      # polite, cached, robots-aware
+python -m drivers.reparse_cache               # offline player-id backfill
 python -m drivers.materialize --version v1    # matches, maps, veto_actions, player_map_stats
+python -m drivers.resolve_identities --version v1  # team_identity_id
 python -m drivers.labels     --version v1     # four-way labels plus signed margin
 python -m drivers.splits     --version v1     # chronological train/test split
 ```
 
-These four steps are the data head of `scripts/pipeline.sh refresh` and
+These steps are the data head of `scripts/pipeline.sh refresh` and
 `retrain` (see §14.7). The weekly GitHub Actions workflow that runs the
 `refresh` chain end to end, gates the result and commits it is §14.8.
 
@@ -1076,10 +1083,9 @@ numeric vlr.gg id from its `/player/<id>/` link, or null when the link is
 missing), and `report.json` gains `player_rows_missing_id` — the count of
 player rows whose id is null.
 
-**Backfilling player IDs (M43a).** A cache scraped before the player-id
-column keeps `player_id` null until re-parsed, so run
-`python -m drivers.reparse_cache` (offline, no network) then
-`scripts/pipeline.sh retrain`.
+**Backfilling player IDs (M43a).** The `reparse_cache` step now runs
+automatically after `scrape` in both chains, so a cache scraped before the
+player-id column is re-parsed offline (no network) on every refresh/retrain.
 
 ### 14.2 Training
 
@@ -1229,26 +1235,30 @@ one `--version` and `--output-dir` through every versioned driver and stops at
 the first nonzero exit, propagating that driver's code.
 
 ```bash
-scripts/pipeline.sh refresh                 # scheduled chain, 5 steps
-scripts/pipeline.sh retrain                 # triggered refit, 12 steps
+scripts/pipeline.sh refresh                 # scheduled chain, 7 steps
+scripts/pipeline.sh retrain                 # triggered refit, 14 steps
 scripts/pipeline.sh report                  # reproducible-results chain, 19 steps
 ```
 
-**`refresh`** runs `scrape` → `materialize` → `labels` → `scrape_fixtures` →
-`export_predictions`, against the already-fitted artifacts. The fixture scrape
-runs immediately before the export so the export reads the file this run wrote.
+**`refresh`** runs `scrape` → `reparse_cache` → `materialize` →
+`resolve_identities` → `labels` → `scrape_fixtures` → `export_predictions`,
+against the already-fitted artifacts. The fixture scrape runs immediately
+before the export so the export reads the file this run wrote; the resolver
+runs right after `materialize` so an unresolved side stops the chain before
+labels/training/export.
 
-**`retrain`** runs the data head first (`scrape`, `materialize`, `labels`), then
-`splits`, then the five export-consumed trainers in dependency order
-(`train_ordinal_logit`, `train_temperature_scaling`,
-`train_conditional_logit_ban`, `train_conditional_logit_pick`,
-`train_bootstrap_replicates`), then `model_provenance` (which stamps only after
-every trainer has succeeded), then the refresh tail (`scrape_fixtures`,
-`export_predictions`). Running the data head first is a deliberate deviation
-from the roadmap's literal "splits → … then refresh" order: Parquet is
-gitignored, so `splits` has no input on a fresh checkout. Every refresh step
-still runs exactly once. `train_binary_logit` and `train_multinomial_logit` are
-evaluation baselines and are not run here.
+**`retrain`** runs the data head first (`scrape`, `reparse_cache`,
+`materialize`, `resolve_identities`, `labels`), then `splits`, then the five
+export-consumed trainers in dependency order (`train_ordinal_logit`,
+`train_temperature_scaling`, `train_conditional_logit_ban`,
+`train_conditional_logit_pick`, `train_bootstrap_replicates`), then
+`model_provenance` (which stamps only after every trainer has succeeded),
+then the refresh tail (`scrape_fixtures`, `export_predictions`). Running the
+data head first is a deliberate deviation from the roadmap's literal
+"splits → … then refresh" order: Parquet is gitignored, so `splits` has no
+input on a fresh checkout. Every refresh step still runs exactly once.
+`train_binary_logit` and `train_multinomial_logit` are evaluation baselines
+and are not run here.
 
 Before training, `retrain` removes any existing `model_provenance.json`, so a
 half-finished retrain never leaves a stale completed stamp next to a new
@@ -1274,8 +1284,10 @@ Contract and options:
 - `PYTHON=` overrides the interpreter (`python` by default).
 - Exit codes: `0` success, `64` usage error, otherwise the failing driver's own
   code. A nonzero exit from any driver stops the chain — including
-  `scrape`/`scrape_fixtures` exit `3` (robots-disallowed only) — so the export
-  never runs on a stale `upcoming_fixtures.json`.
+  `scrape`/`scrape_fixtures` exit `3` (robots-disallowed only), the resolver's
+  `2` (invalid overrides) and `3` (unresolved team identities), and
+  `reparse_cache`'s `2` (empty cache) — so the export never runs on a stale
+  `upcoming_fixtures.json`.
 
 The scheduled GitHub Actions workflow that runs `refresh`, delta-checks the
 result and commits `predictions.json` is §14.8.
@@ -1308,8 +1320,10 @@ both gated on `refs/heads/master`:
   `workflow_dispatch`, with a `baseline_reset` boolean input.
 
 ```bash
-scripts/pipeline.sh refresh --version v1   # scrape -> materialize -> labels
-                                           #   -> scrape_fixtures -> export_predictions
+scripts/pipeline.sh refresh --version v1   # scrape -> reparse_cache ->
+                                           #   materialize -> resolve_identities
+                                           #   -> labels -> scrape_fixtures ->
+                                           #   export_predictions
 ```
 
 **Event-window gate (D1).** The six-hourly schedule is a self-gating
@@ -1456,12 +1470,13 @@ On failure it uses the label `refresh-failure`; on a zero-fixture `ALERT`,
 the step comments on an existing open issue of that label rather than opening a
 duplicate. The failure body names the run URL, the trigger (`weekly`,
 `event-window` or `manual`, from the gate job), the first failed step, and the
-pipeline exit code with its label: `1` driver error, `2` robots.txt fetch
-failed or a delta/config usage error, `3` robots.txt disallowed (with a "policy
-question — see P23 robots note" tag), `64` pipeline usage error. Robots exit `3`
-is **not** special-cased in the control flow — it fails the job like any other
-nonzero code; the notification and summary make the policy question visible
-(D9).
+pipeline exit code with its label: `1` driver error, `2` usage/config error
+(robots fetch, delta, overrides or an empty cache — see the run log's
+`FAILED at [k/n]` line), `3` robots.txt disallowed or unresolved team
+identities (see the run log's `FAILED at [k/n]` line), `64` pipeline usage
+error. Robots exit `3` and an unresolved identity are **not** special-cased
+in the control flow — they fail the job like any other nonzero code; the
+notification and summary make the policy question visible (D9).
 
 **Auto-close on recovery (D5).** After a successful run, a `close-recovered`
 step (with `continue-on-error: true`) closes every open `refresh-failure`

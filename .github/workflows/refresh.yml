@@ -13,9 +13,10 @@
 #             artifacts, then gates the fresh data/v1/predictions.json
 #             before committing it, so git history is the prediction
 #             log. The gates, in order:
-#               1. pipeline       scrape -> materialize -> labels ->
+#               1. pipeline       scrape -> reparse_cache -> materialize
+#                                 -> resolve_identities -> labels ->
 #                                 scrape_fixtures -> export_predictions
-#                                 (5 steps; stops at the first nonzero
+#                                 (7 steps; stops at the first nonzero
 #                                 exit and propagates its code).
 #               2. tracked-guard  the refresh chain must not modify any
 #                                 tracked path other than
@@ -387,8 +388,8 @@ jobs:
             else
               case "${PIPELINE_RC}" in
                 1) rc_label="driver error" ;;
-                2) rc_label="robots.txt fetch failed or delta/config usage error" ;;
-                3) rc_label="robots.txt disallowed — policy question (see P23 robots note)" ;;
+                2) rc_label="usage/config error: robots fetch, delta, overrides or empty cache — see FAILED line in run log" ;;
+                3) rc_label="robots.txt disallowed or unresolved team identities — see FAILED line in run log" ;;
                 64) rc_label="pipeline usage error" ;;
                 *) rc_label="unknown" ;;
               esac
