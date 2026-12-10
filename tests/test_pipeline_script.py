@@ -123,7 +123,7 @@ def _driver_argv(line):
 
 
 def test_refresh_argv_exact(tmp_path):
-    # The 5 refresh steps run in D4 order with exact argv.
+    # The 7 refresh steps run in D1 order with exact argv.
     out = tmp_path / "out"
     proc, log = _run(
         ["refresh", "--version", "v9", "--output-dir", str(out)], tmp_path
@@ -131,7 +131,15 @@ def test_refresh_argv_exact(tmp_path):
     assert proc.returncode == 0
     expected = [
         ["drivers.scrape"],
+        ["drivers.reparse_cache"],
         ["drivers.materialize", "--version", "v9", "--output-dir", str(out)],
+        [
+            "drivers.resolve_identities",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
         ["drivers.labels", "--version", "v9", "--output-dir", str(out)],
         [
             "drivers.scrape_fixtures",
@@ -149,12 +157,12 @@ def test_refresh_argv_exact(tmp_path):
         ],
     ]
     assert [_driver_argv(line) for line in log] == expected
-    assert "[5/5]" in proc.stderr
-    assert "refresh ok (5 steps)" in proc.stderr
+    assert "[7/7]" in proc.stderr
+    assert "refresh ok (7 steps)" in proc.stderr
 
 
 def test_retrain_argv_exact(tmp_path):
-    # The 12 retrain steps run in item 2's order with exact argv.
+    # The 14 retrain steps run in item 2's order with exact argv.
     out = tmp_path / "out"
     proc, log = _run(
         ["retrain", "--version", "v9", "--output-dir", str(out)], tmp_path
@@ -163,7 +171,9 @@ def test_retrain_argv_exact(tmp_path):
     modules = [_driver_argv(line)[0] for line in log]
     assert modules == [
         "drivers.scrape",
+        "drivers.reparse_cache",
         "drivers.materialize",
+        "drivers.resolve_identities",
         "drivers.labels",
         "drivers.splits",
         "drivers.train_ordinal_logit",
@@ -193,7 +203,7 @@ def test_retrain_argv_exact(tmp_path):
     assert "--fixtures" not in ep_argv
     # scrape runs exactly once (D5 avoids the double scrape).
     assert modules.count("drivers.scrape") == 1
-    assert "retrain ok (12 steps)" in proc.stderr
+    assert "retrain ok (14 steps)" in proc.stderr
 
 
 def test_refresh_defaults(tmp_path):
@@ -201,7 +211,8 @@ def test_refresh_defaults(tmp_path):
     proc, log = _run(["refresh"], tmp_path)
     assert proc.returncode == 0
     assert _driver_argv(log[0]) == ["drivers.scrape"]
-    assert _driver_argv(log[1]) == [
+    assert _driver_argv(log[1]) == ["drivers.reparse_cache"]
+    assert _driver_argv(log[2]) == [
         "drivers.materialize",
         "--version",
         "v1",
@@ -236,7 +247,7 @@ def test_stop_on_failure(tmp_path, subcommand, fail_module, code):
     failing = "drivers." + fail_module
     assert failing in modules
     assert modules[modules.index(failing) + 1 :] == []
-    total = {"refresh": 5, "retrain": 12, "report": 19}[subcommand]
+    total = {"refresh": 7, "retrain": 14, "report": 19}[subcommand]
     failing_idx = modules.index(failing) + 1
     args_part = (
         ""
@@ -368,13 +379,53 @@ def test_flag_equals_form(tmp_path):
     )
     assert proc.returncode == 0
     assert _driver_argv(log[0]) == ["drivers.scrape"]
-    assert _driver_argv(log[1]) == [
+    assert _driver_argv(log[1]) == ["drivers.reparse_cache"]
+    assert _driver_argv(log[2]) == [
         "drivers.materialize",
         "--version",
         "v9",
         "--output-dir",
         str(out),
     ]
+
+
+def test_data_head_ordering_and_unversioned_reparse(tmp_path):
+    # In both chains, scrape < reparse_cache < materialize <
+    # resolve_identities < labels, and reparse_cache receives no args.
+    for subcommand in ("refresh", "retrain"):
+        out = tmp_path / "out"
+        proc, log = _run(
+            [subcommand, "--version", "v9", "--output-dir", str(out)],
+            tmp_path,
+        )
+        assert proc.returncode == 0
+        modules = [_driver_argv(line)[0] for line in log]
+        for a, b in [
+            ("drivers.scrape", "drivers.reparse_cache"),
+            ("drivers.reparse_cache", "drivers.materialize"),
+            ("drivers.materialize", "drivers.resolve_identities"),
+            ("drivers.resolve_identities", "drivers.labels"),
+        ]:
+            assert modules.index(a) < modules.index(b)
+        reparse_idx = modules.index("drivers.reparse_cache")
+        assert _driver_argv(log[reparse_idx]) == ["drivers.reparse_cache"]
+
+
+def test_resolve_identities_failure_stops_refresh(tmp_path):
+    # A resolver exit 3 stops refresh at [4/7], before labels and export.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["refresh", "--version", "v9", "--output-dir", str(out)],
+        tmp_path,
+        FAKE_FAIL_MODULE="resolve_identities",
+        FAKE_FAIL_CODE="3",
+    )
+    assert proc.returncode == 3
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules.index("drivers.resolve_identities") == 3
+    assert "drivers.labels" not in modules
+    assert "drivers.export_predictions" not in modules
+    assert "FAILED at [4/7] resolve_identities" in proc.stderr
 
 
 def _report_expected(version, output_dir):

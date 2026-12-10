@@ -4,12 +4,14 @@
 #
 # Three entry points (decision F):
 #   refresh  the scheduled chain that runs against already-fitted
-#            artifacts: scrape, materialize, labels, scrape_fixtures,
-#            export_predictions (5 steps).
+#            artifacts: scrape, reparse_cache, materialize,
+#            resolve_identities, labels, scrape_fixtures,
+#            export_predictions (7 steps).
 #   retrain  the explicitly-triggered chain that refits the five
 #            export-consumed trainers in a safe order, stamps
 #            model_provenance.json last, then runs the refresh tail
-#            (12 steps): scrape, materialize, labels, splits,
+#            (14 steps): scrape, reparse_cache, materialize,
+#            resolve_identities, labels, splits,
 #            train_ordinal_logit, train_temperature_scaling,
 #            train_conditional_logit_ban, train_conditional_logit_pick,
 #            train_bootstrap_replicates, model_provenance,
@@ -34,9 +36,9 @@ Usage: scripts/pipeline.sh <refresh|retrain|report> \
 
 Sequence the existing python -m drivers.* CLIs end to end.
 
-  refresh  data head + fixture scrape + export (5 steps)
+  refresh  data head + fixture scrape + export (7 steps)
   retrain  data head, splits, the five export-consumed trainers, the
-           provenance stamp, then the refresh tail (12 steps)
+           provenance stamp, then the refresh tail (14 steps)
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
            (19 steps); run after retrain
@@ -197,7 +199,7 @@ run_chain() {
         && "$module" == "train_ordinal_logit" ]]; then
       rm_stale_stamp
     fi
-    if [[ "$module" == "scrape" ]]; then
+    if [[ "$module" == "scrape" || "$module" == "reparse_cache" ]]; then
       run_step "$index" "$total" "$module" ${extra[@]+"${extra[@]}"}
     else
       run_step "$index" "$total" "$module" ${extra[@]+"${extra[@]}"} \
@@ -207,9 +209,12 @@ run_chain() {
   printf 'pipeline: %s ok (%s steps)\n' "$subcommand" "$total" >&2
 }
 
-refresh_modules=(scrape materialize labels scrape_fixtures export_predictions)
+refresh_modules=(
+  scrape reparse_cache materialize resolve_identities labels
+  scrape_fixtures export_predictions
+)
 retrain_modules=(
-  scrape materialize labels splits
+  scrape reparse_cache materialize resolve_identities labels splits
   train_ordinal_logit train_temperature_scaling
   train_conditional_logit_ban train_conditional_logit_pick
   train_bootstrap_replicates model_provenance
