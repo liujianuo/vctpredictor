@@ -35,6 +35,17 @@
     "https://www.vlr.gg/event/matches/2976/vct-2026-emea-stage-2/?group=upcoming",
     "https://www.vlr.gg/event/matches/2863/vct-2026-emea-stage-1/?group=upcoming"
   ],
+  "history_event_urls": [
+    "https://www.vlr.gg/event/matches/1998/champions-tour-2024-emea-stage-1/?group=completed",
+    "https://www.vlr.gg/event/matches/2094/champions-tour-2024-emea-stage-2/?group=completed",
+    "https://www.vlr.gg/event/matches/2380/vct-2025-emea-stage-1/?group=completed",
+    "https://www.vlr.gg/event/matches/2498/vct-2025-emea-stage-2/?group=completed"
+  ],
+  "dataset_scopes": {
+    "v1": {
+      "from": "2026-04-01"
+    }
+  },
   "narrative": {
     "min_vetos_backing": 2,
     "flip_min_p_played": 0.25,

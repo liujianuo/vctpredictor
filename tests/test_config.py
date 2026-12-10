@@ -399,6 +399,121 @@ def test_error_fixture_event_urls_not_list(tmp_path):
         load_config(write_json(tmp_path, data))
 
 
+# --------------------------------------------------------------------------
+# history_event_urls (M43c D1) — optional, same per-entry rules
+# --------------------------------------------------------------------------
+
+
+def test_history_event_urls_absent_defaults_empty(tmp_path):
+    # The key is optional: a config written before M43c must still load
+    # with history_event_urls == ().
+    cfg = load_config(write_json(tmp_path, base_config_data()))
+    assert cfg.history_event_urls == ()
+
+
+def test_history_event_urls_preserved_in_order(tmp_path):
+    data = base_config_data()
+    data["history_event_urls"] = [
+        (
+            "https://www.vlr.gg/event/matches/1998/"
+            "champions-tour-2024-emea-stage-1/?group=completed"
+        ),
+        (
+            "https://www.vlr.gg/event/matches/2094/"
+            "champions-tour-2024-emea-stage-2/?group=completed"
+        ),
+    ]
+    cfg = load_config(write_json(tmp_path, data))
+    assert cfg.history_event_urls == tuple(data["history_event_urls"])
+
+
+def test_error_history_event_url_not_vlr(tmp_path):
+    data = base_config_data()
+    data["history_event_urls"] = ["https://example.com/event/matches/1/foo"]
+    with pytest.raises(ConfigError, match="vlr.gg"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_duplicate_history_event_url(tmp_path):
+    data = base_config_data()
+    url = (
+        "https://www.vlr.gg/event/matches/1998/"
+        "champions-tour-2024-emea-stage-1/?group=completed"
+    )
+    data["history_event_urls"] = [url, url]
+    with pytest.raises(ConfigError, match="duplicate history_event_urls"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_real_config_loads_history_event_urls():
+    cfg = load_config()
+    assert len(cfg.history_event_urls) == 4
+    assert all(
+        u.startswith("https://www.vlr.gg/event/")
+        for u in cfg.history_event_urls
+    )
+    assert all("group=completed" in u for u in cfg.history_event_urls)
+
+
+# --------------------------------------------------------------------------
+# dataset_scopes (M43c D3) — optional version -> from-date floor
+# --------------------------------------------------------------------------
+
+
+def test_dataset_scopes_absent_defaults_empty(tmp_path):
+    # The key is optional: absent means every cached completed match is
+    # materialised, i.e. the pre-M43c behaviour.
+    cfg = load_config(write_json(tmp_path, base_config_data()))
+    assert dict(cfg.dataset_scopes) == {}
+
+
+def test_dataset_scopes_parsed(tmp_path):
+    data = base_config_data()
+    data["dataset_scopes"] = {"v1": {"from": "2026-04-01"}}
+    cfg = load_config(write_json(tmp_path, data))
+    assert dict(cfg.dataset_scopes) == {"v1": date(2026, 4, 1)}
+
+
+def test_error_dataset_scopes_not_object(tmp_path):
+    data = base_config_data()
+    data["dataset_scopes"] = ["v1"]
+    with pytest.raises(ConfigError, match="dataset_scopes"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_dataset_scopes_empty_version_name(tmp_path):
+    data = base_config_data()
+    data["dataset_scopes"] = {"": {"from": "2026-04-01"}}
+    with pytest.raises(ConfigError, match="non-empty"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_dataset_scopes_entry_not_object(tmp_path):
+    data = base_config_data()
+    data["dataset_scopes"] = {"v1": "2026-04-01"}
+    with pytest.raises(ConfigError, match="must be an object"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_dataset_scopes_missing_from(tmp_path):
+    data = base_config_data()
+    data["dataset_scopes"] = {"v1": {}}
+    with pytest.raises(ConfigError, match="from"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_dataset_scopes_bad_from(tmp_path):
+    data = base_config_data()
+    data["dataset_scopes"] = {"v1": {"from": "not-a-date"}}
+    with pytest.raises(ConfigError, match="from"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_real_config_has_v1_scope():
+    cfg = load_config()
+    assert dict(cfg.dataset_scopes) == {"v1": date(2026, 4, 1)}
+
+
 def test_real_config_loads_fixture_event_urls():
     cfg = load_config()
     assert len(cfg.fixture_event_urls) == 2

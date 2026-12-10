@@ -43,7 +43,8 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Optional, Union
+from types import MappingProxyType
+from typing import Mapping, Optional, Union
 
 # Default config location: <project root>/config.json
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
@@ -208,6 +209,8 @@ class Config:
     active_era: Era
     event_urls: tuple[str, ...]
     fixture_event_urls: tuple[str, ...] = ()
+    history_event_urls: tuple[str, ...] = ()
+    dataset_scopes: Mapping[str, date] = MappingProxyType({})
 
     def era_as_of(self, d: date) -> Era:
         """Find the era whose window contains a given date.
@@ -337,10 +340,67 @@ def _normalize_event_urls(
     return tuple(normalized)
 
 
+def _normalize_dataset_scopes(raw) -> dict[str, date]:
+    """Validate and normalise the optional ``dataset_scopes`` mapping.
+
+    ``dataset_scopes`` pins a version to an inclusive ``from`` date
+    floor (M43c D3): a version with an entry materialises only
+    completed matches dated on or after that floor, so a cache that
+    later gains 2024/25 history can never silently change the v1
+    dataset. The key is additive and optional — an absent or empty
+    mapping keeps the pre-M43c behaviour (every cached completed
+    match, no floor).
+
+    Args:
+        raw: The raw ``dataset_scopes`` value read from
+            ``config.json``. Must be a JSON object mapping a non-empty
+            version name to an object with a single ISO-8601 ``from``
+            date (extra keys are ignored so a future field can be
+            added without breaking older configs).
+
+    Returns:
+        A ``dict`` mapping each version name to its parsed ``date``
+        floor, in the order the entries appeared in ``raw``.
+
+    Raises:
+        ConfigError: If ``raw`` is not a dict; if a version name is
+            not a non-empty string; if a scope entry is not an object;
+            or if its ``from`` field is not a parseable ISO-8601 date.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(
+            "dataset_scopes must be a JSON object mapping version "
+            f"names to scope objects, got {type(raw).__name__}"
+        )
+    scopes: dict[str, date] = {}
+    for version, entry in raw.items():
+        if not isinstance(version, str) or not version.strip():
+            raise ConfigError(
+                "dataset_scopes version name must be a non-empty "
+                f"string, got {version!r}"
+            )
+        if not isinstance(entry, dict):
+            raise ConfigError(
+                f"dataset_scopes[{version!r}] must be an object, got "
+                f"{type(entry).__name__}"
+            )
+        if "from" not in entry:
+            raise ConfigError(
+                f"dataset_scopes[{version!r}] is missing required "
+                "key: 'from'"
+            )
+        scopes[version] = _parse_iso_date(
+            entry["from"], f"dataset_scopes[{version!r}]", "from"
+        )
+    return scopes
+
+
 def load_config(path: _PATH_T = None, as_of: Optional[date] = None) -> Config:
     """Load, parse and validate ``config.json`` into a :class:`Config`.
 
-    Reads the JSON file at ``path``, then runs it through seven
+    Reads the JSON file at ``path``, then runs it through nine
     validation rules in order (required keys present; each era has a
     non-empty, duplicate-free map pool; each era's dates parse and
     ``end`` is strictly after ``start``; era windows are contiguous
@@ -348,9 +408,12 @@ def load_config(path: _PATH_T = None, as_of: Optional[date] = None) -> Config:
     names a real era, optionally checked against ``as_of``;
     ``event_urls`` is a non-empty list of unique absolute vlr.gg event
     URLs; and ``fixture_event_urls``, when present, is a possibly-empty
-    list of unique absolute vlr.gg event URLs). Any rule failing raises
-    :class:`ConfigError` immediately — this function never returns a
-    partially-valid ``Config``.
+    list of unique absolute vlr.gg event URLs; ``history_event_urls``,
+    when present, is a possibly-empty list of unique absolute vlr.gg
+    event URLs; ``dataset_scopes``, when present, maps non-empty version
+    names to an inclusive ISO-8601 ``from`` date floor). Any rule
+    failing raises :class:`ConfigError` immediately — this function
+    never returns a partially-valid ``Config``.
 
     Args:
         path: Path to the config JSON file. ``None`` (the default)
@@ -523,12 +586,29 @@ def load_config(path: _PATH_T = None, as_of: Optional[date] = None) -> Config:
         allow_empty=True,
     )
 
+    # Rule 8: optional history_event_urls (M43c D1). Absent or empty is
+    # valid (the opt-in history scrape is off by default); otherwise the
+    # same per-entry rules as event_urls apply.
+    history_event_urls = _normalize_event_urls(
+        raw.get("history_event_urls", []),
+        "history_event_urls",
+        allow_empty=True,
+    )
+
+    # Rule 9: optional dataset_scopes (M43c D3). Absent or empty is
+    # valid; otherwise each version pins an inclusive date floor.
+    dataset_scopes = MappingProxyType(
+        _normalize_dataset_scopes(raw.get("dataset_scopes"))
+    )
+
     return Config(
         region=region,
         eras=tuple(eras),
         active_era=active,
         event_urls=event_urls,
         fixture_event_urls=fixture_event_urls,
+        history_event_urls=history_event_urls,
+        dataset_scopes=dataset_scopes,
     )
 
 
