@@ -14,8 +14,8 @@ discovered three milestones later.
 This module lives in ``drivers/`` (next to ``scrape.py``) per the same
 boundary rule task 008 established: it is the driver that ties
 persistence (``scraper.cache``) and data shape (``scraper.models``)
-together, and it does not need ``utils.config`` — it
-reads only what is already in the cache, never re-deriving the map
+together. It reads ``utils.config`` only for the M43c ``dataset_scopes``
+version floor (an opt-in ``from`` date) — it never re-derives the map
 pool or era.
 
 Design rules:
@@ -66,12 +66,14 @@ import json
 import logging
 import sys
 from collections.abc import Iterator, Sequence
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
 from scraper import cache
 from scraper.models import IllegalScoreError, MapResult, Match
+from utils import config as config_module
 from utils.table_io import DEFAULT_OUTPUT_DIR, write_parquet
 
 logger = logging.getLogger(__name__)
@@ -256,6 +258,47 @@ def load_completed_matches(
             continue
         completed.append(match)
     return completed, counts
+
+
+def filter_matches_by_scope(
+    matches: list[Match], scope_from: date | None
+) -> tuple[list[Match], int]:
+    """Filter completed matches to the version's scope floor (M43c D3).
+
+    A version with a ``dataset_scopes`` entry materialises only
+    completed matches dated on or after its inclusive ``from`` date, so
+    a cache that later gains 2024/25 history can never silently change
+    the pinned dataset. A match whose ``date`` is ``None`` has no
+    chronological position and is therefore out of scope whenever a
+    floor is set (but is kept, as today, when no floor is configured).
+
+    Args:
+        matches: The list of completed :class:`Match` objects to
+            filter (already status-filtered by
+            :func:`load_completed_matches`).
+        scope_from: The inclusive ``date`` floor for the version, or
+            ``None`` when the version has no scope entry (meaning keep
+            everything — the pre-M43c behaviour).
+
+    Returns:
+        A tuple of ``(kept, skipped)`` where ``kept`` is the list of
+        matches dated on or after ``scope_from`` (in input order) and
+        ``skipped`` is the count of matches filtered out (dated before
+        the floor, or dateless).
+
+    Raises:
+        Nothing.
+    """
+    if scope_from is None:
+        return list(matches), 0
+    kept: list[Match] = []
+    skipped = 0
+    for match in matches:
+        if match.date is not None and match.date.date() >= scope_from:
+            kept.append(match)
+        else:
+            skipped += 1
+    return kept, skipped
 
 
 def _is_finished_map(map_result: MapResult) -> bool:
@@ -529,6 +572,7 @@ def build_sanity_report(
     tables: dict[str, pd.DataFrame],
     load_counts: dict[str, int],
     maps_skipped_incomplete: int,
+    matches_skipped_out_of_scope: int = 0,
 ) -> dict:
     """Build the JSON-serializable sanity report for a materialisation.
 
@@ -571,11 +615,16 @@ def build_sanity_report(
         maps_skipped_incomplete: The number of maps
             :func:`build_maps_table` skipped because ``winner`` was
             ``None``.
+        matches_skipped_out_of_scope: The number of completed matches
+            :func:`filter_matches_by_scope` dropped because they fall
+            before the version's ``dataset_scopes`` floor (or are
+            dateless under a floor); ``0`` when no floor is set.
 
     Returns:
         A JSON-serializable dict with keys ``row_counts`` (per-table
         row counts), ``total_cached``, ``matches_skipped_invalid``,
-        ``matches_skipped_not_completed``, ``maps_skipped_incomplete``,
+        ``matches_skipped_not_completed``,
+        ``matches_skipped_out_of_scope``, ``maps_skipped_incomplete``,
         ``map_count`` (row count of the ``maps`` table),
         ``maps_skipped_null_score`` (the number of finished maps
         excluded from ``ot_rate`` because ``team1_score`` or
@@ -632,6 +681,7 @@ def build_sanity_report(
         "matches_skipped_not_completed": load_counts[
             "matches_skipped_not_completed"
         ],
+        "matches_skipped_out_of_scope": matches_skipped_out_of_scope,
         "maps_skipped_incomplete": maps_skipped_incomplete,
         "map_count": map_count,
         "maps_skipped_null_score": maps_skipped_null_score,
@@ -687,24 +737,31 @@ def write_dataset(
     )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, config=None) -> int:
     """Run the dataset materialisation end to end.
 
     Logging is configured first so the loader's per-match skip warnings
     (a corrupt row, an illegal cached scoreline, a live/upcoming
     match) are visible from the CLI. All completed matches are then
     loaded from the cache (see :func:`load_completed_matches`), the
-    four flat tables are built (see the ``build_*_table`` functions),
-    the sanity report is computed (see :func:`build_sanity_report`),
-    and everything is written under ``<output-dir>/<version>`` (see
-    :func:`write_dataset`) — the write happens even when zero completed
-    matches were found, so an empty run still produces schema-correct
-    empty tables and a report that says so instead of nothing. A
-    one-line summary of the materialised counts is logged at the end.
+    version's ``dataset_scopes`` floor is applied (see
+    :func:`filter_matches_by_scope` — opt-in, no-op without a scope
+    entry), the four flat tables are built (see the
+    ``build_*_table`` functions), the sanity report is computed (see
+    :func:`build_sanity_report`), and everything is written under
+    ``<output-dir>/<version>`` (see :func:`write_dataset`) — the write
+    happens even when zero completed matches were found, so an empty
+    run still produces schema-correct empty tables and a report that
+    says so instead of nothing. A one-line summary of the materialised
+    counts is logged at the end.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
             ``None`` means ``sys.argv[1:]``.
+        config: The validated :class:`utils.config.Config` to read
+            ``dataset_scopes`` from; ``None`` (the default) loads the
+            real ``config.json`` via ``utils.config.load_config``. A
+            test seam, not a CLI flag.
 
     Returns:
         ``0`` if the run wrote at least one completed match; ``1`` if
@@ -720,6 +777,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             :func:`load_completed_matches`).
         OSError / ValueError: If the output cannot be written
             (propagated from :func:`write_dataset`).
+        utils.config.ConfigError: If ``config`` is ``None`` and the
+            real ``config.json`` fails to load.
     """
     args = parse_args(argv)
     logging.basicConfig(
@@ -727,7 +786,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
+    if config is None:
+        config = config_module.load_config()
+    scope_from = config.dataset_scopes.get(args.version)
+
     matches, load_counts = load_completed_matches(db_path=args.db_path)
+    matches, matches_skipped_out_of_scope = filter_matches_by_scope(
+        matches, scope_from
+    )
+    if matches_skipped_out_of_scope:
+        logger.info(
+            "skipped %d completed match(es) out of scope (before %s)",
+            matches_skipped_out_of_scope,
+            scope_from.isoformat() if scope_from else "n/a",
+        )
     maps_df, maps_skipped_incomplete = build_maps_table(matches)
     tables = {
         "matches": build_matches_table(matches),
@@ -735,7 +807,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "veto_actions": build_veto_actions_table(matches),
         "player_map_stats": build_player_map_stats_table(matches),
     }
-    report = build_sanity_report(tables, load_counts, maps_skipped_incomplete)
+    report = build_sanity_report(
+        tables,
+        load_counts,
+        maps_skipped_incomplete,
+        matches_skipped_out_of_scope=matches_skipped_out_of_scope,
+    )
 
     output_dir = Path(args.output_dir) / args.version
     write_dataset(tables, report, output_dir)

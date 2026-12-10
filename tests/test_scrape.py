@@ -21,6 +21,10 @@ EVENT_URLS = (
     "https://www.vlr.gg/event/matches/2976/vct-2026-emea-stage-2/?group=completed",
     "https://www.vlr.gg/event/matches/2863/vct-2026-emea-stage-1/?group=completed",
 )
+HISTORY_URLS = (
+    "https://www.vlr.gg/event/matches/1998/champions-tour-2024-emea-stage-1/?group=completed",
+    "https://www.vlr.gg/event/matches/2094/champions-tour-2024-emea-stage-2/?group=completed",
+)
 
 
 class _FakeEventUrls:
@@ -31,16 +35,19 @@ class _FakeEventUrls:
     load firing at an unexpected moment).
     """
 
-    def __init__(self, urls):
+    def __init__(self, urls, history_urls=()):
         """Store the event URLs.
 
         Args:
             urls: Iterable of event URL strings, stored as a tuple.
+            history_urls: Iterable of history event URL strings,
+                stored as a tuple (default empty).
 
         Returns:
             Nothing; the constructor only stores state.
         """
         self.event_urls = tuple(urls)
+        self.history_event_urls = tuple(history_urls)
 
 
 class _FakeScraper:
@@ -170,6 +177,13 @@ def test_parse_args_no_cache_flag():
     assert scrape.parse_args(["--no-cache"]).no_cache is True
 
 
+def test_parse_args_include_history_flag():
+    # The history scrape is opt-in: off by default, on only with the
+    # explicit flag, so the weekly refresh never touches 2024/25 URLs.
+    assert scrape.parse_args([]).include_history is False
+    assert scrape.parse_args(["--include-history"]).include_history is True
+
+
 # --------------------------------------------------------------------------
 # main — happy path
 # --------------------------------------------------------------------------
@@ -189,6 +203,53 @@ def test_main_happy_path(monkeypatch, caplog):
     assert all(use_cache for _, use_cache in calls)
     assert "2/2 events ok" in caplog.text
     assert "2 total matches" in caplog.text
+
+
+def test_main_with_history_scrapes_combined_urls(monkeypatch, caplog):
+    # --include-history appends config.history_event_urls to the event
+    # list (order preserved, no duplicates) and scrapes every one.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(
+        scrape.config, "ACTIVE", _FakeEventUrls(EVENT_URLS, HISTORY_URLS)
+    )
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    calls = []
+    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", _FakeScraper(calls))
+    assert scrape.main(["--include-history"]) == 0
+    assert [url for url, _ in calls] == list(EVENT_URLS) + list(HISTORY_URLS)
+    assert "4/4 events ok" in caplog.text
+
+
+def test_main_default_never_touches_history(monkeypatch, caplog):
+    # Without --include-history, the history URLs are never scraped —
+    # the weekly refresh and CI cache stay exactly as today.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(
+        scrape.config, "ACTIVE", _FakeEventUrls(EVENT_URLS, HISTORY_URLS)
+    )
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    calls = []
+    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", _FakeScraper(calls))
+    assert scrape.main([]) == 0
+    assert [url for url, _ in calls] == list(EVENT_URLS)
+    assert "2/2 events ok" in caplog.text
+
+
+def test_main_history_dedupes_overlap(monkeypatch, caplog):
+    # A URL present in both event_urls and history_event_urls is
+    # scraped once, in its first (event_urls) position.
+    caplog.set_level(logging.INFO)
+    overlap = (EVENT_URLS[0],)
+    monkeypatch.setattr(
+        scrape.config,
+        "ACTIVE",
+        _FakeEventUrls(EVENT_URLS, overlap),
+    )
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    calls = []
+    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", _FakeScraper(calls))
+    assert scrape.main(["--include-history"]) == 0
+    assert [url for url, _ in calls] == list(EVENT_URLS)
 
 
 # --------------------------------------------------------------------------

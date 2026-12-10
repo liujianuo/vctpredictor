@@ -53,6 +53,33 @@ logger = logging.getLogger(__name__)
 _RECOVERABLE_EXCEPTIONS = vlr.RECOVERABLE_EXCEPTIONS
 
 
+def _dedupe_preserving_order(urls: Sequence[str]) -> tuple[str, ...]:
+    """Deduplicate a URL sequence, preserving first-occurrence order.
+
+    ``--include-history`` concatenates ``event_urls`` and
+    ``history_event_urls``; if a URL appears in both (a future edit)
+    it must be scraped once, not twice, while keeping the configured
+    order of the combined list.
+
+    Args:
+        urls: The URL sequence to deduplicate.
+
+    Returns:
+        A tuple of the unique URLs in their first-occurrence order.
+
+    Raises:
+        Nothing.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for url in urls:
+        if url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+    return tuple(out)
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     """Parse the scrape.py command line.
 
@@ -63,9 +90,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with a single attribute,
-        ``no_cache`` (``bool``): ``True`` when ``--no-cache`` was
-        passed, ``False`` otherwise.
+        An ``argparse.Namespace`` with two attributes: ``no_cache``
+        (``bool``): ``True`` when ``--no-cache`` was passed, ``False``
+        otherwise; and ``include_history`` (``bool``): ``True`` when
+        ``--include-history`` was passed, ``False`` otherwise.
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior,
@@ -83,6 +111,15 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help=(
             "bypass the SQLite page/match cache: always fetch fresh over "
             "HTTP (the polite delay then applies between every match fetch)"
+        ),
+    )
+    parser.add_argument(
+        "--include-history",
+        action="store_true",
+        help=(
+            "additionally scrape config.history_event_urls (the opt-in "
+            "2024/25 Stage events) alongside event_urls; off by default "
+            "so the weekly refresh and CI cache are unchanged"
         ),
     )
     return parser.parse_args(argv)
@@ -214,7 +251,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
-            ``None`` means ``sys.argv[1:]``.
+            ``None`` means ``sys.argv[1:]``. When ``--include-history``
+            is passed, the configured ``history_event_urls`` are
+            scraped in addition to ``event_urls`` (de-duplicated,
+            order preserved); without it only ``event_urls`` are
+            scraped.
 
     Returns:
         ``0`` if every configured event succeeded; ``1`` if at least
@@ -256,6 +297,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     event_urls = config.ACTIVE.event_urls
+    if args.include_history:
+        event_urls = _dedupe_preserving_order(
+            tuple(event_urls) + tuple(config.ACTIVE.history_event_urls)
+        )
     use_cache = not args.no_cache
     failed_urls: List[str] = []
     disallowed_urls: List[str] = []

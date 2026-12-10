@@ -9,7 +9,7 @@ network, no real cache/data directories.
 
 import json
 import logging
-from datetime import datetime
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
@@ -17,6 +17,7 @@ import pytest
 from drivers import materialize
 from scraper import cache
 from scraper.models import MapResult, Match, PlayerStats, Team, VetoAction
+from utils.config import Config, Era
 
 # Sentinel distinguishing "caller did not pass date" (use the fixed
 # fixture date) from "caller explicitly wants date=None" (a dateless
@@ -24,10 +25,9 @@ from scraper.models import MapResult, Match, PlayerStats, Team, VetoAction
 # other caller wants the fixed date without spelling it out.
 _UNSET = object()
 # Match.date is documented as naive UTC (scraper.models), so the
-# fixture mirrors that rather than attaching a tzinfo; DTZ001 is
-# deliberately suppressed for the same reason test_cache.py's make_match
-# fixture builds a naive datetime.
-_FIXED_DATE = datetime(2026, 7, 15, 11, 0, 0)  # noqa: DTZ001
+# fixture mirrors that rather than attaching a tzinfo (the same reason
+# test_cache.py's make_match fixture builds a naive datetime).
+_FIXED_DATE = datetime(2026, 7, 15, 11, 0, 0)
 
 
 def _make_match(
@@ -675,3 +675,146 @@ def test_main_zero_completed_matches_returns_1(tmp_path):
     report = json.loads((version_dir / "report.json").read_text())
     assert report["row_counts"]["matches"] == 0
     assert report["ot_rate"] is None
+
+
+# --------------------------------------------------------------------------
+# dataset_scopes (M43c D3) — version floor
+# --------------------------------------------------------------------------
+
+
+def _scope_config(scope_from):
+    """Build a Config with an optional v1 scope floor.
+
+    Args:
+        scope_from: The inclusive ``date`` floor for ``v1``, or
+            ``None`` for a config with no scope entry.
+
+    Returns:
+        A :class:`utils.config.Config` whose ``dataset_scopes`` has
+        ``{"v1": scope_from}`` when ``scope_from`` is not ``None``,
+        and is empty otherwise.
+
+    Raises:
+        Nothing.
+    """
+    eras = (
+        Era(
+            name="2026-abyss",
+            start=date(2026, 8, 17),
+            end=None,
+            map_pool=("Abyss", "Ascent"),
+        ),
+    )
+    scopes = {} if scope_from is None else {"v1": scope_from}
+    return Config(
+        region="emea",
+        eras=eras,
+        active_era=eras[0],
+        event_urls=(
+            (
+                "https://www.vlr.gg/event/matches/2976/"
+                "vct-2026-emea-stage-2/?group=completed"
+            ),
+        ),
+        dataset_scopes=scopes,
+    )
+
+
+def test_main_scope_floor_filters_older_matches(tmp_path):
+    # A cache holding a 2024 match and a 2026 match, materialised to v1
+    # with a 2026-04-01 floor: only the 2026 match appears in all four
+    # tables, and the report counts 1 skipped out of scope.
+    db = tmp_path / "cache.sqlite3"
+    outdir = tmp_path / "out"
+    cache.set_cached_match(
+        _make_match(
+            "old", date=datetime(2024, 5, 1), scores=[(13, 11)],
+            veto=True, player_stats=True,
+        ),
+        db_path=db,
+    )
+    cache.set_cached_match(
+        _make_match(
+            "new", date=datetime(2026, 7, 15), scores=[(13, 11)],
+            veto=True, player_stats=True,
+        ),
+        db_path=db,
+    )
+    rc = materialize.main(
+        ["--db-path", str(db), "--output-dir", str(outdir), "--version", "v1"],
+        config=_scope_config(date(2026, 4, 1)),
+    )
+    assert rc == 0
+
+    version_dir = outdir / "v1"
+    matches_df = pd.read_parquet(version_dir / "matches.parquet")
+    maps_df = pd.read_parquet(version_dir / "maps.parquet")
+    veto_df = pd.read_parquet(version_dir / "veto_actions.parquet")
+    player_df = pd.read_parquet(version_dir / "player_map_stats.parquet")
+    assert set(matches_df["match_id"]) == {"new"}
+    assert set(maps_df["match_id"]) == {"new"}
+    assert set(veto_df["match_id"]) == {"new"}
+    assert set(player_df["match_id"]) == {"new"}
+
+    report = json.loads((version_dir / "report.json").read_text())
+    assert report["matches_skipped_out_of_scope"] == 1
+
+
+def test_main_no_scope_entry_keeps_everything(tmp_path):
+    # A version with no dataset_scopes entry keeps both matches (the
+    # pre-M43c behaviour) and reports 0 skipped out of scope.
+    db = tmp_path / "cache.sqlite3"
+    outdir = tmp_path / "out"
+    cache.set_cached_match(
+        _make_match("old", date=datetime(2024, 5, 1), scores=[(13, 11)]),
+        db_path=db,
+    )
+    cache.set_cached_match(
+        _make_match("new", date=datetime(2026, 7, 15), scores=[(13, 11)]),
+        db_path=db,
+    )
+    rc = materialize.main(
+        ["--db-path", str(db), "--output-dir", str(outdir), "--version", "v1"],
+        config=_scope_config(None),
+    )
+    assert rc == 0
+    matches_df = pd.read_parquet(outdir / "v1" / "matches.parquet")
+    assert set(matches_df["match_id"]) == {"old", "new"}
+    report = json.loads((outdir / "v1" / "report.json").read_text())
+    assert report["matches_skipped_out_of_scope"] == 0
+
+
+def test_main_scope_floor_is_inclusive(tmp_path):
+    # A match dated exactly on the floor is kept, not dropped.
+    db = tmp_path / "cache.sqlite3"
+    outdir = tmp_path / "out"
+    cache.set_cached_match(
+        _make_match("edge", date=datetime(2026, 4, 1), scores=[(13, 11)]),
+        db_path=db,
+    )
+    rc = materialize.main(
+        ["--db-path", str(db), "--output-dir", str(outdir), "--version", "v1"],
+        config=_scope_config(date(2026, 4, 1)),
+    )
+    assert rc == 0
+    matches_df = pd.read_parquet(outdir / "v1" / "matches.parquet")
+    assert set(matches_df["match_id"]) == {"edge"}
+    report = json.loads((outdir / "v1" / "report.json").read_text())
+    assert report["matches_skipped_out_of_scope"] == 0
+
+
+def test_filter_matches_by_scope_dateless_match_skipped():
+    # Under a floor, a dateless match has no chronological position and
+    # is out of scope; with no floor it is kept (as today).
+    dateless = _make_match("d", date=None)
+    dated = _make_match("n", date=datetime(2026, 7, 15))
+    kept, skipped = materialize.filter_matches_by_scope(
+        [dateless, dated], date(2026, 4, 1)
+    )
+    assert [m.match_id for m in kept] == ["n"]
+    assert skipped == 1
+    kept, skipped = materialize.filter_matches_by_scope(
+        [dateless, dated], None
+    )
+    assert [m.match_id for m in kept] == ["d", "n"]
+    assert skipped == 0
