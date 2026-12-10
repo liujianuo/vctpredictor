@@ -47,6 +47,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from drivers import identity_keys
 from evaluation import harness
 from models import _shared, multinomial_logit, ordinal_logit, temperature_scaling
 from utils.table_io import DEFAULT_OUTPUT_DIR, write_parquet
@@ -423,6 +424,63 @@ def load_matches_table(output_dir: Path, version: str) -> pd.DataFrame:
     return pd.read_parquet(Path(output_dir) / version / "matches.parquet")
 
 
+def load_feature_matches_table(
+    output_dir: Path, version: str
+) -> pd.DataFrame:
+    """Load and identity-re-key the matches table for feature callers.
+
+    Reads ``matches.parquet`` and ``team_identities.parquet`` and
+    returns the D3 re-keyed copy (team ids replaced by identity feature
+    keys). Raw page-id keying remains available via
+    :func:`load_matches_table`.
+
+    Args:
+        output_dir: The parent directory the version subdirectory lives
+            under (e.g. ``Path("data")``).
+        version: The dataset version subdirectory name (e.g. ``"v1"``).
+
+    Returns:
+        The re-keyed ``matches`` DataFrame.
+
+    Raises:
+        FileNotFoundError: If ``matches.parquet`` is missing, or if
+            ``team_identities.parquet`` is missing (see
+            :func:`load_identities_table`).
+        ValueError / KeyError: Propagated from
+            :func:`drivers.identity_keys.rekey_matches` on a stale or
+            malformed identity table.
+    """
+    matches_df = load_matches_table(output_dir, version)
+    identities_df = load_identities_table(output_dir, version)
+    return identity_keys.rekey_matches(matches_df, identities_df)
+
+
+def load_identities_table(output_dir: Path, version: str) -> pd.DataFrame:
+    """Load the ``team_identities.parquet`` table for a version.
+
+    Args:
+        output_dir: The parent directory the version subdirectory lives
+            under (e.g. ``Path("data")``).
+        version: The dataset version subdirectory name (e.g. ``"v1"``).
+
+    Returns:
+        The ``team_identities`` DataFrame.
+
+    Raises:
+        FileNotFoundError: If ``team_identities.parquet`` is missing —
+            the message says to run ``python -m drivers.resolve_identities``
+            (or ``scripts/pipeline.sh refresh``).
+    """
+    identities_path = Path(output_dir) / version / "team_identities.parquet"
+    if not identities_path.exists():
+        raise FileNotFoundError(
+            f"{identities_path} is missing; run "
+            "`python -m drivers.resolve_identities` (or "
+            "`scripts/pipeline.sh refresh`) to produce it"
+        )
+    return pd.read_parquet(identities_path)
+
+
 def load_maps_table(output_dir: Path, version: str) -> pd.DataFrame:
     """Load the materialised maps table for a dataset version.
 
@@ -694,7 +752,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     output_dir = Path(args.output_dir)
-    matches_df = load_matches_table(output_dir, args.version)
+    matches_df = load_feature_matches_table(output_dir, args.version)
     maps_df = load_maps_table(output_dir, args.version)
     labels_df = load_labels_table(output_dir, args.version)
     splits_df = load_splits_table(output_dir, args.version)
