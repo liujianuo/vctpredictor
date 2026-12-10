@@ -148,7 +148,10 @@ def test_pool_flip_flagged(tmp_path):
 def test_map_name_normalisation_merges(tmp_path):
     # A whitespace/case variant of a map name (" ascent" vs "Ascent")
     # normalises to the same name, so the two matches share one run.
-    pool_a2 = ["Abyss", " ascent", "Haven", "Lotus", "Split", "Summit", "Sunset"]
+    pool_a2 = [
+        "Abyss", " ascent", "Haven", "Lotus", "Split", "Summit",
+        "Sunset",
+    ]
     version_dir = _write_tables(
         tmp_path,
         matches=[
@@ -168,17 +171,21 @@ def test_map_name_normalisation_merges(tmp_path):
 
 
 def test_shuffled_input_gives_identical_output(tmp_path):
-    # The tool sorts by (date, match_id), so shuffling the input rows
-    # yields the same runs and flags.
+    # The tool sorts by (date, match_id) and sorts flags by (date,
+    # match_id) too, so shuffling the input rows yields the same runs
+    # and the same (non-empty) flags.
     matches = [
         ("m1", "2026-04-01T00:00:00"),
         ("m2", "2026-04-02T00:00:00"),
         ("m3", "2026-05-10T00:00:00"),
+        ("m4", "2026-04-03T00:00:00"),
+        ("m5", None),
     ]
     vetoes = (
         _veto_rows("m1", POOL_A)
         + _veto_rows("m2", POOL_A)
         + _veto_rows("m3", POOL_B)
+        + _veto_rows("m4", POOL_A[:1])
     )
 
     def derive(match_rows, veto_rows):
@@ -186,7 +193,9 @@ def test_shuffled_input_gives_identical_output(tmp_path):
             match_rows, columns=["match_id", "date"]
         )
         veto_df = pd.DataFrame(veto_rows, columns=["match_id", "map_name"])
-        entries, flags = derive_map_pools.build_match_pools(matches_df, veto_df)
+        entries, flags = derive_map_pools.build_match_pools(
+            matches_df, veto_df
+        )
         runs, flips = derive_map_pools.group_runs(entries)
         return runs, flags + flips
 
@@ -196,6 +205,43 @@ def test_shuffled_input_gives_identical_output(tmp_path):
     )
     assert runs_a == runs_b
     assert flags_a == flags_b
+    # The flags are non-empty (m4 incomplete, m5 missing date) and in a
+    # deterministic order, so the assertion above is meaningful.
+    incomplete = [f for f in flags_a if f["type"] == "incomplete_veto"]
+    assert [f["match_id"] for f in incomplete] == ["m4", "m5"]
+
+
+def test_unparseable_date_flagged_not_raised():
+    # An unparseable non-null date flags the match as incomplete
+    # (reason unparseable_date) instead of raising ValueError, matching
+    # the docstring and keeping the CLI on its documented exit codes.
+    matches_df = pd.DataFrame(
+        [("m1", "not-a-date")], columns=["match_id", "date"]
+    )
+    veto_df = pd.DataFrame(
+        _veto_rows("m1", POOL_A), columns=["match_id", "map_name"]
+    )
+    entries, flags = derive_map_pools.build_match_pools(
+        matches_df, veto_df
+    )
+    assert entries == []
+    assert len(flags) == 1
+    assert flags[0]["type"] == "incomplete_veto"
+    assert flags[0]["reason"] == "unparseable_date"
+    assert flags[0]["match_id"] == "m1"
+
+
+def test_main_unparseable_date_returns_2_not_traceback(tmp_path):
+    # The CLI maps an unparseable-date dataset to exit 2 (input loaded,
+    # but no complete veto) rather than crashing with a traceback.
+    _write_tables(
+        tmp_path,
+        matches=[("m1", "not-a-date")],
+        vetoes=_veto_rows("m1", POOL_A),
+    )
+    assert derive_map_pools.main(
+        ["--output-dir", str(tmp_path), "--version", "v1"]
+    ) == 2
 
 
 def test_main_missing_table_returns_1(tmp_path):

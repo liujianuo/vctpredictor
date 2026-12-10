@@ -22,8 +22,14 @@ EVENT_URLS = (
     "https://www.vlr.gg/event/matches/2863/vct-2026-emea-stage-1/?group=completed",
 )
 HISTORY_URLS = (
-    "https://www.vlr.gg/event/matches/1998/champions-tour-2024-emea-stage-1/?group=completed",
-    "https://www.vlr.gg/event/matches/2094/champions-tour-2024-emea-stage-2/?group=completed",
+    (
+        "https://www.vlr.gg/event/matches/1998/"
+        "champions-tour-2024-emea-stage-1/?group=completed"
+    ),
+    (
+        "https://www.vlr.gg/event/matches/2094/"
+        "champions-tour-2024-emea-stage-2/?group=completed"
+    ),
 )
 
 
@@ -197,7 +203,9 @@ def test_main_happy_path(monkeypatch, caplog):
     monkeypatch.setattr(scrape.config, "ACTIVE", _FakeEventUrls(EVENT_URLS))
     monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
     calls = []
-    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", _FakeScraper(calls))
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _FakeScraper(calls)
+    )
     assert scrape.main([]) == 0
     assert [url for url, _ in calls] == list(EVENT_URLS)
     assert all(use_cache for _, use_cache in calls)
@@ -214,7 +222,9 @@ def test_main_with_history_scrapes_combined_urls(monkeypatch, caplog):
     )
     monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
     calls = []
-    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", _FakeScraper(calls))
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _FakeScraper(calls)
+    )
     assert scrape.main(["--include-history"]) == 0
     assert [url for url, _ in calls] == list(EVENT_URLS) + list(HISTORY_URLS)
     assert "4/4 events ok" in caplog.text
@@ -229,7 +239,9 @@ def test_main_default_never_touches_history(monkeypatch, caplog):
     )
     monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
     calls = []
-    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", _FakeScraper(calls))
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _FakeScraper(calls)
+    )
     assert scrape.main([]) == 0
     assert [url for url, _ in calls] == list(EVENT_URLS)
     assert "2/2 events ok" in caplog.text
@@ -247,7 +259,9 @@ def test_main_history_dedupes_overlap(monkeypatch, caplog):
     )
     monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
     calls = []
-    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", _FakeScraper(calls))
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _FakeScraper(calls)
+    )
     assert scrape.main(["--include-history"]) == 0
     assert [url for url, _ in calls] == list(EVENT_URLS)
 
@@ -303,7 +317,9 @@ def test_main_robots_disallowed_skips_only_that_event(monkeypatch, caplog):
     monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
     monkeypatch.setattr(scrape.vlr, "assert_allowed", _disallow_first)
     calls = []
-    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", _FakeScraper(calls))
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _FakeScraper(calls)
+    )
     assert scrape.main([]) == 3
     assert [url for url, _ in calls] == [EVENT_URLS[1]]
     assert "robots.txt disallows" in caplog.text
@@ -320,7 +336,9 @@ def test_main_robots_fetch_failure_aborts_before_any_event(monkeypatch, caplog):
     monkeypatch.setattr(scrape.config, "ACTIVE", _FakeEventUrls(EVENT_URLS))
     monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _raise_robots_fetch_error)
     calls = []
-    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", _FakeScraper(calls))
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _FakeScraper(calls)
+    )
     assert scrape.main([]) == 2
     assert calls == []
     assert "could not fetch robots.txt" in caplog.text
@@ -338,7 +356,9 @@ def test_main_no_cache_forwards_use_cache_false(monkeypatch, caplog):
     monkeypatch.setattr(scrape.config, "ACTIVE", _FakeEventUrls(EVENT_URLS))
     monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
     calls = []
-    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", _FakeScraper(calls))
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _FakeScraper(calls)
+    )
     assert scrape.main(["--no-cache"]) == 0
     assert calls == [(EVENT_URLS[0], False), (EVENT_URLS[1], False)]
 

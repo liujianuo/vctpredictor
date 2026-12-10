@@ -1111,9 +1111,11 @@ requires a `Stage N` token). The `dataset_scopes` key pins `v1` to
 `{"from": "2026-04-01"}`, so `materialize --version v1` drops any
 cached match dated before the first 2026 era and records the dropped
 count as `matches_skipped_out_of_scope` in `report.json` — a cache that
-later gains history can never silently change v1. A version with no
-scope entry materialises every cached completed match (the pre-M43
-behaviour).
+later gains history can never silently change v1. (A dateless completed
+match is also dropped under a floor, since it has no chronological
+position; downstream as-of feature parsing already rejects null dates.)
+A version with no scope entry materialises every cached completed match
+(the pre-M43 behaviour).
 
 The 2024/25 map pools are not guessed: `derive_map_pools` reads the
 scraped vetoes and writes evidence runs (consecutive matches that

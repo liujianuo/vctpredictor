@@ -83,7 +83,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         default=str(DEFAULT_OUTPUT_DIR),
-        help="parent directory the version subdirectory is under (default: data)",
+        help=(
+            "parent directory the version subdirectory is under "
+            "(default: data)"
+        ),
     )
     return parser.parse_args(argv)
 
@@ -152,21 +155,6 @@ def build_match_pools(
         Nothing (null/unparseable dates are flagged, not raised).
     """
     raw_dates = matches_df["date"]
-    null_dates = raw_dates.isna()
-    if null_dates.any():
-        parsed = asof.parse_date_column(raw_dates[~null_dates])
-    else:
-        parsed = asof.parse_date_column(raw_dates)
-    # parsed is aligned to the non-null rows when any null existed;
-    # rebuild a full-length alignment by index.
-    parsed_full = parsed.reindex(raw_dates.index)
-
-    # match_id -> raw date string, for flag records.
-    date_by_id: dict[str, str] = {}
-    for match_id, date_val in zip(matches_df["match_id"], raw_dates):
-        date_by_id[str(match_id)] = (
-            None if pd.isna(date_val) else str(date_val)
-        )
 
     # Build the normalised map set per match from veto rows.
     sets: dict[str, set[str]] = {}
@@ -179,18 +167,31 @@ def build_match_pools(
 
     entries: list[dict] = []
     flags: list[dict] = []
-    for idx, match_id in enumerate(matches_df["match_id"]):
+    for match_id, date_val in zip(matches_df["match_id"], raw_dates):
         match_id = str(match_id)
         pool_set = sets.get(match_id, set())
-        date_str = date_by_id[match_id]
-        if null_dates.iloc[idx] is True or date_str is None:
+        if pd.isna(date_val):
+            date_str = None
+            parsed = None
+            reason = "missing_date"
+        else:
+            date_str = str(date_val)
+            try:
+                parsed = asof.parse_query_date(date_str)
+                reason = None
+            except ValueError:
+                parsed = None
+                reason = "unparseable_date"
+
+        if reason is not None:
             flags.append(
                 {
                     "type": "incomplete_veto",
                     "match_id": match_id,
                     "date": date_str,
                     "map_count": len(pool_set),
-                    "reason": "missing_date",
+                    "reason": reason,
+                    "_sort": (1, pd.Timestamp.min, match_id),
                 }
             )
             continue
@@ -202,6 +203,7 @@ def build_match_pools(
                     "date": date_str,
                     "map_count": len(pool_set),
                     "reason": "no_veto" if not pool_set else "wrong_pool_size",
+                    "_sort": (0, parsed, match_id),
                 }
             )
             continue
@@ -209,12 +211,15 @@ def build_match_pools(
             {
                 "match_id": match_id,
                 "date": date_str,
-                "parsed": parsed_full.iloc[idx],
+                "parsed": parsed,
                 "pool": tuple(sorted(pool_set)),
             }
         )
 
     entries.sort(key=lambda e: (e["parsed"], e["match_id"]))
+    flags.sort(key=lambda f: f["_sort"])
+    for flag in flags:
+        flag.pop("_sort", None)
     return entries, flags
 
 
@@ -355,7 +360,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     if len(matches_df) == 0:
-        logger.error("zero matches in %s/%s; nothing to derive", output_dir, args.version)
+        logger.error(
+            "zero matches in %s/%s; nothing to derive",
+            output_dir,
+            args.version,
+        )
         return 1
 
     entries, incomplete_flags = build_match_pools(matches_df, veto_df)
