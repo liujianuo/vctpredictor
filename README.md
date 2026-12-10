@@ -1136,6 +1136,26 @@ python -m drivers.derive_map_pools --version v2
 python -m drivers.resolve_identities --version v2
 ```
 
+**M43c2 outcome.** The runbook above produced 258 matches (2024 S1/S2,
+2025 S1/S2 and 2026 S1/S2) with every metric at parity with the 2026
+reference, so no parser fix was needed. The veto evidence yielded five
+pre-2026 eras, now committed in `config.json` before the four 2026 eras
+(the 2026 eras are unchanged and v1's tables are byte-identical):
+
+| era | start | end | pool |
+|---|---|---|---|
+| 2024-s1 | 2024-04-03 | 2024-06-25 | Ascent Bind Breeze Icebox Lotus Split Sunset |
+| 2024-s2-haven | 2024-06-25 | 2024-07-15 | Ascent Bind Haven Icebox Lotus Split Sunset |
+| 2024-s2-abyss | 2024-07-15 | 2025-03-26 | Abyss Ascent Bind Haven Icebox Lotus Sunset |
+| 2025-s1-fracture | 2025-03-26 | 2025-07-16 | Ascent Fracture Haven Icebox Lotus Pearl Split |
+| 2025-s2-bind | 2025-07-16 | 2026-04-01 | Ascent Bind Corrode Haven Icebox Lotus Sunset |
+
+`v2` is **local-only for now**: `data/v2/` is gitignored, CI still
+scrapes only `event_urls` and materialises only v1, and no model is
+trained on v2. The v2 identity resolution reports 38 identities with
+10 unresolved Team Liquid sides (`multiple_predecessors`), the same
+conservative ambiguity already present in v1.
+
 ### 14.2 Training
 
 ```bash
