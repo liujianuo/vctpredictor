@@ -196,7 +196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     output_dir = Path(args.output_dir)
-    matches_df = evaluate.load_matches_table(output_dir, args.version)
+    matches_df = evaluate.load_feature_matches_table(output_dir, args.version)
     maps_df = evaluate.load_maps_table(output_dir, args.version)
     labels_df = evaluate.load_labels_table(output_dir, args.version)
     splits_df = evaluate.load_splits_table(output_dir, args.version)

@@ -208,7 +208,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     with open(model_path, encoding="utf-8") as handle:
         model = conditional_logit_pick.from_dict(json.load(handle))
 
-    matches_df = evaluate.load_matches_table(output_dir, args.version)
+    matches_df = evaluate.load_feature_matches_table(output_dir, args.version)
     maps_df = evaluate.load_maps_table(output_dir, args.version)
     splits_df = evaluate.load_splits_table(output_dir, args.version)
     veto_df = evaluate.load_veto_actions_table(output_dir, args.version)

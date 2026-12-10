@@ -512,7 +512,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from drivers import evaluate
+from drivers import evaluate, identity_keys
 from evaluation import (
     bootstrap_intervals,
     veto_conditional_variance,
@@ -1347,10 +1347,19 @@ def make_predictor(
         )
 
     output_dir = Path(output_dir)
-    matches_df = evaluate.load_matches_table(output_dir, version)
+    matches_df = evaluate.load_feature_matches_table(output_dir, version)
     maps_df = evaluate.load_maps_table(output_dir, version)
     player_map_stats_df = evaluate.load_player_map_stats_table(
         output_dir, version
+    )
+
+    # D5: build the page-id -> identity-key lookup once from the raw
+    # matches plus the identity table (both read for the lookup only;
+    # `matches_df` above is the re-keyed feature frame).
+    raw_matches_df = evaluate.load_matches_table(output_dir, version)
+    identities_df = evaluate.load_identities_table(output_dir, version)
+    page_key_lookup = identity_keys.build_page_key_lookup(
+        raw_matches_df, identities_df
     )
 
     # The production calibrated Stage-2 map model (D3): the registry
@@ -1472,9 +1481,9 @@ def make_predictor(
         ``None`` — G6). The new step is exact and consumes no RNG.
 
         Args:
-            team_a: The queried team A's stable id (side A of the
+            team_a: The queried team A's vlr.gg page id (side A of the
                 scoreline vocabulary; the even-step veto actor).
-            team_b: The queried team B's stable id (side B; the
+            team_b: The queried team B's vlr.gg page id (side B; the
                 odd-step veto actor).
             best_of: The series length as the ``"Bo<N>"`` string
                 (``"Bo1"``/``"Bo3"``/``"Bo5"``); anything else raises
@@ -1582,21 +1591,30 @@ def make_predictor(
                 "refusing to rank an empty top list"
             )
 
-        # P17b (D4): resolve the matches table this call threads to
-        # every stage-1/stage-2 callable. ``None`` means byte-identical
-        # to today (the closed-over frame is used as-is); a non-blank
-        # string with no same-date row involving either team appends one
-        # pending placeholder row so the two exact-date lookups
-        # (event_stage and veto opponent) resolve. The blank/non-str
-        # validation lives here, not in the helper (P17b plan#1).
+        # P17b (D4): validate event_name's blank/non-str shape here,
+        # before any work (the pending-row helper appends a placeholder
+        # so the two exact-date lookups resolve for a future fixture).
+        if event_name is not None and (
+            not isinstance(event_name, str) or not event_name.strip()
+        ):
+            raise ValueError(
+                f"event_name must be a non-blank string or None, "
+                f"got {event_name!r}"
+            )
+
+        # D5: map the queried page ids to identity feature keys before
+        # any stage-1/stage-2 use; the mapped keys flow everywhere the
+        # page ids flowed, including the pending-row helper.
+        team_a = identity_keys.feature_key_for_page(
+            team_a, as_of_date, page_key_lookup
+        )
+        team_b = identity_keys.feature_key_for_page(
+            team_b, as_of_date, page_key_lookup
+        )
+
         if event_name is None:
             call_matches_df = matches_df
         else:
-            if not isinstance(event_name, str) or not event_name.strip():
-                raise ValueError(
-                    f"event_name must be a non-blank string or None, "
-                    f"got {event_name!r}"
-                )
             call_matches_df = _matches_with_pending_fixture(
                 matches_df,
                 team_a,
@@ -1875,9 +1893,9 @@ def _build_ranked_veto_entries(
             tuple (decider included). The caller guarantees the slice
             is already applied — this helper builds one entry for
             every sequence it receives.
-        team_a: The queried team A's stable id (side A of the
+        team_a: The queried team A's vlr.gg page id (side A of the
             scoreline vocabulary; the even-step veto actor).
-        team_b: The queried team B's stable id (side B; the
+        team_b: The queried team B's vlr.gg page id (side B; the
             odd-step veto actor).
         as_of_date: The as-of cutoff for every feature lookup (the
             same date the enumeration ran under; strict ``<``).
@@ -2122,10 +2140,17 @@ def make_top_vetos_fn(
         )
 
     output_dir = Path(output_dir)
-    matches_df = evaluate.load_matches_table(output_dir, version)
+    matches_df = evaluate.load_feature_matches_table(output_dir, version)
     maps_df = evaluate.load_maps_table(output_dir, version)
     player_map_stats_df = evaluate.load_player_map_stats_table(
         output_dir, version
+    )
+
+    # D5: page-id -> identity-key lookup for this closure's query mapping.
+    raw_matches_df = evaluate.load_matches_table(output_dir, version)
+    identities_df = evaluate.load_identities_table(output_dir, version)
+    page_key_lookup = identity_keys.build_page_key_lookup(
+        raw_matches_df, identities_df
     )
 
     # The production calibrated Stage-2 map model (D3): same registry
@@ -2198,9 +2223,9 @@ def make_top_vetos_fn(
         veto appears (F7, documented; see the module docstring).
 
         Args:
-            team_a: The queried team A's stable id (side A of the
+            team_a: The queried team A's vlr.gg page id (side A of the
                 scoreline vocabulary; the even-step veto actor).
-            team_b: The queried team B's stable id (side B; the
+            team_b: The queried team B's vlr.gg page id (side B; the
                 odd-step veto actor).
             best_of: The series length as the ``"Bo<N>"`` string
                 (``"Bo1"``/``"Bo3"``/``"Bo5"``); anything else raises
@@ -2253,6 +2278,14 @@ def make_top_vetos_fn(
                 f"n must be a positive integer, got {n}; refusing to "
                 "rank an empty top list"
             )
+
+        # D5: map page ids to identity feature keys before enumeration.
+        team_a = identity_keys.feature_key_for_page(
+            team_a, as_of_date, page_key_lookup
+        )
+        team_b = identity_keys.feature_key_for_page(
+            team_b, as_of_date, page_key_lookup
+        )
 
         # F2's memoised exact enumeration: all 5,040 raw sequences
         # (unranked — ranking is this closure's job, F7).
