@@ -271,7 +271,8 @@ def stub_everything(monkeypatch):
         lambda output_dir, version: matches_df,
     )
     monkeypatch.setattr(
-        evaluate_compounding_diagnostics.evaluate, "load_feature_matches_table",
+        evaluate_compounding_diagnostics.evaluate,
+        "load_feature_matches_table",
         lambda output_dir, version: matches_df,
     )
     monkeypatch.setattr(

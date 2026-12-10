@@ -402,7 +402,7 @@ def test_train_temperature_scaling_raises_on_missing_base_artifact(tmp_path):
     for name in _REAL_V1_TABLES:
         shutil.copy2(Path(f"data/v1/{name}.parquet"), v1_dir / f"{name}.parquet")
     assert not (v1_dir / "ordinal_logit_model.json").exists()
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError, match="ordinal_logit_model.json"):
         train_temperature_scaling.main(
             ["--version", "v1", "--output-dir", str(tmp_path)]
         )

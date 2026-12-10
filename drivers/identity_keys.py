@@ -188,9 +188,11 @@ def build_page_key_lookup(
         A dict mapping page id to its sorted history list.
 
     Raises:
-        KeyError / ValueError: Propagated from :func:`rekey_matches`
-            (which is not called here; only the key map is) — actually
-            from :func:`identity_feature_keys` / column parsing.
+        KeyError: If ``matches_df`` or ``identities_df`` lacks a
+            required column (from ``utils.asof.parse_date_column`` /
+            :func:`identity_feature_keys`).
+        ValueError: If a date is null/unparseable (from
+            ``utils.asof.parse_date_column``).
     """
     keys = identity_feature_keys(identities_df)
     dates = asof.parse_date_column(matches_df["date"])
@@ -201,9 +203,9 @@ def build_page_key_lookup(
         ]
 
     lookup: dict[str, list[tuple[pd.Timestamp, str, str]]] = {}
-    for idx, row in matches_df.iterrows():
+    for position, (_, row) in enumerate(matches_df.iterrows()):
         match_id = str(row["match_id"])
-        ts = dates.iloc[idx]
+        ts = dates.iloc[position]
         for side, col in ((1, "team1_id"), (2, "team2_id")):
             page = _norm(row[col])
             if page is None:
@@ -226,6 +228,10 @@ def feature_key_for_page(
     Rule 1: a side dated exactly ``as_of_date`` wins (the match itself);
     rule 2: otherwise the page's latest side strictly before the date;
     rule 3: with no history the page id is returned unchanged.
+
+    Rule 1 compares *parsed* timestamps, while P17b's
+    ``_matches_with_pending_fixture`` same-date check compares raw date
+    strings; they agree on v1's uniform second-precision format.
 
     Args:
         page_id: The queried vlr.gg page id.

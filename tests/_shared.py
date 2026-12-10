@@ -41,7 +41,10 @@ import pandas as pd
 # callers can append the extension themselves — matching the historical
 # per-file convention that ``test_temperature_scaling.py`` relies on
 # when it copies each table file by name.
-_REAL_V1_TABLES = ("matches", "maps", "labels", "splits", "player_map_stats")
+_REAL_V1_TABLES = (
+    "matches", "maps", "labels", "splits", "player_map_stats",
+    "team_identities",
+)
 
 
 def _real_v1_available(tables: Sequence[str] = _REAL_V1_TABLES) -> bool:

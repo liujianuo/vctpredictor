@@ -4,11 +4,15 @@ All synthetic: small matches/identity/maps frames built inline, then the
 pure helpers or the loader are exercised.
 """
 
+from types import SimpleNamespace
+
 import pandas as pd
 import pytest
 
-from drivers import evaluate, identity_keys
+from drivers import evaluate, identity_keys, predict
+from features import elo
 from tests._shared import write_identity_table_1to1
+from utils import asof
 
 TABLE_COLUMNS = (
     "match_id", "side", "team_id", "team_name",
@@ -136,17 +140,17 @@ def test_teardown_gets_distinct_keys():
     identities = _identities(
         [
             {"match_id": "m1", "side": 1, "team_id": "p",
-             "team_name": "Alpha", "team_identity_id": "i1"},
+             "team_name": "Alpha", "team_identity_id": "p@m1"},
             {"match_id": "m1", "side": 2, "team_id": "q",
              "team_name": "Beta", "team_identity_id": "q@m1"},
             {"match_id": "m2", "side": 1, "team_id": "p",
-             "team_name": "Alpha", "team_identity_id": "i2"},
+             "team_name": "Alpha", "team_identity_id": "p@m2"},
             {"match_id": "m2", "side": 2, "team_id": "q",
              "team_name": "Beta", "team_identity_id": "q@m1"},
         ]
     )
     rekeyed = identity_keys.rekey_matches(matches, identities)
-    assert list(rekeyed["team1_id"]) == ["i1", "i2"]
+    assert list(rekeyed["team1_id"]) == ["p@m1", "p@m2"]
 
 
 def test_validation_errors(tmp_path):
@@ -249,3 +253,171 @@ def test_page_key_mapping_rules():
         identity_keys.feature_key_for_page("p2", "2026-01-08", lookup)
         == "i1"
     )
+
+
+def _write_rebrand_dataset(tmp_path):
+    """Write a rebrand (P1->P2) dataset to ``tmp_path/v1``.
+
+    Returns ``(matches, identities, pool)``.
+
+    Args:
+        tmp_path: The pytest tmp dir.
+
+    Returns:
+        The matches and identities DataFrames and a 7-map pool list.
+
+    Raises:
+        OSError: If a parquet file cannot be written.
+    """
+    pool = ["Ascent", "Bind", "Fracture", "Haven", "Lotus", "Pearl", "Split"]
+    matches = _matches(
+        [
+            {"match_id": "m1", "date": "2026-01-01", "team1_id": "p1",
+             "team1_name": "Alpha", "team2_id": "q", "team2_name": "Beta"},
+            {"match_id": "m2", "date": "2026-01-08", "team1_id": "p2",
+             "team1_name": "Alpha Reborn", "team2_id": "q",
+             "team2_name": "Beta"},
+        ]
+    )
+    identities = _identities(
+        [
+            {"match_id": "m1", "side": 1, "team_id": "p1",
+             "team_name": "Alpha", "team_identity_id": "p1@m1"},
+            {"match_id": "m1", "side": 2, "team_id": "q",
+             "team_name": "Beta", "team_identity_id": "q@m1"},
+            {"match_id": "m2", "side": 1, "team_id": "p2",
+             "team_name": "Alpha Reborn", "team_identity_id": "p1@m1"},
+            {"match_id": "m2", "side": 2, "team_id": "q",
+             "team_name": "Beta", "team_identity_id": "q@m1"},
+        ]
+    )
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir(parents=True)
+    matches.to_parquet(version_dir / "matches.parquet", index=False)
+    identities.to_parquet(
+        version_dir / "team_identities.parquet", index=False
+    )
+    pd.DataFrame(columns=["match_id", "map_index", "player_id", "team_name"]).to_parquet(
+        version_dir / "player_map_stats.parquet", index=False
+    )
+    pd.DataFrame(columns=["map_name", "team1_score", "team2_score"]).to_parquet(
+        version_dir / "maps.parquet", index=False
+    )
+    return matches, identities, pool
+
+
+def test_predictor_maps_page_to_identity_key(tmp_path, monkeypatch):
+    # The predictor maps a queried page id to its identity key: a P2
+    # query after the rebrand reaches the stage callables with the
+    # identity's @ key, not the raw page id.
+    _matches, _identities, pool = _write_rebrand_dataset(tmp_path)
+    recorded = []
+
+    def map_model_fn(team_a, team_b, map_name, as_of_date, matches_df, pms_df):
+        recorded.append((team_a, team_b))
+        return (0.25, 0.25, 0.25, 0.25)
+
+    def step_stub(acting_team_id, action, remaining_maps, date, matches_df, maps_df):
+        probs = [0.0] * len(remaining_maps)
+        probs[0] = 0.6
+        if len(remaining_maps) > 1:
+            probs[1] = 0.4
+        return probs
+
+    def win_rate(team_id, map_name, date, matches_df, maps_df, k):
+        return SimpleNamespace(games=10)
+
+    monkeypatch.setitem(
+        predict.evaluate.MODEL_REGISTRY,
+        predict._TEMPERATURE_MAP_MODEL_KEY,
+        lambda output_dir, version: map_model_fn,
+    )
+    monkeypatch.setattr(
+        predict, "_load_veto_models", lambda output_dir, version: (None, None)
+    )
+    monkeypatch.setattr(
+        predict.conditional_logit_ban,
+        "make_veto_step_predictor_fn",
+        lambda model: step_stub,
+    )
+    monkeypatch.setattr(
+        predict.conditional_logit_pick,
+        "make_veto_step_predictor_fn",
+        lambda model: step_stub,
+    )
+    monkeypatch.setattr(
+        predict.map_win_rate, "team_map_win_rate", win_rate
+    )
+
+    top_vetos = predict.make_top_vetos_fn(
+        tmp_path, "v1", ci_level=0.9, bootstrap_models=()
+    )
+    top_vetos("p2", "q", "Bo3", pool, "2026-01-08T00:00:00", n=2)
+    assert recorded
+    assert all(team_a == "p1@m1" for team_a, _team_b in recorded)
+
+
+def test_rebrand_elo_continues():
+    # The re-keyed frame lets Elo continue across a rebrand: the
+    # post-rebrand rating differs from the initial rating.
+    matches = _matches(
+        [
+            {"match_id": "m1", "date": "2026-01-01", "status": "completed",
+             "team1_id": "p1", "team1_name": "Alpha", "team2_id": "q",
+             "team2_name": "Beta"},
+            {"match_id": "m2", "date": "2026-01-08", "status": "completed",
+             "team1_id": "p2", "team1_name": "Alpha Reborn", "team2_id": "q",
+             "team2_name": "Beta"},
+        ]
+    )
+    identities = _identities(
+        [
+            {"match_id": "m1", "side": 1, "team_id": "p1",
+             "team_name": "Alpha", "team_identity_id": "p1@m1"},
+            {"match_id": "m1", "side": 2, "team_id": "q",
+             "team_name": "Beta", "team_identity_id": "q@m1"},
+            {"match_id": "m2", "side": 1, "team_id": "p2",
+             "team_name": "Alpha Reborn", "team_identity_id": "p1@m1"},
+            {"match_id": "m2", "side": 2, "team_id": "q",
+             "team_name": "Beta", "team_identity_id": "q@m1"},
+        ]
+    )
+    maps_df = pd.DataFrame(
+        [
+            {"match_id": "m1", "map_index": 0, "winner": "Alpha",
+             "team1_score": 13, "team2_score": 11},
+        ]
+    )
+    rekeyed = identity_keys.rekey_matches(matches, identities)
+    rating = elo.elo_rating("p1@m1", "2026-01-08", rekeyed, maps_df)
+    assert rating != elo.INITIAL_RATING
+
+
+def test_teardown_i2_empty_history():
+    # After a teardown, identity i2 has empty as-of history at its first
+    # match while i1 (the earlier identity on the same page) does not.
+    matches = _matches(
+        [
+            {"match_id": "m1", "date": "2026-01-01", "status": "completed",
+             "team1_id": "p", "team1_name": "Alpha", "team2_id": "q",
+             "team2_name": "Beta"},
+            {"match_id": "m2", "date": "2026-01-08", "status": "completed",
+             "team1_id": "p", "team1_name": "Alpha", "team2_id": "q",
+             "team2_name": "Beta"},
+        ]
+    )
+    identities = _identities(
+        [
+            {"match_id": "m1", "side": 1, "team_id": "p",
+             "team_name": "Alpha", "team_identity_id": "p@m1"},
+            {"match_id": "m1", "side": 2, "team_id": "q",
+             "team_name": "Beta", "team_identity_id": "q@m1"},
+            {"match_id": "m2", "side": 1, "team_id": "p",
+             "team_name": "Alpha", "team_identity_id": "p@m2"},
+            {"match_id": "m2", "side": 2, "team_id": "q",
+             "team_name": "Beta", "team_identity_id": "q@m1"},
+        ]
+    )
+    rekeyed = identity_keys.rekey_matches(matches, identities)
+    assert asof.matches_as_of("p@m2", "2026-01-08", rekeyed).empty
+    assert not asof.matches_as_of("p@m1", "2026-01-08", rekeyed).empty
