@@ -1098,6 +1098,42 @@ player rows whose id is null.
 automatically after `scrape` in both chains, so a cache scraped before the
 player-id column is re-parsed offline (no network) on every refresh/retrain.
 
+**Multi-season history (M43).** 2024/25 history is *opt-in* and never
+enters the weekly refresh or CI cache:
+
+```bash
+python -m drivers.scrape --include-history   # event_urls + history_event_urls
+```
+
+`config.json` holds the four verified 2024/25 Stage event URLs under
+`history_event_urls` (Kickoffs are excluded deliberately: `event_stage`
+requires a `Stage N` token). The `dataset_scopes` key pins `v1` to
+`{"from": "2026-04-01"}`, so `materialize --version v1` drops any
+cached match dated before the first 2026 era and records the dropped
+count as `matches_skipped_out_of_scope` in `report.json` — a cache that
+later gains history can never silently change v1. A version with no
+scope entry materialises every cached completed match (the pre-M43
+behaviour).
+
+The 2024/25 map pools are not guessed: `derive_map_pools` reads the
+scraped vetoes and writes evidence runs (consecutive matches that
+vetoed the same 7-map pool) to `data/<version>/map_pool_runs.json`:
+
+```bash
+python -m drivers.derive_map_pools --version v2
+```
+
+**M43c2 runbook** (needs network):
+
+```bash
+python -m drivers.scrape --include-history
+python -m drivers.reparse_cache
+python -m drivers.materialize --version v2
+python -m drivers.derive_map_pools --version v2
+# write the 2024/25 eras into config.json from the evidence runs
+python -m drivers.resolve_identities --version v2
+```
+
 ### 14.2 Training
 
 ```bash
