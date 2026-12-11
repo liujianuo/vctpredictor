@@ -70,6 +70,7 @@ UTILS_MODULES = (
     "asof.py",
     "config.py",
     "scoring.py",
+    "season.py",
     "series_paths.py",
     "splits.py",
     "table_io.py",
