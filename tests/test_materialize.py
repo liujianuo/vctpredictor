@@ -38,6 +38,7 @@ def _make_match(
     unfinished=False,
     veto=False,
     player_stats=False,
+    event_name="Test Event",
 ):
     """Build a small Match fixture for materialisation tests.
 
@@ -62,6 +63,9 @@ def _make_match(
         player_stats: When ``True``, attach two :class:`PlayerStats`
             rows to every map in ``maps`` (including the unfinished
             one, so tests can assert unfinished-map stats are dropped).
+        event_name: The match's ``event_name`` field (default
+            ``"Test Event"``, which carries no year token, so season
+            falls back to the date's year).
 
     Returns:
         The constructed :class:`Match`.
@@ -120,7 +124,7 @@ def _make_match(
     return Match(
         match_id=match_id,
         url=f"https://www.vlr.gg/{match_id}/alpha-vs-beta",
-        event_name="Test Event",
+        event_name=event_name,
         date=_FIXED_DATE if date is _UNSET else date,
         team1=Team(name="Alpha", team_id="1"),
         team2=Team(name="Beta", team_id="2"),
@@ -298,8 +302,12 @@ def test_load_completed_matches_empty_cache(tmp_path):
 
 def test_build_matches_table_columns_and_values():
     # One row per match, fixed column order, team objects flattened to
-    # scalar columns, date rendered as an ISO string.
-    df = materialize.build_matches_table([_make_match("1", scores=[(13, 11)])])
+    # scalar columns, date rendered as an ISO string, and the trailing
+    # season/region columns populated (season from the date fallback,
+    # region null when no region argument is passed).
+    df, counts = materialize.build_matches_table(
+        [_make_match("1", scores=[(13, 11)])]
+    )
     assert list(df.columns) == list(materialize.MATCHES_COLUMNS)
     assert len(df) == 1
     row = df.iloc[0]
@@ -313,14 +321,71 @@ def test_build_matches_table_columns_and_values():
     assert row["team1_score"] == 2
     assert row["best_of"] == "Bo3"
     assert row["status"] == "completed"
+    assert row["season"] == 2026
+    assert pd.isna(row["region"])
+    assert str(df["season"].dtype) == "Int64"
+    assert counts == {
+        "event_name": 0,
+        "date": 1,
+        "missing": 0,
+        "mismatch": 0,
+    }
+
+
+def test_build_matches_table_region_argument():
+    # The region argument is written on every row; omitting it writes a
+    # null region column.
+    df, _ = materialize.build_matches_table(
+        [_make_match("1", scores=[(13, 11)])], region="emea"
+    )
+    assert df.iloc[0]["region"] == "emea"
 
 
 def test_build_matches_table_dateless_match():
     # A match with date=None materializes its date column as NaN, not
-    # a fabricated timestamp.
-    df = materialize.build_matches_table([_make_match("1", date=None)])
+    # a fabricated timestamp, and its season is null (missing source).
+    df, counts = materialize.build_matches_table([_make_match("1", date=None)])
     assert len(df) == 1
     assert pd.isna(df.iloc[0]["date"])
+    assert pd.isna(df.iloc[0]["season"])
+    assert str(df["season"].dtype) == "Int64"
+    assert counts == {
+        "event_name": 0,
+        "date": 0,
+        "missing": 1,
+        "mismatch": 0,
+    }
+
+
+def test_build_matches_table_season_from_event_name_and_mismatch(caplog):
+    # An event-name year token wins over the date; a token that
+    # disagrees with the date's year is logged and counted as a
+    # mismatch, still keeping the token.
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        df, counts = materialize.build_matches_table(
+            [
+                _make_match(
+                    "1",
+                    event_name="VCT 2024: EMEA Stage 1",
+                    date=datetime(2024, 5, 1),
+                ),
+                _make_match(
+                    "2",
+                    event_name="VCT 2024: EMEA Stage 1",
+                    date=datetime(2025, 5, 1),
+                ),
+            ]
+        )
+    assert list(df["season"]) == [2024, 2024]
+    assert counts == {
+        "event_name": 2,
+        "date": 0,
+        "missing": 0,
+        "mismatch": 1,
+    }
+    assert "disagrees" in caplog.text
 
 
 # --------------------------------------------------------------------------
@@ -442,7 +507,10 @@ def test_sanity_report_player_rows_missing_id():
     df = materialize.build_player_map_stats_table([match])
     report = materialize.build_sanity_report(
         {
-            "matches": pd.DataFrame([{"best_of": "Bo3"}], columns=["best_of"]),
+            "matches": pd.DataFrame(
+                [{"best_of": "Bo3", "season": 2026}],
+                columns=["best_of", "season"],
+            ),
             "maps": pd.DataFrame(
                 [{"team1_score": 13, "team2_score": 11}],
                 columns=["team1_score", "team2_score"],
@@ -482,8 +550,12 @@ def test_build_sanity_report_ot_rate_and_format_mix():
     # None.
     tables = {
         "matches": pd.DataFrame(
-            [{"best_of": "Bo3"}, {"best_of": "Bo5"}, {"best_of": None}],
-            columns=["best_of"],
+            [
+                {"best_of": "Bo3", "season": 2024},
+                {"best_of": "Bo5", "season": 2025},
+                {"best_of": None, "season": None},
+            ],
+            columns=["best_of", "season"],
         ),
         "maps": pd.DataFrame(
             [
@@ -520,6 +592,55 @@ def test_build_sanity_report_ot_rate_and_format_mix():
     assert report["matches_skipped_invalid"] == 1
     assert report["matches_skipped_not_completed"] == 0
     assert report["maps_skipped_incomplete"] == 2
+    # Season distribution over the matches table (sorted keys, "null"
+    # only because one match has a null season), and the default
+    # (all-zero) source/mismatch counts when season_derivation is not
+    # passed.
+    assert report["season_counts"] == {"2024": 1, "2025": 1, "null": 1}
+    assert report["season_source_counts"] == {
+        "event_name": 0,
+        "date": 0,
+        "missing": 0,
+    }
+    assert report["season_date_year_mismatch"] == 0
+
+
+def test_build_sanity_report_season_derivation_passthrough():
+    # The season_derivation dict from build_matches_table flows into the
+    # three report keys without re-derivation.
+    tables = {
+        "matches": pd.DataFrame(
+            [{"best_of": "Bo3", "season": 2026}],
+            columns=["best_of", "season"],
+        ),
+        "maps": pd.DataFrame(columns=["team1_score", "team2_score"]),
+        "veto_actions": pd.DataFrame(columns=materialize.VETO_ACTIONS_COLUMNS),
+        "player_map_stats": pd.DataFrame(
+            columns=materialize.PLAYER_MAP_STATS_COLUMNS
+        ),
+    }
+    report = materialize.build_sanity_report(
+        tables,
+        {
+            "total_cached": 1,
+            "matches_skipped_invalid": 0,
+            "matches_skipped_not_completed": 0,
+        },
+        maps_skipped_incomplete=0,
+        season_derivation={
+            "event_name": 1,
+            "date": 0,
+            "missing": 0,
+            "mismatch": 0,
+        },
+    )
+    assert report["season_counts"] == {"2026": 1}
+    assert report["season_source_counts"] == {
+        "event_name": 1,
+        "date": 0,
+        "missing": 0,
+    }
+    assert report["season_date_year_mismatch"] == 0
 
 
 def test_build_sanity_report_zero_maps_ot_rate_none():
@@ -527,7 +648,7 @@ def test_build_sanity_report_zero_maps_ot_rate_none():
     # ZeroDivisionError), the format mix is empty, and row counts are
     # all zero.
     tables = {
-        "matches": pd.DataFrame(columns=["best_of"]),
+        "matches": pd.DataFrame(columns=["best_of", "season"]),
         "maps": pd.DataFrame(columns=["team1_score", "team2_score"]),
         "veto_actions": pd.DataFrame(columns=materialize.VETO_ACTIONS_COLUMNS),
         "player_map_stats": pd.DataFrame(
@@ -555,7 +676,10 @@ def test_build_sanity_report_null_score_map_excluded_from_ot_rate(caplog):
     # excluded from the OT denominator, not silently deflate ot_rate
     # while still counting toward map_count.
     tables = {
-        "matches": pd.DataFrame([{"best_of": "Bo3"}], columns=["best_of"]),
+        "matches": pd.DataFrame(
+            [{"best_of": "Bo3", "season": 2026}],
+            columns=["best_of", "season"],
+        ),
         "maps": pd.DataFrame(
             [
                 {"team1_score": 16, "team2_score": 14},
@@ -644,7 +768,35 @@ def test_main_end_to_end(tmp_path, caplog):
     assert report["format_mix"] == {"Bo3": 2}
     assert report["total_cached"] == 3
     assert report["matches_skipped_not_completed"] == 1
+    # M44: season falls back to the date's year (no token in "Test
+    # Event"), region is the real config's "emea", and the report
+    # carries the season distribution/source keys.
+    assert list(matches_df["season"]) == [2026, 2026]
+    assert list(matches_df["region"]) == ["emea", "emea"]
+    assert report["season_counts"] == {"2026": 2}
+    assert report["season_source_counts"] == {
+        "event_name": 0,
+        "date": 2,
+        "missing": 0,
+    }
+    assert report["season_date_year_mismatch"] == 0
     assert "wrote" in caplog.text
+
+
+def test_main_writes_region_from_config_seam(tmp_path):
+    # region flows from the config seam (config.region), not from a
+    # hardcoded literal in the driver.
+    db = tmp_path / "cache.sqlite3"
+    outdir = tmp_path / "out"
+    cache.set_cached_match(_make_match("1", scores=[(13, 11)]), db_path=db)
+    rc = materialize.main(
+        ["--db-path", str(db), "--output-dir", str(outdir), "--version", "v1"],
+        config=_scope_config(None),
+    )
+    assert rc == 0
+    matches_df = pd.read_parquet(outdir / "v1" / "matches.parquet")
+    assert list(matches_df["region"]) == ["emea"]
+    assert list(matches_df["season"]) == [2026]
 
 
 def test_main_zero_completed_matches_returns_1(tmp_path):
@@ -672,6 +824,10 @@ def test_main_zero_completed_matches_returns_1(tmp_path):
         df = pd.read_parquet(version_dir / f"{name}.parquet")
         assert len(df) == 0
         assert list(df.columns) == list(columns)
+    # The empty matches table keeps season as nullable Int64 (not float
+    # or object), so empty and non-empty runs write the same schema.
+    matches_empty = pd.read_parquet(version_dir / "matches.parquet")
+    assert str(matches_empty["season"].dtype) == "Int64"
     report = json.loads((version_dir / "report.json").read_text())
     assert report["row_counts"]["matches"] == 0
     assert report["ot_rate"] is None

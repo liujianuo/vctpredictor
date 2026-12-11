@@ -14,9 +14,9 @@ discovered three milestones later.
 This module lives in ``drivers/`` (next to ``scrape.py``) per the same
 boundary rule task 008 established: it is the driver that ties
 persistence (``scraper.cache``) and data shape (``scraper.models``)
-together. It reads ``utils.config`` only for the M43c ``dataset_scopes``
-version floor (an opt-in ``from`` date) — it never re-derives the map
-pool or era.
+together. It reads ``utils.config`` for the M43c ``dataset_scopes``
+version floor (an opt-in ``from`` date) and the M44 ``region`` default
+— it never re-derives the map pool or era.
 
 Design rules:
 
@@ -74,6 +74,7 @@ import pandas as pd
 from scraper import cache
 from scraper.models import IllegalScoreError, MapResult, Match
 from utils import config as config_module
+from utils.season import REGION_COL, SEASON_COL, derive_season
 from utils.table_io import DEFAULT_OUTPUT_DIR, write_parquet
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,8 @@ MATCHES_COLUMNS = (
     "team2_score",
     "best_of",
     "status",
+    SEASON_COL,
+    REGION_COL,
 )
 MAPS_COLUMNS = (
     "match_id",
@@ -356,7 +359,9 @@ def _iter_finished_maps(match: Match) -> Iterator[tuple[int, MapResult]]:
         yield map_index, map_result
 
 
-def build_matches_table(matches: list[Match]) -> pd.DataFrame:
+def build_matches_table(
+    matches: list[Match], *, region: str | None = None
+) -> tuple[pd.DataFrame, dict[str, int]]:
     """Build the flat ``matches`` table from a list of matches.
 
     One row per match. The nested ``Team`` objects are flattened to
@@ -366,25 +371,63 @@ def build_matches_table(matches: list[Match]) -> pd.DataFrame:
     so pandas does not re-interpret the timezone. Columns follow
     ``MATCHES_COLUMNS`` in exactly that order.
 
+    M44 adds the two trailing ``season`` and ``region`` columns. The
+    season is derived once per match by :func:`utils.season.derive_season`
+    (the event-name year token, then the match date's year, then null)
+    and written as a nullable ``Int64``; ``region`` is the constant
+    ``region`` argument (or null when a direct caller omits it —
+    ``main`` always passes ``config.region``). Any match whose
+    event-name token disagrees with its date's year is logged and
+    counted in the returned ``mismatch`` count, keeping the token per
+    the D1 rule.
+
     Args:
         matches: The list of :class:`Match` objects to flatten (already
             filtered to completed matches by
             :func:`load_completed_matches`; this function does not
             re-filter).
+        region: The defaulted region string to write on every row
+            (keyword-only). ``None`` writes a null region.
 
     Returns:
-        A ``pandas.DataFrame`` with one row per match and columns
-        ``match_id, url, event_name, date, team1_name, team1_id,
+        A tuple of ``(dataframe, season_derivation)`` where the
+        dataframe has one row per match with columns ``MATCHES_COLUMNS``
+        (``match_id, url, event_name, date, team1_name, team1_id,
         team2_name, team2_id, team1_score, team2_score, best_of,
-        status``. Missing optional values (e.g. ``date``, ``best_of``,
-        a ``team_id``) materialize as ``NaN``.
+        status, season, region``), and ``season_derivation`` is a dict
+        with keys ``event_name``, ``date``, ``missing`` and ``mismatch``
+        counting how each row's season was derived (and how many
+        token/date disagreements were seen). Missing optional values
+        (e.g. ``date``, ``best_of``, a ``team_id``) materialize as
+        ``NaN``.
 
     Raises:
         Nothing (pandas type-inference errors would surface as
             ``ValueError``/``TypeError`` and are not caught).
     """
     rows = []
+    season_derivation = {
+        "event_name": 0,
+        "date": 0,
+        "missing": 0,
+        "mismatch": 0,
+    }
     for match in matches:
+        season, source = derive_season(match.event_name, match.date)
+        if (
+            source == "event_name"
+            and match.date is not None
+            and season != match.date.year
+        ):
+            season_derivation["mismatch"] += 1
+            logger.warning(
+                "match %s: event_name season %s disagrees with date year %s; "
+                "keeping the event_name token",
+                match.match_id,
+                season,
+                match.date.year,
+            )
+        season_derivation[source] += 1
         rows.append(
             {
                 "match_id": match.match_id,
@@ -399,9 +442,13 @@ def build_matches_table(matches: list[Match]) -> pd.DataFrame:
                 "team2_score": match.team2_score,
                 "best_of": match.best_of,
                 "status": match.status,
+                SEASON_COL: season,
+                REGION_COL: region,
             }
         )
-    return pd.DataFrame(rows, columns=MATCHES_COLUMNS)
+    df = pd.DataFrame(rows, columns=MATCHES_COLUMNS)
+    df[SEASON_COL] = df[SEASON_COL].astype("Int64")
+    return df, season_derivation
 
 
 def build_maps_table(matches: list[Match]) -> tuple[pd.DataFrame, int]:
@@ -573,6 +620,8 @@ def build_sanity_report(
     load_counts: dict[str, int],
     maps_skipped_incomplete: int,
     matches_skipped_out_of_scope: int = 0,
+    *,
+    season_derivation: dict[str, int] | None = None,
 ) -> dict:
     """Build the JSON-serializable sanity report for a materialisation.
 
@@ -619,6 +668,12 @@ def build_sanity_report(
             :func:`filter_matches_by_scope` dropped because they fall
             before the version's ``dataset_scopes`` floor (or are
             dateless under a floor); ``0`` when no floor is set.
+        season_derivation: The per-match season source counts dict from
+            :func:`build_matches_table` (keyword-only, default ``None``
+            meaning all zero). It carries the ``event_name``, ``date``,
+            ``missing`` and ``mismatch`` counts used for the
+            ``season_source_counts`` and ``season_date_year_mismatch``
+            report keys.
 
     Returns:
         A JSON-serializable dict with keys ``row_counts`` (per-table
@@ -632,9 +687,14 @@ def build_sanity_report(
         ``[0, 1]`` — ``0.083`` means 8.3% — or ``None`` when there is
         no classifiable map), ``format_mix`` (dict
         mapping each ``best_of`` value to its match count, with the
-        key ``"unknown"`` for matches whose ``best_of`` is ``None``)
-        and ``player_rows_missing_id`` (the number of
-        ``player_map_stats`` rows whose ``player_id`` is ``None``).
+        key ``"unknown"`` for matches whose ``best_of`` is ``None``),
+        ``player_rows_missing_id`` (the number of
+        ``player_map_stats`` rows whose ``player_id`` is ``None``),
+        ``season_counts`` (dict mapping each season year string to its
+        match count, plus ``"null"`` only when null seasons exist),
+        ``season_source_counts`` (dict with the three fixed keys
+        ``event_name``/``date``/``missing``) and
+        ``season_date_year_mismatch`` (an int).
 
     Raises:
         KeyError: If ``tables`` is missing any of the four expected
@@ -674,6 +734,28 @@ def build_sanity_report(
     player_rows_missing_id = int(
         tables["player_map_stats"]["player_id"].isna().sum()
     )
+
+    season_counts: dict[str, int] = {}
+    for value in tables["matches"][SEASON_COL]:
+        if pd.isna(value):
+            season_counts["null"] = season_counts.get("null", 0) + 1
+        else:
+            key = str(int(value))
+            season_counts[key] = season_counts.get(key, 0) + 1
+    season_counts = dict(sorted(season_counts.items()))
+    if season_derivation is None:
+        season_derivation = {
+            "event_name": 0,
+            "date": 0,
+            "missing": 0,
+            "mismatch": 0,
+        }
+    season_source_counts = {
+        "event_name": season_derivation["event_name"],
+        "date": season_derivation["date"],
+        "missing": season_derivation["missing"],
+    }
+
     return {
         "row_counts": row_counts,
         "total_cached": load_counts["total_cached"],
@@ -688,6 +770,9 @@ def build_sanity_report(
         "ot_rate": ot_rate,
         "format_mix": format_mix,
         "player_rows_missing_id": player_rows_missing_id,
+        "season_counts": season_counts,
+        "season_source_counts": season_source_counts,
+        "season_date_year_mismatch": season_derivation["mismatch"],
     }
 
 
@@ -747,8 +832,11 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
     version's ``dataset_scopes`` floor is applied (see
     :func:`filter_matches_by_scope` — opt-in, no-op without a scope
     entry), the four flat tables are built (see the
-    ``build_*_table`` functions), the sanity report is computed (see
-    :func:`build_sanity_report`), and everything is written under
+    ``build_*_table`` functions) with the M44 trailing ``season``
+    (event-name year token, then date year, then null) and defaulted
+    ``region`` columns appended to ``matches``, the sanity report is
+    computed (see :func:`build_sanity_report`, now carrying the season
+    distribution/source counts), and everything is written under
     ``<output-dir>/<version>`` (see :func:`write_dataset`) — the write
     happens even when zero completed matches were found, so an empty
     run still produces schema-correct empty tables and a report that
@@ -759,9 +847,9 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
         argv: The argument list to parse (see :func:`parse_args`);
             ``None`` means ``sys.argv[1:]``.
         config: The validated :class:`utils.config.Config` to read
-            ``dataset_scopes`` from; ``None`` (the default) loads the
-            real ``config.json`` via ``utils.config.load_config``. A
-            test seam, not a CLI flag.
+            ``dataset_scopes`` and ``region`` from; ``None`` (the
+            default) loads the real ``config.json`` via
+            ``utils.config.load_config``. A test seam, not a CLI flag.
 
     Returns:
         ``0`` if the run wrote at least one completed match; ``1`` if
@@ -801,8 +889,11 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
             scope_from.isoformat() if scope_from else "n/a",
         )
     maps_df, maps_skipped_incomplete = build_maps_table(matches)
+    matches_df, season_derivation = build_matches_table(
+        matches, region=config.region
+    )
     tables = {
-        "matches": build_matches_table(matches),
+        "matches": matches_df,
         "maps": maps_df,
         "veto_actions": build_veto_actions_table(matches),
         "player_map_stats": build_player_map_stats_table(matches),
@@ -812,6 +903,7 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
         load_counts,
         maps_skipped_incomplete,
         matches_skipped_out_of_scope=matches_skipped_out_of_scope,
+        season_derivation=season_derivation,
     )
 
     output_dir = Path(args.output_dir) / args.version
