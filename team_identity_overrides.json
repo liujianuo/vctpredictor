@@ -1,4 +1,13 @@
 {
   "schema_version": 1,
-  "overrides": []
+  "overrides": [
+    {
+      "match_id": "712804",
+      "side": 1,
+      "action": "continue",
+      "from_match_id": "660388",
+      "from_side": 1,
+      "reason": "712804: LohaN (2881) stood in for nAts (457) in Liquid's Stage 2 opener; the regular roster from 712810 retains kamo/purp0/nAts from Stage 1."
+    }
+  ]
 }

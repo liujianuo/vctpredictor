@@ -387,6 +387,93 @@ def test_override_continue_links_at_zero_retained():
     assert rows[2]["team_identity_id"] == "tA@m1"
 
 
+def test_stand_in_continue_override_resolves(tmp_path):
+    # A one-match stand-in retaining 2 splits the identity and makes the
+    # regular roster (3 retained from the original, 4 from the stand-in)
+    # unresolved; a continue override on the stand-in side re-links it to
+    # the original identity and everything resolves.
+    R = ["p1", "p2", "p3", "p4", "p5"]
+    stand_in = ["p1", "p2", "p6", "p7", "p9"]
+    regular = ["p1", "p2", "p3", "p6", "p7"]
+    specs = [
+        ("m1", "2026-01-01", "tA", "Alpha", R, "tB", "Beta", B),
+        ("m2", "2026-01-08", "tA", "Alpha", R, "tB", "Beta", B),
+        ("m3", "2026-01-15", "tA", "Alpha", stand_in, "tB", "Beta", B),
+        ("m4", "2026-01-22", "tA", "Alpha", regular, "tB", "Beta", B),
+        ("m5", "2026-01-29", "tA", "Alpha", regular, "tB", "Beta", B),
+    ]
+    _write_tables(tmp_path, specs)
+    code = ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", _empty_overrides(tmp_path)]
+    )
+    assert code == 3
+    report = json.loads(
+        (tmp_path / "v1" / "identity_transitions.json").read_text()
+    )
+    unresolved = report["unresolved"]
+    assert [(u["match_id"], u["side"]) for u in unresolved] == [
+        ("m4", 1), ("m5", 1),
+    ]
+    assert all(u["reason"] == "multiple_predecessors" for u in unresolved)
+    assert all(
+        "tA@m1" in u["detail"] and "tA@m3" in u["detail"]
+        for u in unresolved
+    )
+
+    path = tmp_path / "overrides.json"
+    path.write_text(json.dumps({
+        "schema_version": 1,
+        "overrides": [{
+            "match_id": "m3", "side": 1, "action": "continue",
+            "reason": "stand-in", "from_match_id": "m2", "from_side": 1,
+        }],
+    }))
+    code = ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", str(path)]
+    )
+    assert code == 0
+    table = pd.read_parquet(tmp_path / "v1" / "team_identities.parquet")
+    alpha = table[table["team_name"] == "Alpha"]
+    assert len(alpha) == 5
+    assert set(alpha["team_identity_id"]) == {"tA@m1"}
+    m3 = alpha[alpha["match_id"] == "m3"].iloc[0]
+    assert m3["decision"] == "override_continue"
+    assert m3["retained"] == 2
+
+
+def test_terminated_identity_still_candidate_current_behaviour(tmp_path):
+    # A rebuild retaining 2 terminates identity C; a later roster that
+    # shares 3 with C's last roster and 4 with the live identity is still
+    # unresolved with both named, because terminated identities remain
+    # continuation candidates (current behaviour; pinned so a future
+    # resolver-rule task changes it deliberately).
+    C = ["p1", "p2", "p3", "p4", "p5"]
+    rebuild = ["p1", "p2", "p6", "p7", "p8"]
+    later = ["p1", "p2", "p3", "p6", "p7"]
+    specs = [
+        ("m1", "2026-01-01", "tA", "Alpha", C, "tB", "Beta", B),
+        ("m2", "2026-01-08", "tA", "Alpha", C, "tB", "Beta", B),
+        ("m3", "2026-01-15", "tA", "Alpha", rebuild, "tB", "Beta", B),
+        ("m4", "2026-01-22", "tA", "Alpha", later, "tB", "Beta", B),
+    ]
+    _write_tables(tmp_path, specs)
+    code = ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", _empty_overrides(tmp_path)]
+    )
+    assert code == 3
+    report = json.loads(
+        (tmp_path / "v1" / "identity_transitions.json").read_text()
+    )
+    unresolved = report["unresolved"]
+    assert [(u["match_id"], u["side"]) for u in unresolved] == [("m4", 1)]
+    assert unresolved[0]["reason"] == "multiple_predecessors"
+    assert "tA@m1" in unresolved[0]["detail"]
+    assert "tA@m3" in unresolved[0]["detail"]
+
+
 @pytest.mark.parametrize(
     "overrides,fragment",
     [
@@ -568,11 +655,18 @@ def test_happy_path_driver_and_report_shape(tmp_path):
 
 
 def test_repo_overrides_file_loads():
-    # The checked-in overrides file is empty and valid.
+    # The checked-in overrides file holds the single Team Liquid stand-in
+    # continue (095).
     path = (
         Path(__file__).resolve().parents[1] / "team_identity_overrides.json"
     )
-    assert ri.load_overrides(path) == {}
+    overrides = ri.load_overrides(path)
+    assert set(overrides) == {("712804", 1)}
+    entry = overrides[("712804", 1)]
+    assert entry["action"] == "continue"
+    assert entry["from_match_id"] == "660388"
+    assert entry["from_side"] == 1
+    assert entry["reason"].strip()
 
 
 def _empty_overrides(tmp_path):
