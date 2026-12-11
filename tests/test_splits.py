@@ -563,6 +563,9 @@ def test_main_end_to_end(tmp_path, caplog):
     # expected 34/6 counts, and a summary log line carrying both counts.
     caplog.set_level(logging.INFO)
     df = _dated_matches(40)
+    df["season"] = 2026
+    df["region"] = "emea"
+    df = df.astype({"season": "Int64"})
     version_dir = tmp_path / "v1"
     version_dir.mkdir()
     df.to_parquet(version_dir / "matches.parquet", index=False)
@@ -574,5 +577,25 @@ def test_main_end_to_end(tmp_path, caplog):
     assert set(written["split"]) == {"train", "test"}
     assert len(written[written["split"] == "train"]) == 34
     assert len(written[written["split"] == "test"]) == 6
+    # M44: season/region are attached trailing, per match_id.
+    assert list(written.columns) == list(splits.SPLITS_COLUMNS) + [
+        "season",
+        "region",
+    ]
+    assert (written["season"] == 2026).all()
+    assert (written["region"] == "emea").all()
     assert "34 train" in caplog.text
     assert "6 test" in caplog.text
+
+
+def test_main_stale_matches_without_season_raises(tmp_path):
+    # A matches.parquet materialised before M44 (no season/region
+    # columns) must fail loud with a re-run-materialize KeyError rather
+    # than silently writing null seasons.
+    df = _dated_matches(40)
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    df.to_parquet(version_dir / "matches.parquet", index=False)
+
+    with pytest.raises(KeyError, match="re-run"):
+        splits.main(["--output-dir", str(tmp_path), "--version", "v1"])

@@ -11,7 +11,9 @@ same boundary rule tasks 008/009 established: it needs neither
 ``config`` nor the cache — M8 already finished the job of getting the
 scores out of the cache and into a flat column, so this module reads
 that column via ``pandas`` and never touches ``scraper.cache`` or
-``scraper.models``.
+``scraper.models``. M44 also makes it read ``matches.parquet`` for the
+first time, only to attach the trailing ``season``/``region`` columns
+(see :func:`attach_season_region`).
 
 Design rules:
 
@@ -61,6 +63,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from utils.season import attach_season_region
 from utils.table_io import DEFAULT_OUTPUT_DIR, write_parquet
 
 logger = logging.getLogger(__name__)
@@ -359,6 +362,37 @@ def load_maps_table(output_dir: Path, version: str) -> pd.DataFrame:
     return pd.read_parquet(Path(output_dir) / version / "maps.parquet")
 
 
+def load_matches_table(output_dir: Path, version: str) -> pd.DataFrame:
+    """Load the materialised matches table for a dataset version.
+
+    Thin wrapper around ``pandas.read_parquet`` isolating the file I/O
+    into one function so tests can exercise the pure parts against an
+    in-memory ``DataFrame`` and stub/bypass disk entirely. M44 reads
+    ``matches.parquet`` only to pull the trailing ``season``/``region``
+    columns that :func:`attach_season_region` joins onto the labels
+    table.
+
+    Args:
+        output_dir: The parent directory the version subdirectory
+            lives under (e.g. ``Path("data")``).
+        version: The dataset version subdirectory name (e.g.
+            ``"v1"``).
+
+    Returns:
+        The contents of ``<output_dir>/<version>/matches.parquet`` as a
+        ``pandas.DataFrame`` (M8's ``matches`` table, with the M44
+        trailing ``season``/``region`` columns).
+
+    Raises:
+        FileNotFoundError: If ``matches.parquet`` does not exist for
+            this version (i.e. ``materialize.py`` has not been run for
+            it) — propagated as-is from ``pandas.read_parquet``.
+        OSError: On any other file-access failure (permissions, etc.),
+            also propagated as-is.
+    """
+    return pd.read_parquet(Path(output_dir) / version / "matches.parquet")
+
+
 def write_labels_table(
     labels_df: pd.DataFrame,
     output_dir: Path,
@@ -402,7 +436,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     per-map skip warnings are visible from the CLI. The materialised
     maps table is then loaded for the requested version (see
     :func:`load_maps_table`), the labels table is built (see
-    :func:`build_labels_table`), a one-line summary of the label
+    :func:`build_labels_table`), the matches table is loaded and its
+    trailing ``season``/``region`` columns are attached per
+    ``match_id`` (see :func:`load_matches_table` /
+    :func:`attach_season_region`), a one-line summary of the label
     distribution and skip count is logged (mirroring
     ``materialize.py``'s summary-line convention), and the result is
     written under ``<output-dir>/<version>/labels.parquet`` (see
@@ -420,12 +457,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             ``labels.parquet`` and reports success.
 
     Raises:
-        FileNotFoundError: If ``maps.parquet`` does not exist for the
-            requested version (propagated from
-            :func:`load_maps_table`).
+        FileNotFoundError: If ``maps.parquet`` or ``matches.parquet``
+            does not exist for the requested version (propagated from
+            :func:`load_maps_table` / :func:`load_matches_table`).
+        KeyError: If the matches table lacks the ``season``/``region``
+            columns (a stale, pre-M44 materialisation) — propagated
+            from :func:`attach_season_region`, with a message telling
+            the caller to re-run ``materialize``.
         ValueError: If a non-null row in the maps table has a tied
             scoreline (propagated from :func:`build_labels_table` /
-            :func:`compute_outcome`).
+            :func:`compute_outcome`), or the matches table has
+            duplicate ``match_id`` values (propagated from
+            :func:`attach_season_region`).
         OSError / ValueError: If the output cannot be written
             (propagated from :func:`write_labels_table`).
     """
@@ -437,6 +480,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     maps_df = load_maps_table(Path(args.output_dir), args.version)
     labels_df, skipped = build_labels_table(maps_df)
+    matches_df = load_matches_table(Path(args.output_dir), args.version)
+    labels_df = attach_season_region(labels_df, matches_df)
     distribution = {
         label: int((labels_df["outcome_label"] == label).sum())
         for label in OUTCOME_LABELS

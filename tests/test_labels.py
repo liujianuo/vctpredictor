@@ -421,6 +421,14 @@ def test_main_end_to_end(tmp_path, caplog):
     version_dir = tmp_path / "v1"
     version_dir.mkdir()
     maps_df.to_parquet(version_dir / "maps.parquet", index=False)
+    matches_df = pd.DataFrame(
+        [
+            {"match_id": "1", "season": 2026, "region": "emea"},
+            {"match_id": "2", "season": 2026, "region": "emea"},
+        ],
+        columns=["match_id", "season", "region"],
+    ).astype({"season": "Int64"})
+    matches_df.to_parquet(version_dir / "matches.parquet", index=False)
 
     rc = labels.main(["--output-dir", str(tmp_path), "--version", "v1"])
     assert rc == 0
@@ -436,6 +444,10 @@ def test_main_end_to_end(tmp_path, caplog):
     ]
     assert list(written["outcome_ordinal"]) == [0, 1, 3]
     assert list(written["round_margin"]) == [7, 2, -7]
+    # M44: season/region are attached trailing, per match_id.
+    assert list(written.columns)[-2:] == ["season", "region"]
+    assert list(written["season"]) == [2026, 2026, 2026]
+    assert list(written["region"]) == ["emea", "emea", "emea"]
     assert "labelled 3 maps" in caplog.text
 
 
@@ -448,16 +460,40 @@ def test_main_against_empty_maps_table(tmp_path, caplog):
     version_dir = tmp_path / "v1"
     version_dir.mkdir()
     empty.to_parquet(version_dir / "maps.parquet", index=False)
+    matches_df = pd.DataFrame(
+        [{"match_id": "1", "season": 2026, "region": "emea"}],
+        columns=["match_id", "season", "region"],
+    ).astype({"season": "Int64"})
+    matches_df.to_parquet(version_dir / "matches.parquet", index=False)
 
     rc = labels.main(["--output-dir", str(tmp_path), "--version", "v1"])
     assert rc == 0
 
     written = pd.read_parquet(version_dir / "labels.parquet")
     assert len(written) == 0
-    assert list(written.columns) == list(labels.LABELS_COLUMNS)
+    assert list(written.columns) == list(labels.LABELS_COLUMNS) + [
+        "season",
+        "region",
+    ]
     # Regression for review finding 1: even a zero-row labels.parquet
     # round-trips with the numeric columns as int64, not null/object.
     assert str(written["map_index"].dtype) == "int64"
     assert str(written["outcome_ordinal"].dtype) == "int64"
     assert str(written["round_margin"].dtype) == "int64"
     assert "labelled 0 maps" in caplog.text
+
+
+def test_main_stale_matches_without_season_raises(tmp_path):
+    # A matches.parquet materialised before M44 (no season/region
+    # columns) must fail loud with a re-run-materialize KeyError rather
+    # than silently writing null seasons.
+    maps_df = _full_shape_maps_df([("1", 0, 13, 6)])
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    maps_df.to_parquet(version_dir / "maps.parquet", index=False)
+    pd.DataFrame(
+        [{"match_id": "1"}], columns=["match_id"]
+    ).to_parquet(version_dir / "matches.parquet", index=False)
+
+    with pytest.raises(KeyError, match="re-run"):
+        labels.main(["--output-dir", str(tmp_path), "--version", "v1"])

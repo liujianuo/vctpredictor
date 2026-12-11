@@ -7,7 +7,9 @@ table (:func:`load_matches_table`), writing the result
 (:func:`write_splits_table`), and the :func:`main` entry point. It also
 re-exports every pure name from :mod:`utils.splits` so existing callers
 that import ``drivers.splits`` (notably ``tests/test_splits.py``) keep
-working unchanged.
+working unchanged. M44 makes ``main`` attach the trailing
+``season``/``region`` columns from ``matches.parquet`` onto the written
+splits table (see :func:`attach_season_region`).
 
 For the split semantics — split unit, the two split values, the
 chronological tie-break, the walk-forward folding rules, and the OOF
@@ -32,6 +34,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from utils.season import attach_season_region
 from utils.splits import (
     DEFAULT_N_FOLDS,
     DEFAULT_TEST_FRAC,
@@ -203,8 +206,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     Logging is configured first so the summary line is visible from the
     CLI. The materialised matches table is then loaded for the
     requested version (see :func:`load_matches_table`), the split is
-    computed (see :func:`split_matches`), a one-line INFO summary of
-    the per-split counts and the two boundary date ranges is logged
+    computed (see :func:`split_matches`), the M44 trailing
+    ``season``/``region`` columns are attached per ``match_id`` (see
+    :func:`attach_season_region`), a one-line INFO summary of the
+    per-split counts and the two boundary date ranges is logged
     (mirroring ``materialize.py``'s summary-line convention), and the
     result is written under ``<output-dir>/<version>/splits.parquet``
     (see :func:`write_splits_table`).
@@ -225,9 +230,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         FileNotFoundError: If ``matches.parquet`` does not exist for
             the requested version (propagated from
             :func:`load_matches_table`).
+        KeyError: If the matches table lacks the ``season``/``region``
+            columns (a stale, pre-M44 materialisation) — propagated
+            from :func:`attach_season_region`, with a message telling
+            the caller to re-run ``materialize``.
         ValueError: If the split cannot be computed (propagated from
             :func:`split_matches`, e.g. empty table, ``test_frac`` out
-            of range, or training region below the floor).
+            of range, or training region below the floor), or the
+            matches table has duplicate ``match_id`` values (propagated
+            from :func:`attach_season_region`).
         OSError / ValueError: If the output cannot be written
             (propagated from :func:`write_splits_table`).
     """
@@ -239,6 +250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     matches_df = load_matches_table(Path(args.output_dir), args.version)
     splits_df = split_matches(matches_df, test_frac=args.test_frac)
+    splits_df = attach_season_region(splits_df, matches_df)
 
     train_df = splits_df[splits_df["split"] == "train"]
     test_df = splits_df[splits_df["split"] == "test"]
