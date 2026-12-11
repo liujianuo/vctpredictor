@@ -388,10 +388,12 @@ def test_override_continue_links_at_zero_retained():
 
 
 def test_stand_in_continue_override_resolves(tmp_path):
-    # A one-match stand-in retaining 2 splits the identity and makes the
-    # regular roster (3 retained from the original, 4 from the stand-in)
-    # unresolved; a continue override on the stand-in side re-links it to
-    # the original identity and everything resolves.
+    # A one-off substitution (p9) coinciding with two permanent changes
+    # (p6, p7) makes the substituted side retain 2 of the prior five
+    # (p1, p2), splitting the identity; the regular roster (3 retained
+    # from the original, 4 from the substituted side) is then unresolved.
+    # A continue override on the substituted side re-links it to the
+    # original identity and everything resolves.
     R = ["p1", "p2", "p3", "p4", "p5"]
     stand_in = ["p1", "p2", "p6", "p7", "p9"]
     regular = ["p1", "p2", "p3", "p6", "p7"]
@@ -448,7 +450,9 @@ def test_terminated_identity_still_candidate_current_behaviour(tmp_path):
     # shares 3 with C's last roster and 4 with the live identity is still
     # unresolved with both named, because terminated identities remain
     # continuation candidates (current behaviour; pinned so a future
-    # resolver-rule task changes it deliberately).
+    # resolver-rule task changes it deliberately). Same data shape as the
+    # no-override half of test_stand_in_continue_override_resolves: the
+    # resolver cannot tell a stand-in from a rebuild, which is the point.
     C = ["p1", "p2", "p3", "p4", "p5"]
     rebuild = ["p1", "p2", "p6", "p7", "p8"]
     later = ["p1", "p2", "p3", "p6", "p7"]
