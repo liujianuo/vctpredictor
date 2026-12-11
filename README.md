@@ -183,6 +183,16 @@ Fracture 10, Bind 9, Abyss 5. The pool rotates mid-corpus. Four map-pool eras ar
 configured in `config.json`, and every era-scoped query resolves its pool from
 the as-of date.
 
+The `matches` table carries two trailing M44 columns. `season` is an
+integer year derived per match: the single `20xx` token in `event_name`
+(VCT names its season in the event title), falling back to the match
+date's year, and finally null when neither is available. `region` is a
+defaulted constant — every row gets `config.region` (`"emea"`), which
+M47 will replace with per-event regions. `labels.parquet` and
+`splits.parquet` carry the same two columns as their own trailing
+columns, attached by `match_id` so later milestones can filter and group
+by season/region without re-parsing event names.
+
 ### 3.2 Label distribution
 
 | Category | Count | Share |
@@ -1114,6 +1124,11 @@ These steps are the data head of `scripts/pipeline.sh refresh` and
 numeric vlr.gg id from its `/player/<id>/` link, or null when the link is
 missing), and `report.json` gains `player_rows_missing_id` — the count of
 player rows whose id is null.
+
+M44 adds trailing `season`/`region` columns to `matches`, `labels` and
+`splits`, and `report.json` gains `season_counts` (per-year match
+counts), `season_source_counts` (`event_name`/`date`/`missing`) and
+`season_date_year_mismatch`.
 
 **Backfilling player IDs (M43a).** The `reparse_cache` step now runs
 automatically after `scrape` in both chains, so a cache scraped before the
