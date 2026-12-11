@@ -254,6 +254,21 @@ error, `2` invalid overrides, `3` unresolved. The checked-in
 incomplete five), a `new` identity (a deliberate split), or a `continue`
 (a deliberate merge), each with a required `reason`.
 
+**Stand-in diagnosis (`multiple_predecessors`).** A one-match stand-in
+(one player replacing another for a single match) can split an identity:
+the stand-in side retains only 2 of the prior five and founds a new
+identity, and every later regular match then retains 3 from the original
+*and* 4 from the stand-in side, so it has two candidates and is
+unresolved. That is a genuine data quirk, not a real split, so a
+`continue` override is justified: point the stand-in side at the last
+regular match before it, and the later regular roster re-links to one
+identity. Worked example (the checked-in override): Team Liquid's 2026
+Stage 2 opener (match `712804`) had LohaN (`2881`) standing in for nAts
+(`457`); the override points `("712804", 1)` at `("660388", 1)`, the
+last Stage 1 match, and the regular Stage 2 roster from `712810`
+(kamo/purp0/nAts retained) then continues the single identity
+`474@644710`.
+
 The M43a cache backfill (`reparse_cache`) now runs automatically after
 `scrape` in `refresh` and `retrain`, and the resolver runs right after
 `materialize`; an exit `3` stops the chain. Fix it by editing
