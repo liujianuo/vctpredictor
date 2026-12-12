@@ -252,8 +252,10 @@ three-player rule: a side's roster is its five distinct non-null
 identity when at least three of those ids overlap that identity's last
 roster — regardless of team id, name, organisation or vlr.gg page. Zero
 candidates founds a new identity (`<team_id>@<match_id>`); two or more
-makes the side unresolved, as does an incomplete roster or both sides of
-one match claiming the same identity.
+candidates continues the one seen most recently (the candidate whose
+last appearance is latest, by match order), and a tie on recency makes
+the side unresolved, as does an incomplete roster or both sides of one
+match claiming the same identity.
 
 `python -m drivers.resolve_identities` writes
 `data/<v>/team_identities.parquet` (one row per side) **only when every
@@ -270,13 +272,14 @@ an identity by itself: it keeps 4 of the prior five. A split happens
 when a temporary substitution lands on the same match as a roster change
 of two or more players, so the substituted side retains 2 or fewer of
 the prior five; it founds a new identity, and every later regular match
-then retains 3 from the original *and* 4 from the substituted side, so
-it has two candidates and is unresolved. Diagnose by comparing first-map
-rosters around the unresolved sides; a `continue` override is justified
-only when the low-retention side is a one-off and the rosters on either
-side of it retain 3 or more of each other — point that side at the last
-regular match before it, and the later regular roster re-links to one
-identity. Worked example (the checked-in override): Team Liquid's 2026
+then retains 3 from the original *and* 4 from the substituted side. The
+resolver cannot tell a stand-in from a rebuild, so under recency this
+**resolves silently to a split** rather than failing with
+`multiple_predecessors` — the `disambiguate` events in
+`data/<v>/identity_transitions.json` are the only signal. After every
+refresh, read those events; a `continue` override (point the
+low-retention side at the last regular match before it) re-links the
+split and remains the fix. Worked example (the checked-in override): Team Liquid's 2026
 Stage 2 opener (match `712804`) differed from the last Stage 1 match by
 three players — LohaN (`2881`) standing in for nAts (`457`) alongside
 permanent changes Kicks (`11134`) for MiniBoo and trexx (`2168`) for
@@ -1188,9 +1191,10 @@ pre-2026 eras, now committed in `config.json` before the four 2026 eras
 
 `v2` is **local-only for now**: `data/v2/` is gitignored, CI still
 scrapes only `event_urls` and materialises only v1, and no model is
-trained on v2. The v2 identity resolution reports 38 identities with
-10 unresolved Team Liquid sides (`multiple_predecessors`), the same
-conservative ambiguity already present in v1.
+trained on v2. The v2 identity resolution now resolves fully: 37
+identities, with 10 recency decisions that all carry Liquid's Stage 2
+roster to `474@644710` (each logged as a `disambiguate` event in
+`data/v2/identity_transitions.json`).
 
 ### 14.2 Training
 
