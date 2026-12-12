@@ -274,12 +274,14 @@ of two or more players, so the substituted side retains 2 or fewer of
 the prior five; it founds a new identity, and every later regular match
 then retains 3 from the original *and* 4 from the substituted side. The
 resolver cannot tell a stand-in from a rebuild, so under recency this
-**resolves silently to a split** rather than failing with
-`multiple_predecessors` — the `disambiguate` events in
-`data/<v>/identity_transitions.json` are the only signal. After every
-refresh, read those events; a `continue` override (point the
+**resolves without stopping to a split** rather than failing with
+`multiple_predecessors`. The signal is the WARNING log line
+(`disambiguated: match … by recency`) plus the `disambiguate` events in
+`data/<v>/identity_transitions.json`. After every refresh, read those
+events (and the resolver log); a `continue` override (point the
 low-retention side at the last regular match before it) re-links the
-split and remains the fix. Worked example (the checked-in override): Team Liquid's 2026
+split and remains the fix. Worked example (the checked-in override):
+Team Liquid's 2026
 Stage 2 opener (match `712804`) differed from the last Stage 1 match by
 three players — LohaN (`2881`) standing in for nAts (`457`) alongside
 permanent changes Kicks (`11134`) for MiniBoo and trexx (`2168`) for

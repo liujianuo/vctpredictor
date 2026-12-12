@@ -333,7 +333,12 @@ def resolve_identities(
     both sides claiming one identity stays unresolved). Overrides force a
     roster, a new identity, or a continuation. Every recency pick is
     recorded as a ``disambiguate`` event (see :func:`build_report` for
-    the count).
+    the count). "Most recent" is the candidate whose last founded or
+    continued match is latest in ``(date, match_id)`` order, counted per
+    match (not per side), so the two sides of one match tie. If the
+    second pass later drops a recency-picked side because both sides of
+    one match landed on the same identity, its ``disambiguate`` event
+    stays in ``events`` while the side also appears in ``unresolved``.
 
     Args:
         sides: The side records from :func:`build_side_rosters`, sorted
@@ -344,9 +349,13 @@ def resolve_identities(
     Returns:
         A ``(rows, events, unresolved, overrides_applied)`` tuple:
         ``rows`` are the per-side table rows, ``events`` the
-        chronological identity events, ``unresolved`` the unresolved-side
-        records, and ``overrides_applied`` the count of applied
-        overrides.
+        chronological identity events (``new``, ``carry``,
+        ``terminate`` and ``disambiguate``; the latter carries
+        ``identity_id``, ``retained``, ``candidates`` — a list of
+        ``{identity_id, retained, last_match_id}`` sorted by
+        ``identity_id`` — and ``max_overlap``), ``unresolved`` the
+        unresolved-side records, and ``overrides_applied`` the count of
+        applied overrides.
 
     Raises:
         Nothing of its own; the inputs are already validated.
