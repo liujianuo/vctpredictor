@@ -6,6 +6,7 @@ All synthetic: compact match specs are turned into ``matches`` /
 """
 
 import json
+import logging
 from pathlib import Path
 
 import pandas as pd
@@ -256,6 +257,9 @@ def test_multiple_predecessors_unresolved():
     assert unresolved[0]["reason"] == "multiple_predecessors"
     assert "tA@m1" in unresolved[0]["detail"]
     assert "tB@m1" in unresolved[0]["detail"]
+    # Both candidates were last seen in the same match, so recency ties
+    # and the side stays unresolved.
+    assert unresolved[0]["detail"].endswith(" (recency tie)")
 
 
 def test_both_sides_same_identity_unresolved():
@@ -390,10 +394,11 @@ def test_override_continue_links_at_zero_retained():
 def test_stand_in_continue_override_resolves(tmp_path):
     # A one-off substitution (p9) coinciding with two permanent changes
     # (p6, p7) makes the substituted side retain 2 of the prior five
-    # (p1, p2), splitting the identity; the regular roster (3 retained
-    # from the original, 4 from the substituted side) is then unresolved.
-    # A continue override on the substituted side re-links it to the
-    # original identity and everything resolves.
+    # (p1, p2), splitting the identity. Under recency, the regular roster
+    # (3 retained from the original, 4 from the substituted side) now
+    # resolves to the substituted identity rather than failing. A
+    # continue override on the substituted side re-links it to the
+    # original identity and everything resolves without a split.
     R = ["p1", "p2", "p3", "p4", "p5"]
     stand_in = ["p1", "p2", "p6", "p7", "p9"]
     regular = ["p1", "p2", "p3", "p6", "p7"]
@@ -409,19 +414,20 @@ def test_stand_in_continue_override_resolves(tmp_path):
         ["--output-dir", str(tmp_path), "--version", "v1",
          "--overrides", _empty_overrides(tmp_path)]
     )
-    assert code == 3
+    assert code == 0
+    table = pd.read_parquet(tmp_path / "v1" / "team_identities.parquet")
+    alpha = table[table["team_name"] == "Alpha"]
+    assert set(alpha["team_identity_id"]) == {"tA@m1", "tA@m3"}
+    by_match = dict(zip(alpha["match_id"], alpha["team_identity_id"]))
+    assert by_match["m1"] == "tA@m1"
+    assert by_match["m2"] == "tA@m1"
+    assert by_match["m3"] == "tA@m3"
+    assert by_match["m4"] == "tA@m3"
+    assert by_match["m5"] == "tA@m3"
     report = json.loads(
         (tmp_path / "v1" / "identity_transitions.json").read_text()
     )
-    unresolved = report["unresolved"]
-    assert [(u["match_id"], u["side"]) for u in unresolved] == [
-        ("m4", 1), ("m5", 1),
-    ]
-    assert all(u["reason"] == "multiple_predecessors" for u in unresolved)
-    assert all(
-        "tA@m1" in u["detail"] and "tA@m3" in u["detail"]
-        for u in unresolved
-    )
+    assert report["n_disambiguated"] == 2
 
     path = tmp_path / "overrides.json"
     path.write_text(json.dumps({
@@ -443,16 +449,17 @@ def test_stand_in_continue_override_resolves(tmp_path):
     m3 = alpha[alpha["match_id"] == "m3"].iloc[0]
     assert m3["decision"] == "override_continue"
     assert m3["retained"] == 2
+    report = json.loads(
+        (tmp_path / "v1" / "identity_transitions.json").read_text()
+    )
+    assert report["n_disambiguated"] == 0
 
 
-def test_terminated_identity_still_candidate_current_behaviour(tmp_path):
-    # A rebuild retaining 2 terminates identity C; a later roster that
-    # shares 3 with C's last roster and 4 with the live identity is still
-    # unresolved with both named, because terminated identities remain
-    # continuation candidates (current behaviour; pinned so a future
-    # resolver-rule task changes it deliberately). Same data shape as the
-    # no-override half of test_stand_in_continue_override_resolves: the
-    # resolver cannot tell a stand-in from a rebuild, which is the point.
+def test_recency_picks_most_recent_candidate(tmp_path):
+    # A rebuild retaining 2 terminates identity C; a later roster sharing
+    # 3 with C and 4 with the live identity now resolves to the most
+    # recently seen candidate (the live one), with a disambiguate event
+    # recording both candidates and their last match ids.
     C = ["p1", "p2", "p3", "p4", "p5"]
     rebuild = ["p1", "p2", "p6", "p7", "p8"]
     later = ["p1", "p2", "p3", "p6", "p7"]
@@ -467,15 +474,136 @@ def test_terminated_identity_still_candidate_current_behaviour(tmp_path):
         ["--output-dir", str(tmp_path), "--version", "v1",
          "--overrides", _empty_overrides(tmp_path)]
     )
+    assert code == 0
+    table = pd.read_parquet(tmp_path / "v1" / "team_identities.parquet")
+    m4 = table[
+        (table["match_id"] == "m4") & (table["team_name"] == "Alpha")
+    ].iloc[0]
+    assert m4["team_identity_id"] == "tA@m3"
+    assert m4["decision"] == "continue_recent"
+    assert m4["retained"] == 4
+    report = json.loads(
+        (tmp_path / "v1" / "identity_transitions.json").read_text()
+    )
+    assert report["n_disambiguated"] == 1
+    picks = [e for e in report["events"] if e["type"] == "disambiguate"]
+    assert len(picks) == 1
+    pick = picks[0]
+    assert pick["match_id"] == "m4"
+    assert pick["side"] == 1
+    assert pick["identity_id"] == "tA@m3"
+    assert pick["retained"] == 4
+    assert pick["max_overlap"] is True
+    assert pick["candidates"] == [
+        {"identity_id": "tA@m1", "retained": 3, "last_match_id": "m2"},
+        {"identity_id": "tA@m3", "retained": 4, "last_match_id": "m3"},
+    ]
+
+
+def test_recency_pick_lower_overlap_warns(tmp_path, caplog):
+    # Recency can pick the candidate with the lower overlap; that pick
+    # carries max_overlap=false and a WARNING suffix in the log.
+    R = ["p1", "p2", "p3", "p4", "p5"]
+    split = ["p1", "p2", "x1", "x2", "x3"]
+    later = ["p1", "p2", "p3", "p4", "x1"]
+    specs = [
+        ("m1", "2026-01-01", "tA", "Alpha", R, "tB", "Beta", B),
+        ("m2", "2026-01-08", "tA", "Alpha", R, "tB", "Beta", B),
+        ("m3", "2026-01-15", "tA", "Alpha", split, "tB", "Beta", B),
+        ("m4", "2026-01-22", "tA", "Alpha", later, "tB", "Beta", B),
+    ]
+    _write_tables(tmp_path, specs)
+    with caplog.at_level(logging.WARNING):
+        code = ri.main(
+            ["--output-dir", str(tmp_path), "--version", "v1",
+             "--overrides", _empty_overrides(tmp_path)]
+        )
+    assert code == 0
+    table = pd.read_parquet(tmp_path / "v1" / "team_identities.parquet")
+    m4 = table[
+        (table["match_id"] == "m4") & (table["team_name"] == "Alpha")
+    ].iloc[0]
+    assert m4["team_identity_id"] == "tA@m3"
+    assert m4["retained"] == 3
+    report = json.loads(
+        (tmp_path / "v1" / "identity_transitions.json").read_text()
+    )
+    picks = [e for e in report["events"] if e["type"] == "disambiguate"]
+    assert len(picks) == 1
+    assert picks[0]["max_overlap"] is False
+    assert "[chosen overlap below max]" in caplog.text
+
+
+def test_recency_through_roster_override(tmp_path):
+    # A roster override replaces an incomplete roster; the automatic step
+    # then sees 2 candidates and picks the most recent, labelling the
+    # decision override_roster_continue_recent.
+    R = ["p1", "p2", "p3", "p4", "p5"]
+    split = ["p1", "p2", "x1", "x2", "x3"]
+    incomplete = ["p1", "p2", "p3"]
+    specs = [
+        ("m1", "2026-01-01", "tA", "Alpha", R, "tB", "Beta", B),
+        ("m2", "2026-01-08", "tA", "Alpha", R, "tB", "Beta", B),
+        ("m3", "2026-01-15", "tA", "Alpha", split, "tB", "Beta", B),
+        ("m4", "2026-01-22", "tA", "Alpha", incomplete, "tB", "Beta", B),
+    ]
+    _write_tables(tmp_path, specs)
+    path = tmp_path / "overrides.json"
+    path.write_text(json.dumps({
+        "schema_version": 1,
+        "overrides": [{
+            "match_id": "m4", "side": 1, "action": "roster",
+            "reason": "missing ids",
+            "player_ids": ["p1", "p2", "p3", "p4", "x1"],
+        }],
+    }))
+    code = ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", str(path)]
+    )
+    assert code == 0
+    table = pd.read_parquet(tmp_path / "v1" / "team_identities.parquet")
+    m4 = table[
+        (table["match_id"] == "m4") & (table["team_name"] == "Alpha")
+    ].iloc[0]
+    assert m4["team_identity_id"] == "tA@m3"
+    assert m4["decision"] == "override_roster_continue_recent"
+    assert m4["retained"] == 3
+
+
+def test_recency_both_sides_same_identity(tmp_path):
+    # Recency can send both sides of one match to the same identity; the
+    # second pass then marks both unresolved (both_sides_same_identity),
+    # exit 3, while the disambiguate event stays in the report.
+    A5 = ["a1", "a2", "a3", "a4", "a5"]
+    split = ["a1", "a2", "x1", "x2", "x3"]
+    alpha_later = ["a1", "a2", "a3", "a4", "x1"]
+    beta_later = ["a1", "a2", "x1", "x2", "x3"]
+    specs = [
+        ("m1", "2026-01-01", "tA", "Alpha", A5, "tB", "Beta", B),
+        ("m2", "2026-01-08", "tA", "Alpha", A5, "tB", "Beta", B),
+        ("m3", "2026-01-15", "tA", "Alpha", split, "tB", "Beta", B),
+        (
+            "m4", "2026-01-22",
+            "tA", "Alpha", alpha_later,
+            "tB", "Beta", beta_later,
+        ),
+    ]
+    _write_tables(tmp_path, specs)
+    code = ri.main(
+        ["--output-dir", str(tmp_path), "--version", "v1",
+         "--overrides", _empty_overrides(tmp_path)]
+    )
     assert code == 3
     report = json.loads(
         (tmp_path / "v1" / "identity_transitions.json").read_text()
     )
-    unresolved = report["unresolved"]
-    assert [(u["match_id"], u["side"]) for u in unresolved] == [("m4", 1)]
-    assert unresolved[0]["reason"] == "multiple_predecessors"
-    assert "tA@m1" in unresolved[0]["detail"]
-    assert "tA@m3" in unresolved[0]["detail"]
+    assert [u["reason"] for u in report["unresolved"]] == [
+        "both_sides_same_identity",
+        "both_sides_same_identity",
+    ]
+    picks = [e for e in report["events"] if e["type"] == "disambiguate"]
+    assert len(picks) == 1
 
 
 @pytest.mark.parametrize(
@@ -651,11 +779,12 @@ def test_happy_path_driver_and_report_shape(tmp_path):
     )
     assert set(report) == {
         "schema_version", "n_matches", "n_sides", "n_identities",
-        "events", "unresolved", "overrides_applied",
+        "events", "unresolved", "overrides_applied", "n_disambiguated",
     }
     assert report["n_matches"] == 2
     assert report["n_sides"] == 4
     assert report["n_identities"] == 2
+    assert report["n_disambiguated"] == 0
 
 
 def test_repo_overrides_file_loads():
@@ -802,6 +931,17 @@ def test_shuffle_determinism(tmp_path):
     specs = [
         ("m1", "2026-01-01", "tA", "Alpha", A, "tB", "Beta", B),
         ("m2", "2026-01-08", "tA", "Alpha", A, "tB", "Beta", B),
+        # A split (2 retained) then a recency pick (3 vs 4 overlap).
+        (
+            "m3", "2026-01-15",
+            "tA", "Alpha", ["a1", "a2", "x1", "x2", "x3"],
+            "tB", "Beta", B,
+        ),
+        (
+            "m4", "2026-01-22",
+            "tA", "Alpha", ["a1", "a2", "a3", "a4", "x1"],
+            "tB", "Beta", B,
+        ),
     ]
     _write_tables(tmp_path, specs, version="v1")
     empty = _empty_overrides(tmp_path)

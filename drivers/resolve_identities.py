@@ -10,9 +10,10 @@ The rule (roadmap "Standing definition — team identity continuity"):
   match's first finished map.
 - A side continues an existing identity when its roster shares three or
   more ids with that identity's last roster, **regardless of team id or
-  name**; zero candidates founds a new identity, and two or more makes
-  the side unresolved. After both sides of a match, if both claim the
-  same identity they are both unresolved.
+  name**; zero candidates founds a new identity, and two or more
+  candidates continues the one seen most recently (a tie on recency
+  makes the side unresolved). After both sides of a match, if both claim
+  the same identity they are both unresolved.
 
 This is a **standalone driver, deliberately not wired into materialise
 or the pipeline yet** (M43d does that): CI's long-lived scrape cache
@@ -85,6 +86,7 @@ class _Identity:
     last_match_id: str
     last_team_id: str | None
     last_team_name: str
+    last_seq: int
 
 
 def build_side_rosters(
@@ -326,9 +328,12 @@ def resolve_identities(
 
     Processes ``sides`` in order (already chronological). Each side either
     continues an identity (>= 3 overlap), founds a new one (0
-    candidates), or is unresolved (2+ candidates, an incomplete roster, or
-    both sides claiming one identity). Overrides force a roster, a new
-    identity, or a continuation.
+    candidates), or — with 2+ candidates — continues the one whose last
+    appearance is most recent (a recency tie, an incomplete roster, or
+    both sides claiming one identity stays unresolved). Overrides force a
+    roster, a new identity, or a continuation. Every recency pick is
+    recorded as a ``disambiguate`` event (see :func:`build_report` for
+    the count).
 
     Args:
         sides: The side records from :func:`build_side_rosters`, sorted
@@ -353,6 +358,8 @@ def resolve_identities(
     events: list[dict[str, Any]] = []
     unresolved: list[dict[str, Any]] = []
     overrides_applied = 0
+    match_seq = -1
+    prev_match_id = None
 
     def add_unresolved(side, reason, detail):
         unresolved.append(
@@ -393,6 +400,7 @@ def resolve_identities(
             last_match_id=side["match_id"],
             last_team_id=side["team_id"],
             last_team_name=side["team_name"],
+            last_seq=match_seq,
         )
         events.append(
             {
@@ -434,6 +442,7 @@ def resolve_identities(
         identity.last_match_id = side["match_id"]
         identity.last_team_id = side["team_id"]
         identity.last_team_name = side["team_name"]
+        identity.last_seq = match_seq
         side_identity[(side["match_id"], side["side"])] = identity.identity_id
         rows.append(
             {
@@ -448,6 +457,9 @@ def resolve_identities(
         )
 
     for side in sides:
+        if side["match_id"] != prev_match_id:
+            prev_match_id = side["match_id"]
+            match_seq += 1
         key = (side["match_id"], side["side"])
         override = overrides.get(key)
         roster = side["roster"]
@@ -500,11 +512,61 @@ def resolve_identities(
                 retained,
             )
         else:
-            detail = ", ".join(
-                f"{iid}:{len(identities[iid].last_roster & roster)}"
+            max_seq = max(identities[iid].last_seq for iid in candidates)
+            newest = [
+                iid
                 for iid in candidates
-            )
-            add_unresolved(side, _R_MULTIPLE, detail)
+                if identities[iid].last_seq == max_seq
+            ]
+            if len(newest) == 1:
+                chosen = newest[0]
+                retained = len(identities[chosen].last_roster & roster)
+                events.append(
+                    {
+                        "type": "disambiguate",
+                        "match_id": side["match_id"],
+                        "side": side["side"],
+                        "team_id": side["team_id"],
+                        "team_name": side["team_name"],
+                        "identity_id": chosen,
+                        "retained": retained,
+                        "candidates": sorted(
+                            (
+                                {
+                                    "identity_id": iid,
+                                    "retained": len(
+                                        identities[iid].last_roster
+                                        & roster
+                                    ),
+                                    "last_match_id": identities[
+                                        iid
+                                    ].last_match_id,
+                                }
+                                for iid in candidates
+                            ),
+                            key=lambda c: c["identity_id"],
+                        ),
+                        "max_overlap": retained
+                        == max(
+                            len(identities[iid].last_roster & roster)
+                            for iid in candidates
+                        ),
+                    }
+                )
+                resolve_continue(
+                    side,
+                    roster,
+                    identities[chosen],
+                    f"{prefix}continue_recent",
+                    retained,
+                )
+            else:
+                detail = ", ".join(
+                    f"{iid}:{len(identities[iid].last_roster & roster)}"
+                    for iid in candidates
+                )
+                detail += " (recency tie)"
+                add_unresolved(side, _R_MULTIPLE, detail)
 
     # Second pass: if both sides of a match resolved to the same identity,
     # mark both unresolved and drop their rows.
@@ -558,7 +620,10 @@ def build_report(
         overrides_applied: The number of overrides applied.
 
     Returns:
-        A JSON-serializable report dict.
+        A JSON-serializable report dict whose keys are ``schema_version``,
+        ``n_matches``, ``n_sides``, ``n_identities``, ``events``,
+        ``unresolved``, ``overrides_applied`` and ``n_disambiguated``
+        (the count of ``disambiguate`` events in ``events``).
 
     Raises:
         Nothing.
@@ -571,6 +636,9 @@ def build_report(
         "events": events,
         "unresolved": unresolved,
         "overrides_applied": overrides_applied,
+        "n_disambiguated": sum(
+            1 for event in events if event["type"] == "disambiguate"
+        ),
     }
 
 
@@ -627,7 +695,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         ``0`` when every side resolved, ``1`` on an input error, ``2`` on
         an invalid overrides file, ``3`` when at least one side is
-        unresolved (the report is written, the table is not).
+        unresolved (the report is written, the table is not). A recency
+        pick is not an error and does not produce exit 3; it is logged
+        at WARNING and recorded as a ``disambiguate`` event.
 
     Raises:
         OSError: If the report cannot be written.
@@ -716,6 +786,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     rows, events, unresolved, applied = resolve_identities(sides, overrides)
+
+    for event in events:
+        if event["type"] != "disambiguate":
+            continue
+        candidates_txt = ", ".join(
+            f"{c['identity_id']}:{c['retained']}"
+            for c in event["candidates"]
+        )
+        suffix = (
+            "" if event["max_overlap"] else " [chosen overlap below max]"
+        )
+        logger.warning(
+            "disambiguated: match %s side %s (%s) -> %s by recency; "
+            "candidates %s%s",
+            event["match_id"],
+            event["side"],
+            event["team_name"],
+            event["identity_id"],
+            candidates_txt,
+            suffix,
+        )
 
     report = build_report(
         matches=len(sorted_matches),
