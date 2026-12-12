@@ -21,7 +21,8 @@ def test_season_from_event_name_single_token():
     assert season_module.season_from_event_name(
         "Champions Tour 2024: EMEA Stage 1"
     ) == 2024
-    assert season_module.season_from_event_name("VCT 2026: EMEA Stage 2") == 2026
+    season = season_module.season_from_event_name("VCT 2026: EMEA Stage 2")
+    assert season == 2026
 
 
 def test_season_from_event_name_no_token():
@@ -39,7 +40,8 @@ def test_season_from_event_name_two_distinct_tokens():
 
 def test_season_from_event_name_same_token_repeated():
     # The same year repeated is one distinct token -> that year.
-    assert season_module.season_from_event_name("2024 EMEA 2024 Finals") == 2024
+    season = season_module.season_from_event_name("2024 EMEA 2024 Finals")
+    assert season == 2024
 
 
 def test_season_from_event_name_non_string():
