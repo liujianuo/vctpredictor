@@ -61,7 +61,7 @@
     {
       "name": "2025-s2-bind",
       "start": "2025-07-16",
-      "end": "2026-04-01",
+      "end": "2026-02-28",
       "map_pool": [
         "Ascent",
         "Bind",
@@ -73,8 +73,22 @@
       ]
     },
     {
+      "name": "2026-s1-pre",
+      "start": "2026-02-28",
+      "end": "2026-03-31",
+      "map_pool": [
+        "Abyss",
+        "Bind",
+        "Breeze",
+        "Corrode",
+        "Haven",
+        "Pearl",
+        "Split"
+      ]
+    },
+    {
       "name": "2026-s1-bind",
-      "start": "2026-04-01",
+      "start": "2026-03-31",
       "end": "2026-05-02",
       "map_pool": [
         "Bind",

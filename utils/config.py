@@ -11,7 +11,7 @@ fixture (``tests/fixtures/match_page.html``) vetoes a pool containing
 Breeze and no Abyss — not the current pool. Live event pages confirm
 the v1 window (VCT 2026 EMEA Stage 1 + Stage 2) straddles *four* pools:
 
-- 2026-s1-bind    (Apr 1-May 1):    Bind-era pool, Stage 1 group stage
+- 2026-s1-bind    (Mar 31-May 1):   Bind-era pool, Stage 1 group stage
 - 2026-s1-ascent  (May 2-Jul 14):   Ascent replaces Bind, Stage 1 playoffs
 - 2026-s2-breeze  (Jul 15-Aug 16):  Summit/Sunset-era pool, Stage 2 group
 - 2026-abyss      (Aug 17-...):     Abyss replaces Breeze (current pool)
