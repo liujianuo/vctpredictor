@@ -18,6 +18,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import List, Optional
 from urllib.robotparser import RobotFileParser
 
@@ -75,6 +76,16 @@ class VlrError(Exception):
 
 class VlrFetchError(VlrError):
     """A network/HTTP failure while fetching a page."""
+
+
+class VlrBlockedError(VlrError):
+    """vlr.gg returned HTTP 403 or 429: stop the scrape immediately.
+
+    Deliberately not part of :data:`RECOVERABLE_EXCEPTIONS`, so the
+    per-match and per-event isolation layers do not swallow it and
+    keep sending requests after the site has blocked or rate-limited
+    us (M47.1a addendum).
+    """
 
 
 class VlrParseError(VlrError):
@@ -719,7 +730,9 @@ def _raise_for_status(resp: requests.Response, url: str) -> None:
     Thin shared wrapper over ``requests.Response.raise_for_status`` used
     by both :func:`fetch_page` and :func:`fetch_robots_parser`, so the
     status-code-to-``VlrFetchError`` conversion (and its error-message
-    shape) lives in exactly one place.
+    shape) lives in exactly one place. HTTP 403 and 429 are singled out
+    as :class:`VlrBlockedError` so scraping stops immediately instead
+    of retrying or skipping ahead.
 
     Args:
         resp: The response whose status is being checked.
@@ -730,16 +743,54 @@ def _raise_for_status(resp: requests.Response, url: str) -> None:
         Nothing; returns normally for 2xx responses.
 
     Raises:
+        VlrBlockedError: If ``resp``'s status is 403 (forbidden) or
+            429 (rate-limited): the caller must stop scraping rather
+            than retry or work around it.
         VlrFetchError: If ``resp.raise_for_status()`` raises (a non-2xx
-            status, e.g. 404 or 500).
+            status other than 403/429, e.g. 404 or 500).
     """
+    if resp.status_code in (403, 429):
+        raise VlrBlockedError(
+            f"failed to fetch {url}: HTTP {resp.status_code} "
+            "(stopping immediately, no retry)"
+        )
     try:
         resp.raise_for_status()
     except requests.HTTPError as exc:
         raise VlrFetchError(f"failed to fetch {url}: {exc}") from exc
 
 
-def fetch_page(url: str, use_cache: bool = True, force_refresh: bool = False) -> str:
+def _db_kwargs(db_path: str | Path | None) -> dict:
+    """Build the cache ``db_path`` keyword arguments for one call.
+
+    Returns an empty dict when ``db_path`` is ``None`` so cache calls
+    keep their exact pre-M47.1a call shape (no ``db_path=`` keyword at
+    all), which matters for tests that monkeypatch the cache functions
+    with one-argument fakes. Otherwise returns ``{"db_path": db_path}``.
+
+    Args:
+        db_path: Optional SQLite cache database path to forward, or
+            ``None`` to use the cache module's default path.
+
+    Returns:
+        ``{}`` when ``db_path`` is ``None``, else
+        ``{"db_path": db_path}``.
+
+    Raises:
+        Nothing.
+    """
+    if db_path is None:
+        return {}
+    return {"db_path": db_path}
+
+
+def fetch_page(
+    url: str,
+    use_cache: bool = True,
+    force_refresh: bool = False,
+    *,
+    db_path: str | Path | None = None,
+) -> str:
     """Return the HTML of ``url``, using the local page cache.
 
     Checks ``cache.get_cached_page`` first unless ``force_refresh`` is
@@ -756,6 +807,10 @@ def fetch_page(url: str, use_cache: bool = True, force_refresh: bool = False) ->
             fetch over HTTP, even if ``use_cache`` is ``True`` (the
             result is still written back to the cache when
             ``use_cache`` is ``True``).
+        db_path: Optional SQLite cache database path, keyword-only,
+            forwarded to the page-cache reads and writes. ``None``
+            (the default) uses ``scraper.cache``'s default path and
+            omits the ``db_path`` keyword from those calls entirely.
 
     Returns:
         The page's HTML as a string.
@@ -763,16 +818,21 @@ def fetch_page(url: str, use_cache: bool = True, force_refresh: bool = False) ->
     Raises:
         VlrFetchError: If the HTTP request fails (network error,
             timeout, or non-2xx status via ``raise_for_status``).
+        VlrBlockedError: If vlr.gg returns HTTP 403 or 429; the caller
+            must stop scraping immediately (not retry or work around).
+        sqlite3.OperationalError: If the selected cache database cannot
+            be opened or queried (propagated from the cache accessors).
     """
+    db = _db_kwargs(db_path)
     if use_cache and not force_refresh:
-        cached = get_cached_page(url)
+        cached = get_cached_page(url, **db)
         if cached is not None:
             return cached
     resp = _http_get(url)
     _raise_for_status(resp, url)
     html = resp.text
     if use_cache:
-        set_cached_page(url, html)
+        set_cached_page(url, html, **db)
     return html
 
 
@@ -1146,7 +1206,12 @@ def parse_event_match_links(html: str) -> List[str]:
 # --------------------------------------------------------------------------
 
 
-def get_match(url: str, use_cache: bool = True) -> Match:
+def get_match(
+    url: str,
+    use_cache: bool = True,
+    *,
+    db_path: str | Path | None = None,
+) -> Match:
     """Fetch (or load from cache) and parse a single match.
 
     Checks the parsed-match cache first (keyed by match id); on a
@@ -1160,6 +1225,11 @@ def get_match(url: str, use_cache: bool = True) -> Match:
             both the page cache and the parsed-match cache. When
             ``False``, always fetch and parse fresh and never touch
             either cache.
+        db_path: Optional SQLite cache database path, keyword-only,
+            forwarded to the match-cache reads/writes and to
+            :func:`fetch_page`. ``None`` (the default) uses the cache
+            module's default path and omits the ``db_path`` keyword
+            from those calls entirely.
 
     Returns:
         The parsed :class:`scraper.models.Match`, either from cache or
@@ -1175,22 +1245,27 @@ def get_match(url: str, use_cache: bool = True) -> Match:
             ``Match.veto_actions`` empty.
         VlrFetchError: If fetching the page over HTTP fails
             (propagated from :func:`fetch_page`).
+        VlrBlockedError: If vlr.gg returns HTTP 403 or 429
+            (propagated from :func:`fetch_page`); callers must stop.
         IllegalScoreError: If a cached row for the match deserializes
             to an illegal final map score (propagated from
             :func:`cache.get_cached_match`; a ``ValueError`` subclass,
             so callers catching ``ValueError`` still see it). The same
             failure on a freshly fetched page is raised as
             :class:`VlrParseError` instead (via :func:`_parse_map`).
+        sqlite3.OperationalError: If the selected cache database cannot
+            be opened or queried (propagated from the cache accessors).
     """
+    db = _db_kwargs(db_path)
     match_id = extract_match_id(url)
     if use_cache:
-        cached = get_cached_match(match_id)
+        cached = get_cached_match(match_id, **db)
         if cached is not None:
             return cached
-    html = fetch_page(url, use_cache=use_cache)
+    html = fetch_page(url, use_cache=use_cache, **db)
     match = parse_match(html, url)
     if use_cache:
-        set_cached_match(match)
+        set_cached_match(match, **db)
     return match
 
 
@@ -1313,6 +1388,9 @@ def get_matches_from_event(
     robots_parser: Optional[RobotFileParser] = None,
     robots_skipped: list[str] | None = None,
     failed_matches: list[str] | None = None,
+    *,
+    db_path: str | Path | None = None,
+    delay_seconds: float | None = None,
 ) -> List[Match]:
     """Fetch (or load from cache) every match listed on an event page.
 
@@ -1392,6 +1470,16 @@ def get_matches_from_event(
             that only sees the empty result. ``None`` (the default)
             does not collect the failed URLs; the skip is still logged
             as a warning either way.
+        db_path: Optional SQLite cache database path, keyword-only,
+            forwarded to every page/match cache accessor and to
+            :func:`get_match`. ``None`` (the default) uses the cache
+            module's default path and omits the ``db_path`` keyword
+            from those calls entirely.
+        delay_seconds: Optional polite delay in seconds between
+            consecutive uncached match fetches, keyword-only. ``None``
+            (the default) uses :data:`POLITE_DELAY_SECONDS`; the
+            scrape driver passes ``--delay`` here so a scope scrape can
+            be more polite without changing the default daily run.
 
     Returns:
         A list of parsed :class:`scraper.models.Match` objects, one
@@ -1406,6 +1494,10 @@ def get_matches_from_event(
         VlrFetchError: If fetching the *event page* over HTTP fails.
             Per-match fetch failures no longer raise here: they are
             logged and the match is skipped.
+        VlrBlockedError: If vlr.gg returns HTTP 403 or 429 on the
+            event page or on any match page. This is deliberately not
+            recoverable: it propagates out so the scrape stops
+            immediately instead of sending more requests.
         VlrParseError: If the event page is missing expected structure.
             Unrecognized veto-note phrasing does not raise —
             ``parse_match`` catches it, logs a warning, and leaves that
@@ -1420,10 +1512,17 @@ def get_matches_from_event(
             It can still escape :func:`get_match` when that function is
             called directly.
     """
+    db = _db_kwargs(db_path)
+    delay = POLITE_DELAY_SECONDS if delay_seconds is None else delay_seconds
     # D1: the event listing page changes as matches complete, so it is
     # re-fetched on every cached call (and written back to the cache);
     # only immutable completed match pages keep the cached fast path.
-    html = fetch_page(event_url, use_cache=use_cache, force_refresh=use_cache)
+    html = fetch_page(
+        event_url,
+        use_cache=use_cache,
+        force_refresh=use_cache,
+        **db,
+    )
     links = parse_event_match_links(html)
     matches: List[Match] = []
     fetched = False
@@ -1439,7 +1538,7 @@ def get_matches_from_event(
         # other per-match failure.
         if use_cache:
             try:
-                cached = get_cached_match(extract_match_id(url))
+                cached = get_cached_match(extract_match_id(url), **db)
             except RECOVERABLE_EXCEPTIONS as exc:
                 _record_match_skip(url, exc, failed_matches)
                 continue
@@ -1464,9 +1563,9 @@ def get_matches_from_event(
                 continue
         try:
             if fetched:
-                time.sleep(POLITE_DELAY_SECONDS)
+                time.sleep(delay)
             fetched = True
-            matches.append(get_match(url, use_cache=use_cache))
+            matches.append(get_match(url, use_cache=use_cache, **db))
         except RECOVERABLE_EXCEPTIONS as exc:
             # One bad match must not discard the matches already
             # parsed/cached for this event: log and move on, so a

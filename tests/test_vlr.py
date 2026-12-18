@@ -1033,3 +1033,119 @@ def test_get_matches_from_event_cached_fast_path_appends_row_directly(
     matches = vlr.get_matches_from_event(EVENT_URL)
     assert matches == ["cached-" + mid for mid in ids]
     assert cache_reads["n"] == len(ids)
+
+
+# --------------------------------------------------------------------------
+# db_path plumbing (M47.1a) — isolated cache per event scope
+# --------------------------------------------------------------------------
+
+
+def test_db_path_isolates_pages_and_matches_from_default(
+    monkeypatch, tmp_path
+):
+    # An explicit db_path writes pages and parsed matches into that DB
+    # and leaves the default cache database empty.
+    default_db = tmp_path / "default.sqlite3"
+    scope_db = tmp_path / "scope.sqlite3"
+    monkeypatch.setattr(cache, "DEFAULT_DB_PATH", default_db)
+    monkeypatch.setattr(vlr, "POLITE_DELAY_SECONDS", 0)
+
+    def fake_get(url, **kwargs):
+        if "event/matches" in url:
+            return _FakeResponse(EVENT_HTML)
+        return _FakeResponse(MATCH_HTML)
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    matches = vlr.get_matches_from_event(EVENT_URL, db_path=scope_db)
+    assert matches
+    assert cache.get_cached_page(EVENT_URL, db_path=scope_db) is not None
+    assert len(cache.list_cached_match_ids(db_path=scope_db)) == len(matches)
+    assert cache.list_cached_match_ids(db_path=default_db) == []
+    assert cache.get_cached_page(EVENT_URL, db_path=default_db) is None
+
+
+def test_db_path_second_run_makes_no_match_page_request(monkeypatch, tmp_path):
+    # Re-running against the same db_path is cache-only for matches: only
+    # the mutable event listing is re-fetched.
+    scope_db = tmp_path / "scope.sqlite3"
+    monkeypatch.setattr(vlr, "POLITE_DELAY_SECONDS", 0)
+    requested = []
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        if "event/matches" in url:
+            return _FakeResponse(EVENT_HTML)
+        return _FakeResponse(MATCH_HTML)
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    first = vlr.get_matches_from_event(EVENT_URL, db_path=scope_db)
+    assert len(requested) == len(first) + 1
+
+    requested.clear()
+    second = vlr.get_matches_from_event(EVENT_URL, db_path=scope_db)
+    assert second == first
+    assert requested == [EVENT_URL]
+
+
+def test_db_path_none_uses_default_cache(monkeypatch, tmp_path):
+    # Omitting db_path keeps today's behaviour: the default cache is used
+    # and the cache calls receive no db_path keyword.
+    default_db = tmp_path / "default.sqlite3"
+    monkeypatch.setattr(cache, "DEFAULT_DB_PATH", default_db)
+    monkeypatch.setattr(
+        vlr.requests, "get", lambda url, **kwargs: _FakeResponse(MATCH_HTML)
+    )
+    match = vlr.get_match(MATCH_URL)
+    assert match.match_id == "712803"
+    assert cache.list_cached_match_ids(db_path=default_db) == ["712803"]
+    assert cache.get_cached_page(MATCH_URL, db_path=default_db) == MATCH_HTML
+
+
+# --------------------------------------------------------------------------
+# HTTP 403/429 stop-immediately contract (M47.1a addendum)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_fetch_page_403_429_raises_blocked_error(
+    monkeypatch, tmp_path, status
+):
+    # A 403 or 429 is a hard stop: a distinct VlrBlockedError, not the
+    # retryable VlrFetchError.
+    monkeypatch.setattr(cache, "DEFAULT_DB_PATH", tmp_path / "c.sqlite3")
+    monkeypatch.setattr(
+        vlr.requests,
+        "get",
+        lambda url, **kwargs: _FakeResponse("blocked", status_code=status),
+    )
+    with pytest.raises(vlr.VlrBlockedError):
+        vlr.fetch_page(MATCH_URL)
+
+
+def test_get_matches_from_event_403_propagates_and_stops(
+    monkeypatch, tmp_path
+):
+    # A 403 on the first match page propagates out of the per-match
+    # isolation (not swallowed as a recoverable failure) and no later
+    # match page is requested.
+    monkeypatch.setattr(cache, "DEFAULT_DB_PATH", tmp_path / "c.sqlite3")
+    monkeypatch.setattr(vlr, "POLITE_DELAY_SECONDS", 0)
+    listing = (
+        '<a class="wf-module-item match-item" '
+        'href="/111111/team-a-vs-team-b">A</a>'
+        '<a class="wf-module-item match-item" '
+        'href="/222222/team-c-vs-team-d">B</a>'
+    )
+    requested = []
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        if "event/matches" in url:
+            return _FakeResponse(listing)
+        return _FakeResponse("blocked", status_code=403)
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    with pytest.raises(vlr.VlrBlockedError):
+        vlr.get_matches_from_event(EVENT_URL)
+    assert len(requested) == 2
+    assert "111111" in requested[1]
