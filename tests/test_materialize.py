@@ -974,3 +974,220 @@ def test_filter_matches_by_scope_dateless_match_skipped():
     )
     assert [m.match_id for m in kept] == ["d", "n"]
     assert skipped == 0
+
+
+# --------------------------------------------------------------------------
+# event_scopes (M47.1a) — isolated scoped versions
+# --------------------------------------------------------------------------
+
+
+def _event_scope_config(scope):
+    """Build a Config carrying one ``world2026`` event scope.
+
+    Args:
+        scope: :class:`utils.config.EventScope` to expose under
+            ``event_scopes["world2026"]``.
+
+    Returns:
+        A :class:`utils.config.Config` with the one-event base era and
+        ``event_scopes={"world2026": scope}``.
+
+    Raises:
+        Nothing.
+    """
+    eras = (
+        Era(
+            name="2026-abyss",
+            start=date(2026, 8, 17),
+            end=None,
+            map_pool=("Abyss", "Ascent"),
+        ),
+    )
+    return Config(
+        region="emea",
+        eras=eras,
+        active_era=eras[0],
+        event_urls=(
+            "https://www.vlr.gg/event/matches/100/a/?group=completed",
+        ),
+        event_scopes={"world2026": scope},
+    )
+
+
+def _make_scope(cache_db, events):
+    """Build a real EventScope for materialize scope tests.
+
+    Args:
+        cache_db: Path of the scope cache DB.
+        events: Sequence of ``(id, name, region)`` triples.
+
+    Returns:
+        A :class:`utils.config.EventScope` named ``world2026`` whose
+        events have synthetic vlr.gg URLs containing their ids.
+
+    Raises:
+        Nothing.
+    """
+    from utils.config import EventScope, ScopeEvent
+
+    scope_events = tuple(
+        ScopeEvent(
+            id=event_id,
+            name=name,
+            region=region,
+            url=(
+                f"https://www.vlr.gg/event/matches/{event_id}/"
+                "slug/?group=completed"
+            ),
+        )
+        for event_id, name, region in events
+    )
+    return EventScope(
+        name="world2026", cache_db=cache_db, events=scope_events
+    )
+
+
+def test_filter_matches_by_events_keeps_allowed_and_counts_rest():
+    # Only allowlisted event names survive; every dropped match is
+    # counted under its event_name, and a dateless match follows event
+    # membership only.
+    a = _make_match("a", event_name="Event A", date=None)
+    b = _make_match("b", event_name="Event B")
+    x1 = _make_match("x1", event_name="Out X")
+    x2 = _make_match("x2", event_name="Out X")
+    kept, skipped = materialize.filter_matches_by_events(
+        [a, b, x1, x2], ["Event A", "Event B"]
+    )
+    assert [m.match_id for m in kept] == ["a", "b"]
+    assert skipped == {"Out X": 2}
+
+
+def test_build_matches_table_region_by_event_and_errors():
+    # region_by_event maps each row by event_name; a missing name and
+    # the region+region_by_event combination both raise ValueError.
+    m1 = _make_match("1", event_name="Event A")
+    m2 = _make_match("2", event_name="Event B")
+    df, _ = materialize.build_matches_table(
+        [m1, m2], region_by_event={"Event A": "emea", "Event B": "china"}
+    )
+    assert list(df["region"]) == ["emea", "china"]
+    with pytest.raises(ValueError, match="missing"):
+        materialize.build_matches_table(
+            [m1], region_by_event={"Event B": "china"}
+        )
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        materialize.build_matches_table(
+            [m1], region="emea", region_by_event={"Event A": "emea"}
+        )
+
+
+def test_main_scoped_filters_events_tags_regions_and_reports(
+    tmp_path, caplog
+):
+    # Scoped main uses the scope's own cache DB, drops out-of-scope
+    # events, tags each event's region, adds the scope report block,
+    # and exits 0 when every configured event has matches.
+    caplog.set_level(logging.INFO)
+    db = tmp_path / "scope.sqlite3"
+    outdir = tmp_path / "out"
+    scope = _make_scope(
+        db,
+        [
+            (100, "Event A", "emea"),
+            (200, "Event B", "china"),
+        ],
+    )
+    cache.set_cached_match(
+        _make_match(
+            "1", event_name="Event A", scores=[(13, 11)],
+            player_stats=True,
+        ),
+        db_path=db,
+    )
+    cache.set_cached_match(
+        _make_match("2", event_name="Event B", scores=[(13, 9)]),
+        db_path=db,
+    )
+    cache.set_cached_match(
+        _make_match("3", event_name="Out Event", scores=[(13, 7)]),
+        db_path=db,
+    )
+    rc = materialize.main(
+        ["--output-dir", str(outdir), "--version", "world2026"],
+        config=_event_scope_config(scope),
+    )
+    assert rc == 0
+    version_dir = outdir / "world2026"
+    matches_df = pd.read_parquet(version_dir / "matches.parquet")
+    assert set(matches_df["match_id"]) == {"1", "2"}
+    assert list(matches_df["region"]) == ["emea", "china"]
+    report = json.loads((version_dir / "report.json").read_text())
+    scope_block = report["scope"]
+    assert scope_block["name"] == "world2026"
+    assert not scope_block["cache_db"].startswith("/")
+    assert scope_block["cache_db"].endswith("scope.sqlite3")
+    assert scope_block["events"] == [
+        {"id": 100, "name": "Event A", "region": "emea", "matches": 1},
+        {"id": 200, "name": "Event B", "region": "china", "matches": 1},
+    ]
+    assert scope_block["matches_by_region"] == {"emea": 1, "china": 1}
+    assert scope_block["matches_skipped_out_of_scope_event"] == 1
+    assert scope_block["skipped_event_names"] == ["Out Event"]
+    assert scope_block["events_without_matches"] == []
+    assert "Out Event" in caplog.text
+
+
+def test_main_scoped_empty_event_returns_4(tmp_path, caplog):
+    # One configured event has no materialised match: everything is
+    # still written, ERROR names it, and main returns 4.
+    caplog.set_level(logging.INFO)
+    db = tmp_path / "scope.sqlite3"
+    outdir = tmp_path / "out"
+    scope = _make_scope(
+        db,
+        [
+            (100, "Event A", "emea"),
+            (200, "Event B", "pacific"),
+        ],
+    )
+    cache.set_cached_match(
+        _make_match("1", event_name="Event A", scores=[(13, 11)]),
+        db_path=db,
+    )
+    rc = materialize.main(
+        ["--output-dir", str(outdir), "--version", "world2026"],
+        config=_event_scope_config(scope),
+    )
+    assert rc == 4
+    report = json.loads(
+        (outdir / "world2026" / "report.json").read_text()
+    )
+    assert report["scope"]["events_without_matches"] == [200]
+    assert report["scope"]["matches_by_region"] == {
+        "emea": 1,
+        "pacific": 0,
+    }
+    assert "Event B" in caplog.text
+
+
+def test_main_non_scoped_report_has_no_scope_key(tmp_path):
+    # A version that is not an event scope keeps the old report shape:
+    # no "scope" key and region still comes from config.region.
+    db = tmp_path / "cache.sqlite3"
+    outdir = tmp_path / "out"
+    cache.set_cached_match(
+        _make_match("1", scores=[(13, 11)]), db_path=db
+    )
+    rc = materialize.main(
+        [
+            "--db-path", str(db),
+            "--output-dir", str(outdir),
+            "--version", "v1",
+        ],
+        config=_scope_config(None),
+    )
+    assert rc == 0
+    report = json.loads((outdir / "v1" / "report.json").read_text())
+    assert "scope" not in report
+    matches_df = pd.read_parquet(outdir / "v1" / "matches.parquet")
+    assert list(matches_df["region"]) == ["emea"]

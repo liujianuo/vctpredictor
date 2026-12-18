@@ -57,6 +57,12 @@ Exit codes:
   certainly a bug upstream (an empty/cleared cache, a scrape that
   never ran), so it must not look identical to a healthy run in an
   automation exit code.
+- ``4`` — a scoped version (M47.1a ``event_scopes``) was
+  materialised but at least one configured event had zero completed
+  matches: everything is still written (including the additive
+  ``scope`` report block), the missing events are logged at ERROR,
+  and the run returns this configuration error code. Zero matches
+  overall still returns ``1``.
 """
 
 from __future__ import annotations
@@ -64,8 +70,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 
@@ -304,6 +311,45 @@ def filter_matches_by_scope(
     return kept, skipped
 
 
+def filter_matches_by_events(
+    matches: list[Match], allowed_names: Sequence[str]
+) -> tuple[list[Match], dict[str, int]]:
+    """Filter completed matches to a scope's event allowlist (M47.1a).
+
+    Membership is purely by ``Match.event_name``: a dateless match is
+    kept or dropped by event membership only (the scope's members are
+    defined by its events, not by a date floor). Every dropped match
+    is counted under its own ``event_name`` in the returned skip map so
+    the report can explain what a seeded or polluted cache contained.
+
+    Args:
+        matches: Completed :class:`Match` objects to filter.
+        allowed_names: Configured event-name allowlist for the scope;
+            matching is exact string equality.
+
+    Returns:
+        A tuple of ``(kept, skipped_by_name)`` where ``kept`` is the
+        input-order list of matches whose ``event_name`` is in
+        ``allowed_names``, and ``skipped_by_name`` maps each dropped
+        match's ``event_name`` to its drop count (empty when nothing
+        was dropped).
+
+    Raises:
+        Nothing.
+    """
+    allowed = set(allowed_names)
+    kept: list[Match] = []
+    skipped: dict[str, int] = {}
+    for match in matches:
+        if match.event_name in allowed:
+            kept.append(match)
+        else:
+            skipped[match.event_name] = (
+                skipped.get(match.event_name, 0) + 1
+            )
+    return kept, skipped
+
+
 def _is_finished_map(map_result: MapResult) -> bool:
     """Return whether a map result is finished (materialisable).
 
@@ -360,7 +406,10 @@ def _iter_finished_maps(match: Match) -> Iterator[tuple[int, MapResult]]:
 
 
 def build_matches_table(
-    matches: list[Match], *, region: str | None = None
+    matches: list[Match],
+    *,
+    region: str | None = None,
+    region_by_event: Mapping[str, str] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, int]]:
     """Build the flat ``matches`` table from a list of matches.
 
@@ -387,7 +436,11 @@ def build_matches_table(
             :func:`load_completed_matches`; this function does not
             re-filter).
         region: The defaulted region string to write on every row
-            (keyword-only). ``None`` writes a null region.
+            (keyword-only). ``None`` writes a null region. Mutually
+            exclusive with ``region_by_event``.
+        region_by_event: Optional mapping from ``Match.event_name`` to
+            the region string to write on that match's row
+            (keyword-only, M47.1a). Mutually exclusive with ``region``.
 
     Returns:
         A tuple of ``(dataframe, season_derivation)`` where the
@@ -402,9 +455,17 @@ def build_matches_table(
         ``NaN``.
 
     Raises:
-        Nothing (pandas type-inference errors would surface as
+        ValueError: If both ``region`` and ``region_by_event`` are
+            given, or if ``region_by_event`` is given and a match's
+            ``event_name`` is absent from it.
+        Nothing else (pandas type-inference errors would surface as
             ``ValueError``/``TypeError`` and are not caught).
     """
+    if region is not None and region_by_event is not None:
+        raise ValueError(
+            "build_matches_table: region and region_by_event are "
+            "mutually exclusive"
+        )
     rows = []
     season_derivation = {
         "event_name": 0,
@@ -428,12 +489,26 @@ def build_matches_table(
                 match.date.year,
             )
         season_derivation[source] += 1
+        if region_by_event is not None:
+            if match.event_name not in region_by_event:
+                raise ValueError(
+                    "build_matches_table: event_name "
+                    f"{match.event_name!r} is missing from "
+                    "region_by_event"
+                )
+            row_region = region_by_event[match.event_name]
+        else:
+            row_region = region
         rows.append(
             {
                 "match_id": match.match_id,
                 "url": match.url,
                 "event_name": match.event_name,
-                "date": match.date.isoformat() if match.date is not None else None,
+                "date": (
+                    match.date.isoformat()
+                    if match.date is not None
+                    else None
+                ),
                 "team1_name": match.team1.name,
                 "team1_id": match.team1.team_id,
                 "team2_name": match.team2.name,
@@ -443,7 +518,7 @@ def build_matches_table(
                 "best_of": match.best_of,
                 "status": match.status,
                 SEASON_COL: season,
-                REGION_COL: region,
+                REGION_COL: row_region,
             }
         )
     df = pd.DataFrame(rows, columns=MATCHES_COLUMNS)
@@ -622,6 +697,7 @@ def build_sanity_report(
     matches_skipped_out_of_scope: int = 0,
     *,
     season_derivation: dict[str, int] | None = None,
+    scope_summary: dict | None = None,
 ) -> dict:
     """Build the JSON-serializable sanity report for a materialisation.
 
@@ -674,6 +750,11 @@ def build_sanity_report(
             ``missing`` and ``mismatch`` counts used for the
             ``season_source_counts`` and ``season_date_year_mismatch``
             report keys.
+        scope_summary: Optional additive scope block (keyword-only,
+            M47.1a). When given it is stored verbatim under the
+            ``scope`` report key; when ``None`` (the default) the
+            report carries no ``scope`` key and is byte-identical to
+            the pre-M47.1a shape.
 
     Returns:
         A JSON-serializable dict with keys ``row_counts`` (per-table
@@ -694,7 +775,8 @@ def build_sanity_report(
         match count, plus ``"null"`` only when null seasons exist),
         ``season_source_counts`` (dict with the three fixed keys
         ``event_name``/``date``/``missing``) and
-        ``season_date_year_mismatch`` (an int).
+        ``season_date_year_mismatch`` (an int), plus the additive
+        ``scope`` key only when ``scope_summary`` is given.
 
     Raises:
         KeyError: If ``tables`` is missing any of the four expected
@@ -756,7 +838,7 @@ def build_sanity_report(
         "missing": season_derivation["missing"],
     }
 
-    return {
+    report = {
         "row_counts": row_counts,
         "total_cached": load_counts["total_cached"],
         "matches_skipped_invalid": load_counts["matches_skipped_invalid"],
@@ -774,6 +856,9 @@ def build_sanity_report(
         "season_source_counts": season_source_counts,
         "season_date_year_mismatch": season_derivation["mismatch"],
     }
+    if scope_summary is not None:
+        report["scope"] = scope_summary
+    return report
 
 
 def write_dataset(
@@ -828,20 +913,27 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
     Logging is configured first so the loader's per-match skip warnings
     (a corrupt row, an illegal cached scoreline, a live/upcoming
     match) are visible from the CLI. All completed matches are then
-    loaded from the cache (see :func:`load_completed_matches`), the
-    version's ``dataset_scopes`` floor is applied (see
-    :func:`filter_matches_by_scope` — opt-in, no-op without a scope
-    entry), the four flat tables are built (see the
-    ``build_*_table`` functions) with the M44 trailing ``season``
-    (event-name year token, then date year, then null) and defaulted
-    ``region`` columns appended to ``matches``, the sanity report is
-    computed (see :func:`build_sanity_report`, now carrying the season
-    distribution/source counts), and everything is written under
-    ``<output-dir>/<version>`` (see :func:`write_dataset`) — the write
-    happens even when zero completed matches were found, so an empty
-    run still produces schema-correct empty tables and a report that
-    says so instead of nothing. A one-line summary of the materialised
-    counts is logged at the end.
+    loaded from the cache (see :func:`load_completed_matches`), using
+    the scope's own cache DB when ``--version`` names a configured
+    ``event_scopes`` entry (M47.1a; ``--db-path`` still overrides it)
+    or the default / ``--db-path`` cache otherwise. A scoped version
+    applies its event-name allowlist (see
+    :func:`filter_matches_by_events`), does not apply any
+    ``dataset_scopes`` floor (D9), tags each row's region from its
+    event (see ``region_by_event`` on :func:`build_matches_table`),
+    and adds an additive ``scope`` block to the report; non-scoped
+    versions keep the ``dataset_scopes`` floor
+    (:func:`filter_matches_by_scope`) and today's report shape. The
+    four flat tables are built (see the ``build_*_table`` functions)
+    with the M44 trailing ``season`` (event-name year token, then date
+    year, then null) and ``region`` columns appended to ``matches``,
+    the sanity report is computed (see :func:`build_sanity_report`),
+    and everything is written under ``<output-dir>/<version>`` (see
+    :func:`write_dataset`) — the write happens even when zero
+    completed matches were found, so an empty run still produces
+    schema-correct empty tables and a report that says so instead of
+    nothing. A one-line summary of the materialised counts is logged
+    at the end.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -852,12 +944,15 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
             ``utils.config.load_config``. A test seam, not a CLI flag.
 
     Returns:
-        ``0`` if the run wrote at least one completed match; ``1`` if
-        the run completed mechanically but zero completed matches were
-        found (tables and report are still written, possibly empty — an
+        ``0`` if the run wrote at least one completed match and every
+        configured scope event had at least one; ``1`` if the run
+        completed mechanically but zero completed matches were found
+        (tables and report are still written, possibly empty — an
         empty v1 dataset almost certainly means a bug upstream, so it
         must not look identical to a healthy run in an automation exit
-        code).
+        code); ``4`` if a scoped version had at least one configured
+        event with zero completed matches (everything is still written
+        and an ERROR names the missing events).
 
     Raises:
         sqlite3.OperationalError: If the cache database cannot be
@@ -876,22 +971,90 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
 
     if config is None:
         config = config_module.load_config()
-    scope_from = config.dataset_scopes.get(args.version)
+    event_scope = config.event_scopes.get(args.version)
+    scope_from = (
+        None
+        if event_scope is not None
+        else config.dataset_scopes.get(args.version)
+    )
 
-    matches, load_counts = load_completed_matches(db_path=args.db_path)
-    matches, matches_skipped_out_of_scope = filter_matches_by_scope(
-        matches, scope_from
-    )
-    if matches_skipped_out_of_scope:
-        logger.info(
-            "skipped %d completed match(es) out of scope (before %s)",
-            matches_skipped_out_of_scope,
-            scope_from.isoformat() if scope_from else "n/a",
+    db_path = args.db_path
+    if event_scope is not None and db_path is None:
+        db_path = event_scope.cache_db
+    matches, load_counts = load_completed_matches(db_path=db_path)
+    matches_skipped_out_of_scope = 0
+    scope_summary = None
+    events_without_matches: list[int] = []
+    if event_scope is not None:
+        matches, skipped_event_counts = filter_matches_by_events(
+            matches, event_scope.event_names()
         )
+        skipped_total = sum(skipped_event_counts.values())
+        if skipped_event_counts:
+            logger.info(
+                "skipped %d completed match(es) outside scope %r: %s",
+                skipped_total,
+                event_scope.name,
+                ", ".join(
+                    f"{name!r}={count}"
+                    for name, count in sorted(
+                        skipped_event_counts.items()
+                    )
+                ),
+            )
+        event_match_counts: dict[str, int] = {}
+        for match in matches:
+            event_match_counts[match.event_name] = (
+                event_match_counts.get(match.event_name, 0) + 1
+            )
+        matches_by_region: dict[str, int] = {}
+        scope_events = []
+        for event in event_scope.events:
+            count = event_match_counts.get(event.name, 0)
+            matches_by_region.setdefault(event.region, 0)
+            matches_by_region[event.region] += count
+            scope_events.append(
+                {
+                    "id": event.id,
+                    "name": event.name,
+                    "region": event.region,
+                    "matches": count,
+                }
+            )
+            if count == 0:
+                events_without_matches.append(event.id)
+        root = Path(config_module.DEFAULT_CONFIG_PATH).parent.resolve()
+        cache_db_rel = Path(
+            os.path.relpath(event_scope.cache_db.resolve(), root)
+        ).as_posix()
+        scope_summary = {
+            "name": event_scope.name,
+            "cache_db": cache_db_rel,
+            "events": scope_events,
+            "matches_by_region": matches_by_region,
+            "matches_skipped_out_of_scope_event": skipped_total,
+            "skipped_event_names": sorted(skipped_event_counts),
+            "events_without_matches": events_without_matches,
+        }
+    else:
+        matches, matches_skipped_out_of_scope = filter_matches_by_scope(
+            matches, scope_from
+        )
+        if matches_skipped_out_of_scope:
+            logger.info(
+                "skipped %d completed match(es) out of scope (before %s)",
+                matches_skipped_out_of_scope,
+                scope_from.isoformat() if scope_from else "n/a",
+            )
     maps_df, maps_skipped_incomplete = build_maps_table(matches)
-    matches_df, season_derivation = build_matches_table(
-        matches, region=config.region
-    )
+    if event_scope is not None:
+        matches_df, season_derivation = build_matches_table(
+            matches, region_by_event=event_scope.region_by_event_name()
+        )
+    else:
+        matches_df, season_derivation = build_matches_table(
+            matches, region=config.region
+        )
     tables = {
         "matches": matches_df,
         "maps": maps_df,
@@ -904,6 +1067,7 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
         maps_skipped_incomplete,
         matches_skipped_out_of_scope=matches_skipped_out_of_scope,
         season_derivation=season_derivation,
+        scope_summary=scope_summary,
     )
 
     output_dir = Path(args.output_dir) / args.version
@@ -928,6 +1092,20 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
             "scrape that never ran), not a healthy zero-match run"
         )
         return 1
+    if event_scope is not None and events_without_matches:
+        names = [
+            event.name
+            for event in event_scope.events
+            if event.id in events_without_matches
+        ]
+        logger.error(
+            "scope %r has event(s) with zero materialised completed "
+            "matches: %s (ids: %s)",
+            event_scope.name,
+            ", ".join(repr(name) for name in names),
+            ", ".join(str(i) for i in events_without_matches),
+        )
+        return 4
     return 0
 
 
