@@ -228,7 +228,8 @@ run_step() {
       "$index" "$total" "$module" "$args_label" "$rc" >&2
     if (( rc == 5 )); then
       printf 'pipeline: STOP: vlr.gg blocked or rate-limited the ' >&2
-      printf 'scrape (exit 5); do not retry; inspect the run log\n' >&2
+      printf 'scrape or fixture fetch (exit 5); do not retry; ' >&2
+      printf 'inspect the run log\n' >&2
     fi
     exit "$rc"
   fi

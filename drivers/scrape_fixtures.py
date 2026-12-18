@@ -20,6 +20,10 @@ Exit codes (all-or-nothing write, D9):
   was disallowed by robots.txt (a policy stop, distinct from ``1`` so
   automation retrying on ``1`` never retries a policy-disallowed URL);
   nothing is written.
+- ``5`` — vlr.gg blocked or rate-limited the run (HTTP 403 or 429 on
+  robots.txt or a page, or ``MAX_CONSECUTIVE_5XX`` consecutive HTTP 5xx
+  responses); the run stops immediately and nothing is written. Do not
+  retry: notify and inspect vlr.gg before a manual run.
 """
 
 from __future__ import annotations
@@ -222,19 +226,25 @@ def _build_summary(
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the upcoming-fixture scraper end to end.
 
-    Logging is configured first. The robots.txt parser is fetched once
-    up front; if that fetch fails the run aborts with exit ``2`` before
-    any event is touched. The event URLs come from the repeatable
+    Logging is configured first, then the consecutive-5xx block counter
+    is reset so this run's threshold starts from zero. The robots.txt
+    parser is fetched once up front; if that fetch fails the run aborts
+    with exit ``2`` before any event is touched, and if vlr.gg blocks
+    or rate-limits it (``VlrBlockedError``) the run stops immediately
+    with exit ``5``. The event URLs come from the repeatable
     ``--event-url`` flag when given, else from
     ``config.ACTIVE.fixture_event_urls`` (an empty list is a valid
     off-season state, logged at WARNING). The resolver runs once, and a
     single ``scraped_at`` (naive UTC, second precision) is computed for
-    the write. On success (no failed/disallowed events or matches) the
-    file is written atomically and exit ``0`` returned; on fetch/parse
-    failures exit ``1``; on an ``OSError`` while writing the output
-    file (e.g. a full disk or a read-only directory) exit ``1`` too;
-    on robots-disallowed-only exit ``3`` — nothing is written in either
-    nonzero case, so an existing file is left untouched.
+    the write; a ``VlrBlockedError`` raised by the resolver stops the
+    run immediately with exit ``5`` and no further requests are made.
+    On success (no failed/disallowed events or matches) the file is
+    written atomically and exit ``0`` returned; on fetch/parse failures
+    exit ``1``; on an ``OSError`` while writing the output file (e.g. a
+    full disk or a read-only directory) exit ``1`` too; on
+    robots-disallowed-only exit ``3`` — nothing is written in any
+    nonzero case, so an existing file is left untouched and no new file
+    is created on a blocked run.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -243,7 +253,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         ``0`` on success, ``1`` on a fetch/parse failure or an
         ``OSError`` while writing the output file, ``2`` on robots.txt
-        fetch failure, ``3`` on robots-disallowed-only.
+        fetch failure, ``3`` on robots-disallowed-only, ``5`` when
+        vlr.gg blocks or rate-limits the run (do not retry).
 
     Raises:
         Nothing; all expected failure modes are converted to exit
@@ -256,8 +267,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
+    vlr.reset_block_tracking()
     try:
         robots_parser = vlr.fetch_robots_parser()
+    except vlr.VlrBlockedError as exc:
+        logger.error(
+            "stopping immediately: vlr.gg blocked or rate-limited the "
+            "robots.txt fetch (%s); nothing scraped; do not retry",
+            exc,
+        )
+        return 5
     except vlr.VlrFetchError as exc:
         logger.error(
             "aborting: could not fetch robots.txt (%s); "
@@ -276,7 +295,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             "no fixture event URLs configured; writing an empty fixture list"
         )
 
-    run = upcoming.get_upcoming_fixtures(event_urls, robots_parser)
+    try:
+        run = upcoming.get_upcoming_fixtures(event_urls, robots_parser)
+    except vlr.VlrBlockedError as exc:
+        logger.error(
+            "stopping immediately: vlr.gg blocked or rate-limited the "
+            "fixture scrape (%s); no further requests will be made; "
+            "nothing written; do not retry",
+            exc,
+        )
+        return 5
     # `timezone.utc` (not the 3.11+ `UTC` alias) keeps Python 3.10 parity
     # with ci.yml / refresh.yml; ruff's UP017 disagrees, so it is suppressed.
     scraped_at = datetime.now(timezone.utc).replace(  # noqa: UP017

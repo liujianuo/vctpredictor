@@ -268,6 +268,60 @@ def test_robots_fetch_failure_exits_2_and_writes_nothing(
     assert not out.exists()
 
 
+def test_robots_block_exits_5_and_writes_nothing(monkeypatch, tmp_path):
+    # A vlr.gg 403/429 on robots.txt is a block, not a retryable fetch
+    # error: exit 5, nothing written, and no event URL is touched.
+    def raise_blocked():
+        raise vlr.VlrBlockedError("robots.txt: HTTP 403")
+
+    def fail_resolver(*args, **kwargs):
+        raise AssertionError("resolver must not run after a block")
+
+    monkeypatch.setattr(vlr, "fetch_robots_parser", raise_blocked)
+    monkeypatch.setattr(vlr, "reset_block_tracking", lambda: None)
+    monkeypatch.setattr(sf.upcoming, "get_upcoming_fixtures", fail_resolver)
+    monkeypatch.setattr(sf.config, "ACTIVE", _FakeConfig([EVENT_URL]))
+    out = tmp_path / "v1" / "upcoming_fixtures.json"
+    assert sf.main(["--output-dir", str(tmp_path), "--version", "v1"]) == 5
+    assert not out.exists()
+
+
+def test_resolver_block_exits_5_and_writes_nothing(monkeypatch, tmp_path):
+    # A VlrBlockedError raised during the fixture scrape (403/429 on a
+    # page or repeated 5xx) stops the run with exit 5 and writes no file.
+    def raise_blocked(*args, **kwargs):
+        raise vlr.VlrBlockedError("page: HTTP 429")
+
+    monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(vlr, "reset_block_tracking", lambda: None)
+    monkeypatch.setattr(sf.upcoming, "get_upcoming_fixtures", raise_blocked)
+    monkeypatch.setattr(sf.config, "ACTIVE", _FakeConfig([EVENT_URL]))
+    out = tmp_path / "v1" / "upcoming_fixtures.json"
+    assert sf.main(["--output-dir", str(tmp_path), "--version", "v1"]) == 5
+    assert not out.exists()
+
+
+def test_main_resets_block_tracking_before_robots_fetch(
+    monkeypatch, tmp_path
+):
+    # The consecutive-5xx counter is reset at the start of every run,
+    # before the robots.txt request is made.
+    calls = []
+
+    def fake_reset():
+        calls.append("reset")
+
+    def fake_robots():
+        calls.append("robots")
+        return _permissive_robots()
+
+    monkeypatch.setattr(vlr, "reset_block_tracking", fake_reset)
+    monkeypatch.setattr(vlr, "fetch_robots_parser", fake_robots)
+    monkeypatch.setattr(sf.config, "ACTIVE", _FakeConfig(()))
+    assert sf.main(["--output-dir", str(tmp_path), "--version", "v1"]) == 0
+    assert calls == ["reset", "robots"]
+
+
 def test_per_match_failure_exits_1_and_preserves_existing_file(
     monkeypatch, tmp_path
 ):
