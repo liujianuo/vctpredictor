@@ -324,6 +324,49 @@ def test_out_of_fold_eta_rows_rejects_missing_train_split():
         )
 
 
+def test_assemble_design_matrix_with_metadata_matches_base():
+    # The additive metadata helper must return (X, y) identical to
+    # assemble_design_matrix (both delegate to the same core), plus
+    # per-row match_id/date arrays aligned to the rows.
+    (
+        matches_df,
+        maps_df,
+        labels_df,
+        splits_df,
+        player_map_stats_df,
+    ) = _oof_fixture()
+    X, y = training_data.assemble_design_matrix(
+        matches_df,
+        maps_df,
+        labels_df,
+        splits_df,
+        player_map_stats_df,
+        split="train",
+    )
+    X_meta, y_meta, match_ids, dates = (
+        training_data.assemble_design_matrix_with_metadata(
+            matches_df,
+            maps_df,
+            labels_df,
+            splits_df,
+            player_map_stats_df,
+            split="train",
+        )
+    )
+    assert np.array_equal(X, X_meta)
+    assert np.array_equal(y, y_meta)
+    assert len(match_ids) == len(dates) == len(y)
+    # Every assembled row is a train-split row.
+    train_ids = set(
+        splits_df.loc[splits_df["split"] == "train", "match_id"]
+    )
+    assert set(match_ids) <= train_ids
+    # Each row's carried date equals its match's date in matches_df.
+    date_by_id = dict(zip(matches_df["match_id"], matches_df["date"]))
+    for mid, date in zip(match_ids, dates):
+        assert date == date_by_id[mid]
+
+
 # --------------------------------------------------------------------------
 # M36 (plan#2): assemble_bootstrap_design_matrix block-bootstrap resampler
 # --------------------------------------------------------------------------

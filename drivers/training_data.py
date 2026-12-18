@@ -62,6 +62,71 @@ from models import _shared, ordinal_logit
 from utils import splits
 
 
+def _assemble_design_matrix(
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    labels_df: pd.DataFrame,
+    splits_df: pd.DataFrame,
+    player_map_stats_df: pd.DataFrame,
+    split: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Assemble the design matrix plus per-row match/date metadata.
+
+    The shared core of :func:`assemble_design_matrix` and
+    :func:`assemble_design_matrix_with_metadata`: builds the held-out
+    row table once (via :func:`evaluation.harness.build_held_out_maps`),
+    builds the whole 13-feature matrix in one batched
+    :func:`models._shared.build_feature_matrix` call, and reads each
+    row's ``outcome_ordinal``, ``match_id`` and ``date`` into aligned
+    arrays. The ``(X, y)`` pair is exactly what the public wrappers
+    return; the two metadata arrays carry each map's ``match_id`` and
+    ``date`` so callers (the walk-forward half-life selector) can key
+    maps back to their match and date without rebuilding features.
+
+    Args:
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        labels_df: The materialised ``labels`` table (needs
+            ``outcome_ordinal``).
+        splits_df: The materialised ``splits`` table.
+        player_map_stats_df: The materialised ``player_map_stats`` table.
+        split: The split value to assemble (``"train"`` or
+            ``"test"``).
+
+    Returns:
+        A ``(X, y, match_ids, dates)`` tuple: ``X`` an ``(n, 13)``
+        numpy array of ``float`` in :data:`models._shared.FEATURE_NAMES`
+        order, ``y`` an ``(n,)`` numpy array of ``int`` outcome
+        ordinals, ``match_ids`` an ``(n,)`` object array of each row's
+        ``match_id``, and ``dates`` an ``(n,)`` object array of each
+        row's ``date`` string — all in the same row order.
+
+    Raises:
+        ValueError: If the split-restricted, label-joined result is
+            empty (propagated from
+            :func:`evaluation.harness.build_held_out_maps`), or if any
+            feature computation fails (propagated from
+            :func:`models._shared.build_feature_matrix`).
+        KeyError: If any input table lacks a required column
+            (propagated from the harness / the feature modules).
+    """
+    rows = harness.build_held_out_maps(
+        matches_df, maps_df, labels_df, splits_df, split=split
+    )
+    ys = []
+    match_ids = []
+    dates = []
+    for row in rows.itertuples(index=False):
+        ys.append(int(row.outcome_ordinal))
+        match_ids.append(row.match_id)
+        dates.append(row.date)
+    X = _shared.build_feature_matrix(
+        rows, matches_df, maps_df, player_map_stats_df
+    )
+    y = np.asarray(ys, dtype=int)
+    return X, y, np.asarray(match_ids), np.asarray(dates)
+
+
 def assemble_design_matrix(
     matches_df: pd.DataFrame,
     maps_df: pd.DataFrame,
@@ -112,12 +177,58 @@ def assemble_design_matrix(
         KeyError: If any input table lacks a required column
             (propagated from the harness / the feature modules).
     """
-    rows = harness.build_held_out_maps(
-        matches_df, maps_df, labels_df, splits_df, split=split
+    X, y, _match_ids, _dates = _assemble_design_matrix(
+        matches_df, maps_df, labels_df, splits_df, player_map_stats_df,
+        split=split,
     )
-    X = _shared.build_feature_matrix(rows, matches_df, maps_df, player_map_stats_df)
-    y = np.asarray([int(row.outcome_ordinal) for row in rows.itertuples(index=False)], dtype=int)
     return X, y
+
+
+def assemble_design_matrix_with_metadata(
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    labels_df: pd.DataFrame,
+    splits_df: pd.DataFrame,
+    player_map_stats_df: pd.DataFrame,
+    split: str = "train",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Assemble the design matrix plus per-row match/date metadata.
+
+    The additive (task 098) sibling of :func:`assemble_design_matrix`:
+    the returned ``(X, y)`` pair is identical to
+    :func:`assemble_design_matrix`'s on the same inputs (both delegate
+    to the same :func:`_assemble_design_matrix` core), and two extra
+    arrays carry each row's ``match_id`` and ``date`` so the
+    walk-forward half-life selector can fold by match and weight by
+    date without rebuilding features. The existing return shape of
+    :func:`assemble_design_matrix` is unchanged.
+
+    Args:
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        labels_df: The materialised ``labels`` table (needs
+            ``outcome_ordinal``).
+        splits_df: The materialised ``splits`` table.
+        player_map_stats_df: The materialised ``player_map_stats`` table.
+        split: The split value to assemble, ``"train"`` by default.
+
+    Returns:
+        A ``(X, y, match_ids, dates)`` tuple as described in
+        :func:`_assemble_design_matrix`.
+
+    Raises:
+        ValueError: If the split-restricted, label-joined result is
+            empty (propagated from
+            :func:`evaluation.harness.build_held_out_maps`), or if any
+            feature computation fails (propagated from
+            :func:`models._shared.build_feature_matrix`).
+        KeyError: If any input table lacks a required column
+            (propagated from the harness / the feature modules).
+    """
+    return _assemble_design_matrix(
+        matches_df, maps_df, labels_df, splits_df, player_map_stats_df,
+        split=split,
+    )
 
 
 def assemble_bootstrap_design_matrix(

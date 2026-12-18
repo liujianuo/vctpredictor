@@ -330,6 +330,87 @@ def apply_standardizer(
     return (X_arr - means_arr) / stds_arr
 
 
+def decay_weights(
+    dates,
+    ref_date: str,
+    half_life: float,
+) -> np.ndarray:
+    """Compute exponential-decay per-row sample weights by row age.
+
+    The M43.5a weighting rule (decision D1/D2): each row's raw weight is
+    ``0.5 ** (age_i / half_life)`` where ``age_i`` is the number of days
+    from that row's date to ``ref_date`` (so the most recent row has
+    ``age == 0`` and raw weight ``1.0``, and a row one half-life older
+    has raw weight ``0.5``). ``ref_date`` must be the *latest* date
+    among the rows being weighted (in walk-forward CV, the fold's own
+    max training date), so validation dates never leak into the weights;
+    any row dated after ``ref_date`` raises. The raw weights are then
+    rescaled to mean ``1.0`` over the input rows so the weighted
+    log-likelihood sum keeps the unweighted scale and ``l2_lambda``
+    keeps its meaning (D2).
+
+    Dates are parsed through :func:`utils.asof.parse_date_column` (never
+    ``pandas.to_datetime`` directly on a materialised table) and
+    ``ref_date`` through :func:`utils.asof.parse_query_date`, so the
+    usual as-of null/unparseable-date guards apply unchanged.
+
+    Args:
+        dates: An array-like of ISO-8601 date strings (one per row, the
+            same length as the rows being weighted). Each must be
+            parseable and non-null; any date strictly after ``ref_date``
+            is rejected.
+        ref_date: The reference date for age computation (a single
+            ISO-8601 date string or a ``pandas.Timestamp``), normally
+            the latest date among ``dates``.
+        half_life: The decay half-life in days: a strictly positive
+            finite ``float``, or ``math.inf`` for uniform (all-ones)
+            weights. NaN, zero, and negative values are rejected.
+
+    Returns:
+        A ``(len(dates),)`` numpy array of ``float`` weights, each in
+        ``(0, 1]`` before normalisation and rescaled to mean ``1.0``.
+        ``half_life == math.inf`` returns all ones (exactly the
+        unweighted case).
+
+    Raises:
+        ValueError: If ``half_life`` is not a positive float or
+            ``math.inf``; if any ``dates`` value is null or
+            unparseable (propagated from
+            :func:`utils.asof.parse_date_column`); if ``ref_date`` is
+            null/unparseable/timezone-aware (propagated from
+            :func:`utils.asof.parse_query_date`); or if any date is
+            strictly after ``ref_date``.
+        TypeError: If ``dates`` is not array-like, or if ``ref_date``
+            is list-like (propagated from
+            :func:`utils.asof.parse_query_date`).
+    """
+    if type(half_life) is bool:
+        raise ValueError(
+            f"half_life must be a positive float or math.inf, got {half_life!r}"
+        )
+    try:
+        hl = float(half_life)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"half_life must be a positive float or math.inf, got {half_life!r}"
+        ) from exc
+    if math.isnan(hl) or hl <= 0.0:
+        raise ValueError(
+            f"half_life must be a positive float or math.inf, got {half_life!r}"
+        )
+
+    parsed = asof.parse_date_column(pd.Series(dates))
+    ref = asof.parse_query_date(ref_date)
+    age_days = (ref - parsed).dt.total_seconds().to_numpy() / 86400.0
+    if (age_days < 0.0).any():
+        raise ValueError(
+            "decay_weights requires every date to be on or before "
+            f"ref_date={ref_date!r}, but some dates are after it"
+        )
+    weights = 0.5 ** (age_days / hl)
+    return weights / float(weights.mean())
+
+
 def _match_id_for(
     team1_id: str,
     team2_id: str,

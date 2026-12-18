@@ -425,6 +425,7 @@ def _loss_and_gradient(
     beta: np.ndarray,
     raw_thresholds: np.ndarray,
     l2_lambda: float,
+    sample_weight: np.ndarray | None = None,
 ) -> tuple[float, np.ndarray, np.ndarray]:
     """Return the batch objective and its analytic gradient.
 
@@ -448,16 +449,29 @@ def _loss_and_gradient(
             length 3.
         l2_lambda: The L2 regularization strength on ``beta``
             (non-negative finite float).
+        sample_weight: Optional per-row weights, ``(n,)`` non-negative
+            finite floats with positive sum, or ``None`` for the
+            unweighted (plain mean) objective. The weighted objective
+            divides the weighted NLL/gradient sums by
+            ``sum(sample_weight)`` rather than ``n``; the caller
+            (:func:`decay_weights`) normalises the weights to mean 1 so
+            ``sum(sample_weight) == n`` and ``l2_lambda`` keeps its
+            meaning.
 
     Returns:
         A ``(loss, grad_beta, grad_raw)`` tuple: ``loss`` the scalar
         batch objective; ``grad_beta`` the ``(p,)`` gradient of the
         objective w.r.t. ``beta`` (including the L2 term);
         ``grad_raw`` the ``(3,)`` gradient w.r.t. ``(a1, a2, a3)``.
+        With ``sample_weight=None`` the objective is exactly the
+        historical unweighted ``mean(NLL) + L2`` (bit-for-bit); with
+        weights it is the weighted mean ``sum(w_i NLL_i) / sum(w_i) +
+        L2``.
 
     Raises:
         ValueError: If the input shapes are inconsistent (``X`` rows !=
-            ``len(y)``), if ``y`` contains a value outside 0-3
+            ``len(y)``), if ``sample_weight`` does not have exactly
+            ``len(y)`` entries, if ``y`` contains a value outside 0-3
             (propagated from :func:`_row_gradients`), or if
             ``raw_thresholds`` does not have exactly 3 elements
             (propagated from :func:`_thresholds_from_raw`).
@@ -467,7 +481,17 @@ def _loss_and_gradient(
         raise ValueError(
             f"X has {n} rows but y has {len(y)} entries; they must match"
         )
+    if sample_weight is not None and sample_weight.shape[0] != n:
+        raise ValueError(
+            f"sample_weight has {sample_weight.shape[0]} entries but y has "
+            f"{n}; they must match"
+        )
     thresholds = _thresholds_from_raw(raw_thresholds)
+    weighted = sample_weight is not None
+    if weighted:
+        denom = float(np.sum(sample_weight))
+    else:
+        denom = float(n)
     total_nll = 0.0
     grad_beta = np.zeros_like(beta, dtype=float)
     sum_t1 = 0.0
@@ -476,17 +500,26 @@ def _loss_and_gradient(
     for i in range(n):
         eta = float(np.dot(X[i], beta))
         probs = _category_probabilities(eta, thresholds)
-        total_nll += -math.log(probs[y[i]])
+        nll_i = -math.log(probs[y[i]])
         d_eta, d_t1, d_t2, d_t3 = _row_gradients(eta, thresholds, y[i])
-        grad_beta += d_eta * X[i]
-        sum_t1 += d_t1
-        sum_t2 += d_t2
-        sum_t3 += d_t3
-    nll = total_nll / n
-    grad_beta /= n
-    sum_t1 /= n
-    sum_t2 /= n
-    sum_t3 /= n
+        if weighted:
+            w = float(sample_weight[i])
+            total_nll += w * nll_i
+            grad_beta += w * d_eta * X[i]
+            sum_t1 += w * d_t1
+            sum_t2 += w * d_t2
+            sum_t3 += w * d_t3
+        else:
+            total_nll += nll_i
+            grad_beta += d_eta * X[i]
+            sum_t1 += d_t1
+            sum_t2 += d_t2
+            sum_t3 += d_t3
+    nll = total_nll / denom
+    grad_beta /= denom
+    sum_t1 /= denom
+    sum_t2 /= denom
+    sum_t3 /= denom
     # L2 on beta only (thresholds are intercept-like and must not be
     # shrunk); the penalty is NOT averaged over the batch.
     l2_penalty = (l2_lambda / 2.0) * float(np.sum(beta**2))
@@ -513,6 +546,7 @@ def _gradient_descent(
     max_iter: int,
     grad_tol: float,
     loss_tol: float,
+    sample_weight: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, bool, int, tuple[float, ...]]:
     """Run full-batch gradient descent with Armijo backtracking.
 
@@ -538,6 +572,9 @@ def _gradient_descent(
         max_iter: The iteration cap (validated positive int).
         grad_tol: The gradient-norm convergence tolerance.
         loss_tol: The loss-improvement convergence tolerance.
+        sample_weight: Optional per-row weights threaded through to
+            :func:`_loss_and_gradient` (see its docstring); ``None``
+            keeps the historical unweighted objective.
 
     Returns:
         A ``(best_beta, best_raw, converged, n_iter, loss_trace)``
@@ -565,7 +602,7 @@ def _gradient_descent(
 
     for iteration in range(max_iter):
         loss, grad_beta, grad_raw = _loss_and_gradient(
-            Xs, y, beta, raw, l2_lambda
+            Xs, y, beta, raw, l2_lambda, sample_weight
         )
         n_iter = iteration + 1
         if loss < best_loss:
@@ -590,7 +627,7 @@ def _gradient_descent(
             trial_beta = beta - step * grad_beta
             trial_raw = raw - step * grad_raw
             trial_loss, _, _ = _loss_and_gradient(
-                Xs, y, trial_beta, trial_raw, l2_lambda
+                Xs, y, trial_beta, trial_raw, l2_lambda, sample_weight
             )
             if trial_loss <= loss - _ARMIJO_C * step * grad_norm**2:
                 beta = trial_beta
@@ -671,6 +708,7 @@ def fit(
     max_iter: int = 2000,
     grad_tol: float = 1e-6,
     loss_tol: float = 1e-10,
+    sample_weight: np.ndarray | None = None,
 ) -> OrdinalLogitModel:
     """Fit the ordinal logistic regression by Armijo gradient descent.
 
@@ -700,6 +738,18 @@ def fit(
         grad_tol: Gradient-norm convergence tolerance (default 1e-6).
         loss_tol: Loss-improvement convergence tolerance (default
             1e-10).
+        sample_weight: Optional per-row sample weights, ``(n,)``
+            non-negative finite floats with positive sum, or ``None``
+            for the unweighted fit. When provided, the per-row NLL and
+            its gradient are multiplied by ``w_i`` and the sums are
+            divided by ``sum(sample_weight)`` instead of ``n``; the
+            standardizer, threshold initialisation, and feature
+            estimators remain **unweighted** (decision D3), so
+            ``sample_weight`` affects only the M20 objective. The
+            :func:`models._shared.decay_weights` helper produces the
+            mean-1-normalized weights. ``sample_weight=None`` takes the
+            exact historical unweighted code path, so a no-weight fit
+            is bit-identical to a pre-change fit.
 
     Returns:
         A frozen :class:`OrdinalLogitModel` with the fitted
@@ -712,8 +762,10 @@ def fit(
         ValueError: If ``X`` is not a 2-D array, ``y`` is not 1-D, their
             row counts differ, ``X`` does not have exactly
             ``len(FEATURE_NAMES)`` columns, ``y`` is empty or contains a
-            value outside ``{0, 1, 2, 3}``, or any hyperparameter is
-            invalid (see the validate helpers).
+            value outside ``{0, 1, 2, 3}``, ``sample_weight`` is not a
+            1-D ``(n,)`` vector of finite non-negative floats with
+            positive sum, or any hyperparameter is invalid (see the
+            validate helpers).
     """
     X_arr = np.asarray(X, dtype=float)
     y_arr = np.asarray(y, dtype=int)
@@ -748,10 +800,33 @@ def fit(
     g_tol = _validate_positive_float(grad_tol, "grad_tol")
     l_tol = _validate_positive_float(loss_tol, "loss_tol")
 
+    if sample_weight is None:
+        w_arr = None
+    else:
+        w_arr = np.asarray(sample_weight, dtype=float)
+        if w_arr.ndim != 1:
+            raise ValueError(
+                f"sample_weight must be a 1-D vector, got {w_arr.ndim} "
+                "dimension(s)"
+            )
+        if w_arr.shape[0] != y_arr.shape[0]:
+            raise ValueError(
+                f"sample_weight has {w_arr.shape[0]} entries but y has "
+                f"{y_arr.shape[0]}; they must match"
+            )
+        if not np.all(np.isfinite(w_arr)):
+            raise ValueError("sample_weight must contain only finite values")
+        if np.any(w_arr < 0.0):
+            raise ValueError("sample_weight must be non-negative")
+        if float(np.sum(w_arr)) <= 0.0:
+            raise ValueError(
+                "sample_weight must have a positive sum (not all zero)"
+            )
+
     means, stds = fit_standardizer(X_arr)
     Xs = apply_standardizer(X_arr, means, stds)
     beta, raw, converged, n_iter, trace = _gradient_descent(
-        Xs, y_arr, l2, max_it, g_tol, l_tol
+        Xs, y_arr, l2, max_it, g_tol, l_tol, w_arr
     )
     thresholds = _thresholds_from_raw(raw)
     return OrdinalLogitModel(

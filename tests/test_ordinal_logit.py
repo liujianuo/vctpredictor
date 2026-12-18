@@ -905,6 +905,139 @@ def test_fit_rejects_row_count_mismatch():
 
 
 # --------------------------------------------------------------------------
+# M43.5a: optional per-row sample weights (fit -> loss/gradient)
+# --------------------------------------------------------------------------
+
+
+def test_sample_weight_none_and_all_ones_are_bit_identical():
+    # D4: the unweighted path (sample_weight=None) and the all-ones
+    # weighted path must produce bit-for-bit identical parameters, not
+    # merely close ones — all-ones weights are mathematically the
+    # unweighted fit, so the weighted code path must reduce to it
+    # exactly.
+    rng = np.random.default_rng(21)
+    X = rng.normal(size=(60, len(FEATURE_NAMES)))
+    y = rng.integers(0, 4, size=60)
+    none_model = fit(X, y)
+    ones_model = fit(X, y, sample_weight=np.ones(60))
+    assert np.array_equal(none_model.coefficients, ones_model.coefficients)
+    assert np.array_equal(none_model.thresholds, ones_model.thresholds)
+    assert np.array_equal(
+        none_model.standardizer_means, ones_model.standardizer_means
+    )
+    assert np.array_equal(
+        none_model.standardizer_stds, ones_model.standardizer_stds
+    )
+    assert none_model.final_loss == ones_model.final_loss
+    assert none_model.n_iter == ones_model.n_iter
+
+
+def test_weighted_fit_changes_parameters_relative_to_unweighted():
+    # The sample weights must actually flow into the fit: heavily
+    # upweighting a subset of rows must move the fitted coefficients
+    # away from the unweighted optimum.
+    rng = np.random.default_rng(22)
+    n = 80
+    X = rng.normal(size=(n, len(FEATURE_NAMES)))
+    y = rng.integers(0, 4, size=n)
+    weights = np.ones(n)
+    weights[-20:] = 10.0
+    unweighted = fit(X, y)
+    weighted = fit(X, y, sample_weight=weights)
+    assert not np.allclose(unweighted.coefficients, weighted.coefficients)
+
+
+def test_weighted_gradient_matches_finite_differences():
+    # The weighted analytic gradient (w.r.t. beta and the raw threshold
+    # parameters) must match a central finite-difference gradient of the
+    # weighted objective — the weighted analogue of the unweighted
+    # gradient check.
+    from models import ordinal_logit
+
+    rng = np.random.default_rng(23)
+    n = 30
+    X = rng.normal(size=(n, len(FEATURE_NAMES)))
+    y = rng.integers(0, 4, size=n)
+    weights = rng.uniform(0.5, 2.0, size=n)
+    p = len(FEATURE_NAMES)
+    params = np.concatenate(
+        [rng.normal(scale=0.4, size=p), rng.normal(scale=0.4, size=3)]
+    )
+    beta = params[:p]
+    raw = params[p:]
+    _loss, g_beta, g_raw = ordinal_logit._loss_and_gradient(
+        X, y, beta, raw, 1.0, weights
+    )
+    analytic = np.concatenate([g_beta, g_raw])
+    numeric = np.empty(p + 3)
+    eps = 1e-6
+    for i in range(p + 3):
+        plus = params.copy()
+        plus[i] += eps
+        minus = params.copy()
+        minus[i] -= eps
+        loss_plus = ordinal_logit._loss_and_gradient(
+            X, y, plus[:p], plus[p:], 1.0, weights
+        )[0]
+        loss_minus = ordinal_logit._loss_and_gradient(
+            X, y, minus[:p], minus[p:], 1.0, weights
+        )[0]
+        numeric[i] = (loss_plus - loss_minus) / (2.0 * eps)
+    assert analytic == pytest.approx(numeric, rel=1e-4, abs=1e-6)
+
+
+def test_integer_weights_match_duplicated_rows_at_descent():
+    # Integer sample weights must equal physically duplicating each row
+    # that many times: the weighted objective is sum(w_i NLL_i)/sum(w_i)
+    # and the duplicated unweighted objective is the same arithmetic, so
+    # gradient descent from the same initialization lands on the same
+    # optimum (compared at the already-standardized _gradient_descent
+    # level, where no standardizer re-fit confounds the equivalence).
+    from models import ordinal_logit
+
+    rng = np.random.default_rng(24)
+    n = 40
+    Xs = rng.normal(size=(n, len(FEATURE_NAMES)))
+    y = rng.integers(0, 4, size=n)
+    counts = rng.integers(1, 4, size=n)
+    weights = counts.astype(float)
+    Xs_dup = np.repeat(Xs, counts, axis=0)
+    y_dup = np.repeat(y, counts)
+    beta_w, raw_w, _cw, _iw, _tw = ordinal_logit._gradient_descent(
+        Xs, y, 1.0, 2000, 1e-6, 1e-10, weights
+    )
+    beta_d, raw_d, _cd, _id, _td = ordinal_logit._gradient_descent(
+        Xs_dup, y_dup, 1.0, 2000, 1e-6, 1e-10, None
+    )
+    assert beta_w == pytest.approx(beta_d, abs=1e-4)
+    assert raw_w == pytest.approx(raw_d, abs=1e-4)
+
+
+def test_fit_rejects_bad_sample_weight():
+    # The sample-weight validation: a length mismatch, a non-1-D shape,
+    # NaN, a negative value, and an all-zero vector must each raise a
+    # clear ValueError rather than silently corrupt the fit.
+    rng = np.random.default_rng(25)
+    n = 20
+    X = rng.normal(size=(n, len(FEATURE_NAMES)))
+    y = rng.integers(0, 4, size=n)
+    with pytest.raises(ValueError, match="must match"):
+        fit(X, y, sample_weight=np.ones(n - 1))
+    with pytest.raises(ValueError, match="1-D"):
+        fit(X, y, sample_weight=np.ones((n, 1)))
+    bad_nan = np.ones(n)
+    bad_nan[0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        fit(X, y, sample_weight=bad_nan)
+    bad_neg = np.ones(n)
+    bad_neg[0] = -1.0
+    with pytest.raises(ValueError, match="non-negative"):
+        fit(X, y, sample_weight=bad_neg)
+    with pytest.raises(ValueError, match="positive sum"):
+        fit(X, y, sample_weight=np.zeros(n))
+
+
+# --------------------------------------------------------------------------
 # plan#7/12: to_dict / from_dict round-trip and serializability
 # --------------------------------------------------------------------------
 
