@@ -1449,14 +1449,19 @@ half-finished retrain never leaves a stale completed stamp next to a new
 ordinal artifact.
 
 **`daily`** is the P31 once-a-day chain. It runs the refresh data head, then
-`check_training_set check`: if no new completed matches exist (exit `10`) it
-runs the refresh tail only and finishes with `retrained=no`; otherwise it
-snapshots the current fitted files, retrains (`splits` plus the five
-export-consumed trainers), runs `check_model_promotion` against the snapshot
-(on exit `4` the previous models are restored and the chain stops with `4`),
-re-stamps `training_set.json`, stamps `model_provenance.json`, and runs the
-refresh tail. See §14.8 for the trigger and §14.5b for the forecast-log
-interaction.
+`check_training_set check`: if no new completed matches exist (exit `10`) — or
+the current match set is unchanged since a previous rejection — it runs the
+refresh tail only and finishes with `retrained=no`; otherwise it snapshots the
+current fitted files, retrains (`splits` plus the five export-consumed
+trainers), and runs `check_model_promotion` against the snapshot. The gate now
+uses a noise-aware paired rule (a metric fails only when its mean per-map
+difference exceeds `max(floor, 2·SE)`). On a rejection it restores the old
+models, writes `promotion_rejected.json`, runs the refresh tail, and exits `0`
+as `retrained=rejected`; on a pass it re-stamps `training_set.json` (removing
+any old rejection), stamps `model_provenance.json`, and runs the refresh tail
+as `retrained=yes`. `--force-promote` (daily only) overrides a metric-only
+rejection and ignores the sticky rejection record. See §14.8 for the trigger
+and §14.5b for the forecast-log interaction.
 
 **`report`** runs the M42 reproducible-results chain, meant to be invoked
 manually **after** `retrain` (`scripts/pipeline.sh retrain &&
@@ -1513,8 +1518,9 @@ both gated on `refs/heads/master`:
 - **refresh** — the full re-export chain (§14.7; the `daily` chain for the
   daily-retrain trigger), which runs only when the gate outputs `run=true`.
   It can be run manually from the Actions tab via `workflow_dispatch`, with
-  `baseline_reset` and `retrain` boolean inputs (`retrain=true` runs the
-  daily chain).
+  `baseline_reset`, `retrain` and `force_promote` boolean inputs
+  (`retrain=true` or `force_promote=true` runs the daily chain;
+  `force_promote=true` also overrides a metric-only rejection).
 
 ```bash
 scripts/pipeline.sh refresh --version v1   # scrape -> reparse_cache ->
@@ -1572,12 +1578,14 @@ The steps and gates, in order:
    *before* the pipeline overwrites it (failure tolerated: an empty file means
    "no previous").
 2. **pipeline** — `scripts/pipeline.sh refresh --version v1` (or
-   `scripts/pipeline.sh daily --version v1` for the daily-retrain trigger);
-   the driver's exit code is captured and propagated.
+   `scripts/pipeline.sh daily --version v1` for the daily-retrain trigger,
+   plus `--force-promote` when the dispatch input is true); the driver's
+   exit code is captured and propagated.
 3. **tracked-guard** — the refresh chain must not modify any tracked path other
    than `data/v1/predictions.json` and `data/v1/forecast_log.jsonl`; a
    daily-retrain run additionally allows the five fitted model files,
-   `model_provenance.json` and `training_set.json`.
+   `model_provenance.json`, `training_set.json` and
+   `promotion_rejected.json`.
 4. **delta** — `python -m drivers.check_artifact_delta` classifies the
    old→new change (rules below) and fails the job on `FAIL`.
 5. **build-gate** — `npm ci && npm run build:live` in `web/` (a hard gate;
@@ -1587,16 +1595,21 @@ The steps and gates, in order:
 6. **commit** — stage `data/v1/predictions.json` and (when present)
    `data/v1/forecast_log.jsonl`; a daily-retrain run additionally stages the
    five fitted model files, `model_provenance.json` and `training_set.json`
-   (each only when present). It commits as
+   (each only when present), and stages an add/modify or a deletion of
+   `promotion_rejected.json`. It commits as
    `retrain: models <trained_at> + predictions <generated_at> (<status>)` when
-   `model_provenance.json` is staged, otherwise
+   `model_provenance.json` is staged, as
+   `retrain-rejected: predictions <generated_at> (<status>)` when an
+   added/modified `promotion_rejected.json` is staged, otherwise
    `refresh: predictions <generated_at> (<status>)`. It then runs
    `git pull --rebase origin master` (only the bot writes these files, so a
    rebase cannot conflict — it just absorbs commits that landed during the
    multi-minute run), then push to `master`.
 7. **notify** — on failure (or a zero-fixture `ALERT`), file a GitHub issue via
-   `gh`; a pipeline exit `4` is labelled as the promotion gate rejecting the
-   retrained models (previous models kept).
+   `gh`; a pipeline exit `4` is labelled as a convergence-only rejection
+   (previous models kept). A green run that staged a rejection record also
+   files/updates a `promotion-rejected` issue with the reasons and a
+   `force_promote=true` override hint.
 
 **Delta rules (D6), evaluated top to bottom, first match wins.**
 

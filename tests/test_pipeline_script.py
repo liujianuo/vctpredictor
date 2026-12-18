@@ -674,9 +674,10 @@ def test_daily_check_exit_0_full_retrain(tmp_path):
         assert "v9" in argv
 
 
-def test_daily_promotion_reject_restores_and_exits_4(tmp_path):
-    # Promotion exit 4 restores the snapshot model file, skips the tail
-    # and propagates exit 4.
+def test_daily_promotion_reject_records_and_runs_tail(tmp_path):
+    # Promotion exit 4 restores the snapshot, records the rejection, runs
+    # the refresh tail with the old models, and exits 0 as
+    # retrained=rejected.
     out = tmp_path / "out"
     version_dir = out / "v9"
     version_dir.mkdir(parents=True)
@@ -714,13 +715,54 @@ def test_daily_promotion_reject_restores_and_exits_4(tmp_path):
         capture_output=True,
         check=False,
     )
-    assert proc.returncode == 4
+    assert proc.returncode == 0
     assert model_file.read_text() == "old"
     assert "promotion rejected" in proc.stderr
+    assert "retrained=rejected" in proc.stderr
     modules = [line.split()[2] for line in log_path.read_text().splitlines()]
-    assert "drivers.scrape_fixtures" not in modules
-    assert "drivers.export_predictions" not in modules
-    assert "drivers.append_forecast_log" not in modules
+    assert modules.count("drivers.check_training_set") == 2
+    assert "drivers.scrape_fixtures" in modules
+    assert "drivers.export_predictions" in modules
+    assert "drivers.append_forecast_log" in modules
+    assert "drivers.model_provenance" not in modules
+
+
+def test_daily_force_promote_passes_flags(tmp_path):
+    # --force-promote threads --ignore-rejected to the check step and
+    # --force to the promotion step.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["daily", "--force-promote", "--version", "v9",
+         "--output-dir", str(out)],
+        tmp_path,
+    )
+    assert proc.returncode == 0
+    assert "retrained=yes" in proc.stderr
+    check_argv = _driver_argv(log[5])
+    assert check_argv == [
+        "drivers.check_training_set",
+        "check",
+        "--version",
+        "v9",
+        "--output-dir",
+        str(out),
+        "--ignore-rejected",
+    ]
+    promo_idx = next(
+        i
+        for i, line in enumerate(log)
+        if _driver_argv(line)[0] == "drivers.check_model_promotion"
+    )
+    promo_argv = _driver_argv(log[promo_idx])
+    assert "--baseline-dir" in promo_argv
+    assert "--force" in promo_argv
+
+
+def test_force_promote_with_refresh_exits_64(tmp_path):
+    # --force-promote is only valid with daily.
+    proc, log = _run(["refresh", "--force-promote"], tmp_path)
+    assert proc.returncode == 64
+    assert log == []
 
 
 def test_daily_trainer_failure_restores_snapshot(tmp_path):

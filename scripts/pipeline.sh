@@ -19,9 +19,12 @@
 #   daily    the P31 once-a-day chain: the refresh data head, then a
 #            training-set check. If new completed matches exist it
 #            snapshots the fitted models, retrains, runs the promotion
-#            gate (restoring the snapshot on rejection), re-stamps, then
-#            runs the refresh tail; otherwise it runs the refresh tail
-#            only (retrained=no).
+#            gate (a rejection restores the snapshot, records the
+#            rejection, runs the refresh tail and exits 0 as
+#            retrained=rejected; --force-promote overrides a
+#            metric-only rejection), re-stamps, then runs the refresh
+#            tail; otherwise it runs the refresh tail only
+#            (retrained=no).
 #   report   the reproducible-results chain (M42), run after `retrain`:
 #            refits the two comparison-only trainers, then runs every
 #            evaluation/diagnostic driver and summarize_metrics last
@@ -38,7 +41,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: scripts/pipeline.sh <refresh|retrain|daily|report> \
-                        [--version V] [--output-dir D]
+                        [--version V] [--output-dir D] [--force-promote]
 
 Sequence the existing python -m drivers.* CLIs end to end.
 
@@ -47,7 +50,10 @@ Sequence the existing python -m drivers.* CLIs end to end.
            provenance stamp, then the refresh tail (15 steps)
   daily    data head, training-set check, then (when new matches exist)
            snapshot + retrain + promotion gate + stamp + provenance +
-           refresh tail, else refresh tail only
+           refresh tail, else refresh tail only. A rejected promotion
+           records it, restores the old models and runs the refresh
+           tail (retrained=rejected; --force-promote overrides a
+           metric-only rejection)
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
            (19 steps); run after retrain
@@ -57,6 +63,8 @@ Options:
   --output-dir D   parent of the version subdirectory (default: data);
                    a relative path resolves against the repo root, not
                    the caller's working directory
+  --force-promote  daily only: force a metric-only promotion and ignore
+                   the sticky rejection record
   -h, --help       print this help and exit 0
 
 Exit codes:
@@ -94,12 +102,17 @@ esac
 
 VERSION="v1"
 OUTPUT_DIR="data"
+FORCE_PROMOTE="no"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
       usage
       exit 0
+      ;;
+    --force-promote)
+      FORCE_PROMOTE="yes"
+      shift
       ;;
     --version)
       if [[ $# -lt 2 ]]; then
@@ -148,6 +161,11 @@ if [[ ! "$VERSION" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] \
 fi
 if [[ -z "$OUTPUT_DIR" || "$OUTPUT_DIR" == -* ]]; then
   printf 'pipeline: invalid --output-dir: %s\n' "$OUTPUT_DIR" >&2
+  usage >&2
+  exit 64
+fi
+if [[ "$FORCE_PROMOTE" == "yes" && "$SUBCOMMAND" != "daily" ]]; then
+  printf 'pipeline: --force-promote is only valid with the daily subcommand\n' >&2
   usage >&2
   exit 64
 fi
@@ -231,11 +249,17 @@ run_daily() {
   # check_training_set check: exit 10 means "up to date, refresh tail
   # only"; any other nonzero fails the chain.
   index=$((index + 1))
-  printf 'pipeline: [%s/%s] check_training_set check --version %s --output-dir %s\n' \
-    "$index" "$total" "$VERSION" "$OUTPUT_DIR" >&2
+  local check_label="check"
+  local -a check_args=(--version "$VERSION" --output-dir "$OUTPUT_DIR")
+  if [[ "$FORCE_PROMOTE" == "yes" ]]; then
+    check_args+=(--ignore-rejected)
+    check_label="check --ignore-rejected"
+  fi
+  printf 'pipeline: [%s/%s] check_training_set %s --version %s --output-dir %s\n' \
+    "$index" "$total" "$check_label" "$VERSION" "$OUTPUT_DIR" >&2
   local check_rc=0
   "$PY" -m drivers.check_training_set check \
-    --version "$VERSION" --output-dir "$OUTPUT_DIR" || check_rc=$?
+    "${check_args[@]}" || check_rc=$?
   if (( check_rc == 10 )); then
     printf 'pipeline: daily: no new completed matches; refresh tail only\n' >&2
     for step in "${tail[@]}"; do
@@ -247,8 +271,8 @@ run_daily() {
     return 0
   fi
   if (( check_rc != 0 )); then
-    printf 'pipeline: FAILED at [%s/%s] check_training_set check --version %s --output-dir %s (exit %s)\n' \
-      "$index" "$total" "$VERSION" "$OUTPUT_DIR" "$check_rc" >&2
+    printf 'pipeline: FAILED at [%s/%s] check_training_set %s --version %s --output-dir %s (exit %s)\n' \
+      "$index" "$total" "$check_label" "$VERSION" "$OUTPUT_DIR" "$check_rc" >&2
     exit "$check_rc"
   fi
 
@@ -280,14 +304,25 @@ run_daily() {
       --version "$VERSION" --output-dir "$OUTPUT_DIR"
   done
 
-  # Promotion gate. Exit 4 rejects: restore the snapshot and stop.
+  # Promotion gate. Exit 4 rejects: restore the snapshot, record the
+  # rejection, then run the refresh tail with the old models and exit 0
+  # (sticky rejection; see D4).
   index=$((index + 1))
-  printf 'pipeline: [%s/%s] check_model_promotion --baseline-dir %s --version %s --output-dir %s\n' \
-    "$index" "$total" "$daily_snapshot" "$VERSION" "$OUTPUT_DIR" >&2
+  local promo_label=""
+  local -a promo_args=(
+    --baseline-dir "$daily_snapshot"
+    --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  )
+  if [[ "$FORCE_PROMOTE" == "yes" ]]; then
+    promo_args+=(--force)
+    promo_label=" --force"
+    printf 'pipeline: WARNING: --force-promote set; overriding metric-only rejection\n' >&2
+  fi
+  printf 'pipeline: [%s/%s] check_model_promotion --baseline-dir %s --version %s --output-dir %s%s\n' \
+    "$index" "$total" "$daily_snapshot" "$VERSION" "$OUTPUT_DIR" "$promo_label" >&2
   local promo_rc=0
   "$PY" -m drivers.check_model_promotion \
-    --baseline-dir "$daily_snapshot" \
-    --version "$VERSION" --output-dir "$OUTPUT_DIR" || promo_rc=$?
+    "${promo_args[@]}" || promo_rc=$?
   if (( promo_rc == 4 )); then
     for f in "${daily_fitted_files[@]}"; do
       if [[ -f "$daily_snapshot/$f" ]]; then
@@ -297,8 +332,18 @@ run_daily() {
       fi
     done
     daily_restore_pending="no"
+    retrained="rejected"
     printf 'pipeline: daily: promotion rejected; previous models restored\n' >&2
-    exit 4
+    index=$((index + 1))
+    run_step "$index" "$total" check_training_set reject \
+      --version "$VERSION" --output-dir "$OUTPUT_DIR"
+    for step in "${tail[@]}"; do
+      index=$((index + 1))
+      run_step "$index" "$total" "$step" \
+        --version "$VERSION" --output-dir "$OUTPUT_DIR"
+    done
+    printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
+    return 0
   fi
   if (( promo_rc != 0 )); then
     printf 'pipeline: FAILED at [%s/%s] check_model_promotion --baseline-dir %s (exit %s)\n' \

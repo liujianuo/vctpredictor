@@ -155,6 +155,19 @@ def test_retrain_dispatch_input_is_boolean():
     assert "default: false" in following
 
 
+def test_force_promote_dispatch_input_is_boolean():
+    # The force_promote dispatch input exists, defaults to false and is
+    # a boolean.
+    text = _load()
+    lines = text.splitlines()
+    idx = next(
+        i for i, line in enumerate(lines) if line.strip() == "force_promote:"
+    )
+    following = "\n".join(lines[idx:idx + 5])
+    assert "type: boolean" in following
+    assert "default: false" in following
+
+
 def test_cron_interval_matches_config():
     # The */N minute field equals automation.json's cron_interval_hours.
     config = json.loads(
@@ -204,6 +217,7 @@ def test_step_id_order():
         "commit",
         "deploy-hook",
         "notify-alert",
+        "notify-rejected",
         "close-recovered",
         "notify-failure",
     ]
@@ -279,28 +293,37 @@ def test_commit_step_adds_log_conditionally():
 
 
 def test_gate_maps_daily_cron_to_daily_retrain():
-    # The gate decide step maps the daily cron (and a retrain dispatch)
-    # to the daily-retrain trigger, which always runs.
+    # The gate decide step maps the daily cron (and a retrain or
+    # force_promote dispatch) to the daily-retrain trigger, which always
+    # runs.
     text = _load()
     block = _step_block_by_id(text, "decide")
     assert 'trigger="daily-retrain"' in block
     assert '41 7 * * *' in block
     assert "RETRAIN_INPUT" in block
+    assert "FORCE_PROMOTE_INPUT" in block
 
 
 def test_pipeline_step_selects_daily_via_env():
     # The pipeline step picks the daily chain only for the daily-retrain
-    # trigger, reading the trigger from env (never inline ${{ }}).
+    # trigger, reading the trigger and force flag from env (never inline
+    # ${{ }}).
     text = _load()
     block = _step_block_by_id(text, "pipeline")
     assert 'if [[ "$TRIGGER" == "daily-retrain" ]]; then' in block
     assert "scripts/pipeline.sh daily" in block
     assert "scripts/pipeline.sh refresh" in block
     assert "TRIGGER: ${{ needs.gate.outputs.trigger }}" in block
+    assert (
+        "FORCE_PROMOTE: ${{ github.event_name == 'workflow_dispatch' "
+        "&& inputs.force_promote }}" in block
+    )
+    assert '[[ "$FORCE_PROMOTE" == "true" ]]' in block
+    assert "--force-promote" in block
 
 
 def test_guard_allowlist_adds_daily_retrain_files():
-    # The tracked-guard allowlist adds the 7 extra files only under the
+    # The tracked-guard allowlist adds the 8 extra files only under the
     # daily-retrain trigger.
     text = _load()
     block = _step_block_by_id(text, "tracked-guard")
@@ -313,13 +336,15 @@ def test_guard_allowlist_adds_daily_retrain_files():
         "ordinal_bootstrap_replicates.json",
         "model_provenance.json",
         "training_set.json",
+        "promotion_rejected.json",
     ):
         assert f'"data/${{DATASET_VERSION}}/{name}"' in block
 
 
 def test_commit_step_adds_daily_retrain_files_and_message():
-    # commit adds the 7 daily-retrain files conditionally and branches
-    # to the retrain: message when model_provenance.json is staged.
+    # commit adds the 7 daily-retrain files conditionally, stages a
+    # deletion of promotion_rejected.json, and branches the message
+    # (retrain: / retrain-rejected: / refresh:).
     text = _load()
     block = _step_block_by_id(text, "commit")
     assert 'if [[ "$TRIGGER" == "daily-retrain" ]]; then' in block
@@ -333,17 +358,33 @@ def test_commit_step_adds_daily_retrain_files_and_message():
         "training_set.json",
     ):
         assert f'"data/${{DATASET_VERSION}}/{name}"' in block
+    assert (
+        'rejected_path="data/${DATASET_VERSION}/promotion_rejected.json"'
+        in block
+    )
+    assert 'git add -A -- "$rejected_path"' in block
     assert "retrain: models" in block
-    assert "trained_at" in block
+    assert "retrain-rejected: predictions" in block
     assert "refresh: predictions" in block
+    assert "rejected=true" in block
+
+
+def test_notify_rejected_step_exists():
+    # The notify-rejected step runs on a green run only when the commit
+    # staged an added/modified rejection record.
+    text = _load()
+    block = _step_block_by_id(text, "notify-rejected")
+    assert "if: success() && steps.commit.outputs.rejected == 'true'" in block
+    assert "promotion-rejected" in block
+    assert "force_promote=true" in block
 
 
 def test_notify_failure_has_exit_4_label():
-    # notify-failure labels exit 4 as the promotion-gate rejection.
+    # notify-failure labels exit 4 as a convergence-only rejection.
     text = _load()
     block = _step_block_by_id(text, "notify-failure")
     assert (
-        '4) rc_label="promotion gate rejected the retrained models '
+        '4) rc_label="promotion gate rejected on convergence '
         '(previous models kept)" ;;' in block
     )
 
@@ -489,8 +530,8 @@ def test_every_gh_step_declares_gh_token():
         if invokes_gh:
             gh_steps += 1
             assert "GH_TOKEN:" in block
-    # The gate decide step plus the three notify/close steps.
-    assert gh_steps == 4
+    # The gate decide step plus the four notify/close steps.
+    assert gh_steps == 5
 
 
 def test_no_python311_only_datetime_utc_imports():
