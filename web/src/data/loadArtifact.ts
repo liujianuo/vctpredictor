@@ -252,6 +252,8 @@ export interface Fixture {
   outcome_order: number[][];
   /** Derived display labels, parallel to outcome_order. */
   scoreline_labels: string[];
+  /** Record discriminator; always "upcoming" for records in fixtures. */
+  status: string;
   /** Overall series result (probability + veto/sensitivity shape). */
   overall: OverallResult;
   /** The top-N exact veto listing. */
@@ -273,8 +275,167 @@ export interface Fixture {
  */
 export type MetricsSummary = Record<string, unknown>;
 
+/** One step of an actual veto sequence (P33); nullable fields may be null on any step. */
+export interface ResultVetoAction {
+  /** 0-based position in the veto sequence. */
+  step_index: number;
+  /** "ban" | "pick" | "decider" (typed as string: Q1 supertype rule). */
+  action: string;
+  /** The map acted on. */
+  map_name: string;
+  /** Resolved acting team id, or null for a decider/unresolved tag. */
+  team: string | null;
+  /** Resolved acting team display name, or null alongside team. */
+  team_name: string | null;
+  /** Raw vlr.gg abbreviation (e.g. "FNC"), or null for a decider. */
+  team_tag: string | null;
+}
+
+/** One played map of an actual result, oriented to team_a/team_b (P33). */
+export interface ResultMap {
+  /** The map's series index. */
+  map_index: number;
+  /** The map's name. */
+  map_name: string;
+  /** Rounds won by side A (the fixture's team_a). */
+  a_score: number;
+  /** Rounds won by side B (the fixture's team_b). */
+  b_score: number;
+  /** "a" | "b" (typed as string: Q1 supertype rule). */
+  winner: string;
+  /** Whether min(a_score, b_score) >= 12. */
+  overtime: boolean;
+  /** Four-way outcome label oriented to A. */
+  outcome_label: string;
+  /** 0-based index of outcome_label in OUTCOME_LABELS. */
+  outcome_index: number;
+}
+
+/** Actual result of a completed match, oriented to A/B (P33). */
+export interface ResultBlock {
+  /** [A maps won, B maps won]. */
+  series_score: number[];
+  /** "a" | "b" | null (typed as string | null: Q1 supertype rule). */
+  winner: string | null;
+  /** Actual veto steps in order, or null when absent/malformed. */
+  veto: ResultVetoAction[] | null;
+  /** Played map rows ordered by map_index. */
+  maps: ResultMap[];
+  /** True iff the map wins counted from maps equal series_score. */
+  maps_complete: boolean;
+}
+
+/** The frozen pre-match forecast block (P33). */
+export interface Forecast {
+  /** "live" | "retrospective" (typed as string: Q1 supertype rule). */
+  forecast_kind: string;
+  /** The forecast's as-of instant. */
+  cutoff: string;
+  /** When the entry was appended to the forecast log. */
+  logged_at: string;
+  /** Model version of this forecast's own log entry. */
+  model_version: string;
+  /** Dataset version of this forecast's own log entry. */
+  dataset_version: string;
+  /** Copied from the frozen fixture. */
+  bo5_unvalidated: boolean;
+  /** Copied from the frozen fixture. */
+  overall: OverallResult;
+  /** Copied from the frozen fixture. */
+  top_vetos: RankedVeto[];
+  /** Copied from the frozen fixture. */
+  coverage_mass: number;
+  /** Copied from the frozen fixture. */
+  map_leverage: MapLeverage[];
+  /** Copied from the frozen fixture. */
+  narrative: string;
+}
+
+/** One map's forecast-vs-actual comparison (P33). */
+export interface MapComparison {
+  /** The map's series index. */
+  map_index: number;
+  /** The map's name. */
+  map_name: string;
+  /** "greedy" | "top_veto" | null (typed as string | null: Q1). */
+  forecast_source: string | null;
+  /** Forecast probability of the actual outcome label, or null. */
+  p_actual_outcome: number | null;
+  /** Forecast probability the actual map winner won, or null. */
+  p_actual_map_winner: number | null;
+  /** Whether the forecast favourite won the map, or null. */
+  map_winner_correct: boolean | null;
+}
+
+/** Python-computed comparison of a frozen forecast against a result (P33). */
+export interface Comparison {
+  /** "top_veto" | "greedy" | null (typed as string | null: Q1). */
+  veto_reference: string | null;
+  /** Per-actual-step match flags, or null when the veto is null. */
+  veto_step_matches: boolean[] | null;
+  /** Count of true entries in veto_step_matches, or null. */
+  veto_steps_matched: number | null;
+  /** 1-based rank of the first matching top_vetos entry, or null. */
+  actual_veto_rank: number | null;
+  /** "a" | "b" | null (typed as string | null: Q1). */
+  predicted_winner: string | null;
+  /** Forecast probability of the actual series winner, or null. */
+  p_actual_winner: number | null;
+  /** Whether predicted_winner equals the actual winner, or null. */
+  correct_winner: boolean | null;
+  /** The outcome_order entry with the largest series probability. */
+  predicted_series_score: number[];
+  /** Index of the actual series score in outcome_order, or null. */
+  actual_score_index: number | null;
+  /** series_probabilities[actual_score_index], or null. */
+  p_actual_series_score: number | null;
+  /** Whether predicted_series_score equals the actual score, or null. */
+  series_score_correct: boolean | null;
+  /** Per-map comparison rows, parallel to result.maps. */
+  maps: MapComparison[];
+  /** Number of map comparisons with non-null map_winner_correct. */
+  n_maps_compared: number;
+  /** How many of those are true. */
+  n_map_winners_correct: number;
+}
+
+/** One completed match in the results scope (P33). */
+export interface CompletedFixture {
+  /** Stable match id. */
+  match_id: string;
+  /** Event display name. */
+  event: string;
+  /** Actual match date, ISO-8601. */
+  scheduled_at: string;
+  /** "Bo1" | "Bo3" | "Bo5" (typed as string: Q1 supertype rule). */
+  best_of: string;
+  /** 1 | 3 | 5 (typed as number: Q1 supertype rule). */
+  best_of_int: number;
+  /** Team A (orientation used for every oriented field). */
+  team_a: Team;
+  /** Team B. */
+  team_b: Team;
+  /** The best_of+1 terminal (a_wins, b_wins) scorelines in canonical order. */
+  outcome_order: number[][];
+  /** Derived display labels, parallel to outcome_order. */
+  scoreline_labels: string[];
+  /** Record discriminator; always "completed". */
+  status: string;
+  /** Actual result of the match. */
+  result: ResultBlock;
+  /** Frozen pre-match forecast, or null when none is usable. */
+  forecast: Forecast | null;
+  /** Why forecast is null, or null when a forecast is present. */
+  no_forecast_reason: string | null;
+  /** Forecast-vs-actual comparison, or null when forecast is null. */
+  comparison: Comparison | null;
+}
+
+
 /** Top-level artifact written atomically by the export driver (§5.3). */
 export interface Artifact {
+  /** Wire contract version (2 for this schema). */
+  contract_version: number;
   /** ISO-8601 export run time (== as_of_date). */
   generated_at: string;
   /** git SHA of the training run. */
@@ -287,6 +448,8 @@ export interface Artifact {
   intervals_present: boolean;
   /** Upcoming fixtures with self-contained prediction records. */
   fixtures: Fixture[];
+  /** Completed matches in the results scope, newest first (P33). */
+  results: CompletedFixture[];
   /** Headline evaluation numbers (open object per decision D). */
   metrics: MetricsSummary;
 }

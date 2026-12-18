@@ -1342,6 +1342,29 @@ metrics), mapped from the five raw evaluation reports by
 `metrics: {}` and logs a WARNING; when it is present but malformed the export
 aborts. Regenerating it is a manual step (see the runbook in §14.7).
 
+**Results block (P33).** The artifact carries `contract_version: 2` and a
+top-level `results` array alongside `fixtures` (every upcoming fixture now
+carries `status: "upcoming"`). A completed match is in scope when its
+`match_id` has at least one forecast-log entry OR its `event_name` appears in
+the config key `results_scope.event_names` (default
+`["Valorant Champions 2026"]`; the exact Champions Shanghai 2026 event string
+is confirmed when M47.1a scrapes it). Each in-scope completed match is
+exported with its actual result read from the materialised tables — veto
+sequence with acting teams resolved through `TEAM_ABBREVIATION_TO_ID`,
+per-map scores with the OT label (`min(a_score, b_score) >= 12`), and series
+score — oriented to the frozen forecast's `team_a`/`team_b` when a usable
+pre-match forecast is used (else to the matches table's team1/team2). When no
+usable forecast exists, the match is still exported with `forecast: null`,
+`comparison: null` and a reason code (`no_logged_forecast`,
+`no_pre_match_forecast`, `forecast_teams_mismatch`,
+`forecast_best_of_mismatch`, `forecast_invalid`); a schema-invalid frozen
+forecast degrades to `forecast_invalid` rather than aborting the export.
+Forecast provenance (`forecast_kind`, `cutoff`, `logged_at`, `model_version`,
+`dataset_version`) comes from each match's own log entry, never from the
+artifact's top-level `model_version`, and every comparison scalar is computed
+in Python. An upcoming spec whose `match_id` is already in `results` is
+dropped from the upcoming loop (and is not counted as attempted).
+
 ### 14.5a Upcoming fixtures (P17)
 
 ```bash
@@ -1391,6 +1414,11 @@ its latest entry logged before `scheduled_at`; P33/P34 read this log to show
 "what we predicted" next to the real result. A retrain (the `daily` chain,
 §14.7) appends new entries for any upcoming fixture whose forecast changed,
 without rewriting past entries.
+
+P33 added the required `status: "upcoming"` field to every fixture, so the
+first export after that change produces a new `content_hash` for each
+still-upcoming fixture and the log appends one extra line per fixture. That is
+expected append-only churn (past entries are never rewritten) and is harmless.
 
 ```bash
 python -m drivers.append_forecast_log [--version v1] [--output-dir data]
