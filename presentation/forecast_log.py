@@ -256,18 +256,23 @@ def parse_log_lines(lines: Iterable[str]) -> list[dict]:
 def read_log(path) -> list[dict]:
     """Read and validate a forecast log from disk (D6).
 
-    Returns an empty list when the file does not exist (the off-season /
-    first-run state); otherwise reads it as UTF-8, splits into lines
-    (so a single trailing newline at EOF is not a blank line) and
-    validates every line via :func:`parse_log_lines`. The file is never
-    repaired — any malformed line raises.
+    Returns an empty list when the file does not exist or is empty (the
+    off-season / first-run state); otherwise reads it as UTF-8, drops a
+    single trailing ``"\\n"`` (the last line's terminator, so it is not
+    treated as a blank line), and splits on ``"\\n"`` only before
+    validating every line via :func:`parse_log_lines`. Splitting on
+    ``"\\n"`` only — never :meth:`str.splitlines` — matters because
+    entries are written with ``ensure_ascii=False``, so characters such
+    as U+2028/U+2029/U+0085 that :meth:`str.splitlines` treats as line
+    boundaries stay inside one physical line. The file is never repaired
+    — any malformed line raises.
 
     Args:
         path: The forecast-log file path (path-like).
 
     Returns:
         The parsed list of entry dicts, or ``[]`` when ``path`` does
-        not exist.
+        not exist or is empty.
 
     Raises:
         ValueError: On the first malformed line (see
@@ -279,7 +284,11 @@ def read_log(path) -> list[dict]:
     path = Path(path)
     if not path.exists():
         return []
-    return parse_log_lines(path.read_text(encoding="utf-8").splitlines())
+    text = path.read_text(encoding="utf-8")
+    if text == "":
+        return []
+    text = text.removesuffix("\n")
+    return parse_log_lines(text.split("\n"))
 
 
 def latest_entry_by_match(entries) -> dict[str, dict]:

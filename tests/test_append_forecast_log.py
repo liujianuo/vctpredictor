@@ -14,6 +14,7 @@ import pytest
 
 from drivers.append_forecast_log import main
 from presentation.contract import ValidationError, validate_artifact
+from presentation.forecast_log import read_log
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -153,3 +154,30 @@ def test_invalid_artifact_raises(tmp_path):
     with pytest.raises(ValidationError):
         main(["--version", "v1", "--output-dir", str(tmp_path)])
     assert not (tmp_path / "v1" / "forecast_log.jsonl").exists()
+
+
+def test_log_with_unicode_line_separators_round_trips(tmp_path):
+    # review#1: entries are written with ensure_ascii=False, so a string
+    # value may carry raw U+2028/U+0085; read_log must split on "\n" only
+    # and never splitlines(), otherwise the log becomes unreadable.
+    artifact = _golden("export_golden_artifact.json")
+    artifact["fixtures"] = [artifact["fixtures"][0]]
+    artifact["fixtures"][0]["event"] = "A\u2028B\u0085C"
+    validate_artifact(artifact)
+    _write_predictions(tmp_path, artifact)
+    argv = ["--version", "v1", "--output-dir", str(tmp_path)]
+    assert main(argv) == 0
+
+    log_path = tmp_path / "v1" / "forecast_log.jsonl"
+    text = log_path.read_text(encoding="utf-8")
+    assert text.count("\n") == 1
+    assert "\u2028" in text
+    assert "\u0085" in text
+    entries = read_log(log_path)
+    assert len(entries) == 1
+    assert entries[0]["fixture"]["event"] == "A\u2028B\u0085C"
+
+    # A rerun still validates the entry and is a no-op.
+    before = log_path.read_bytes()
+    assert main(argv) == 0
+    assert log_path.read_bytes() == before
