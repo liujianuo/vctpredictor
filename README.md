@@ -1684,8 +1684,8 @@ There is **no CSP**: the static export inlines bootstrap scripts, so a
 useful Content-Security-Policy needs per-build hashes or `'unsafe-inline'`.
 That is a known, deliberate gap (out of scope for P25).
 
-Production URL: _(fill in after the first deploy, e.g.
-`https://<project>.vercel.app`)_
+Production URL: <https://vctpredictor.vercel.app> (first deployed
+2026-12-18).
 
 ### 14.10 Production hardening (P25)
 
