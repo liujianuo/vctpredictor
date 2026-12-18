@@ -1413,7 +1413,7 @@ def _compute_region_offsets(
         date=date,
         prior_sd=prior_sd,
         offsets=offsets,
-        n_cross_maps=int(len(sub)),
+        n_cross_maps=len(sub),
         n_cross_matches=int(
             sub[asof.MATCH_ID_COL].nunique() if not sub.empty else 0
         ),
