@@ -1911,7 +1911,14 @@ def test_real_v1_export_smoke(tmp_path):
     # identity keys (match_id/event/scheduled_at).
     v1_dir = tmp_path / "v1"
     v1_dir.mkdir()
-    for table in ("matches", "maps", "player_map_stats"):
+    for table in (
+        "matches",
+        "maps",
+        "labels",
+        "splits",
+        "player_map_stats",
+        "team_identities",
+    ):
         shutil.copy2(
             Path(f"data/v1/{table}.parquet"), v1_dir / f"{table}.parquet"
         )
