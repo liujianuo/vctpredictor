@@ -1,0 +1,155 @@
+"""Driver tests for ``drivers/append_forecast_log.py`` (P30).
+
+Uses ``tmp_path`` scratch ``--output-dir`` trees and the checked-in
+golden presentation artifacts under ``tests/fixtures/``, so no test
+depends on in-season ``data/`` content and none performs network or real
+driver work.
+"""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from drivers.append_forecast_log import main
+from presentation.contract import ValidationError, validate_artifact
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _golden(name):
+    """Load a checked-in golden presentation artifact from tests/fixtures/.
+
+    Args:
+        name: The artifact filename relative to ``tests/fixtures/``
+            (e.g. ``"export_golden_artifact.json"`` or
+            ``"presentation/dev_artifact.json"``).
+
+    Returns:
+        The parsed artifact dict.
+
+    Raises:
+        FileNotFoundError: If the golden file does not exist.
+        json.JSONDecodeError: If the golden file is not valid JSON.
+    """
+    return json.loads(
+        (REPO_ROOT / "tests" / "fixtures" / name).read_text(encoding="utf-8")
+    )
+
+
+def _write_predictions(tmp_path, artifact, version="v1"):
+    """Write an artifact dict to ``tmp_path/<version>/predictions.json``.
+
+    Creates the version directory and writes the repo's standard
+    ``json.dumps(..., indent=2, sort_keys=True) + "\\n"`` serialization,
+    matching what the export driver produces.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        artifact: The artifact dict to write.
+        version: The dataset version subdirectory name.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If the directory/file cannot be written.
+    """
+    version_dir = tmp_path / version
+    version_dir.mkdir(parents=True, exist_ok=True)
+    (version_dir / "predictions.json").write_text(
+        json.dumps(artifact, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_missing_predictions_returns_2(tmp_path):
+    # No predictions.json for the version -> exit 2 (the missing-input
+    # convention), and no forecast log is created.
+    assert main(["--version", "v1", "--output-dir", str(tmp_path)]) == 2
+    assert not (tmp_path / "v1" / "forecast_log.jsonl").exists()
+
+
+def test_off_season_creates_no_log(tmp_path):
+    # An off-season artifact (0 fixtures) with no existing log exits 0 and
+    # creates no file.
+    _write_predictions(tmp_path, _golden("presentation/edge_off_season.json"))
+    assert main(["--version", "v1", "--output-dir", str(tmp_path)]) == 0
+    assert not (tmp_path / "v1" / "forecast_log.jsonl").exists()
+
+
+def test_first_run_creates_file_with_parseable_lines(tmp_path):
+    # First run appends one line per upcoming fixture; each line is a
+    # JSON object with log_schema 1.
+    _write_predictions(tmp_path, _golden("export_golden_artifact.json"))
+    assert main(["--version", "v1", "--output-dir", str(tmp_path)]) == 0
+    log_path = tmp_path / "v1" / "forecast_log.jsonl"
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    for line in lines:
+        entry = json.loads(line)
+        assert entry["log_schema"] == 1
+        assert "content_hash" in entry
+        assert "fixture" in entry
+
+
+def test_rerun_is_noop_with_unchanged_bytes_and_mtime(tmp_path):
+    # A rerun with the same artifact leaves the file's bytes and mtime
+    # untouched (no rewrite).
+    artifact = _golden("export_golden_artifact.json")
+    _write_predictions(tmp_path, artifact)
+    argv = ["--version", "v1", "--output-dir", str(tmp_path)]
+    assert main(argv) == 0
+    log_path = tmp_path / "v1" / "forecast_log.jsonl"
+    before = log_path.read_bytes()
+    before_mtime = os.stat(log_path).st_mtime_ns
+
+    assert main(argv) == 0
+    assert log_path.read_bytes() == before
+    assert os.stat(log_path).st_mtime_ns == before_mtime
+
+
+def test_changed_artifact_appends_prefix(tmp_path):
+    # A changed forecast appends; the earlier bytes remain an exact prefix
+    # (append-only).
+    artifact = _golden("export_golden_artifact.json")
+    _write_predictions(tmp_path, artifact)
+    argv = ["--version", "v1", "--output-dir", str(tmp_path)]
+    assert main(argv) == 0
+    log_path = tmp_path / "v1" / "forecast_log.jsonl"
+    before = log_path.read_bytes()
+
+    old = artifact["fixtures"][0]["overall"]["p_a_wins_series"]
+    artifact["fixtures"][0]["overall"]["p_a_wins_series"] = (
+        0.1 if old > 0.5 else 0.9
+    )
+    validate_artifact(artifact)
+    _write_predictions(tmp_path, artifact)
+    assert main(argv) == 0
+    after = log_path.read_bytes()
+    assert len(after) > len(before)
+    assert after[: len(before)] == before
+
+
+def test_corrupt_existing_log_raises_and_file_unchanged(tmp_path):
+    # A malformed existing log raises ValueError and is never repaired.
+    _write_predictions(tmp_path, _golden("export_golden_artifact.json"))
+    log_path = tmp_path / "v1" / "forecast_log.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("{not json\n", encoding="utf-8")
+    before = log_path.read_bytes()
+
+    with pytest.raises(ValueError, match="line 1"):
+        main(["--version", "v1", "--output-dir", str(tmp_path)])
+    assert log_path.read_bytes() == before
+
+
+def test_invalid_artifact_raises(tmp_path):
+    # An artifact that fails contract validation raises (not a soft miss).
+    artifact = _golden("export_golden_artifact.json")
+    del artifact["fixtures"]
+    _write_predictions(tmp_path, artifact)
+    with pytest.raises(ValidationError):
+        main(["--version", "v1", "--output-dir", str(tmp_path)])
+    assert not (tmp_path / "v1" / "forecast_log.jsonl").exists()
