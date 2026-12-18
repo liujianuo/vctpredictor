@@ -12,9 +12,12 @@ import pandas as pd
 import pytest
 
 from drivers.check_training_set import (
+    PROMOTION_REJECTED_FILENAME,
     TRAINING_SET_FILENAME,
+    build_rejection,
     build_sidecar,
     main,
+    match_ids_sha256,
 )
 
 logger_name = "drivers.check_training_set"
@@ -64,11 +67,33 @@ def _write_sidecar(tmp_path, sidecar, version="v1"):
     )
 
 
+def _write_rejection(tmp_path, record, version="v1"):
+    """Write a ``promotion_rejected.json`` record dict into ``tmp_path``.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        record: The rejection record dict to write.
+        version: The dataset version subdirectory name.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If the file cannot be written.
+    """
+    version_dir = tmp_path / version
+    version_dir.mkdir(parents=True, exist_ok=True)
+    (version_dir / PROMOTION_REJECTED_FILENAME).write_text(
+        json.dumps(record, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
 def _argv(subcommand, tmp_path):
     """Build the driver argv for a subcommand against ``tmp_path``.
 
     Args:
-        subcommand: ``"check"`` or ``"stamp"``.
+        subcommand: ``"check"``, ``"stamp"`` or ``"reject"``.
         tmp_path: The pytest temporary directory used as ``--output-dir``.
 
     Returns:
@@ -133,6 +158,88 @@ def test_check_malformed_sidecar_raises(tmp_path, mutate):
     _write_sidecar(tmp_path, sidecar)
     with pytest.raises(ValueError):
         main(_argv("check", tmp_path))
+
+
+def test_reject_writes_exact_keys(tmp_path):
+    # reject writes exactly the D3 key set with the match-set hash.
+    _write_matches(tmp_path, ["a", "b"])
+    assert main(_argv("reject", tmp_path)) == 0
+    record = json.loads(
+        (tmp_path / "v1" / PROMOTION_REJECTED_FILENAME).read_text(
+            encoding="utf-8"
+        )
+    )
+    assert set(record.keys()) == {
+        "match_ids_sha256",
+        "n_matches",
+        "rejected_at",
+        "reasons",
+    }
+    assert record["match_ids_sha256"] == match_ids_sha256(["a", "b"])
+    assert record["n_matches"] == 2
+    assert record["reasons"] == []
+
+
+def test_check_rejected_matching_hash_returns_10(tmp_path, caplog):
+    # No sidecar (retrain needed), but a matching rejection hash skips.
+    caplog.set_level(logging.INFO, logger=logger_name)
+    _write_matches(tmp_path, ["a", "b"])
+    _write_rejection(
+        tmp_path, build_rejection(["a", "b"], "2026-01-01T00:00:00", ["rps"])
+    )
+    assert main(_argv("check", tmp_path)) == 10
+    assert "skipping retrain" in caplog.text
+
+
+def test_check_rejected_different_hash_returns_0(tmp_path):
+    # A different current set than the rejected one retrains, exit 0.
+    _write_matches(tmp_path, ["a", "b", "c"])
+    _write_rejection(
+        tmp_path, build_rejection(["a", "b"], "2026-01-01T00:00:00", [])
+    )
+    assert main(_argv("check", tmp_path)) == 0
+
+
+def test_check_ignore_rejected_returns_0(tmp_path):
+    # --ignore-rejected bypasses the matching-hash skip.
+    _write_matches(tmp_path, ["a", "b"])
+    _write_rejection(
+        tmp_path, build_rejection(["a", "b"], "2026-01-01T00:00:00", [])
+    )
+    argv = [
+        "check",
+        "--ignore-rejected",
+        "--version",
+        "v1",
+        "--output-dir",
+        str(tmp_path),
+    ]
+    assert main(argv) == 0
+
+
+def test_check_malformed_rejection_raises(tmp_path):
+    # An extra key in the rejection record raises.
+    _write_matches(tmp_path, ["a", "b"])
+    record = build_rejection(["a", "b"], "2026-01-01T00:00:00", [])
+    record["extra"] = 1
+    _write_rejection(tmp_path, record)
+    with pytest.raises(ValueError):
+        main(_argv("check", tmp_path))
+
+
+def test_stamp_deletes_rejection_record(tmp_path):
+    # A successful promotion makes the old rejection obsolete.
+    _write_matches(tmp_path, ["a", "b"])
+    _write_rejection(
+        tmp_path, build_rejection(["a", "b"], "2026-01-01T00:00:00", [])
+    )
+    assert main(_argv("stamp", tmp_path)) == 0
+    assert not (tmp_path / "v1" / PROMOTION_REJECTED_FILENAME).exists()
+
+
+def test_reject_missing_matches_returns_2(tmp_path):
+    # reject with no matches.parquet exits 2.
+    assert main(_argv("reject", tmp_path)) == 2
 
 
 def test_stamp_writes_sorted_ids_and_sha(tmp_path):
