@@ -100,6 +100,23 @@ def _step_blocks(text):
     return blocks
 
 
+def _step_block_by_id(text, step_id):
+    """Return the workflow step block (``- name:`` to the next) for an id.
+
+    Args:
+        text: The workflow file text.
+        step_id: The step's ``id:`` value to locate.
+
+    Returns:
+        The step-block string for that id.
+
+    Raises:
+        StopIteration: If no step carries that id (surfaced by callers
+            as a failed assertion rather than a custom error).
+    """
+    return next(b for b in _step_blocks(text) if f"id: {step_id}" in b)
+
+
 def test_workflow_file_exists():
     # The scheduled refresh workflow is checked in.
     assert WORKFLOW.is_file()
@@ -220,6 +237,31 @@ def test_pipeline_has_step_level_timeout():
     # Finding 5: a step-level timeout fails (so notify-failure runs),
     # unlike the job-level timeout which cancels and skips notify-failure.
     assert "timeout-minutes: 240" in _load()
+
+
+def test_guard_allows_exactly_two_paths():
+    # D10: the tracked-guard step allows only predictions.json and
+    # forecast_log.jsonl (via two -e patterns), nothing else.
+    text = _load()
+    block = _step_block_by_id(text, "tracked-guard")
+    assert "grep -vxF" in block
+    assert '-e "$allowed"' in block
+    assert '-e "$allowed_log"' in block
+    assert 'allowed_log="data/${DATASET_VERSION}/forecast_log.jsonl"' in block
+
+
+def test_commit_step_adds_log_conditionally():
+    # D10: commit stages predictions.json always and forecast_log.jsonl
+    # only when the file exists, keeping the cached-diff skip logic.
+    text = _load()
+    block = _step_block_by_id(text, "commit")
+    assert 'git add "data/${DATASET_VERSION}/predictions.json"' in block
+    assert (
+        'if [[ -f "data/${DATASET_VERSION}/forecast_log.jsonl" ]]; then'
+        in block
+    )
+    assert 'git add "data/${DATASET_VERSION}/forecast_log.jsonl"' in block
+    assert "git diff --cached --quiet" in block
 
 
 def test_build_gate_is_hard_and_uses_build_live():
@@ -416,6 +458,14 @@ def test_git_check_ignore_behaviour():
         check=False,
     )
     assert not_ignored.returncode == 1
+    forecast_log_not_ignored = subprocess.run(
+        ["git", "check-ignore", "data/v1/forecast_log.jsonl"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert forecast_log_not_ignored.returncode == 1
     ignored_fixtures = subprocess.run(
         ["git", "check-ignore", "data/v1/upcoming_fixtures.json"],
         cwd=str(REPO_ROOT),

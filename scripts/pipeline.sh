@@ -6,16 +6,16 @@
 #   refresh  the scheduled chain that runs against already-fitted
 #            artifacts: scrape, reparse_cache, materialize,
 #            resolve_identities, labels, scrape_fixtures,
-#            export_predictions (7 steps).
+#            export_predictions, append_forecast_log (8 steps).
 #   retrain  the explicitly-triggered chain that refits the five
 #            export-consumed trainers in a safe order, stamps
 #            model_provenance.json last, then runs the refresh tail
-#            (14 steps): scrape, reparse_cache, materialize,
+#            (15 steps): scrape, reparse_cache, materialize,
 #            resolve_identities, labels, splits,
 #            train_ordinal_logit, train_temperature_scaling,
 #            train_conditional_logit_ban, train_conditional_logit_pick,
 #            train_bootstrap_replicates, model_provenance,
-#            scrape_fixtures, export_predictions.
+#            scrape_fixtures, export_predictions, append_forecast_log.
 #   report   the reproducible-results chain (M42), run after `retrain`:
 #            refits the two comparison-only trainers, then runs every
 #            evaluation/diagnostic driver and summarize_metrics last
@@ -36,9 +36,9 @@ Usage: scripts/pipeline.sh <refresh|retrain|report> \
 
 Sequence the existing python -m drivers.* CLIs end to end.
 
-  refresh  data head + fixture scrape + export (7 steps)
+  refresh  data head + fixture scrape + export + forecast log (8 steps)
   retrain  data head, splits, the five export-consumed trainers, the
-           provenance stamp, then the refresh tail (14 steps)
+           provenance stamp, then the refresh tail (15 steps)
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
            (19 steps); run after retrain
@@ -211,14 +211,14 @@ run_chain() {
 
 refresh_modules=(
   scrape reparse_cache materialize resolve_identities labels
-  scrape_fixtures export_predictions
+  scrape_fixtures export_predictions append_forecast_log
 )
 retrain_modules=(
   scrape reparse_cache materialize resolve_identities labels splits
   train_ordinal_logit train_temperature_scaling
   train_conditional_logit_ban train_conditional_logit_pick
   train_bootstrap_replicates model_provenance
-  scrape_fixtures export_predictions
+  scrape_fixtures export_predictions append_forecast_log
 )
 report_steps=(
   train_binary_logit

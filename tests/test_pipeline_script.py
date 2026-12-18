@@ -155,10 +155,17 @@ def test_refresh_argv_exact(tmp_path):
             "--output-dir",
             str(out),
         ],
+        [
+            "drivers.append_forecast_log",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
     ]
     assert [_driver_argv(line) for line in log] == expected
-    assert "[7/7]" in proc.stderr
-    assert "refresh ok (7 steps)" in proc.stderr
+    assert "[8/8]" in proc.stderr
+    assert "refresh ok (8 steps)" in proc.stderr
 
 
 def test_retrain_argv_exact(tmp_path):
@@ -184,6 +191,7 @@ def test_retrain_argv_exact(tmp_path):
         "drivers.model_provenance",
         "drivers.scrape_fixtures",
         "drivers.export_predictions",
+        "drivers.append_forecast_log",
     ]
     # Ordering: the three dependent trainers precede the stamp, which
     # precedes the refresh tail (fixture scrape then export).
@@ -194,6 +202,7 @@ def test_retrain_argv_exact(tmp_path):
         < modules.index("drivers.model_provenance")
         < modules.index("drivers.scrape_fixtures")
         < modules.index("drivers.export_predictions")
+        < modules.index("drivers.append_forecast_log")
     )
     # model_provenance uses its default --drivers (no flag passed) and
     # the export uses the P18 default --fixtures (no flag passed).
@@ -201,9 +210,19 @@ def test_retrain_argv_exact(tmp_path):
     assert "--drivers" not in mp_argv
     ep_argv = _driver_argv(log[modules.index("drivers.export_predictions")])
     assert "--fixtures" not in ep_argv
+    # append_forecast_log threads the same version/output-dir and adds
+    # no extra flags.
+    al_argv = _driver_argv(log[modules.index("drivers.append_forecast_log")])
+    assert al_argv == [
+        "drivers.append_forecast_log",
+        "--version",
+        "v9",
+        "--output-dir",
+        str(out),
+    ]
     # scrape runs exactly once (D5 avoids the double scrape).
     assert modules.count("drivers.scrape") == 1
-    assert "retrain ok (14 steps)" in proc.stderr
+    assert "retrain ok (15 steps)" in proc.stderr
 
 
 def test_refresh_defaults(tmp_path):
@@ -227,6 +246,7 @@ def test_refresh_defaults(tmp_path):
         ("refresh", "scrape", "3"),
         ("refresh", "scrape_fixtures", "1"),
         ("refresh", "export_predictions", "1"),
+        ("refresh", "append_forecast_log", "1"),
         ("retrain", "train_temperature_scaling", "1"),
         ("retrain", "model_provenance", "1"),
         ("report", "ablate_granularity", "7"),
@@ -247,7 +267,7 @@ def test_stop_on_failure(tmp_path, subcommand, fail_module, code):
     failing = "drivers." + fail_module
     assert failing in modules
     assert modules[modules.index(failing) + 1 :] == []
-    total = {"refresh": 7, "retrain": 14, "report": 19}[subcommand]
+    total = {"refresh": 8, "retrain": 15, "report": 19}[subcommand]
     failing_idx = modules.index(failing) + 1
     args_part = (
         ""
@@ -275,6 +295,7 @@ def test_scrape_fixtures_failure_stops_export(tmp_path):
     modules = [_driver_argv(line)[0] for line in log]
     assert "drivers.scrape_fixtures" in modules
     assert "drivers.export_predictions" not in modules
+    assert "drivers.append_forecast_log" not in modules
 
 
 def test_stale_stamp_removed_on_failed_retrain(tmp_path):
@@ -425,7 +446,8 @@ def test_resolve_identities_failure_stops_refresh(tmp_path):
     assert modules.index("drivers.resolve_identities") == 3
     assert "drivers.labels" not in modules
     assert "drivers.export_predictions" not in modules
-    assert "FAILED at [4/7] resolve_identities" in proc.stderr
+    assert "drivers.append_forecast_log" not in modules
+    assert "FAILED at [4/8] resolve_identities" in proc.stderr
 
 
 def _report_expected(version, output_dir):

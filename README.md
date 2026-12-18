@@ -1376,6 +1376,29 @@ The write is all-or-nothing. Exit codes: `0` success (including off-season
 `3` robots-disallowed-only; any nonzero code writes nothing. This file is the
 export's default input (`python -m drivers.export_predictions --version v1`).
 
+### 14.5b Forecast log (P30)
+
+Every export is followed by `python -m drivers.append_forecast_log`, which
+freezes each upcoming fixture's prediction into the append-only
+`data/<version>/forecast_log.jsonl` (one JSON object per line), committed by
+the refresh bot alongside `predictions.json`. Nothing is appended for a match
+whose `scheduled_at <= generated_at`, and a fixture is appended only when its
+most recent logged entry has a different `content_hash` (a SHA-256 over the
+frozen fixture plus `model_version`/`dataset_version`, excluding
+`logged_at`) — so a later retrain can never rewrite a past forecast, and an
+unchanged rerun does not rewrite the file at all. A match's live forecast is
+its latest entry logged before `scheduled_at`; P33/P34 read this log to show
+"what we predicted" next to the real result.
+
+```bash
+python -m drivers.append_forecast_log [--version v1] [--output-dir data]
+```
+
+Exit codes: `0` success (including a no-op rerun and an off-season run that
+creates no log), `2` when `predictions.json` is missing for the version; any
+other failure (a corrupt log, an artifact that fails contract validation, a
+bad timestamp) raises, so `scripts/pipeline.sh` stops.
+
 ### 14.6 Tests
 
 ```bash
@@ -1392,14 +1415,14 @@ one `--version` and `--output-dir` through every versioned driver and stops at
 the first nonzero exit, propagating that driver's code.
 
 ```bash
-scripts/pipeline.sh refresh                 # scheduled chain, 7 steps
-scripts/pipeline.sh retrain                 # triggered refit, 14 steps
+scripts/pipeline.sh refresh                 # scheduled chain, 8 steps
+scripts/pipeline.sh retrain                 # triggered refit, 15 steps
 scripts/pipeline.sh report                  # reproducible-results chain, 19 steps
 ```
 
 **`refresh`** runs `scrape` → `reparse_cache` → `materialize` →
-`resolve_identities` → `labels` → `scrape_fixtures` → `export_predictions`,
-against the already-fitted artifacts. The fixture scrape runs immediately
+`resolve_identities` → `labels` → `scrape_fixtures` → `export_predictions` →
+`append_forecast_log`, against the already-fitted artifacts. The fixture scrape runs immediately
 before the export so the export reads the file this run wrote; the resolver
 runs right after `materialize` so an unresolved side stops the chain before
 labels/training/export.
@@ -1410,7 +1433,8 @@ export-consumed trainers in dependency order (`train_ordinal_logit`,
 `train_temperature_scaling`, `train_conditional_logit_ban`,
 `train_conditional_logit_pick`, `train_bootstrap_replicates`), then
 `model_provenance` (which stamps only after every trainer has succeeded),
-then the refresh tail (`scrape_fixtures`, `export_predictions`). Running the
+then the refresh tail (`scrape_fixtures`, `export_predictions`,
+`append_forecast_log`). Running the
 data head first is a deliberate deviation from the roadmap's literal
 "splits → … then refresh" order: Parquet is gitignored, so `splits` has no
 input on a fresh checkout. Every refresh step still runs exactly once.
@@ -1480,7 +1504,8 @@ both gated on `refs/heads/master`:
 scripts/pipeline.sh refresh --version v1   # scrape -> reparse_cache ->
                                            #   materialize -> resolve_identities
                                            #   -> labels -> scrape_fixtures ->
-                                           #   export_predictions
+                                           #   export_predictions ->
+                                           #   append_forecast_log
 ```
 
 **Event-window gate (D1).** The six-hourly schedule is a self-gating
@@ -1533,18 +1558,20 @@ The steps and gates, in order:
 2. **pipeline** — `scripts/pipeline.sh refresh --version v1`; the driver's exit
    code is captured and propagated.
 3. **tracked-guard** — the refresh chain must not modify any tracked path other
-   than `data/v1/predictions.json`.
+   than `data/v1/predictions.json` and `data/v1/forecast_log.jsonl`.
 4. **delta** — `python -m drivers.check_artifact_delta` classifies the
    old→new change (rules below) and fails the job on `FAIL`.
 5. **build-gate** — `npm ci && npm run build:live` in `web/` (a hard gate;
    `build:live` sets `PRESENTATION_ARTIFACT_PATH=../data/v1/predictions.json`
    in the npm script), so the static export validates the fresh artifact with
    the exact command Vercel runs (see §14.9).
-6. **commit** — stage only `data/v1/predictions.json`, commit as
+6. **commit** — stage `data/v1/predictions.json` and (when present)
+   `data/v1/forecast_log.jsonl`, commit as
    `refresh: predictions <generated_at> (<status>)`, run
    `git pull --rebase origin master` (only the bot writes
-   `predictions.json`, so a rebase cannot conflict — it just absorbs commits
-   that landed during the multi-minute run), then push to `master`.
+   `predictions.json` and `forecast_log.jsonl`, so a rebase cannot conflict —
+   it just absorbs commits that landed during the multi-minute run), then push
+   to `master`.
 7. **notify** — on failure (or a zero-fixture `ALERT`), file a GitHub issue via
    `gh`.
 
