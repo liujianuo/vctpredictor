@@ -244,6 +244,7 @@ def test_refresh_defaults(tmp_path):
     "subcommand,fail_module,code",
     [
         ("refresh", "scrape", "3"),
+        ("refresh", "scrape", "5"),
         ("refresh", "scrape_fixtures", "1"),
         ("refresh", "export_predictions", "1"),
         ("refresh", "append_forecast_log", "1"),
@@ -279,6 +280,28 @@ def test_stop_on_failure(tmp_path, subcommand, fail_module, code):
         f"{fail_module}{args_part} (exit {code})"
     )
     assert expected_line in proc.stderr.splitlines()
+
+
+@pytest.mark.parametrize("subcommand", ["refresh", "daily"])
+def test_scrape_exit_5_is_blocked_hard_stop_not_retried(
+    tmp_path, subcommand
+):
+    # scrape exit 5 (vlr.gg blocked or rate-limited the scrape) fails
+    # the chain visibly with a STOP do-not-retry line, runs no later
+    # step, and never invokes the scrape again.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [subcommand, "--version", "v9", "--output-dir", str(out)],
+        tmp_path,
+        FAKE_FAIL_MODULE="scrape",
+        FAKE_FAIL_CODE="5",
+    )
+    assert proc.returncode == 5
+    assert "pipeline: STOP:" in proc.stderr
+    assert "blocked or rate-limited" in proc.stderr
+    assert "do not retry" in proc.stderr
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules == ["drivers.scrape"]
 
 
 def test_scrape_fixtures_failure_stops_export(tmp_path):

@@ -389,6 +389,17 @@ def test_notify_failure_has_exit_4_label():
     )
 
 
+def test_notify_failure_has_exit_5_blocked_do_not_retry_label():
+    # scrape exit 5 (vlr.gg blocked or rate-limited the scrape) must
+    # fail the job and notify with an explicit do-not-retry label; the
+    # pipeline step propagates the nonzero code and never retries it.
+    text = _load()
+    block = _step_block_by_id(text, "notify-failure")
+    assert "5) rc_label=\"vlr.gg blocked or rate-limited the scrape" in block
+    assert "do not retry" in block
+    assert "echo \"$rc_line\"" in block
+
+
 def test_build_gate_is_hard_and_uses_build_live():
     # D4/P24: the build gate is now unconditional and runs the same
     # `build:live` command Vercel runs — no skip branch, no warning.

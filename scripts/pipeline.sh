@@ -32,7 +32,10 @@
 #
 # The script only sequences the existing `python -m drivers.*` CLIs; it
 # stops at the first nonzero exit and propagates that code. The drivers
-# decide; no driver logic is reimplemented here.
+# decide; no driver logic is reimplemented here. There is no retry loop:
+# scrape exit 5 (vlr.gg blocked or rate-limited the scrape) stops the
+# chain like any other failure, announces that it must not be retried,
+# and propagates 5 so CI fails visibly and notifies.
 #
 # Exit codes: 0 on success, 64 on a usage error, and otherwise the
 # failing driver's own exit code.
@@ -70,11 +73,15 @@ Options:
 Exit codes:
   0     success
   64    usage error
+  5     vlr.gg blocked or rate-limited the scrape (403/429 or repeated
+        5xx); the chain stops immediately and propagates 5. Do not
+        retry in a loop: notify and inspect vlr.gg before a manual run
   other the failing driver's own exit code, propagated verbatim
 
 The interpreter is $PYTHON if set, otherwise python. A nonzero exit
 from any driver stops the chain, including scrape/scrape_fixtures exit
-3 (robots-disallowed only), so the export never runs on a stale
+3 (robots-disallowed only) and exit 5 (vlr.gg blocked or rate-limited;
+never retried), so the export never runs on a stale
 upcoming_fixtures.json.
 EOF
 }
@@ -219,6 +226,10 @@ run_step() {
   if (( rc != 0 )); then
     printf 'pipeline: FAILED at [%s/%s] %s%s (exit %s)\n' \
       "$index" "$total" "$module" "$args_label" "$rc" >&2
+    if (( rc == 5 )); then
+      printf 'pipeline: STOP: vlr.gg blocked or rate-limited the ' >&2
+      printf 'scrape (exit 5); do not retry; inspect the run log\n' >&2
+    fi
     exit "$rc"
   fi
 }

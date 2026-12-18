@@ -37,8 +37,11 @@
 # file GitHub issues through `gh`; `close-recovered` (P25) closes those
 # issues again once a later run succeeds. robots exit 3 is deliberately
 # not special-cased in control flow — it fails the job like any nonzero
-# code and is labelled in the notification (D9). Decisions are recorded
-# in README 14.8/14.9.
+# code and is labelled in the notification (D9). scrape exit 5 (vlr.gg
+# blocked or rate-limited the scrape: 403/429 or repeated 5xx) likewise
+# fails the job, is labelled "do not retry" in the notification, and is
+# never retried by this workflow. Decisions are recorded in README
+# 14.8/14.9.
 #
 # P24 owns the deploy's artifact read path and removing the build-gate
 # skip branch; P25 owns the gate job, auto-closing, and the freshness
@@ -516,6 +519,7 @@ jobs:
                 2) rc_label="usage/config error: robots fetch, delta, overrides or empty cache — see FAILED line in run log" ;;
                 3) rc_label="robots.txt disallowed or unresolved team identities — see FAILED line in run log" ;;
                 4) rc_label="promotion gate rejected on convergence (previous models kept)" ;;
+                5) rc_label="vlr.gg blocked or rate-limited the scrape (403/429 or repeated 5xx) — do not retry; notify" ;;
                 64) rc_label="pipeline usage error" ;;
                 *) rc_label="unknown" ;;
               esac
