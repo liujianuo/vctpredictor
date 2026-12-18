@@ -170,6 +170,93 @@ def test_split_matches_empty_raises():
 
 
 # --------------------------------------------------------------------------
+# split_matches_before
+# --------------------------------------------------------------------------
+
+
+def _cutoff_matches():
+    """Build a matches frame straddling a cutoff boundary.
+
+    Returns:
+        A ``pandas.DataFrame`` with 22 early rows, one row at
+        ``2026-01-09T23:59:59`` (one second before the cutoff), one at
+        ``2026-01-10T00:00:00`` (exactly the cutoff) and one after.
+
+    Raises:
+        Nothing.
+    """
+    rows = [
+        {
+            "match_id": f"m{i:03d}",
+            "date": f"2026-01-01T{i % 24:02d}:00:00",
+        }
+        for i in range(22)
+    ]
+    rows.append(
+        {"match_id": "before", "date": "2026-01-09T23:59:59"}
+    )
+    rows.append(
+        {"match_id": "exact", "date": "2026-01-10T00:00:00"}
+    )
+    rows.append(
+        {"match_id": "after", "date": "2026-01-11T00:00:00"}
+    )
+    return pd.DataFrame(rows, columns=["match_id", "date"])
+
+
+def test_split_matches_before_boundary_strict_less_than():
+    # A match at exactly the cutoff goes to test; one one second before
+    # goes to train; the rest follow.
+    result = splits.split_matches_before(
+        _cutoff_matches(), "2026-01-10T00:00:00"
+    )
+    by_id = dict(zip(result["match_id"], result["split"]))
+    assert by_id["before"] == "train"
+    assert by_id["exact"] == "test"
+    assert by_id["after"] == "test"
+    assert len(result[result["split"] == "train"]) == 23
+    assert len(result[result["split"] == "test"]) == 2
+
+
+def test_split_matches_before_schema_dtypes_and_date_strings():
+    # Output carries SPLITS_COLUMNS/SPLITS_DTYPES and keeps the original
+    # date strings unchanged.
+    result = splits.split_matches_before(
+        _cutoff_matches(), "2026-01-10T00:00:00"
+    )
+    assert list(result.columns) == list(splits.SPLITS_COLUMNS)
+    for column, dtype in splits.SPLITS_DTYPES.items():
+        assert result[column].dtype == dtype
+    assert "2026-01-09T23:59:59" in list(result["date"])
+    assert "2026-01-10T00:00:00" in list(result["date"])
+
+
+def test_split_matches_before_empty_test_raises():
+    # A cutoff after every match leaves no test rows -> ValueError.
+    with pytest.raises(ValueError, match="test"):
+        splits.split_matches_before(
+            _cutoff_matches(), "2026-02-01T00:00:00"
+        )
+
+
+def test_split_matches_before_too_small_train_raises():
+    # A cutoff before the minimum training size -> ValueError.
+    with pytest.raises(ValueError, match="training"):
+        splits.split_matches_before(
+            _cutoff_matches(), "2026-01-01T05:00:00"
+        )
+
+
+def test_split_matches_before_empty_table_raises():
+    # An empty table raises rather than producing an empty split.
+    with pytest.raises(ValueError, match="empty"):
+        splits.split_matches_before(
+            pd.DataFrame(columns=["match_id", "date"]),
+            "2026-01-10T00:00:00",
+        )
+
+
+# --------------------------------------------------------------------------
 # walk_forward_folds
 # --------------------------------------------------------------------------
 
@@ -534,12 +621,14 @@ def test_write_splits_table_roundtrip(tmp_path):
 
 
 def test_parse_args_defaults():
-    # Defaults: version v1, output dir "data", test_frac 0.15 — and no
+    # Defaults: version v1, output dir "data", test_frac None (resolved
+    # to DEFAULT_TEST_FRAC in main), train_before None — and no
     # calibration_frac (there is no static calibration slice).
     args = splits.parse_args([])
     assert args.version == "v1"
     assert args.output_dir == "data"
-    assert args.test_frac == splits.DEFAULT_TEST_FRAC
+    assert args.test_frac is None
+    assert args.train_before is None
 
 
 def test_parse_args_overrides():
@@ -550,6 +639,18 @@ def test_parse_args_overrides():
     assert args.version == "v2"
     assert args.output_dir == "/tmp/out"
     assert args.test_frac == 0.2
+    assert args.train_before is None
+    args2 = splits.parse_args(["--train-before", "2026-09-24"])
+    assert args2.train_before == "2026-09-24"
+    assert args2.test_frac is None
+
+
+def test_parse_args_both_flags_error():
+    # Passing both --test-frac and --train-before is rejected.
+    with pytest.raises(SystemExit):
+        splits.parse_args(
+            ["--test-frac", "0.2", "--train-before", "2026-09-24"]
+        )
 
 
 # --------------------------------------------------------------------------
@@ -599,3 +700,55 @@ def test_main_stale_matches_without_season_raises(tmp_path):
 
     with pytest.raises(KeyError, match="re-run"):
         splits.main(["--output-dir", str(tmp_path), "--version", "v1"])
+
+
+def test_main_default_path_matches_split_matches(tmp_path):
+    # With no flags the default path is the same split_matches output as
+    # before the --train-before addition.
+    df = _dated_matches(40)
+    df["season"] = 2026
+    df["region"] = "emea"
+    df = df.astype({"season": "Int64"})
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    df.to_parquet(version_dir / "matches.parquet", index=False)
+    expected = splits.split_matches(df)
+    rc = splits.main(["--output-dir", str(tmp_path), "--version", "v1"])
+    assert rc == 0
+    written = pd.read_parquet(version_dir / "splits.parquet")
+    assert list(written["match_id"]) == list(expected["match_id"])
+    assert list(written["date"]) == list(expected["date"])
+    assert list(written["split"]) == list(expected["split"])
+
+
+def test_main_train_before_writes_expected_split(tmp_path):
+    # --train-before uses split_matches_before and keeps season/region.
+    df = _cutoff_matches()
+    df["season"] = 2026
+    df["region"] = "emea"
+    df = df.astype({"season": "Int64"})
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    df.to_parquet(version_dir / "matches.parquet", index=False)
+    rc = splits.main(
+        [
+            "--output-dir",
+            str(tmp_path),
+            "--version",
+            "v1",
+            "--train-before",
+            "2026-01-10T00:00:00",
+        ]
+    )
+    assert rc == 0
+    written = pd.read_parquet(version_dir / "splits.parquet")
+    assert len(written[written["split"] == "train"]) == 23
+    assert len(written[written["split"] == "test"]) == 2
+    by_id = dict(zip(written["match_id"], written["split"]))
+    assert by_id["before"] == "train"
+    assert by_id["exact"] == "test"
+    assert list(written.columns) == list(splits.SPLITS_COLUMNS) + [
+        "season",
+        "region",
+    ]
+    assert (written["season"] == 2026).all()

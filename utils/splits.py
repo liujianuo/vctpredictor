@@ -34,7 +34,11 @@ Key design rules (mirroring ``labels.py``'s rule list):
 - **Split basis is match count, not calendar time.** A
   calendar-quantile cutoff would make holdout size unpredictable under
   ``data/v1``'s uneven cadence; ``n_test = max(1, round(n *
-  test_frac))`` keeps sizes stable.
+  test_frac))`` keeps sizes stable. :func:`split_matches_before`
+  (M47.1b, P32's per-day fit path) is the calendar-cutoff sibling:
+  train is every match dated strictly before a cutoff and test is the
+  rest, with the same output schema/dtypes and the same train/test
+  floors.
 - **Chronological tie-break is ``(date, match_id)``.** ``date`` is
   parsed via ``pandas.to_datetime`` purely to establish sort order;
   the original string values are written back unchanged so
@@ -239,6 +243,172 @@ def split_matches(
         )
 
     split_values = ["train"] * n_train + ["test"] * n_test
+    splits_df = pd.DataFrame(
+        {
+            "match_id": sorted_match_ids,
+            "date": sorted_dates,
+            "split": split_values,
+        },
+        columns=SPLITS_COLUMNS,
+    )
+    return splits_df.astype(SPLITS_DTYPES)
+
+
+def _parse_split_dates(dates: pd.Series) -> pd.Series:
+    """Parse a date column with the shared as-of date-validation rules.
+
+    Mirrors :func:`utils.asof.parse_date_column` (ISO-8601
+    precision-adaptive parse, unparseable and null rejection) locally:
+    per the module-boundary rule a ``utils/`` leaf may not import a
+    sibling ``utils/`` module (only ``asof -> table_io`` is allowed),
+    so the small parse helper is duplicated here rather than importing
+    :mod:`utils.asof`. Keep its semantics in sync with that function.
+
+    Args:
+        dates: The raw date column (typically a matches ``date``
+            column of ISO-8601 strings).
+
+    Returns:
+        The parsed date column as a ``pandas.Series`` of
+        ``datetime64[ns]`` values aligned to the input index.
+
+    Raises:
+        ValueError: If any value cannot be parsed, or if any parsed
+            value is null (``None``/``NaN`` parses to ``NaT``).
+    """
+    try:
+        parsed = pd.to_datetime(dates, format="ISO8601")
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(
+            f"date column contains an unparseable value: {exc}"
+        ) from exc
+    null_mask = parsed.isna()
+    if null_mask.any():
+        positions = [
+            int(i) for i in np.flatnonzero(null_mask.to_numpy())
+        ]
+        raise ValueError(
+            f"date column contains {len(positions)} null value(s) at "
+            f"row(s) {positions}: a null date (None/NaN) parses to NaT "
+            "and has no chronological position, so it cannot be as-of "
+            "filtered"
+        )
+    return parsed
+
+
+def _parse_split_cutoff(cutoff: str) -> pd.Timestamp:
+    """Parse and validate a single split cutoff timestamp.
+
+    Mirrors :func:`utils.asof.parse_query_date` locally (same
+    module-boundary reason as :func:`_parse_split_dates`): one scalar,
+    non-null, timezone-naive ISO-8601 timestamp.
+
+    Args:
+        cutoff: The cutoff date string (e.g. ``"2026-09-24"``).
+
+    Returns:
+        The cutoff as a single ``pandas.Timestamp``.
+
+    Raises:
+        ValueError: If ``cutoff`` cannot be parsed, is null, or is
+            timezone-aware.
+        TypeError: If ``cutoff`` is list-like rather than a scalar
+            timestamp.
+    """
+    try:
+        parsed = pd.to_datetime(cutoff, format="ISO8601")
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(
+            f"cutoff {cutoff!r} is not a parseable timestamp: {exc}"
+        ) from exc
+    if parsed is None or pd.isna(parsed) is True:
+        raise ValueError(
+            f"cutoff {cutoff!r} is null (None/NaN -> NaT) and has no "
+            "chronological position"
+        )
+    if not isinstance(parsed, pd.Timestamp):
+        raise TypeError(
+            f"cutoff must be a single scalar timestamp, got {cutoff!r}"
+        )
+    if parsed.tzinfo is not None:
+        raise ValueError(
+            f"cutoff {cutoff!r} is timezone-aware; the date column is "
+            "timezone-naive"
+        )
+    return parsed
+
+
+def split_matches_before(
+    matches_df: pd.DataFrame,
+    cutoff: str,
+    date_col: str = "date",
+    id_col: str = "match_id",
+) -> pd.DataFrame:
+    """Split matches into train strictly before ``cutoff`` and test from it.
+
+    The calendar-cutoff sibling of :func:`split_matches` (M47.1b):
+    sorts ``matches_df`` chronologically by ``(date_col, id_col)``,
+    labels every row whose parsed date is strictly ``< cutoff`` as
+    ``"train"`` and every row dated at or after the cutoff as
+    ``"test"``. Original date strings are written back unchanged so
+    the output stays joinable against ``matches.parquet``. The output
+    schema and dtypes are :data:`SPLITS_COLUMNS` / :data:`SPLITS_DTYPES`
+    exactly like :func:`split_matches`.
+
+    Args:
+        matches_df: The materialised ``matches`` table with at least
+            ``date_col`` and ``id_col``.
+        cutoff: The cutoff date/timestamp string; rows dated strictly
+            before it are train, the rest test.
+        date_col: The name of the date column.
+        id_col: The name of the match id column (carried and used as
+            the chronological secondary sort key).
+
+    Returns:
+        A ``pandas.DataFrame`` with :data:`SPLITS_COLUMNS` in
+        chronological order; earliest rows (date ``< cutoff``) are
+        ``"train"`` and the rest ``"test"``.
+
+    Raises:
+        ValueError: If the table is empty; if a date is unparseable or
+            null; if ``cutoff`` is not a parseable timezone-naive
+            timestamp; if ``n_train < MIN_TRAIN_MATCHES``; or if
+            ``n_test == 0`` (no match dated at or after the cutoff).
+        KeyError: If ``matches_df`` lacks ``date_col`` or ``id_col``.
+        TypeError: If ``cutoff`` is list-like.
+    """
+    try:
+        match_ids = matches_df[id_col]
+        dates = matches_df[date_col]
+    except KeyError as exc:
+        raise KeyError(str(exc)) from exc
+
+    n = len(matches_df)
+    if n == 0:
+        raise ValueError("cannot split an empty matches table (0 rows)")
+
+    cutoff_ts = _parse_split_cutoff(cutoff)
+    parsed_dates = _parse_split_dates(dates)
+    order = _chronological_order(dates, match_ids)
+    sorted_match_ids = [match_ids.iloc[i] for i in order]
+    sorted_dates = [dates.iloc[i] for i in order]
+    sorted_parsed = [parsed_dates.iloc[i] for i in order]
+    split_values = [
+        "train" if value < cutoff_ts else "test"
+        for value in sorted_parsed
+    ]
+    n_train = split_values.count("train")
+    n_test = n - n_train
+    if n_train < MIN_TRAIN_MATCHES:
+        raise ValueError(
+            f"cutoff={cutoff!r} leaves only {n_train} training matches "
+            f"(minimum {MIN_TRAIN_MATCHES})"
+        )
+    if n_test == 0:
+        raise ValueError(
+            f"cutoff={cutoff!r} leaves no test matches (every match "
+            "date is before the cutoff)"
+        )
     splits_df = pd.DataFrame(
         {
             "match_id": sorted_match_ids,

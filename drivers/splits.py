@@ -15,6 +15,13 @@ For the split semantics — split unit, the two split values, the
 chronological tie-break, the walk-forward folding rules, and the OOF
 assembly invariants — see :mod:`utils.splits`'s module docstring.
 
+``--train-before YYYY-MM-DD`` (M47.1b) selects the calendar-cutoff
+split :func:`utils.splits.split_matches_before` instead of the count-
+based split: every match dated strictly before the cutoff is ``train``
+and the rest is ``test``. It is mutually exclusive with an explicit
+``--test-frac`` and is the P32 per-day fit path (one fit per Champions
+match day, in a scratch directory — never into ``data/world2026``).
+
 Exit codes:
 
 - ``0`` — always. An empty ``matches.parquet`` is already flagged by
@@ -47,6 +54,7 @@ from utils.splits import (
     assemble_out_of_fold_predictions,
     join_split_to_maps,
     split_matches,
+    split_matches_before,
     walk_forward_folds,
 )
 from utils.table_io import DEFAULT_OUTPUT_DIR, write_parquet
@@ -69,6 +77,7 @@ __all__ = (
     "assemble_out_of_fold_predictions",
     "join_split_to_maps",
     "split_matches",
+    "split_matches_before",
     "walk_forward_folds",
 )
 
@@ -85,21 +94,25 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with three attributes: ``version``
+        An ``argparse.Namespace`` with four attributes: ``version``
         (``str``, the input/output subdirectory name, default
         ``"v1"``), ``output_dir`` (``str``, the parent directory the
-        version subdirectory lives under, default ``"data"``), and
-        ``test_frac`` (``float``, the fraction of matches held out for
-        final evaluation, default :data:`DEFAULT_TEST_FRAC`). There is
-        deliberately no ``--calibration-frac`` flag (no static
-        calibration slice exists) and no ``--n-folds`` /
+        version subdirectory lives under, default ``"data"``),
+        ``test_frac`` (``float | None``, the fraction of matches held
+        out for final evaluation; ``None`` unless explicitly passed,
+        resolved to :data:`DEFAULT_TEST_FRAC` in :func:`main` when
+        neither flag is given), and ``train_before`` (``str | None``,
+        the calendar cutoff for :func:`split_matches_before`; default
+        ``None``). There is deliberately no ``--calibration-frac`` flag
+        (no static calibration slice exists) and no ``--n-folds`` /
         ``--min-fold-block`` flags (those stay library-only parameters
         chosen by whichever downstream stage calls
         :func:`walk_forward_folds`).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior,
-            e.g. an unknown flag or a non-float ``--test-frac``).
+            e.g. an unknown flag, a non-float ``--test-frac``, or both
+            ``--test-frac`` and ``--train-before`` passed together).
     """
     parser = argparse.ArgumentParser(
         description=(
@@ -123,13 +136,28 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--test-frac",
         type=float,
-        default=DEFAULT_TEST_FRAC,
+        default=None,
         help=(
             "fraction of matches held out for final evaluation, in "
-            f"(0, 1) (default: {DEFAULT_TEST_FRAC})"
+            "(0, 1) (default: "
+            f"{DEFAULT_TEST_FRAC} when --train-before is not given)"
         ),
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--train-before",
+        default=None,
+        help=(
+            "calendar cutoff (e.g. 2026-09-24): matches dated strictly "
+            "before it are train, the rest are test; mutually "
+            "exclusive with --test-frac"
+        ),
+    )
+    args = parser.parse_args(argv)
+    if args.test_frac is not None and args.train_before is not None:
+        parser.error(
+            "--test-frac and --train-before are mutually exclusive"
+        )
+    return args
 
 
 def load_matches_table(output_dir: Path, version: str) -> pd.DataFrame:
@@ -206,12 +234,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     Logging is configured first so the summary line is visible from the
     CLI. The materialised matches table is then loaded for the
     requested version (see :func:`load_matches_table`), the split is
-    computed (see :func:`split_matches`), the M44 trailing
-    ``season``/``region`` columns are attached per ``match_id`` (see
-    :func:`attach_season_region`), a one-line INFO summary of the
-    per-split counts and the two boundary date ranges is logged
-    (mirroring ``materialize.py``'s summary-line convention), and the
-    result is written under ``<output-dir>/<version>/splits.parquet``
+    computed: :func:`split_matches_before` when ``--train-before`` was
+    given, otherwise :func:`split_matches` with ``--test-frac`` (or
+    :data:`DEFAULT_TEST_FRAC` when neither flag was given). The M44
+    trailing ``season``/``region`` columns are attached per
+    ``match_id`` (see :func:`attach_season_region`), a one-line INFO
+    summary of the per-split counts and the two boundary date ranges is
+    logged (mirroring ``materialize.py``'s summary-line convention), and
+    the result is written under ``<output-dir>/<version>/splits.parquet``
     (see :func:`write_splits_table`).
 
     Args:
@@ -235,10 +265,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             from :func:`attach_season_region`, with a message telling
             the caller to re-run ``materialize``.
         ValueError: If the split cannot be computed (propagated from
-            :func:`split_matches`, e.g. empty table, ``test_frac`` out
-            of range, or training region below the floor), or the
-            matches table has duplicate ``match_id`` values (propagated
-            from :func:`attach_season_region`).
+            :func:`split_matches` / :func:`split_matches_before`, e.g.
+            empty table, ``test_frac`` out of range, no test matches,
+            or training region below the floor), or the matches table
+            has duplicate ``match_id`` values (propagated from
+            :func:`attach_season_region`).
         OSError / ValueError: If the output cannot be written
             (propagated from :func:`write_splits_table`).
     """
@@ -249,7 +280,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     matches_df = load_matches_table(Path(args.output_dir), args.version)
-    splits_df = split_matches(matches_df, test_frac=args.test_frac)
+    if args.train_before is not None:
+        splits_df = split_matches_before(matches_df, args.train_before)
+    else:
+        test_frac = (
+            DEFAULT_TEST_FRAC if args.test_frac is None else args.test_frac
+        )
+        splits_df = split_matches(matches_df, test_frac=test_frac)
     splits_df = attach_season_region(splits_df, matches_df)
 
     train_df = splits_df[splits_df["split"] == "train"]
