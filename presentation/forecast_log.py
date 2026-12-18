@@ -454,6 +454,15 @@ def result_forecast_for(
     fallback; the docstring records that plan so the reason vocabulary
     is not silently changed.
 
+    Note (P33 review): :func:`live_forecast_for` gates on the entry's
+    own frozen ``scheduled_at``, not on the actual match date in
+    ``matches``. If a match is played earlier than the listing said
+    (rescheduled forward), an entry logged after the real start but
+    before the stale ``scheduled_at`` still counts as pre-match. This is
+    pre-existing P30 semantics; P32/P34 should decide whether to also
+    require ``logged_at < matches.date`` when the date has time-of-day
+    precision.
+
     Args:
         entries: The parsed list of log entries, in file order.
         match_id: The match id to look up.

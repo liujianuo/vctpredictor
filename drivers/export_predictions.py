@@ -278,12 +278,14 @@ never written into the artifact (§8):
   tables.
 - **D31.** Result degradation (D14 of the plan): each built record is
   validated with :func:`presentation.contract.validate_completed_fixture`.
-  A validation failure while a forecast is present logs WARNING with
-  the match id, rebuilds with the forecast forced off and reason
+  Any forecast-side failure (selection, forecast build/validation,
+  comparison, or the frozen-``outcome_order`` check) or a validation
+  failure while a forecast is present logs WARNING with the match id,
+  rebuilds with the forecast forced off and reason
   ``"forecast_invalid"``, then validates again; a record that still
   fails, or a ``ValueError``/``KeyError`` building the result, logs
-  ERROR, increments ``results_failed`` and is excluded. ``results_failed``
-  does not count toward ``--max-failure-fraction``.
+  ERROR, increments ``results_failed`` and is excluded.
+  ``results_failed`` does not count toward ``--max-failure-fraction``.
 - **D32.** Results are computed before the upcoming fixture loop; any
   upcoming spec whose ``match_id`` is in the results set is dropped
   with one INFO line and is not counted as attempted for the failure
@@ -972,12 +974,14 @@ def export_results(
     ``evaluation.veto_evaluation.TEAM_ABBREVIATION_TO_ID``, then
     validated with
     :func:`presentation.contract.validate_completed_fixture`. Per D14,
-    a validation failure while a forecast is present logs WARNING and
-    rebuilds with the forecast forced off and reason
-    ``"forecast_invalid"``; any remaining validation failure or a
-    ``ValueError``/``KeyError`` building the result logs ERROR, counts
-    ``results_failed`` and excludes that record only. Returned records
-    are sorted newest first via :func:`presentation.results.sort_results`.
+    any forecast-side failure (selection, block build/validation,
+    comparison or the frozen-``outcome_order`` check) or a validation
+    failure while a forecast is present logs WARNING and rebuilds with
+    the forecast forced off and reason ``"forecast_invalid"``; any
+    remaining validation failure or a ``ValueError``/``KeyError``
+    building the result logs ERROR, counts ``results_failed`` and
+    excludes that record only. Returned records are sorted newest first
+    via :func:`presentation.results.sort_results`.
 
     Args:
         matches_df: The materialised matches table.
@@ -1065,19 +1069,22 @@ def export_results(
                 ]
             else:
                 veto_slice = veto_df.iloc[0:0]
-            record = results.build_completed_fixture(
-                row,
-                maps_slice,
-                veto_slice,
-                entries,
-                team_names,
-                veto_evaluation.TEAM_ABBREVIATION_TO_ID,
-            )
             try:
-                contract.validate_completed_fixture(record)
-            except ValidationError as exc:
-                if record["forecast"] is None:
-                    raise
+                record = results.build_completed_fixture(
+                    row,
+                    maps_slice,
+                    veto_slice,
+                    entries,
+                    team_names,
+                    veto_evaluation.TEAM_ABBREVIATION_TO_ID,
+                )
+                try:
+                    contract.validate_completed_fixture(record)
+                except ValidationError as exc:
+                    if record["forecast"] is None:
+                        raise
+                    raise results.ForecastInvalidError(str(exc)) from exc
+            except results.ForecastInvalidError as exc:
                 logger.warning(
                     "completed match %s has an invalid forecast (%s); "
                     "re-exporting with forecast_invalid",

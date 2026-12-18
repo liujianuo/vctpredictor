@@ -870,6 +870,37 @@ def _check_completed_fixture_consistency(record: dict) -> None:
         )
 
 
+def validate_forecast(forecast: dict) -> None:
+    """Validate one frozen Forecast wire block against the schema.
+
+    Validates ``forecast`` against the schema's ``Forecast`` definition
+    (the schema's ``definitions`` stay reachable through the root
+    document, so a ``$ref`` swap is enough). Used by the result builder
+    to reject an unusable frozen forecast *before*
+    :func:`presentation.results.compare` consumes it, so a malformed
+    frozen forecast degrades to ``forecast_invalid`` instead of
+    dropping the result or aborting the export.
+
+    Args:
+        forecast: The candidate ``Forecast`` dict to validate.
+
+    Returns:
+        None when the forecast block is valid.
+
+    Raises:
+        jsonschema.exceptions.ValidationError: On the first schema
+            violation.
+        jsonschema.exceptions.SchemaError: If the checked-in schema
+            itself is malformed.
+        FileNotFoundError / json.JSONDecodeError / OSError: If the
+            schema file cannot be loaded (propagated from
+            :func:`load_schema`).
+    """
+    schema = load_schema()
+    schema["$ref"] = "#/definitions/Forecast"
+    jsonschema.validate(forecast, schema)
+
+
 def validate_completed_fixture(record: dict) -> None:
     """Validate one completed-match record against the wire schema.
 

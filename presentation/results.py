@@ -80,6 +80,21 @@ VETO_ACTIONS = frozenset({"ban", "pick", "decider"})
 _BEST_OF_INTS = {"Bo1": 1, "Bo3": 3, "Bo5": 5}
 
 
+class ForecastInvalidError(ValueError):
+    """Raised when a frozen forecast cannot be built or compared (D14).
+
+    Signals that a completed match's forecast-side data is unusable:
+    provenance derivation, frozen-fixture field access, the D13
+    frozen-``outcome_order`` check, forecast schema validation or
+    :func:`compare` failed. The driver catches this, logs a WARNING
+    naming the match, and rebuilds the record with
+    ``force_no_forecast_reason="forecast_invalid"`` so the actual
+    result is still exported. Subclasses :class:`ValueError` so
+    existing ``ValueError`` expectations (such as the D13 mismatch)
+    keep holding.
+    """
+
+
 def load_results_scope(path=None) -> tuple[str, ...]:
     """Load and strictly validate the ``results_scope`` config section.
 
@@ -778,10 +793,13 @@ def build_completed_fixture(
         A :class:`presentation.contract.CompletedFixture` dict.
 
     Raises:
-        ValueError: If ``best_of`` is unknown, ``team_a_id`` is not one
-            of the match's teams, or a used forecast's frozen
+        ValueError: If ``best_of`` is unknown, or ``team_a_id`` is not
+            one of the match's teams.
+        ForecastInvalidError: If a used forecast cannot be selected,
+            built, validated or compared, or its frozen
             ``outcome_order`` differs from the computed canonical one.
-        KeyError: If a required match/forecast field is missing.
+            Subclasses :class:`ValueError`.
+        KeyError: If a required match/maps/veto field is missing.
         presentation.reshape.UnknownTeamError: If a team id has no
             display name in ``team_names``.
     """
@@ -798,22 +816,28 @@ def build_completed_fixture(
     if force_no_forecast_reason is not None:
         reason = force_no_forecast_reason
     else:
-        entry, reason = forecast_log.result_forecast_for(
-            entries, match_id
-        )
-        if entry is not None:
-            frozen = entry["fixture"]
-            frozen_ids = {
-                str(frozen["team_a"]["id"]),
-                str(frozen["team_b"]["id"]),
-            }
-            match_ids = {team1_id, team2_id}
-            if frozen_ids != match_ids:
-                entry = None
-                reason = "forecast_teams_mismatch"
-            elif frozen["best_of"] != best_of:
-                entry = None
-                reason = "forecast_best_of_mismatch"
+        try:
+            entry, reason = forecast_log.result_forecast_for(
+                entries, match_id
+            )
+            if entry is not None:
+                frozen = entry["fixture"]
+                frozen_ids = {
+                    str(frozen["team_a"]["id"]),
+                    str(frozen["team_b"]["id"]),
+                }
+                match_ids = {team1_id, team2_id}
+                if frozen_ids != match_ids:
+                    entry = None
+                    reason = "forecast_teams_mismatch"
+                elif frozen["best_of"] != best_of:
+                    entry = None
+                    reason = "forecast_best_of_mismatch"
+        except (KeyError, TypeError, ValueError, IndexError) as exc:
+            raise ForecastInvalidError(
+                f"forecast selection for match {match_id!r} failed: "
+                f"{exc}"
+            ) from exc
 
     if entry is not None:
         frozen = entry["fixture"]
@@ -828,12 +852,18 @@ def build_completed_fixture(
         for a, b in series_paths.series_outcome_order(best_of_int)
     ]
     if entry is not None:
-        frozen_order = [
-            [int(a), int(b)]
-            for a, b in entry["fixture"]["outcome_order"]
-        ]
+        try:
+            frozen_order = [
+                [int(a), int(b)]
+                for a, b in entry["fixture"]["outcome_order"]
+            ]
+        except (KeyError, TypeError, ValueError, IndexError) as exc:
+            raise ForecastInvalidError(
+                f"forecast outcome_order for match {match_id!r} is "
+                f"unusable: {exc}"
+            ) from exc
         if frozen_order != outcome_order:
-            raise ValueError(
+            raise ForecastInvalidError(
                 f"forecast for match {match_id!r} has outcome_order "
                 f"{frozen_order!r} but the canonical order is "
                 f"{outcome_order!r}"
@@ -847,12 +877,23 @@ def build_completed_fixture(
         team_names,
         abbreviation_to_id,
     )
-    forecast = build_forecast_block(entry) if entry is not None else None
-    comparison = (
-        compare(forecast, result, outcome_order)
-        if forecast is not None
-        else None
-    )
+    forecast = None
+    comparison = None
+    if entry is not None:
+        try:
+            forecast = build_forecast_block(entry)
+            contract.validate_forecast(forecast)
+            comparison = compare(forecast, result, outcome_order)
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            IndexError,
+            contract.ValidationError,
+        ) as exc:
+            raise ForecastInvalidError(
+                f"forecast for match {match_id!r} is unusable: {exc}"
+            ) from exc
     return {
         "match_id": match_id,
         "event": str(match_row["event_name"]),

@@ -2081,6 +2081,18 @@ def test_export_results_empty_when_nothing_in_scope_skips_table_loads(
 ):
     # No in-scope ids -> no maps/veto table load and zero counts.
     def boom(*args, **kwargs):
+        """Fail if the lazy result table loaders are called.
+
+        Args:
+            *args: Ignored positional arguments.
+            **kwargs: Ignored keyword arguments.
+
+        Returns:
+            Nothing; never returns normally.
+
+        Raises:
+            AssertionError: Always, naming the forbidden loader call.
+        """
         raise AssertionError("result table loader must not be called")
 
     monkeypatch.setattr(ep.evaluate, "load_maps_table", boom)
@@ -2163,6 +2175,159 @@ def test_export_results_invalid_forecast_degrades_to_forecast_invalid(
     assert record["forecast"] is None
     assert record["comparison"] is None
     assert record["no_forecast_reason"] == "forecast_invalid"
+    assert contract.validate_completed_fixture(record) is None
+    assert "9101" in caplog.text
+
+
+def test_export_results_missing_key_frozen_fixture_degrades(
+    tmp_path, monkeypatch, caplog
+):
+    # A frozen fixture missing a prediction key (KeyError while
+    # building the forecast block) degrades to forecast_invalid and
+    # keeps the completed result with results_failed == 0.
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    fixture = ep.build_fixture(
+        _make_result(),
+        _make_spec(
+            "9101",
+            event="Scoped Event",
+            scheduled_at="2026-09-10T11:00:00",
+        ),
+        _team_names(),
+    )
+    del fixture["narrative"]
+    artifact = {
+        "generated_at": "2026-09-09T00:00:00",
+        "model_version": "model-x",
+        "dataset_version": "v1",
+    }
+    entry = forecast_log.build_entry(artifact, fixture)
+    (version_dir / "forecast_log.jsonl").write_text(
+        json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ())
+    _patch_empty_result_tables(monkeypatch)
+    matches_df = _export_matches_df(
+        [
+            {
+                "match_id": "9101",
+                "event_name": "Scoped Event",
+                "date": "2026-09-10T11:00:00",
+                "scheduled_at_iso": "2026-09-10T11:00:00",
+            }
+        ]
+    )
+    caplog.set_level(logging.WARNING)
+    records, counts = ep.export_results(
+        matches_df,
+        _team_names(),
+        output_dir=tmp_path,
+        version="v1",
+    )
+    assert len(records) == 1
+    assert counts == {
+        "results": 1,
+        "results_no_forecast": 1,
+        "results_failed": 0,
+    }
+    record = records[0]
+    assert record["forecast"] is None
+    assert record["comparison"] is None
+    assert record["no_forecast_reason"] == "forecast_invalid"
+    assert contract.validate_completed_fixture(record) is None
+    assert "9101" in caplog.text
+
+
+def test_export_results_null_p_a_wins_map_degrades(
+    tmp_path, monkeypatch, caplog
+):
+    # A null p_a_wins_map on a played map used to raise TypeError in
+    # compare and abort the export; it now degrades to forecast_invalid
+    # with results_failed == 0.
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    result = _make_result(
+        per_map=(_make_per_map((0.6, 0.1, 0.1, 0.2)),)
+    )
+    fixture = ep.build_fixture(
+        result,
+        _make_spec(
+            "9101",
+            event="Scoped Event",
+            scheduled_at="2026-09-10T11:00:00",
+        ),
+        _team_names(),
+    )
+    fixture["overall"]["per_map"][0]["p_a_wins_map"] = None
+    artifact = {
+        "generated_at": "2026-09-09T00:00:00",
+        "model_version": "model-x",
+        "dataset_version": "v1",
+    }
+    entry = forecast_log.build_entry(artifact, fixture)
+    (version_dir / "forecast_log.jsonl").write_text(
+        json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ())
+    monkeypatch.setattr(
+        ep.evaluate,
+        "load_maps_table",
+        lambda output_dir, version: pd.DataFrame(
+            [
+                {
+                    "match_id": "9101",
+                    "map_index": 0,
+                    "map_name": "Ascent",
+                    "team1_score": 13,
+                    "team2_score": 5,
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        ep.evaluate,
+        "load_veto_actions_table",
+        lambda output_dir, version: pd.DataFrame(
+            columns=[
+                "match_id",
+                "step_index",
+                "team",
+                "action",
+                "map_name",
+            ]
+        ),
+    )
+    matches_df = _export_matches_df(
+        [
+            {
+                "match_id": "9101",
+                "event_name": "Scoped Event",
+                "date": "2026-09-10T11:00:00",
+                "scheduled_at_iso": "2026-09-10T11:00:00",
+            }
+        ]
+    )
+    caplog.set_level(logging.WARNING)
+    records, counts = ep.export_results(
+        matches_df,
+        _team_names(),
+        output_dir=tmp_path,
+        version="v1",
+    )
+    assert len(records) == 1
+    assert counts == {
+        "results": 1,
+        "results_no_forecast": 1,
+        "results_failed": 0,
+    }
+    record = records[0]
+    assert record["forecast"] is None
+    assert record["comparison"] is None
+    assert record["no_forecast_reason"] == "forecast_invalid"
+    assert record["result"]["maps"][0]["map_name"] == "Ascent"
     assert contract.validate_completed_fixture(record) is None
     assert "9101" in caplog.text
 
