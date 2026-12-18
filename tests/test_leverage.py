@@ -170,11 +170,12 @@ def _assemble_artifact(core, best_of, best_of_int, map_leverage):
     """Wrap a reshaped fixture core plus a real map_leverage list in an
     Artifact.
 
-    Fills the P5-deferred ``Fixture`` keys (and every ``Artifact``-level
-    key) with locally-defined stub values so the seven reshaped core
-    keys plus the real ``map_leverage`` list can be validated against
-    the full wire schema — deliberately without importing
-    ``tests/test_reshape.py``'s private builders.
+    Fills the P5-deferred ``Fixture`` keys (including ``status``) and
+    every ``Artifact``-level key (including ``contract_version`` and an
+    empty ``results`` array) with locally-defined stub values so the
+    seven reshaped core keys plus the real ``map_leverage`` list can be
+    validated against the full wire schema — deliberately without
+    importing ``tests/test_reshape.py``'s private builders.
 
     Args:
         core: The partial dict returned by
@@ -199,17 +200,20 @@ def _assemble_artifact(core, best_of, best_of_int, map_leverage):
             "best_of": best_of,
             "best_of_int": best_of_int,
             "bo5_unvalidated": False,
+            "status": "upcoming",
             "map_leverage": map_leverage,
             "narrative": "",
         }
     )
     return {
+        "contract_version": 2,
         "generated_at": "2026-08-28T12:00:00",
         "model_version": "abc1234",
         "dataset_version": "v1",
         "knobs": {"n_samples": 30, "seed": 5, "ci_level": 0.9, "top_n": 10},
         "intervals_present": False,
         "fixtures": [fixture],
+        "results": [],
         "metrics": {},
     }
 

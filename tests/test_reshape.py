@@ -77,10 +77,11 @@ def _assemble_artifact(core, best_of, best_of_int):
         A complete ``Artifact`` dict with a single fixture: the seven
         core keys plus the deferred ``match_id``/``event``/
         ``scheduled_at``/``best_of``/``best_of_int``/
-        ``bo5_unvalidated``/``map_leverage``/``narrative`` stubs and
-        the top-level ``generated_at``/``model_version``/
-        ``dataset_version``/``knobs``/``intervals_present``/
-        ``metrics`` keys.
+        ``bo5_unvalidated``/``status``/``map_leverage``/``narrative``
+        stubs and the top-level ``contract_version``/``generated_at``/
+        ``model_version``/``dataset_version``/``knobs``/
+        ``intervals_present``/``fixtures``/``results``/``metrics``
+        keys.
 
     Raises:
         Nothing.
@@ -94,17 +95,20 @@ def _assemble_artifact(core, best_of, best_of_int):
             "best_of": best_of,
             "best_of_int": best_of_int,
             "bo5_unvalidated": False,
+            "status": "upcoming",
             "map_leverage": [],
             "narrative": "",
         }
     )
     return {
+        "contract_version": 2,
         "generated_at": "2026-08-28T12:00:00",
         "model_version": "abc1234",
         "dataset_version": "v1",
         "knobs": {"n_samples": 30, "seed": 5, "ci_level": 0.9, "top_n": 10},
         "intervals_present": False,
         "fixtures": [fixture],
+        "results": [],
         "metrics": {},
     }
 
