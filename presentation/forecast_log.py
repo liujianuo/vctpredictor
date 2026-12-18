@@ -408,3 +408,70 @@ def live_forecast_for(entries, match_id) -> dict | None:
             best = entry
             best_logged_at = logged_at
     return best
+
+
+def forecast_provenance(entry: dict) -> dict:
+    """Derive a forecast entry's provenance fields (P33/D3).
+
+    For today's ``log_schema == 1`` entries (all live), every forecast
+    is live and its cutoff is its ``logged_at`` instant. P32 extends
+    this helper (and the log format, likely ``log_schema`` 2) with
+    explicit ``forecast_kind`` / ``cutoff`` keys and retrospective
+    entries; any other schema is rejected here until then.
+
+    Args:
+        entry: One parsed forecast-log entry dict (must carry
+            ``log_schema``, and ``logged_at`` for schema 1).
+
+    Returns:
+        A dict ``{"forecast_kind": "live", "cutoff": entry["logged_at"]}``
+        for ``log_schema == 1``.
+
+    Raises:
+        ValueError: If ``entry``'s ``log_schema`` is anything other
+            than ``1``.
+    """
+    schema = entry.get("log_schema")
+    if schema != 1:
+        raise ValueError(
+            f"unsupported forecast log_schema {schema!r}; "
+            "forecast_provenance understands schema 1 only"
+        )
+    return {"forecast_kind": "live", "cutoff": entry["logged_at"]}
+
+
+def result_forecast_for(
+    entries, match_id
+) -> tuple[dict | None, str | None]:
+    """Select a completed match's forecast from parsed log entries (D4).
+
+    Returns ``(entry, None)`` when :func:`live_forecast_for` finds a
+    pre-match live entry for ``match_id``; otherwise
+    ``(None, reason)`` where ``reason`` is ``"no_logged_forecast"`` when
+    the log has no entry for the match at all, and
+    ``"no_pre_match_forecast"`` when entries exist but all were logged
+    at or after ``scheduled_at``. P32 extends this with a retrospective
+    fallback; the docstring records that plan so the reason vocabulary
+    is not silently changed.
+
+    Args:
+        entries: The parsed list of log entries, in file order.
+        match_id: The match id to look up.
+
+    Returns:
+        A ``(entry, None)`` tuple with the chosen entry dict, or a
+        ``(None, reason)`` tuple with one of the two reason strings
+        above.
+
+    Raises:
+        ValueError: If any considered entry's ``logged_at`` or
+            ``scheduled_at`` is unparseable or timezone-aware
+            (propagated from :func:`live_forecast_for`).
+    """
+    match_entries = [e for e in entries if e["match_id"] == match_id]
+    if not match_entries:
+        return None, "no_logged_forecast"
+    live = live_forecast_for(entries, match_id)
+    if live is None:
+        return None, "no_pre_match_forecast"
+    return live, None
