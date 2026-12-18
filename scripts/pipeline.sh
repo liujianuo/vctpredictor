@@ -2,7 +2,7 @@
 #
 # scripts/pipeline.sh — sequence the prediction pipeline end to end.
 #
-# Three entry points (decision F):
+# Four entry points:
 #   refresh  the scheduled chain that runs against already-fitted
 #            artifacts: scrape, reparse_cache, materialize,
 #            resolve_identities, labels, scrape_fixtures,
@@ -16,6 +16,12 @@
 #            train_conditional_logit_ban, train_conditional_logit_pick,
 #            train_bootstrap_replicates, model_provenance,
 #            scrape_fixtures, export_predictions, append_forecast_log.
+#   daily    the P31 once-a-day chain: the refresh data head, then a
+#            training-set check. If new completed matches exist it
+#            snapshots the fitted models, retrains, runs the promotion
+#            gate (restoring the snapshot on rejection), re-stamps, then
+#            runs the refresh tail; otherwise it runs the refresh tail
+#            only (retrained=no).
 #   report   the reproducible-results chain (M42), run after `retrain`:
 #            refits the two comparison-only trainers, then runs every
 #            evaluation/diagnostic driver and summarize_metrics last
@@ -31,7 +37,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: scripts/pipeline.sh <refresh|retrain|report> \
+Usage: scripts/pipeline.sh <refresh|retrain|daily|report> \
                         [--version V] [--output-dir D]
 
 Sequence the existing python -m drivers.* CLIs end to end.
@@ -39,6 +45,9 @@ Sequence the existing python -m drivers.* CLIs end to end.
   refresh  data head + fixture scrape + export + forecast log (8 steps)
   retrain  data head, splits, the five export-consumed trainers, the
            provenance stamp, then the refresh tail (15 steps)
+  daily    data head, training-set check, then (when new matches exist)
+           snapshot + retrain + promotion gate + stamp + provenance +
+           refresh tail, else refresh tail only
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
            (19 steps); run after retrain
@@ -72,7 +81,7 @@ case "$1" in
     usage
     exit 0
     ;;
-  refresh|retrain|report)
+  refresh|retrain|daily|report)
     SUBCOMMAND="$1"
     shift
     ;;
@@ -149,6 +158,12 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # D3: allow a test/CI/venv override of the interpreter.
 PY="${PYTHON:-python}"
 
+# The daily chain's snapshot directory (created lazily in run_daily). It
+# is global so the EXIT trap below can clean it up after the function's
+# locals are gone.
+daily_snapshot=""
+trap 'if [[ -n "$daily_snapshot" ]]; then rm -rf -- "$daily_snapshot"; fi' EXIT
+
 rm_stale_stamp() {
   local stamp="$OUTPUT_DIR/$VERSION/model_provenance.json"
   if [[ -e "$stamp" ]]; then
@@ -176,6 +191,119 @@ run_step() {
       "$index" "$total" "$module" "$args_label" "$rc" >&2
     exit "$rc"
   fi
+}
+
+run_daily() {
+  local -a head=(scrape reparse_cache materialize resolve_identities labels)
+  local -a trainers=(
+    splits train_ordinal_logit train_temperature_scaling
+    train_conditional_logit_ban train_conditional_logit_pick
+    train_bootstrap_replicates
+  )
+  local -a tail=(scrape_fixtures export_predictions append_forecast_log)
+  local retrained="no"
+  local index=0
+  local total=18
+  local step
+
+  for step in "${head[@]}"; do
+    index=$((index + 1))
+    if [[ "$step" == "scrape" || "$step" == "reparse_cache" ]]; then
+      run_step "$index" "$total" "$step"
+    else
+      run_step "$index" "$total" "$step" \
+        --version "$VERSION" --output-dir "$OUTPUT_DIR"
+    fi
+  done
+
+  # check_training_set check: exit 10 means "up to date, refresh tail
+  # only"; any other nonzero fails the chain.
+  index=$((index + 1))
+  printf 'pipeline: [%s/%s] check_training_set check --version %s --output-dir %s\n' \
+    "$index" "$total" "$VERSION" "$OUTPUT_DIR" >&2
+  local check_rc=0
+  "$PY" -m drivers.check_training_set check \
+    --version "$VERSION" --output-dir "$OUTPUT_DIR" || check_rc=$?
+  if (( check_rc == 10 )); then
+    printf 'pipeline: daily: no new completed matches; refresh tail only\n' >&2
+    for step in "${tail[@]}"; do
+      index=$((index + 1))
+      run_step "$index" "$total" "$step" \
+        --version "$VERSION" --output-dir "$OUTPUT_DIR"
+    done
+    printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
+    return 0
+  fi
+  if (( check_rc != 0 )); then
+    printf 'pipeline: FAILED at [%s/%s] check_training_set check --version %s --output-dir %s (exit %s)\n' \
+      "$index" "$total" "$VERSION" "$OUTPUT_DIR" "$check_rc" >&2
+    exit "$check_rc"
+  fi
+
+  retrained="yes"
+
+  # Snapshot the current fitted files as the promotion baseline.
+  daily_snapshot="$(mktemp -d "${TMPDIR:-/tmp}/pipeline-baseline.XXXXXX")"
+  local -a fitted_files=(
+    ordinal_logit_model.json temperature_scaling_model.json
+    conditional_logit_ban_model.json conditional_logit_pick_model.json
+    ordinal_bootstrap_replicates.json model_provenance.json
+  )
+  local f
+  for f in "${fitted_files[@]}"; do
+    if [[ -f "$OUTPUT_DIR/$VERSION/$f" ]]; then
+      cp -- "$OUTPUT_DIR/$VERSION/$f" "$daily_snapshot/$f"
+    fi
+  done
+
+  for step in "${trainers[@]}"; do
+    index=$((index + 1))
+    if [[ "$step" == "train_ordinal_logit" ]]; then
+      rm_stale_stamp
+    fi
+    run_step "$index" "$total" "$step" \
+      --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  done
+
+  # Promotion gate. Exit 4 rejects: restore the snapshot and stop.
+  index=$((index + 1))
+  printf 'pipeline: [%s/%s] check_model_promotion --baseline-dir %s --version %s --output-dir %s\n' \
+    "$index" "$total" "$daily_snapshot" "$VERSION" "$OUTPUT_DIR" >&2
+  local promo_rc=0
+  "$PY" -m drivers.check_model_promotion \
+    --baseline-dir "$daily_snapshot" \
+    --version "$VERSION" --output-dir "$OUTPUT_DIR" || promo_rc=$?
+  if (( promo_rc == 4 )); then
+    for f in "${fitted_files[@]}"; do
+      if [[ -f "$daily_snapshot/$f" ]]; then
+        cp -- "$daily_snapshot/$f" "$OUTPUT_DIR/$VERSION/$f"
+      else
+        rm -f -- "$OUTPUT_DIR/$VERSION/$f"
+      fi
+    done
+    printf 'pipeline: daily: promotion rejected; previous models restored\n' >&2
+    exit 4
+  fi
+  if (( promo_rc != 0 )); then
+    printf 'pipeline: FAILED at [%s/%s] check_model_promotion --baseline-dir %s (exit %s)\n' \
+      "$index" "$total" "$daily_snapshot" "$promo_rc" >&2
+    exit "$promo_rc"
+  fi
+
+  index=$((index + 1))
+  run_step "$index" "$total" check_training_set stamp \
+    --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  index=$((index + 1))
+  run_step "$index" "$total" model_provenance \
+    --version "$VERSION" --output-dir "$OUTPUT_DIR"
+
+  for step in "${tail[@]}"; do
+    index=$((index + 1))
+    run_step "$index" "$total" "$step" \
+      --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  done
+
+  printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
 }
 
 run_chain() {
@@ -246,6 +374,8 @@ if [[ "$SUBCOMMAND" == "refresh" ]]; then
   run_chain "refresh" "${refresh_modules[@]}"
 elif [[ "$SUBCOMMAND" == "retrain" ]]; then
   run_chain "retrain" "${retrain_modules[@]}"
+elif [[ "$SUBCOMMAND" == "daily" ]]; then
+  run_daily
 else
   run_chain "report" "${report_steps[@]}"
 fi

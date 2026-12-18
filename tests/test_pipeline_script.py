@@ -366,6 +366,8 @@ def test_refresh_never_removes_stamp(tmp_path):
         ["refresh", "--output-dir=-x"],
         ["report", "--bogus"],
         ["report", "--version", "../x"],
+        ["daily", "--bogus"],
+        ["daily", "--version", "../x"],
     ],
 )
 def test_usage_errors(args, tmp_path):
@@ -593,6 +595,132 @@ def test_report_failure_never_removes_stamp(tmp_path):
     assert proc.returncode == 7
     assert stamp.exists()
     assert "removed stale" not in proc.stderr
+
+
+def test_daily_check_exit_10_runs_tail_only(tmp_path):
+    # check exit 10 = up to date: only the data head + tail run, with
+    # no trainers or promotion, and the output says retrained=no.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["daily", "--version", "v9", "--output-dir", str(out)],
+        tmp_path,
+        FAKE_FAIL_MODULE="check_training_set",
+        FAKE_FAIL_CODE="10",
+    )
+    assert proc.returncode == 0
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules == [
+        "drivers.scrape",
+        "drivers.reparse_cache",
+        "drivers.materialize",
+        "drivers.resolve_identities",
+        "drivers.labels",
+        "drivers.check_training_set",
+        "drivers.scrape_fixtures",
+        "drivers.export_predictions",
+        "drivers.append_forecast_log",
+    ]
+    assert "retrained=no" in proc.stderr
+    for module in (
+        "drivers.splits",
+        "drivers.train_ordinal_logit",
+        "drivers.check_model_promotion",
+        "drivers.model_provenance",
+    ):
+        assert module not in modules
+
+
+def test_daily_check_exit_0_full_retrain(tmp_path):
+    # check exit 0 = new matches: the full head -> check -> trainers ->
+    # promotion -> stamp -> provenance -> tail order runs, with
+    # retrained=yes, --baseline-dir on promotion, and --version threaded
+    # through every non-scrape step.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["daily", "--version", "v9", "--output-dir", str(out)], tmp_path
+    )
+    assert proc.returncode == 0
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules == [
+        "drivers.scrape",
+        "drivers.reparse_cache",
+        "drivers.materialize",
+        "drivers.resolve_identities",
+        "drivers.labels",
+        "drivers.check_training_set",
+        "drivers.splits",
+        "drivers.train_ordinal_logit",
+        "drivers.train_temperature_scaling",
+        "drivers.train_conditional_logit_ban",
+        "drivers.train_conditional_logit_pick",
+        "drivers.train_bootstrap_replicates",
+        "drivers.check_model_promotion",
+        "drivers.check_training_set",
+        "drivers.model_provenance",
+        "drivers.scrape_fixtures",
+        "drivers.export_predictions",
+        "drivers.append_forecast_log",
+    ]
+    assert "retrained=yes" in proc.stderr
+    promo_argv = _driver_argv(
+        log[modules.index("drivers.check_model_promotion")]
+    )
+    assert "--baseline-dir" in promo_argv
+    for line in log:
+        argv = _driver_argv(line)
+        if argv[0] in ("drivers.scrape", "drivers.reparse_cache"):
+            continue
+        assert "--version" in argv
+        assert "v9" in argv
+
+
+def test_daily_promotion_reject_restores_and_exits_4(tmp_path):
+    # Promotion exit 4 restores the snapshot model file, skips the tail
+    # and propagates exit 4.
+    out = tmp_path / "out"
+    version_dir = out / "v9"
+    version_dir.mkdir(parents=True)
+    model_file = version_dir / "ordinal_logit_model.json"
+    model_file.write_text("old")
+
+    shim = tmp_path / "custom_python.sh"
+    shim.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' \"$0 $*\" >> \"$FAKE_LOG\"\n"
+        "if [[ \"$2\" == \"drivers.train_ordinal_logit\" ]]; then\n"
+        "  printf 'changed' > \"$FAKE_OUT_DIR/v9/ordinal_logit_model.json\"\n"
+        "fi\n"
+        "if [[ \"$2\" == \"drivers.check_model_promotion\" ]]; then\n"
+        "  exit 4\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    shim.chmod(0o755)
+    log_path = tmp_path / "calls.log"
+    full_env = dict(os.environ)
+    full_env.update(
+        {
+            "PYTHON": str(shim),
+            "FAKE_LOG": str(log_path),
+            "FAKE_OUT_DIR": str(out),
+        }
+    )
+    proc = subprocess.run(
+        ["bash", str(_SCRIPT), "daily", "--version", "v9",
+         "--output-dir", str(out)],
+        cwd=str(tmp_path),
+        env=full_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 4
+    assert model_file.read_text() == "old"
+    assert "promotion rejected" in proc.stderr
+    modules = [line.split()[2] for line in log_path.read_text().splitlines()]
+    assert "drivers.scrape_fixtures" not in modules
+    assert "drivers.export_predictions" not in modules
+    assert "drivers.append_forecast_log" not in modules
 
 
 def test_script_executable_in_git():

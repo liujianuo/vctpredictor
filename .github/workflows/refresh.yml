@@ -3,16 +3,18 @@
 #
 # Two jobs run under the master-ref gate:
 #
-#   gate      runs weekly, on workflow_dispatch, and every six hours
-#             ("17 */6 * * *"). It is a cheap stdlib-only decision:
-#             weekly and manual always run; the six-hourly schedule runs
-#             the full refresh only when a fixture starts soon and no
-#             run has happened yet in this window (D1), and skips while
-#             another refresh run is active (fail-open).
-#   refresh   `scripts/pipeline.sh refresh` against the frozen fitted
-#             artifacts, then gates the fresh data/v1/predictions.json
-#             before committing it, so git history is the prediction
-#             log. The gates, in order:
+#   gate      runs weekly, daily ("41 7 * * *"), on workflow_dispatch,
+#             and every six hours ("17 */6 * * *"). It is a cheap
+#             stdlib-only decision: weekly, manual and daily-retrain
+#             always run; the six-hourly schedule runs the full refresh
+#             only when a fixture starts soon and no run has happened
+#             yet in this window (D1), and skips while another refresh
+#             run is active (fail-open).
+#   refresh   `scripts/pipeline.sh refresh` (or `scripts/pipeline.sh
+#             daily` for the daily-retrain trigger) against the frozen
+#             fitted artifacts, then gates the fresh
+#             data/v1/predictions.json before committing it, so git
+#             history is the prediction log. The gates, in order:
 #               1. pipeline       scrape -> reparse_cache -> materialize
 #                                 -> resolve_identities -> labels ->
 #                                 scrape_fixtures -> export_predictions ->
@@ -47,10 +49,16 @@ on:
   schedule:
     - cron: "0 6 * * 1"
     - cron: "17 */6 * * *"
+    - cron: "41 7 * * *"
   workflow_dispatch:
     inputs:
       baseline_reset:
         description: "Accept any delta as the new baseline (D6 rule 3)"
+        type: boolean
+        default: false
+        required: false
+      retrain:
+        description: "Run the daily retrain chain regardless of schedule"
         type: boolean
         default: false
         required: false
@@ -89,12 +97,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
+          RETRAIN_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.retrain }}
         run: |
           trigger="weekly"
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            trigger="manual"
+            if [[ "$RETRAIN_INPUT" == "true" ]]; then
+              trigger="daily-retrain"
+            else
+              trigger="manual"
+            fi
           elif [[ "$EVENT_SCHEDULE" == "17 */6 * * *" ]]; then
             trigger="event-window"
+          elif [[ "$EVENT_SCHEDULE" == "41 7 * * *" ]]; then
+            trigger="daily-retrain"
           fi
 
           if [[ "$trigger" != "event-window" ]]; then
@@ -104,7 +119,7 @@ jobs:
               echo "## Event-window gate"
               echo ""
               echo "- **Trigger:** ${trigger}"
-              echo "- **Decision:** run (weekly/manual runs unconditionally)"
+              echo "- **Decision:** run (weekly/manual/daily-retrain runs unconditionally)"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -197,9 +212,14 @@ jobs:
         timeout-minutes: 240
         env:
           PYTHON: python
+          TRIGGER: ${{ needs.gate.outputs.trigger }}
         run: |
           set +e
-          scripts/pipeline.sh refresh --version "$DATASET_VERSION"
+          if [[ "$TRIGGER" == "daily-retrain" ]]; then
+            scripts/pipeline.sh daily --version "$DATASET_VERSION"
+          else
+            scripts/pipeline.sh refresh --version "$DATASET_VERSION"
+          fi
           rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           exit "$rc"
@@ -217,12 +237,26 @@ jobs:
       # D13: the refresh chain must not touch fitted artifacts or code.
       - name: Guard tracked files
         id: tracked-guard
+        env:
+          TRIGGER: ${{ needs.gate.outputs.trigger }}
         run: |
           allowed="data/${DATASET_VERSION}/predictions.json"
           allowed_log="data/${DATASET_VERSION}/forecast_log.jsonl"
+          allowed_args=(-e "$allowed" -e "$allowed_log")
+          if [[ "$TRIGGER" == "daily-retrain" ]]; then
+            allowed_args+=(
+              -e "data/${DATASET_VERSION}/ordinal_logit_model.json"
+              -e "data/${DATASET_VERSION}/temperature_scaling_model.json"
+              -e "data/${DATASET_VERSION}/conditional_logit_ban_model.json"
+              -e "data/${DATASET_VERSION}/conditional_logit_pick_model.json"
+              -e "data/${DATASET_VERSION}/ordinal_bootstrap_replicates.json"
+              -e "data/${DATASET_VERSION}/model_provenance.json"
+              -e "data/${DATASET_VERSION}/training_set.json"
+            )
+          fi
           unexpected="$(git status --porcelain --untracked-files=no \
             | awk '{print $2}' \
-            | grep -vxF -e "$allowed" -e "$allowed_log" || true)"
+            | grep -vxF "${allowed_args[@]}" || true)"
           if [[ -n "$unexpected" ]]; then
             echo "::error::refresh changed tracked files it must not touch:" >&2
             printf '%s\n' "$unexpected" >&2
@@ -267,6 +301,7 @@ jobs:
         id: commit
         env:
           DELTA_STATUS: ${{ steps.delta.outputs.status }}
+          TRIGGER: ${{ needs.gate.outputs.trigger }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email \
@@ -275,6 +310,20 @@ jobs:
           if [[ -f "data/${DATASET_VERSION}/forecast_log.jsonl" ]]; then
             git add "data/${DATASET_VERSION}/forecast_log.jsonl"
           fi
+          if [[ "$TRIGGER" == "daily-retrain" ]]; then
+            for f in \
+              "data/${DATASET_VERSION}/ordinal_logit_model.json" \
+              "data/${DATASET_VERSION}/temperature_scaling_model.json" \
+              "data/${DATASET_VERSION}/conditional_logit_ban_model.json" \
+              "data/${DATASET_VERSION}/conditional_logit_pick_model.json" \
+              "data/${DATASET_VERSION}/ordinal_bootstrap_replicates.json" \
+              "data/${DATASET_VERSION}/model_provenance.json" \
+              "data/${DATASET_VERSION}/training_set.json"; do
+              if [[ -f "$f" ]]; then
+                git add "$f"
+              fi
+            done
+          fi
           if git diff --cached --quiet; then
             echo "no staged changes; skipping commit" >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -282,11 +331,19 @@ jobs:
           generated_at="$(python -c \
             'import json, sys; print(json.load(open(sys.argv[1]))["generated_at"])' \
             "data/${DATASET_VERSION}/predictions.json")"
-          git commit -m "refresh: predictions ${generated_at} (${DELTA_STATUS})"
-          # D14: only the bot writes predictions.json and
-          # forecast_log.jsonl, so a rebase cannot conflict; it only
-          # absorbs commits that landed on master while this multi-minute
-          # run was in flight.
+          if git diff --cached --name-only | grep -qxF \
+              "data/${DATASET_VERSION}/model_provenance.json"; then
+            trained_at="$(python -c \
+              'import json, sys; print(json.load(open(sys.argv[1]))["trained_at"])' \
+              "data/${DATASET_VERSION}/model_provenance.json")"
+            git commit -m "retrain: models ${trained_at} + predictions ${generated_at} (${DELTA_STATUS})"
+          else
+            git commit -m "refresh: predictions ${generated_at} (${DELTA_STATUS})"
+          fi
+          # D14: only the bot writes predictions.json,
+          # forecast_log.jsonl and the fitted artifacts, so a rebase
+          # cannot conflict; it only absorbs commits that landed on
+          # master while this multi-minute run was in flight.
           git pull --rebase origin master
           git push origin HEAD:master
 
@@ -399,6 +456,7 @@ jobs:
                 1) rc_label="driver error" ;;
                 2) rc_label="usage/config error: robots fetch, delta, overrides or empty cache — see FAILED line in run log" ;;
                 3) rc_label="robots.txt disallowed or unresolved team identities — see FAILED line in run log" ;;
+                4) rc_label="promotion gate rejected the retrained models (previous models kept)" ;;
                 64) rc_label="pipeline usage error" ;;
                 *) rc_label="unknown" ;;
               esac

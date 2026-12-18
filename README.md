@@ -1388,7 +1388,9 @@ frozen fixture plus `model_version`/`dataset_version`, excluding
 `logged_at`) — so a later retrain can never rewrite a past forecast, and an
 unchanged rerun does not rewrite the file at all. A match's live forecast is
 its latest entry logged before `scheduled_at`; P33/P34 read this log to show
-"what we predicted" next to the real result.
+"what we predicted" next to the real result. A retrain (the `daily` chain,
+§14.7) appends new entries for any upcoming fixture whose forecast changed,
+without rewriting past entries.
 
 ```bash
 python -m drivers.append_forecast_log [--version v1] [--output-dir data]
@@ -1410,13 +1412,14 @@ cd web && npm test       # 130 tests across 23 files
 ### 14.7 Pipeline script
 
 `scripts/pipeline.sh` sequences the existing `python -m drivers.*` CLIs into
-three entry points (decision F). It reimplements no driver logic: it threads
-one `--version` and `--output-dir` through every versioned driver and stops at
+four entry points. It reimplements no driver logic: it threads one
+`--version` and `--output-dir` through every versioned driver and stops at
 the first nonzero exit, propagating that driver's code.
 
 ```bash
 scripts/pipeline.sh refresh                 # scheduled chain, 8 steps
 scripts/pipeline.sh retrain                 # triggered refit, 15 steps
+scripts/pipeline.sh daily                   # P31 daily retrain (gated)
 scripts/pipeline.sh report                  # reproducible-results chain, 19 steps
 ```
 
@@ -1444,6 +1447,16 @@ and are not run here.
 Before training, `retrain` removes any existing `model_provenance.json`, so a
 half-finished retrain never leaves a stale completed stamp next to a new
 ordinal artifact.
+
+**`daily`** is the P31 once-a-day chain. It runs the refresh data head, then
+`check_training_set check`: if no new completed matches exist (exit `10`) it
+runs the refresh tail only and finishes with `retrained=no`; otherwise it
+snapshots the current fitted files, retrains (`splits` plus the five
+export-consumed trainers), runs `check_model_promotion` against the snapshot
+(on exit `4` the previous models are restored and the chain stops with `4`),
+re-stamps `training_set.json`, stamps `model_provenance.json`, and runs the
+refresh tail. See §14.8 for the trigger and §14.5b for the forecast-log
+interaction.
 
 **`report`** runs the M42 reproducible-results chain, meant to be invoked
 manually **after** `retrain` (`scripts/pipeline.sh retrain &&
@@ -1492,13 +1505,16 @@ and commits it so git history is the prediction log. It has two jobs,
 both gated on `refs/heads/master`:
 
 - **gate** — a cheap, stdlib-only decision that runs weekly (Monday 06:00
-  UTC), every six hours (`17 */6 * * *`), and on `workflow_dispatch`. A
-  weekly or manual run always proceeds; a six-hourly run proceeds only
-  when a fixture starts soon and no run has happened yet in this window
-  (see **Event-window gate** below).
-- **refresh** — the full re-export chain (§14.7), which runs only when the
-  gate outputs `run=true`. It can be run manually from the Actions tab via
-  `workflow_dispatch`, with a `baseline_reset` boolean input.
+  UTC), every six hours (`17 */6 * * *`), daily (`41 7 * * *`), and on
+  `workflow_dispatch`. A weekly, manual or daily-retrain run always
+  proceeds; a six-hourly run proceeds only when a fixture starts soon and
+  no run has happened yet in this window (see **Event-window gate**
+  below).
+- **refresh** — the full re-export chain (§14.7; the `daily` chain for the
+  daily-retrain trigger), which runs only when the gate outputs `run=true`.
+  It can be run manually from the Actions tab via `workflow_dispatch`, with
+  `baseline_reset` and `retrain` boolean inputs (`retrain=true` runs the
+  daily chain).
 
 ```bash
 scripts/pipeline.sh refresh --version v1   # scrape -> reparse_cache ->
@@ -1555,10 +1571,13 @@ The steps and gates, in order:
 1. **previous** — `git show HEAD:data/v1/predictions.json` into a temp file
    *before* the pipeline overwrites it (failure tolerated: an empty file means
    "no previous").
-2. **pipeline** — `scripts/pipeline.sh refresh --version v1`; the driver's exit
-   code is captured and propagated.
+2. **pipeline** — `scripts/pipeline.sh refresh --version v1` (or
+   `scripts/pipeline.sh daily --version v1` for the daily-retrain trigger);
+   the driver's exit code is captured and propagated.
 3. **tracked-guard** — the refresh chain must not modify any tracked path other
-   than `data/v1/predictions.json` and `data/v1/forecast_log.jsonl`.
+   than `data/v1/predictions.json` and `data/v1/forecast_log.jsonl`; a
+   daily-retrain run additionally allows the five fitted model files,
+   `model_provenance.json` and `training_set.json`.
 4. **delta** — `python -m drivers.check_artifact_delta` classifies the
    old→new change (rules below) and fails the job on `FAIL`.
 5. **build-gate** — `npm ci && npm run build:live` in `web/` (a hard gate;
@@ -1566,14 +1585,18 @@ The steps and gates, in order:
    in the npm script), so the static export validates the fresh artifact with
    the exact command Vercel runs (see §14.9).
 6. **commit** — stage `data/v1/predictions.json` and (when present)
-   `data/v1/forecast_log.jsonl`, commit as
-   `refresh: predictions <generated_at> (<status>)`, run
-   `git pull --rebase origin master` (only the bot writes
-   `predictions.json` and `forecast_log.jsonl`, so a rebase cannot conflict —
-   it just absorbs commits that landed during the multi-minute run), then push
-   to `master`.
+   `data/v1/forecast_log.jsonl`; a daily-retrain run additionally stages the
+   five fitted model files, `model_provenance.json` and `training_set.json`
+   (each only when present). It commits as
+   `retrain: models <trained_at> + predictions <generated_at> (<status>)` when
+   `model_provenance.json` is staged, otherwise
+   `refresh: predictions <generated_at> (<status>)`. It then runs
+   `git pull --rebase origin master` (only the bot writes these files, so a
+   rebase cannot conflict — it just absorbs commits that landed during the
+   multi-minute run), then push to `master`.
 7. **notify** — on failure (or a zero-fixture `ALERT`), file a GitHub issue via
-   `gh`.
+   `gh`; a pipeline exit `4` is labelled as the promotion gate rejecting the
+   retrained models (previous models kept).
 
 **Delta rules (D6), evaluated top to bottom, first match wins.**
 

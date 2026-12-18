@@ -123,22 +123,36 @@ def test_workflow_file_exists():
 
 
 def test_triggers():
-    # One weekly cron, one six-hourly cron, and a workflow_dispatch with
-    # a baseline_reset bool.
+    # One weekly cron, one six-hourly cron, one daily cron, and a
+    # workflow_dispatch with baseline_reset and retrain bools.
     text = _load()
     assert "schedule:" in text
     cron_lines = [line for line in text.splitlines() if "cron:" in line]
-    assert len(cron_lines) == 2
+    assert len(cron_lines) == 3
     assert "workflow_dispatch:" in text
     assert "baseline_reset" in text
+    assert "retrain" in text
     assert "type: boolean" in text
 
 
 def test_both_cron_strings_present():
-    # The weekly cron and the six-hourly event-window cron are both there.
+    # The weekly cron, the six-hourly event-window cron and the daily
+    # cron are all there.
     text = _load()
     assert 'cron: "0 6 * * 1"' in text
     assert 'cron: "17 */6 * * *"' in text
+    assert 'cron: "41 7 * * *"' in text
+
+
+def test_retrain_dispatch_input_is_boolean():
+    # The retrain dispatch input exists, defaults to false and is a
+    # boolean.
+    text = _load()
+    lines = text.splitlines()
+    idx = next(i for i, line in enumerate(lines) if line.strip() == "retrain:")
+    following = "\n".join(lines[idx:idx + 5])
+    assert "type: boolean" in following
+    assert "default: false" in following
 
 
 def test_cron_interval_matches_config():
@@ -262,6 +276,76 @@ def test_commit_step_adds_log_conditionally():
     )
     assert 'git add "data/${DATASET_VERSION}/forecast_log.jsonl"' in block
     assert "git diff --cached --quiet" in block
+
+
+def test_gate_maps_daily_cron_to_daily_retrain():
+    # The gate decide step maps the daily cron (and a retrain dispatch)
+    # to the daily-retrain trigger, which always runs.
+    text = _load()
+    block = _step_block_by_id(text, "decide")
+    assert 'trigger="daily-retrain"' in block
+    assert '41 7 * * *' in block
+    assert "RETRAIN_INPUT" in block
+
+
+def test_pipeline_step_selects_daily_via_env():
+    # The pipeline step picks the daily chain only for the daily-retrain
+    # trigger, reading the trigger from env (never inline ${{ }}).
+    text = _load()
+    block = _step_block_by_id(text, "pipeline")
+    assert 'if [[ "$TRIGGER" == "daily-retrain" ]]; then' in block
+    assert "scripts/pipeline.sh daily" in block
+    assert "scripts/pipeline.sh refresh" in block
+    assert "TRIGGER: ${{ needs.gate.outputs.trigger }}" in block
+
+
+def test_guard_allowlist_adds_daily_retrain_files():
+    # The tracked-guard allowlist adds the 7 extra files only under the
+    # daily-retrain trigger.
+    text = _load()
+    block = _step_block_by_id(text, "tracked-guard")
+    assert 'if [[ "$TRIGGER" == "daily-retrain" ]]; then' in block
+    for name in (
+        "ordinal_logit_model.json",
+        "temperature_scaling_model.json",
+        "conditional_logit_ban_model.json",
+        "conditional_logit_pick_model.json",
+        "ordinal_bootstrap_replicates.json",
+        "model_provenance.json",
+        "training_set.json",
+    ):
+        assert f'"data/${{DATASET_VERSION}}/{name}"' in block
+
+
+def test_commit_step_adds_daily_retrain_files_and_message():
+    # commit adds the 7 daily-retrain files conditionally and branches
+    # to the retrain: message when model_provenance.json is staged.
+    text = _load()
+    block = _step_block_by_id(text, "commit")
+    assert 'if [[ "$TRIGGER" == "daily-retrain" ]]; then' in block
+    for name in (
+        "ordinal_logit_model.json",
+        "temperature_scaling_model.json",
+        "conditional_logit_ban_model.json",
+        "conditional_logit_pick_model.json",
+        "ordinal_bootstrap_replicates.json",
+        "model_provenance.json",
+        "training_set.json",
+    ):
+        assert f'"data/${{DATASET_VERSION}}/{name}"' in block
+    assert "retrain: models" in block
+    assert "trained_at" in block
+    assert "refresh: predictions" in block
+
+
+def test_notify_failure_has_exit_4_label():
+    # notify-failure labels exit 4 as the promotion-gate rejection.
+    text = _load()
+    block = _step_block_by_id(text, "notify-failure")
+    assert (
+        '4) rc_label="promotion gate rejected the retrained models '
+        '(previous models kept)" ;;' in block
+    )
 
 
 def test_build_gate_is_hard_and_uses_build_live():

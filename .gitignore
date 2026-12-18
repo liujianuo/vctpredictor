@@ -15,6 +15,7 @@ data/*/*
 !data/*/model_provenance.json
 !data/*/predictions.json
 !data/*/forecast_log.jsonl
+!data/*/training_set.json
 !data/*/metrics_summary.json
 
 # python artifacts
