@@ -59,6 +59,13 @@ logger = logging.getLogger(__name__)
 # JSON has no infinity literal.
 HALF_LIFE_GRID = (60, 90, 120, 180, 270, 365, 545, 730, math.inf)
 
+# The first-blood player-column names whose nulls trigger the M43.5a
+# driver-only map-exclusion step (finding 1). Named here rather than
+# imported from ``features/first_blood.py`` so this driver keeps its
+# ``models``/``utils``-only import surface.
+FIRST_KILLS_COL = "first_kills"
+FIRST_DEATHS_COL = "first_deaths"
+
 
 def _half_life_label(half_life: float) -> str | float:
     """Return the JSON-serialisable label for a grid half-life.
@@ -200,6 +207,85 @@ def _pooled_loss(
     return total_nll / sum(n_val_maps_per_fold)
 
 
+def _exclude_maps_with_null_first_blood(
+    maps_df: pd.DataFrame,
+    labels_df: pd.DataFrame,
+    player_map_stats_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[dict]]:
+    """Drop maps whose first-blood player rows contain nulls.
+
+    The M43.5a driver-only data-quality gate (finding 1): before feature
+    assembly, identify every ``(match_id, map_index)`` group in
+    ``player_map_stats_df`` with any null ``first_kills`` or
+    ``first_deaths`` (the pre-existing v2 scrape gap, e.g. matches
+    ``459856`` and ``482510`` map 2) and remove those maps from
+    ``maps_df``, ``labels_df`` and ``player_map_stats_df``
+    consistently. The matches themselves stay in place — their remaining
+    maps are still trainable — so the walk-forward fold structure is
+    unchanged except that a match whose maps are all excluded would
+    surface downstream as a ``KeyError`` (no mapped feature rows), which
+    is the desired fail-loud behavior rather than a silent empty fold.
+
+    The excluded ``(match_id, map_index)`` pairs are returned for the
+    artifact's ``excluded_maps`` key. Feature estimators are untouched:
+    this is a logged data exclusion at the driver boundary, not a
+    relaxation of ``features/first_blood.py``'s no-nulls invariant.
+
+    Args:
+        maps_df: The materialised ``maps`` table.
+        labels_df: The materialised ``labels`` table.
+        player_map_stats_df: The materialised ``player_map_stats``
+            table (needs ``match_id``, ``map_index``, ``first_kills``,
+            ``first_deaths``).
+
+    Returns:
+        A ``(maps_df, labels_df, player_map_stats_df, excluded_maps)``
+        tuple: the three input tables with the bad maps removed (input
+        tables are copied, never mutated in place), and ``excluded_maps``
+        a list of ``{"match_id": str, "map_index": int}`` dicts for
+        every dropped map, sorted by ``(match_id, map_index)``.
+
+    Raises:
+        KeyError: If ``player_map_stats_df`` lacks ``match_id``,
+            ``map_index``, ``first_kills`` or ``first_deaths``.
+    """
+    null_mask = (
+        player_map_stats_df[FIRST_KILLS_COL].isna()
+        | player_map_stats_df[FIRST_DEATHS_COL].isna()
+    )
+    excluded = (
+        player_map_stats_df.loc[null_mask, ["match_id", "map_index"]]
+        .drop_duplicates()
+        .sort_values(["match_id", "map_index"])
+    )
+    excluded_maps = [
+        {"match_id": str(mid), "map_index": int(map_index)}
+        for mid, map_index in zip(
+            excluded["match_id"], excluded["map_index"]
+        )
+    ]
+    if not excluded_maps:
+        return maps_df, labels_df, player_map_stats_df, excluded_maps
+
+    bad_keys = [
+        (str(mid), int(map_index))
+        for mid, map_index in zip(
+            excluded["match_id"], excluded["map_index"]
+        )
+    ]
+
+    def _keep(frame: pd.DataFrame) -> pd.DataFrame:
+        keys = pd.MultiIndex.from_frame(frame[["match_id", "map_index"]])
+        return frame[~keys.isin(bad_keys)]
+
+    return (
+        _keep(maps_df),
+        _keep(labels_df),
+        _keep(player_map_stats_df),
+        excluded_maps,
+    )
+
+
 def run_walk_forward_cv(
     X: np.ndarray,
     y: np.ndarray,
@@ -310,7 +396,7 @@ def run_walk_forward_cv(
         )
 
     raw_argmin = min(results, key=lambda entry: entry["pooled_loss"])
-    chosen, se_rule = _apply_se_rule(results, n_val_maps_per_fold)
+    chosen, se_rule = _apply_se_rule(results)
     return {
         "grid": [_half_life_label(hl) for hl in grid],
         "n_folds": len(folds),
@@ -322,10 +408,7 @@ def run_walk_forward_cv(
     }
 
 
-def _apply_se_rule(
-    results: Sequence[dict],
-    n_val_maps_per_fold: Sequence[int],
-) -> tuple[str | float, dict]:
+def _apply_se_rule(results: Sequence[dict]) -> tuple[str | float, dict]:
     """Apply the M43.5a SE rule to pick ``inf`` vs the best finite.
 
     Decision D6: among the finite candidates, take the one with the
@@ -336,13 +419,19 @@ def _apply_se_rule(
     half-life. The raw argmin (which may already be ``inf``) is reported
     separately by the caller.
 
+    **Pooled vs per-fold comparison.** The best finite candidate is
+    chosen by *pooled* loss (the validation-map-weighted mean over all
+    folds), but the SE is computed on the *unweighted mean of the
+    per-fold* differences ``inf_loss_f - finite_loss_f`` — not on the
+    pooled difference. This is deliberate: the SE estimates the
+    between-fold variability of the finite candidate's gain, while the
+    pooled loss is the actual selection objective; the two therefore
+    describe different quantities and are not required to match.
+
     Args:
         results: The per-candidate entries from
             :func:`run_walk_forward_cv`, each with ``half_life`` (label),
             ``per_fold_loss`` and ``pooled_loss``.
-        n_val_maps_per_fold: The per-fold validation-map counts (used
-            only for the pooled-loss consistency check; the SE itself is
-            computed on per-fold mean losses).
 
     Returns:
         A ``(chosen_half_life, se_rule)`` tuple: the chosen half-life
@@ -384,7 +473,7 @@ def _apply_se_rule(
         "inf_pooled_loss": float(inf_entry["pooled_loss"]),
         "mean_loss_diff_inf_minus_finite": mean_diff,
         "se": se,
-        "n_folds": len(n_val_maps_per_fold),
+        "n_folds": len(inf_entry["per_fold_loss"]),
         "chosen_half_life": chosen,
     }
     return chosen, se_rule
@@ -437,12 +526,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the half-life selection end to end.
 
     Loads the ``v2`` tables (re-keyed matches plus maps/labels/splits/
-    player_map_stats), assembles the train design matrix and per-row
-    metadata once, runs :func:`run_walk_forward_cv`, writes
-    ``<output_dir>/<version>/half_life_selection.json``, and logs a
-    one-line summary. If ``labels.parquet`` or ``splits.parquet`` is
-    missing for the version, it logs a clear message and returns ``2``
-    (the D7 stop condition) rather than raising.
+    player_map_stats), drops every map whose ``player_map_stats`` group
+    has a null first-blood row (the M43.5a driver-only exclusion, see
+    :func:`_exclude_maps_with_null_first_blood`), assembles the train
+    design matrix and per-row metadata once, runs
+    :func:`run_walk_forward_cv`, writes
+    ``<output_dir>/<version>/half_life_selection.json`` (including the
+    excluded ``(match_id, map_index)`` pairs under ``excluded_maps``),
+    and logs a one-line summary. If ``labels.parquet`` or
+    ``splits.parquet`` is missing for the version, it logs a clear
+    message and returns ``2`` (the D7 stop condition) rather than
+    raising.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -502,6 +596,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir, args.version
     )
 
+    maps_df, labels_df, player_map_stats_df, excluded_maps = (
+        _exclude_maps_with_null_first_blood(
+            maps_df, labels_df, player_map_stats_df
+        )
+    )
+    logger.info(
+        "excluded %d map(s) with null first-blood rows: %s",
+        len(excluded_maps),
+        excluded_maps,
+    )
+
     X, y, match_ids, dates = (
         training_data.assemble_design_matrix_with_metadata(
             matches_df,
@@ -523,6 +628,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     selection = run_walk_forward_cv(
         X, y, match_ids, dates, train_matches_df
     )
+    selection["excluded_maps"] = excluded_maps
 
     artifact_path = (
         output_dir / args.version / "half_life_selection.json"

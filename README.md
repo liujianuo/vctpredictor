@@ -1247,34 +1247,40 @@ alongside the tables and fitted artifacts.
 
 The M43.5a experiment adds exponential-decay sample weights to the M20
 ordinal logit without touching production. Each training map's weight is
-``w_i = 0.5 ** (age_i / half_life)`` where ``age_i`` is days from the
+`w_i = 0.5 ** (age_i / half_life)` where `age_i` is days from the
 map's match date to the latest training date, then rescaled to mean 1
-(:func:`models._shared.decay_weights`); ``half_life = inf`` is the
+(`models/_shared.py::decay_weights`); `half_life = inf` is the
 unweighted baseline (all ones). The half-life is chosen by walk-forward
 CV on the multi-year v2 train split
-(``python -m drivers.select_half_life --version v2``): per fold the
+(`python -m drivers.select_half_life --version v2`): per fold the
 ordinal logit is refit with that fold's own latest training date as
-``ref_date`` (so validation dates never enter the weights) and the
+`ref_date` (so validation dates never enter the weights) and the
 fold's validation maps are scored with the **unweighted** mean ordinal
-log-loss. The candidate grid is ``{60, 90, 120, 180, 270, 365, 545,
-730, inf}`` days; the selected value is the finite argmin only if it
-beats ``inf`` by more than one standard error of the per-fold loss
-difference, otherwise ``inf`` ("weighting not supported by CV"). The
-result is written to ``data/v2/half_life_selection.json``.
+log-loss. The candidate grid is `{60, 90, 120, 180, 270, 365, 545,
+730, inf}` days; the best finite candidate is chosen by *pooled*
+validation-map-weighted mean log-loss, then selected only if it beats
+`inf` by more than one standard error of the *per-fold* loss
+differences (`inf_loss - finite_loss`), otherwise `inf` is reported
+("weighting not supported by CV"). The pooled loss selects the
+candidate, but the SE is the unweighted mean of per-fold differences —
+two different quantities by design. The result is written to
+`data/v2/half_life_selection.json`.
 
-Production stays unweighted: ``train_ordinal_logit.py``, ``predict.py``,
-the export, and ``Predictor.predict()`` are unchanged, because wiring a
+Production stays unweighted: `train_ordinal_logit.py`, `predict.py`,
+the export, and `Predictor.predict()` are unchanged, because wiring a
 weighted fit in is deferred until M45 measures whether the weighting
 pays off.
 
-The v2 empirical run is currently blocked by a pre-existing v2
-first-blood data gap: matches ``459856`` (Split) and ``482510`` (Haven)
-have null ``first_kills``/``first_deaths`` for every player, and
-``features/first_blood.py``'s fail-loud no-nulls invariant rejects them
-(the only two third maps with all-null first-blood data in the source
-cache; v1 has 0 nulls). Fixing that gap is a separate data-quality
-follow-up, after which ``select_half_life --version v2`` can be run to
-fill in the chosen half-life and CV curve.
+**v2 result.** The driver excludes the two maps with a pre-existing
+first-blood data gap — matches `459856` (Split) and `482510` (Haven),
+each null `first_kills`/`first_deaths` on their third map — before
+feature assembly (recorded under `excluded_maps`). On the remaining 548
+train maps (5 folds, 450 validation maps) the pooled losses run from
+`1.11540` (60 d) down to `1.08074` (730 d) versus `1.08091` unweighted
+(`inf`). The raw argmin is `730` days, but the SE rule reports `inf`:
+`inf`'s pooled loss is only `0.00015` worse than 730's, well within the
+`0.00132` per-fold standard error, so weighting is **not supported by
+CV**.
 
 ### 14.4 The no-skill reference floors of section 4.4
 

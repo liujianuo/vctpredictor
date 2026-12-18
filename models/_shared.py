@@ -332,7 +332,7 @@ def apply_standardizer(
 
 def decay_weights(
     dates,
-    ref_date: str,
+    ref_date: str | pd.Timestamp,
     half_life: float,
 ) -> np.ndarray:
     """Compute exponential-decay per-row sample weights by row age.
@@ -384,20 +384,18 @@ def decay_weights(
             is list-like (propagated from
             :func:`utils.asof.parse_query_date`).
     """
+    invalid_half_life = (
+        "half_life must be a positive float or math.inf, "
+        f"got {half_life!r}"
+    )
     if type(half_life) is bool:
-        raise ValueError(
-            f"half_life must be a positive float or math.inf, got {half_life!r}"
-        )
+        raise ValueError(invalid_half_life)
     try:
         hl = float(half_life)
     except (TypeError, ValueError) as exc:
-        raise ValueError(
-            f"half_life must be a positive float or math.inf, got {half_life!r}"
-        ) from exc
+        raise ValueError(invalid_half_life) from exc
     if math.isnan(hl) or hl <= 0.0:
-        raise ValueError(
-            f"half_life must be a positive float or math.inf, got {half_life!r}"
-        )
+        raise ValueError(invalid_half_life)
 
     parsed = asof.parse_date_column(pd.Series(dates))
     ref = asof.parse_query_date(ref_date)
