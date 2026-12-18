@@ -12,9 +12,10 @@ reshaping over each result, assembles each
 :class:`presentation.contract.Artifact`, validates the whole thing
 against P1's JSON Schema, and writes it atomically to
 ``<output-dir>/<version>/predictions.json`` (D16). The exported file is
-the §6 wire shape: one top-level object with the seven required
-``Artifact`` keys, and one self-contained per-fixture record under
-``fixtures``.
+the §6 wire shape: one top-level object with the nine required
+``Artifact`` keys, one self-contained per-fixture record under
+``fixtures``, and one completed-match record per in-scope result under
+``results`` (P33).
 
 **The one-library-call-per-fixture shape (§5.1).** One ``Predictor`` is
 constructed once (so the materialised tables and fitted artifacts load
@@ -173,7 +174,8 @@ never written into the artifact (§8):
   a per-record validation error, not a ``KeyError``).
 - **D4.** Fixture identity is P5-owned and assembled at exactly one
   dict-literal site (:func:`build_fixture`): seven keys from P3 + one
-  from P4 + seven from P5 = the fifteen the schema requires.
+  from P4 + eight from P5 (the seven identity keys plus ``status``) =
+  the sixteen the schema requires.
 - **D5.** ``bo5_unvalidated = (best_of_int == 5)`` — every Bo5 carries
   the flag, no Bo1/Bo3 does; it is deliberately not wired to a corpus
   count (see assumption A3).
@@ -264,6 +266,34 @@ never written into the artifact (§8):
   file is fatal with an ERROR hint naming
   ``python -m drivers.scrape_fixtures`` before the unchanged
   ``FileNotFoundError`` propagates.
+- **D29.** Results scope: a completed match is exported when its
+  ``match_id`` has at least one forecast-log entry or its ``event_name``
+  is listed in config's ``results_scope.event_names``; the section is
+  strictly validated by :func:`presentation.results.load_results_scope`
+  (an empty list is allowed; only logged matches are then in scope).
+- **D30.** Lazy table loading: the forecast log is read and the scope
+  is loaded/selected first; ``maps.parquet`` and
+  ``veto_actions.parquet`` are loaded only when at least one match id
+  is in scope, so tests and runs with nothing in scope need no result
+  tables.
+- **D31.** Result degradation (D14 of the plan): each built record is
+  validated with :func:`presentation.contract.validate_completed_fixture`.
+  A validation failure while a forecast is present logs WARNING with
+  the match id, rebuilds with the forecast forced off and reason
+  ``"forecast_invalid"``, then validates again; a record that still
+  fails, or a ``ValueError``/``KeyError`` building the result, logs
+  ERROR, increments ``results_failed`` and is excluded. ``results_failed``
+  does not count toward ``--max-failure-fraction``.
+- **D32.** Results are computed before the upcoming fixture loop; any
+  upcoming spec whose ``match_id`` is in the results set is dropped
+  with one INFO line and is not counted as attempted for the failure
+  fraction, so ``/match/<id>/`` stays unambiguous.
+- **D33.** The abbreviation map comes from
+  ``evaluation.veto_evaluation.TEAM_ABBREVIATION_TO_ID`` (passed as a
+  plain mapping into the pure builder); ``drivers/`` may import
+  ``evaluation/``, ``presentation/`` may not, and
+  ``verify_team_abbreviation_map`` is never called (it raises on
+  unknown international tags).
 """
 
 from __future__ import annotations
@@ -280,15 +310,22 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from jsonschema.exceptions import ValidationError
+
 from drivers import evaluate, model_provenance, predict, scrape_fixtures
+from drivers.append_forecast_log import FORECAST_LOG_FILENAME
+from evaluation import veto_evaluation
 from presentation import (
     contract,
     derived,
+    forecast_log,
     leverage,
     metrics,
     narrative,
     reshape,
+    results,
 )
+from utils import asof
 from utils.config import ConfigError
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
@@ -706,7 +743,7 @@ def build_fixture(
     *,
     thresholds: narrative.NarrativeThresholds | None = None,
 ) -> contract.Fixture:
-    """Assemble one fixture's full fifteen-key wire record (D4).
+    """Assemble one fixture's full sixteen-key wire record (D4).
 
     The single site where a :class:`presentation.contract.Fixture` is
     built: the seven P3-owned keys from
@@ -714,10 +751,10 @@ def build_fixture(
     ``team_b``, ``outcome_order``, ``scoreline_labels``, ``overall``,
     ``top_vetos``, ``coverage_mass``), the one P4-owned key
     ``map_leverage`` from
-    :func:`presentation.leverage.compute_map_leverage`, the six P5-owned
-    identity keys (``match_id``, ``event``, ``scheduled_at``,
-    ``best_of``, ``best_of_int``, ``bo5_unvalidated`` per D5), and the
-    P20-owned ``narrative`` from
+    :func:`presentation.leverage.compute_map_leverage`, the seven
+    P5-owned identity keys (``match_id``, ``event``, ``scheduled_at``,
+    ``best_of``, ``best_of_int``, ``bo5_unvalidated`` per D5, and
+    ``status: "upcoming"``), and the P20-owned ``narrative`` from
     :func:`presentation.narrative.build_narrative`.
 
     The narrative is built **last**, over the assembled fourteen-key
@@ -739,7 +776,7 @@ def build_fixture(
 
     Returns:
         The assembled :class:`presentation.contract.Fixture` dict with
-        exactly the fifteen schema-required keys and a non-empty
+        exactly the sixteen schema-required keys and a non-empty
         ``narrative``.
 
     Raises:
@@ -768,6 +805,7 @@ def build_fixture(
         "best_of": spec.best_of,
         "best_of_int": spec.best_of_int,
         "bo5_unvalidated": spec.best_of_int == 5,
+        "status": "upcoming",
         "map_leverage": leverage.compute_map_leverage(result.top_vetos),
     }
     if thresholds is None:
@@ -910,6 +948,161 @@ def coverage_diagnostic(
         overall=overall,
         gap=weighted - overall,
     )
+
+
+def export_results(
+    matches_df,
+    team_names: Mapping[str, str],
+    *,
+    output_dir,
+    version: str,
+) -> tuple[list[contract.CompletedFixture], dict[str, int]]:
+    """Build the completed-match results for an export (P33/D5/D14).
+
+    Reads the forecast log at
+    ``<output_dir>/<version>/forecast_log.jsonl`` first (a malformed log
+    raises, fatal, matching :mod:`drivers.append_forecast_log`), loads
+    the strictly validated ``results_scope`` config, selects the
+    in-scope completed match ids, and — only when at least one id is in
+    scope — lazily loads ``maps.parquet`` and ``veto_actions.parquet``
+    and parses the candidate matches' dates with
+    :func:`utils.asof.parse_date_column`. Each id is built via
+    :func:`presentation.results.build_completed_fixture` with the
+    abbreviation map passed in from
+    ``evaluation.veto_evaluation.TEAM_ABBREVIATION_TO_ID``, then
+    validated with
+    :func:`presentation.contract.validate_completed_fixture`. Per D14,
+    a validation failure while a forecast is present logs WARNING and
+    rebuilds with the forecast forced off and reason
+    ``"forecast_invalid"``; any remaining validation failure or a
+    ``ValueError``/``KeyError`` building the result logs ERROR, counts
+    ``results_failed`` and excludes that record only. Returned records
+    are sorted newest first via :func:`presentation.results.sort_results`.
+
+    Args:
+        matches_df: The materialised matches table.
+        team_names: The ``team_id -> display name`` mapping.
+        output_dir: The parent directory holding the version subdirectory
+            (keyword-only).
+        version: The dataset version subdirectory name (keyword-only).
+
+    Returns:
+        A ``(records, counts)`` tuple where ``records`` is the sorted
+        list of valid :class:`presentation.contract.CompletedFixture`
+        dicts and ``counts`` is
+        ``{"results": int, "results_no_forecast": int,
+        "results_failed": int}``.
+
+    Raises:
+        ValueError: If the forecast log is malformed (propagated from
+            :func:`presentation.forecast_log.read_log`), or the matches
+            table lacks required columns (via
+            :func:`utils.asof.require_columns`).
+        ConfigError: If the ``results_scope`` config section is missing
+            or malformed (propagated from
+            :func:`presentation.results.load_results_scope`).
+        FileNotFoundError: If maps/veto tables are needed (some id is in
+            scope) and missing (propagated from ``evaluate``).
+    """
+    records: list[contract.CompletedFixture] = []
+    counts = {
+        "results": 0,
+        "results_no_forecast": 0,
+        "results_failed": 0,
+    }
+    log_path = Path(output_dir) / version / FORECAST_LOG_FILENAME
+    entries = forecast_log.read_log(log_path)
+    event_names = results.load_results_scope()
+    match_ids = results.select_result_match_ids(
+        matches_df, entries, event_names
+    )
+    if not match_ids:
+        return records, counts
+
+    asof.require_columns(
+        matches_df,
+        (
+            "match_id",
+            "event_name",
+            "date",
+            "team1_id",
+            "team2_id",
+            "team1_score",
+            "team2_score",
+            "best_of",
+        ),
+        "matches_df",
+    )
+    id_set = set(match_ids)
+    candidate_mask = matches_df["match_id"].astype(str).isin(id_set)
+    candidate_df = matches_df[candidate_mask]
+    parsed_dates = asof.parse_date_column(candidate_df["date"])
+    rows_by_id: dict[str, dict] = {}
+    for (_, row), parsed in zip(candidate_df.iterrows(), parsed_dates):
+        row_dict = row.to_dict()
+        row_dict["scheduled_at_iso"] = parsed.isoformat(timespec="seconds")
+        rows_by_id.setdefault(str(row["match_id"]), row_dict)
+    maps_df = evaluate.load_maps_table(Path(output_dir), version)
+    veto_df = evaluate.load_veto_actions_table(Path(output_dir), version)
+    has_maps_id = "match_id" in maps_df.columns
+    has_veto_id = "match_id" in veto_df.columns
+    for match_id in match_ids:
+        try:
+            row = rows_by_id.get(match_id)
+            if row is None:
+                raise ValueError(
+                    f"selected match_id {match_id!r} has no matches row"
+                )
+            if len(maps_df) > 0 and has_maps_id:
+                maps_slice = maps_df[
+                    maps_df["match_id"].astype(str) == match_id
+                ]
+            else:
+                maps_slice = maps_df.iloc[0:0]
+            if len(veto_df) > 0 and has_veto_id:
+                veto_slice = veto_df[
+                    veto_df["match_id"].astype(str) == match_id
+                ]
+            else:
+                veto_slice = veto_df.iloc[0:0]
+            record = results.build_completed_fixture(
+                row,
+                maps_slice,
+                veto_slice,
+                entries,
+                team_names,
+                veto_evaluation.TEAM_ABBREVIATION_TO_ID,
+            )
+            try:
+                contract.validate_completed_fixture(record)
+            except ValidationError as exc:
+                if record["forecast"] is None:
+                    raise
+                logger.warning(
+                    "completed match %s has an invalid forecast (%s); "
+                    "re-exporting with forecast_invalid",
+                    match_id,
+                    exc,
+                )
+                record = results.build_completed_fixture(
+                    row,
+                    maps_slice,
+                    veto_slice,
+                    entries,
+                    team_names,
+                    veto_evaluation.TEAM_ABBREVIATION_TO_ID,
+                    force_no_forecast_reason="forecast_invalid",
+                )
+                contract.validate_completed_fixture(record)
+        except (ValidationError, ValueError, KeyError) as exc:
+            counts["results_failed"] += 1
+            logger.error("excluding result %s: %s", match_id, exc)
+            continue
+        records.append(record)
+        counts["results"] += 1
+        if record["forecast"] is None:
+            counts["results_no_forecast"] += 1
+    return results.sort_results(records), counts
 
 
 def export_fixtures(
@@ -1071,12 +1264,15 @@ def build_artifact(
     knobs: dict,
     intervals_present: bool,
     metrics: Mapping[str, object] | None = None,
+    results: Sequence[contract.CompletedFixture] | None = None,
 ) -> contract.Artifact:
-    """Assemble the top-level seven-key artifact dict.
+    """Assemble the top-level nine-key artifact dict.
 
-    Fills exactly the seven required :class:`presentation.contract.Artifact`
-    keys (``additionalProperties: false`` on the schema means nothing
-    else may be present): the assembled ``fixtures``, the shared
+    Fills exactly the nine required
+    :class:`presentation.contract.Artifact` keys
+    (``additionalProperties: false`` on the schema means nothing else
+    may be present): ``contract_version`` (:data:`contract.CONTRACT_VERSION`),
+    the assembled ``fixtures`` and ``results``, the shared
     ``generated_at``/``model_version``/``dataset_version``, the
     ``knobs`` block, the D12 ``intervals_present`` bool, and ``metrics``
     — the P21a summary block (``{}`` when ``metrics`` is ``None``, the
@@ -1095,21 +1291,26 @@ def build_artifact(
         metrics: The P21a metrics summary mapping to embed verbatim
             (keyword-only); ``None`` means ``{}`` (the soft-missing
             default, so existing callers keep working).
+        results: The completed-match wire records (keyword-only);
+            ``None`` means ``[]`` (the pre-P33 default, so existing
+            callers keep working).
 
     Returns:
         The assembled :class:`presentation.contract.Artifact` dict with
-        exactly the seven required keys.
+        exactly the nine required keys.
 
     Raises:
         Nothing.
     """
     return {
+        "contract_version": contract.CONTRACT_VERSION,
         "generated_at": generated_at,
         "model_version": model_version,
         "dataset_version": dataset_version,
         "knobs": knobs,
         "intervals_present": intervals_present,
         "fixtures": list(fixtures),
+        "results": [] if results is None else list(results),
         "metrics": {} if metrics is None else metrics,
     }
 
@@ -1323,7 +1524,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ``drivers.scrape_fixtures`` hint before its ``FileNotFoundError``
     propagates unchanged). The
     ``matches.parquet`` table is loaded and the name map built (D6),
-    the single :class:`drivers.predict.Predictor` is constructed
+    the completed results are built (:func:`export_results`) and any
+    upcoming spec whose ``match_id`` is already completed is dropped
+    (D15), the single :class:`drivers.predict.Predictor` is constructed
     **unconditionally** (D13's fatal path — no ``try`` around it, so
     the D10/temperature guards fire on every run, even an empty one),
     the model version is read softly (D17), the fixture loop runs
@@ -1366,7 +1569,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         ConfigError: If the ``narrative`` config section is missing or
             malformed — propagated from
             :func:`presentation.narrative.load_thresholds`, called once
-            before the fixture loop.
+            before the fixture loop; or if the ``results_scope``
+            config section is missing or malformed — propagated from
+            :func:`presentation.results.load_results_scope` via
+            :func:`export_results`.
+        ValueError: If the forecast log is malformed — propagated from
+            :func:`presentation.forecast_log.read_log` via
+            :func:`export_results`.
         ValueError: If the committed ``metrics_summary.json`` is present
             but malformed (invalid JSON or wrong shape) — propagated
             from :func:`presentation.metrics.load_metrics_summary`; a
@@ -1445,6 +1654,26 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     matches_df = evaluate.load_matches_table(output_dir, args.version)
     team_names = reshape.build_team_name_map(matches_df)
+
+    result_records, result_counts = export_results(
+        matches_df,
+        team_names,
+        output_dir=output_dir,
+        version=args.version,
+    )
+    result_ids = {record["match_id"] for record in result_records}
+    dropped_upcoming = 0
+    if result_ids:
+        kept_specs = [
+            spec for spec in specs if spec.match_id not in result_ids
+        ]
+        dropped_upcoming = len(specs) - len(kept_specs)
+        specs = kept_specs
+        if dropped_upcoming:
+            logger.info(
+                "dropped %d upcoming fixture(s) already completed",
+                dropped_upcoming,
+            )
 
     predictor_started = time.perf_counter()
     predictor = predict.Predictor(
@@ -1545,7 +1774,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "all %d exported per_map entries carry intervals", total_maps
         )
 
-    attempted = stats.n_records - stats.n_dropped_past
+    attempted = stats.n_records - stats.n_dropped_past - dropped_upcoming
     failed = stats.n_invalid + failures
     if attempted > 0 and failed / attempted > args.max_failure_fraction:
         raise ExportAbortedError(
@@ -1569,6 +1798,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         knobs=knobs,
         intervals_present=intervals_present,
         metrics=metrics_block,
+        results=result_records,
     )
     artifact_path = output_dir / args.version / ARTIFACT_FILENAME
     write_artifact(artifact, artifact_path)
@@ -1577,7 +1807,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "exported %d fixture(s) to %s (%s/%s): dropped_past=%d "
         "failed=%d intervals_present=%s model_version=%s "
         "dataset_version=%s null_interval_maps=%d/%d "
-        "predict_seconds=%.1f elapsed_seconds=%.1f",
+        "predict_seconds=%.1f elapsed_seconds=%.1f "
+        "results=%d results_no_forecast=%d results_failed=%d",
         len(fixtures),
         artifact_path,
         output_dir,
@@ -1591,6 +1822,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         total_maps,
         timings.get("predict_seconds", 0.0),
         time.perf_counter() - run_started,
+        result_counts["results"],
+        result_counts["results_no_forecast"],
+        result_counts["results_failed"],
     )
     return 0
 

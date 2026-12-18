@@ -57,8 +57,8 @@ from utils.config import (
 )
 
 # The canonical four-way outcome vocabulary, in ordinal order. Defined
-# locally because presentation/ may not import drivers.labels; a test
-# asserts equality with drivers.labels.OUTCOME_LABELS.
+# locally because presentation/ cannot depend on the label driver; a
+# test asserts equality with that driver's OUTCOME_LABELS constant.
 OUTCOME_LABELS = ("A-regulation", "A-OT", "B-OT", "B-regulation")
 
 # The no-forecast reason vocabulary (D22), in schema enum order.
@@ -319,7 +319,7 @@ def build_result_block(
             ``team2_id``).
         team_names: The ``team_id -> display name`` mapping used to
             resolve non-decider veto acting teams.
-        abbreviation_to_id: The vlq tag -> team id map passed through
+        abbreviation_to_id: The vlr.gg tag -> team id map passed through
             to :func:`resolve_veto_tags`.
 
     Returns:

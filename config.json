@@ -76,6 +76,9 @@
       "from": "2026-04-01"
     }
   },
+  "results_scope": {
+    "event_names": ["Valorant Champions 2026"]
+  },
   "narrative": {
     "min_vetos_backing": 2,
     "flip_min_p_played": 0.25,
