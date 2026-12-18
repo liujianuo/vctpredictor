@@ -63,6 +63,15 @@ if fit on the full data. A zero-variance training column standardizes
 to ``0.0`` for every row (its std is replaced by ``1.0`` to guard the
 divide-by-zero) rather than raising, since a degenerate/constant
 column is plausible at this data scale.
+
+**Region adjustment (M47.1b).** ``elo_differential`` is region-adjusted
+when the matches table spans >= 2 league regions (an as-of ridge region
+offset from cross-region maps, added into the existing Elo column — no
+new column, same :data:`FEATURE_NAMES` order); it is identical to the
+plain Elo differential otherwise (the v1 single-region fast path). Both
+builders accept a keyword-only ``region_offset_prior_sd`` (default
+:data:`features.elo.REGION_OFFSET_PRIOR_SD`); passing ``0.0`` disables
+the adjustment.
 """
 
 from __future__ import annotations
@@ -471,6 +480,8 @@ def build_feature_vector(
     matches_df: pd.DataFrame,
     maps_df: pd.DataFrame,
     player_map_stats_df: pd.DataFrame,
+    *,
+    region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
 ) -> np.ndarray:
     """Build the 13-feature vector for one map, in FEATURE_NAMES order.
 
@@ -521,6 +532,12 @@ def build_feature_vector(
             pass it — see this module's docstring and the consuming
             models' :func:`models.ordinal_logit.make_model_fn` /
             :func:`models.multinomial_logit.make_model_fn`).
+        region_offset_prior_sd: The Gaussian prior SD in Elo points for
+            the M47.1b region offset added into ``elo_differential``
+            (keyword-only; default
+            :data:`features.elo.REGION_OFFSET_PRIOR_SD`). ``0.0``
+            disables the adjustment; a single-region table takes the
+            fast path and leaves the Elo column untouched.
 
     Returns:
         A 13-vector numpy array of ``float`` in :data:`FEATURE_NAMES`
@@ -536,9 +553,10 @@ def build_feature_vector(
             hyperparameters are invalid, if the match row for
             ``(team1_id, team2_id, date)`` is not unique (see
             :func:`_match_id_for`), if a ``player_map_stats`` team name
-            matches neither side of its match, or if the two side names
-            of a match collide (all propagated from the individual
-            feature modules).
+            matches neither side of its match, if the two side names
+            of a match collide, or if ``region_offset_prior_sd`` or a
+            region-offset fit is invalid (all propagated from the
+            individual feature modules).
         KeyError: If any table lacks a required column (propagated from
             the individual feature modules / :func:`_match_id_for`).
         TypeError: If the query date is list-like (propagated from
@@ -558,7 +576,9 @@ def build_feature_vector(
     map_win_rate_diff = map_win_a - map_win_b
 
     # 2. elo_differential — signed A-minus-B already, from one shared
-    #    league replay.
+    #    league replay. M47.1b adds the as-of region offset (0.0 on the
+    #    v1 single-region fast path or when unknown/same region), into
+    #    the existing Elo column.
     elo_diff = elo.elo_differential(
         team1_id,
         team2_id,
@@ -568,6 +588,18 @@ def build_feature_vector(
         k=elo.DEFAULT_K,
         initial_rating=elo.INITIAL_RATING,
     ).differential
+    region_adj = elo.region_offset_adjustment(
+        team1_id,
+        team2_id,
+        date,
+        matches_df,
+        maps_df,
+        k=elo.DEFAULT_K,
+        initial_rating=elo.INITIAL_RATING,
+        prior_sd=region_offset_prior_sd,
+    )
+    if region_adj != 0.0:
+        elo_diff += region_adj
 
     # 3. ot_rate_diff — heavily-shrunk team OT rate, A minus B.
     ot_a = closeness.team_ot_rate(
@@ -778,6 +810,8 @@ def build_feature_matrix(
     matches_df: pd.DataFrame,
     maps_df: pd.DataFrame,
     player_map_stats_df: pd.DataFrame,
+    *,
+    region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
 ) -> np.ndarray:
     """Build the 13-feature design matrix for a whole row table at once.
 
@@ -832,6 +866,12 @@ def build_feature_matrix(
         maps_df: The materialised ``maps`` table.
         player_map_stats_df: The materialised ``player_map_stats``
             table.
+        region_offset_prior_sd: The Gaussian prior SD in Elo points for
+            the M47.1b region offset added into ``elo_differential``
+            (keyword-only; default
+            :data:`features.elo.REGION_OFFSET_PRIOR_SD`). ``0.0``
+            disables the adjustment; a single-region table takes the
+            fast path and leaves the Elo column untouched.
 
     Returns:
         An ``(n, 13)`` numpy array of ``float`` in
@@ -844,9 +884,10 @@ def build_feature_matrix(
         ValueError: If a feature computation fails (null/tied scores,
             invalid hyperparameters, a missing or ambiguous match row,
             round-detail validation, roster/name or first-blood
-            conservation violations, unparseable dates — all propagated
-            from the individual feature modules, which validate the
-            whole league once up front on the batched path).
+            conservation violations, unparseable dates, or an invalid
+            region-offset prior SD / fit — all propagated from the
+            individual feature modules, which validate the whole league
+            once up front on the batched path).
         ConfigError: If a map name is not a string (propagated from
             :func:`utils.config.normalize_map_name` via the feature
             modules).
@@ -866,12 +907,25 @@ def build_feature_matrix(
     )
     # 2. elo_differential — signed A-minus-B from one shared league
     #    replay (the ledger path replays once for the whole table).
+    #    M47.1b adds the as-of region offset into the existing Elo
+    #    column (0.0 on the v1 single-region fast path).
     elo_diff = elo.batched_elo_differential(
         rows_df,
         matches_df,
         maps_df,
         k=elo.DEFAULT_K,
         initial_rating=elo.INITIAL_RATING,
+    )
+    region_adj = elo.batched_region_offset_adjustment(
+        rows_df,
+        matches_df,
+        maps_df,
+        k=elo.DEFAULT_K,
+        initial_rating=elo.INITIAL_RATING,
+        prior_sd=region_offset_prior_sd,
+    )
+    elo_diff = np.where(
+        region_adj != 0.0, elo_diff + region_adj, elo_diff
     )
     # 3. ot_rate_diff — heavily-shrunk team OT rate, A minus B.
     ot_rate_diff = closeness.batched_ot_rate_diff(

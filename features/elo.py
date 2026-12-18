@@ -104,6 +104,52 @@ multi-team shape it was not designed for would be more fragile than a
 two-mask duplicate. A candidate ``matches_as_of_all``/
 ``maps_as_of_all`` (all-teams) extension of ``utils.asof`` is flagged
 for a later milestone if a third consumer appears.
+
+**Region offset (M47.1b) — cross-region forecasting minimum.** A
+Champions map between teams from different leagues needs an Elo-scale
+correction the raw differential cannot supply. The offset is a ridge
+Bradley-Terry fit, in Elo points, from cross-region maps played
+strictly before the row date, shrunk toward 0. The design decisions
+are:
+
+- **Team league region** (:func:`team_league_regions`) is a static
+  franchise attribute read from all completed matches with a non-null
+  ``region`` other than ``"international"``: exactly one region per
+  team, two or more raise ``ValueError``. It uses all league rows, not
+  as-of rows (no results are used; Masters Santiago precedes every
+  2026 league match). A team with no league match is unknown.
+- **Fit as of D** (:func:`region_offsets_as_of`) uses cross-region
+  maps: finished maps of completed matches dated strictly before D
+  whose two teams have known, different league regions. For each map,
+  ``y = 1`` if team1 won and ``d`` is the as-of Elo differential from
+  :func:`batched_elo_differential`. The minimised objective is
+  ``sum_i NLL(y_i, sigma(s * (d_i + o[r1_i] - o[r2_i]))) + sum_r o_r^2
+  / (2 * sd^2)`` with ``s = ln(10)/400``; a sum (not mean), so ``sd``
+  is a real Gaussian prior SD in Elo points. Newton's method from
+  ``o = 0`` stops at ``max|step| < 1e-10`` within 100 iterations;
+  non-convergence raises ``ValueError``. The ridge picks the
+  minimum-norm solution of the constant-shift invariance, so offsets
+  sum to ~0 on a connected graph.
+- **Default prior SD** :data:`REGION_OFFSET_PRIOR_SD = 50.0` Elo
+  points is chosen a priori (not tuned on Champions, which stays held
+  out). ``sd = 0.0`` disables the offset (all zeros, the no-offset
+  baseline arm and the P32 switch). A region with no cross maps gets
+  exactly 0.0; disconnected components are reported by the
+  connectivity fields on :class:`RegionOffsets`; an unknown team or a
+  same-region pairing gets adjustment exactly 0.0.
+- **Fast path / v1 invariance.** If the matches table has no
+  ``region`` column, or fewer than two distinct league regions among
+  completed matches, the adjustment is skipped entirely and the
+  Elo column is returned untouched. v1 (``region == "emea"``
+  everywhere) always takes this path, so its design matrix and every
+  downstream artifact stay bit-identical.
+- **Single-row memoisation.** :func:`region_offsets_as_of` memoises
+  results in a module-level dict keyed by ``(id(matches_df),
+  id(maps_df), date, k, initial_rating, prior_sd)`` storing
+  ``(matches_df, maps_df, result)`` and verifying ``is`` identity on a
+  hit (pinning the frames, the same accepted pattern as
+  ``utils.asof.cached_parsed_date_column``). The cache is capped at
+  4,096 entries and cleared when full.
 """
 
 from __future__ import annotations
@@ -145,6 +191,21 @@ _MAPS_REQUIRED = (
     TEAM2_SCORE_COL,
 )
 
+# Region-offset constants (M47.1b).
+REGION_COL = "region"
+INTERNATIONAL_REGION = "international"
+REGION_OFFSET_PRIOR_SD = 50.0
+_ELO_SCALE = math.log(10) / 400.0
+_OFFSET_MAX_ITER = 100
+_OFFSET_TOL = 1e-10
+_REGION_OFFSET_CACHE_MAX = 4096
+
+# Module-level memo cache for :func:`region_offsets_as_of`. Each entry
+# maps the (id(matches_df), id(maps_df), date, k, initial_rating,
+# prior_sd) key to (matches_df, maps_df, result); pinning the frames
+# prevents id reuse while the entry is alive. Cleared when full.
+_REGION_OFFSET_CACHE: dict[tuple, tuple] = {}
+
 
 @dataclass(frozen=True)
 class EloDifferential:
@@ -173,6 +234,53 @@ class EloDifferential:
     rating_b: float
     differential: float
     abs_differential: float
+
+
+@dataclass(frozen=True)
+class RegionOffsets:
+    """As-of cross-region Elo offsets plus connectivity diagnostics.
+
+    The M47.1b minimal connectivity block (an early slice of M47.5): it
+    carries the fitted offsets for every known league region and the
+    cross-region map/match graph they were fitted from.
+
+    Attributes:
+        date: The as-of cutoff, exactly as passed in (original string).
+        prior_sd: The Gaussian prior SD in Elo points used for the
+            ridge fit (``0.0`` means disabled: all offsets are 0.0).
+        offsets: Every known league region's fitted offset in Elo
+            points (``0.0`` when the region has no cross-region maps
+            before the cutoff).
+        n_cross_maps: Number of cross-region maps dated strictly
+            before the cutoff.
+        n_cross_matches: Number of distinct matches among those maps.
+        maps_by_region: Cross-region map appearances per known league
+            region (each cross map counts for both of its regions;
+            regions with no cross maps get ``0``).
+        pair_maps: Cross-region map counts per unordered region pair,
+            keyed ``"a|b"`` with ``a < b``.
+        pair_matches: Cross-region match counts per unordered region
+            pair, keyed ``"a|b"`` with ``a < b``.
+        components: Connected components of the region graph (a region
+            with no cross maps is its own singleton); sorted tuple of
+            sorted region tuples.
+        is_connected: Whether the region graph has at most one
+            connected component.
+        n_iter: Newton iterations used by the offset fit (``0`` when
+            nothing was fitted).
+    """
+
+    date: str
+    prior_sd: float
+    offsets: dict[str, float]
+    n_cross_maps: int
+    n_cross_matches: int
+    maps_by_region: dict[str, int]
+    pair_maps: dict[str, int]
+    pair_matches: dict[str, int]
+    components: tuple[tuple[str, ...], ...]
+    is_connected: bool
+    n_iter: int
 
 
 def _validate_k(k) -> float:
@@ -861,3 +969,683 @@ def elo_differential(
         differential=differential,
         abs_differential=abs(differential),
     )
+
+
+def _validate_prior_sd(prior_sd) -> float:
+    """Validate the region-offset prior SD and return it as a float.
+
+    The prior SD is a Gaussian prior standard deviation in Elo points
+    on every region offset. It must be a finite real ``>= 0``; ``0.0``
+    is the documented "disabled" switch. Bools and non-real values are
+    rejected rather than silently coerced.
+
+    Args:
+        prior_sd: The proposed prior SD. Any real number is coerced to
+            ``float``, except ``bool`` (rejected).
+
+    Returns:
+        ``prior_sd`` as a non-negative finite ``float``.
+
+    Raises:
+        ValueError: If ``prior_sd`` is a bool, cannot be coerced to a
+            float, or is NaN, infinite, or negative.
+    """
+    if type(prior_sd) is bool:
+        raise ValueError(
+            f"prior_sd must be a non-negative finite real, got {prior_sd!r}"
+        )
+    try:
+        value = float(prior_sd)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "prior_sd must be a non-negative finite real, "
+            f"got {prior_sd!r}"
+        ) from exc
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(
+            "prior_sd must be a non-negative finite real, "
+            f"got {prior_sd!r}"
+        )
+    return value
+
+
+def team_league_regions(matches_df: pd.DataFrame) -> dict[str, str]:
+    """Map every team id to its single league region.
+
+    Over completed matches whose ``region`` column is non-null and not
+    ``"international"``, each team id (``team1_id`` or ``team2_id``)
+    collects the set of regions it appeared under. Exactly one region
+    gives that region; two or more raise ``ValueError`` naming the team
+    and its regions. A team with no league match is absent (unknown).
+    When the table has no ``region`` column the result is ``{}`` (the
+    v1 fast path). Membership is treated as static franchise metadata,
+    so all league rows are used (not as-of rows); no results are read.
+
+    Args:
+        matches_df: The materialised ``matches`` table. Requires
+            ``team1_id``, ``team2_id`` and ``status`` when ``region``
+            is present.
+
+    Returns:
+        A ``dict`` mapping each team id to its league region string.
+
+    Raises:
+        KeyError: If ``region`` is present but ``team1_id``,
+            ``team2_id`` or ``status`` is missing.
+        ValueError: If any team appears under more than one league
+            region.
+    """
+    if REGION_COL not in matches_df.columns:
+        return {}
+    asof.require_columns(
+        matches_df,
+        (asof.TEAM1_ID_COL, asof.TEAM2_ID_COL, asof.STATUS_COL),
+        "matches_df",
+    )
+    completed = matches_df[
+        matches_df[asof.STATUS_COL] == asof.COMPLETED_STATUS
+    ]
+    regions_by_team: dict[str, set[str]] = {}
+    for row in completed.itertuples(index=False):
+        region = getattr(row, REGION_COL)
+        if pd.isna(region) or region == INTERNATIONAL_REGION:
+            continue
+        for team in (
+            getattr(row, asof.TEAM1_ID_COL),
+            getattr(row, asof.TEAM2_ID_COL),
+        ):
+            if pd.isna(team):
+                continue
+            regions_by_team.setdefault(team, set()).add(region)
+    result: dict[str, str] = {}
+    for team, team_regions in regions_by_team.items():
+        if len(team_regions) > 1:
+            raise ValueError(
+                f"team {team!r} spans multiple league regions: "
+                f"{sorted(team_regions)}"
+            )
+        result[team] = next(iter(team_regions))
+    return result
+
+
+def _spans_multiple_league_regions(matches_df: pd.DataFrame) -> bool:
+    """Cheaply check whether completed matches span >= 2 league regions.
+
+    The vectorised fast-path test shared by the single-row and batched
+    region-offset entry points, run before :func:`team_league_regions`
+    to avoid building anything on single-region tables (v1).
+
+    Args:
+        matches_df: The materialised ``matches`` table.
+
+    Returns:
+        ``True`` only when ``region`` is present and the completed,
+        non-international, non-null region values contain at least two
+        distinct regions; ``False`` otherwise (including a missing
+        ``region`` column).
+
+    Raises:
+        KeyError: If ``region`` is present but ``status`` is missing.
+    """
+    if REGION_COL not in matches_df.columns:
+        return False
+    completed = matches_df[
+        matches_df[asof.STATUS_COL] == asof.COMPLETED_STATUS
+    ]
+    if completed.empty:
+        return False
+    regions = completed[REGION_COL]
+    regions = regions[regions.notna() & (regions != INTERNATIONAL_REGION)]
+    return regions.nunique() >= 2
+
+
+def _sigmoid_array(z: np.ndarray) -> np.ndarray:
+    """Return the logistic sigmoid of an array, computed stably.
+
+    Splits the input on sign so ``exp`` never overflows: the positive
+    branch uses ``1 / (1 + exp(-z))`` and the negative branch uses
+    ``exp(z) / (1 + exp(z))``.
+
+    Args:
+        z: A numpy array of finite logits.
+
+    Returns:
+        A numpy array of the same shape with values in ``(0, 1)``.
+
+    Raises:
+        Nothing (total for finite inputs).
+    """
+    out = np.empty_like(z, dtype=float)
+    positive = z >= 0.0
+    out[positive] = 1.0 / (1.0 + np.exp(-z[positive]))
+    exp_z = np.exp(z[~positive])
+    out[~positive] = exp_z / (1.0 + exp_z)
+    return out
+
+
+def _region_components(
+    region_list: list[str], pairs: set[tuple[str, str]]
+) -> tuple[tuple[str, ...], ...]:
+    """Compute connected components of the region graph via union-find.
+
+    Nodes are every known league region; an edge is a region pair with
+    at least one cross-region map. A region with no cross maps is its
+    own singleton.
+
+    Args:
+        region_list: The known league regions (any order; output is
+            sorted).
+        pairs: Unordered region pairs (``a``, ``b`` with ``a < b``)
+            that have at least one cross-region map.
+
+    Returns:
+        A sorted tuple of sorted region tuples, one per component.
+
+    Raises:
+        Nothing (all nodes are valid strings from ``region_list``).
+    """
+    parent = {region: region for region in region_list}
+
+    def find(node: str) -> str:
+        """Return the union-find root of ``node``.
+
+        Args:
+            node: The region to locate.
+
+        Returns:
+            The root region of ``node``.
+
+        Raises:
+            Nothing (``node`` is a known region).
+        """
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for a, b in pairs:
+        root_a = find(a)
+        root_b = find(b)
+        if root_a != root_b:
+            parent[root_b] = root_a
+    grouped: dict[str, list[str]] = {}
+    for region in region_list:
+        grouped.setdefault(find(region), []).append(region)
+    components = tuple(
+        tuple(sorted(members)) for members in grouped.values()
+    )
+    return tuple(sorted(components))
+
+
+def _cross_region_maps(
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    regions: dict[str, str],
+    k: float,
+    initial_rating: float,
+) -> pd.DataFrame:
+    """Build the all-dates cross-region map table for the offset fit.
+
+    One row per finished map of a completed match whose two teams both
+    have a known league region and those regions differ. Computes each
+    map's as-of Elo differential with one
+    :func:`batched_elo_differential` call over those rows (the same
+    value the ``elo_differential`` feature uses). The rows are unordered
+    by date here; callers filter by the strict cutoff.
+
+    Args:
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        regions: The ``team_id -> league region`` mapping from
+            :func:`team_league_regions`.
+        k: The K-factor (already validated).
+        initial_rating: The starting rating (already validated).
+
+    Returns:
+        A ``pandas.DataFrame`` with columns ``match_id``, ``map_index``,
+        ``date``, ``r1``, ``r2``, ``y`` (1 if team1 won) and ``d``
+        (as-of Elo differential), one row per cross-region map; an
+        empty frame with those columns when there are none.
+
+    Raises:
+        KeyError: If either table lacks a required column (propagated
+            from ``utils.asof.require_columns``).
+        ValueError: If completed matches contain duplicate
+            ``match_id`` values, or any league map has a null/tied
+            score (propagated from :func:`batched_elo_differential`).
+    """
+    columns = [
+        asof.MATCH_ID_COL,
+        MAP_INDEX_COL,
+        asof.DATE_COL,
+        "r1",
+        "r2",
+        "y",
+        "d",
+    ]
+    asof.require_columns(matches_df, _MATCHES_REQUIRED, "matches_df")
+    completed = matches_df[
+        matches_df[asof.STATUS_COL] == asof.COMPLETED_STATUS
+    ]
+    if completed[asof.MATCH_ID_COL].duplicated().any():
+        raise ValueError(
+            "matches_df contains duplicate match_id values among the "
+            "completed rows; the region-offset map join would fan out"
+        )
+    finished_maps = maps_df[maps_df[asof.WINNER_COL].notna()][
+        [
+            asof.MATCH_ID_COL,
+            MAP_INDEX_COL,
+            TEAM1_SCORE_COL,
+            TEAM2_SCORE_COL,
+        ]
+    ]
+    join_frame = completed[
+        [
+            asof.MATCH_ID_COL,
+            asof.TEAM1_ID_COL,
+            asof.TEAM2_ID_COL,
+            asof.DATE_COL,
+        ]
+    ]
+    joined = finished_maps.merge(
+        join_frame, on=asof.MATCH_ID_COL, how="inner"
+    )
+    if joined.empty:
+        return pd.DataFrame(columns=columns)
+    r1 = joined[asof.TEAM1_ID_COL].map(regions)
+    r2 = joined[asof.TEAM2_ID_COL].map(regions)
+    mask = r1.notna() & r2.notna() & (r1 != r2)
+    sub = joined[mask].copy()
+    if sub.empty:
+        return pd.DataFrame(columns=columns)
+    sub["r1"] = r1[mask].to_numpy()
+    sub["r2"] = r2[mask].to_numpy()
+    sub["d"] = batched_elo_differential(
+        sub, matches_df, maps_df, k=k, initial_rating=initial_rating
+    )
+    sub["y"] = (
+        sub[TEAM1_SCORE_COL] > sub[TEAM2_SCORE_COL]
+    ).astype(int)
+    return sub[columns].reset_index(drop=True)
+
+
+def _fit_offsets(
+    sub: pd.DataFrame, region_list: list[str], prior_sd: float
+) -> tuple[np.ndarray, int]:
+    """Fit the ridge Bradley-Terry region offsets by Newton's method.
+
+    Minimises ``sum_i NLL(y_i, sigmoid(s * (d_i + o[r1_i] -
+    o[r2_i]))) + sum_r o_r^2 / (2 * sd^2)`` with ``s = ln(10)/400``
+    from ``o = 0``, stopping when ``max|step| < 1e-10`` (at most 100
+    iterations). An empty ``sub`` or ``prior_sd == 0`` returns zeros
+    and ``n_iter = 0``. The problem is strictly convex for a positive
+    SD, so Newton's method should always converge.
+
+    Args:
+        sub: Cross-region map rows with columns ``r1``, ``r2``, ``y``
+            and ``d`` (a date-filtered slice of
+            :func:`_cross_region_maps`).
+        region_list: The sorted known league regions defining the
+            offset vector order.
+        prior_sd: The Gaussian prior SD in Elo points (already
+            validated non-negative finite).
+
+    Returns:
+        A ``(offsets, n_iter)`` tuple: the fitted offset vector aligned
+        to ``region_list`` and the Newton iteration count.
+
+    Raises:
+        ValueError: If the Newton iteration does not converge within
+            100 iterations, or if ``sub`` names a region absent from
+            ``region_list``.
+    """
+    n_regions = len(region_list)
+    if sub.empty or prior_sd == 0.0 or n_regions == 0:
+        return np.zeros(n_regions, dtype=float), 0
+    index = {region: i for i, region in enumerate(region_list)}
+    try:
+        r1_idx = sub["r1"].map(index).to_numpy(dtype=int)
+        r2_idx = sub["r2"].map(index).to_numpy(dtype=int)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "cross-region map names a region absent from region_list"
+        ) from exc
+    n_rows = len(sub)
+    design = np.zeros((n_rows, n_regions), dtype=float)
+    positions = np.arange(n_rows)
+    design[positions, r1_idx] += 1.0
+    design[positions, r2_idx] -= 1.0
+    diffs = sub["d"].to_numpy(dtype=float)
+    outcomes = sub["y"].to_numpy(dtype=float)
+    ridge = 1.0 / (prior_sd * prior_sd)
+    offsets = np.zeros(n_regions, dtype=float)
+    identity = np.eye(n_regions, dtype=float)
+    for iteration in range(1, _OFFSET_MAX_ITER + 1):
+        logits = _ELO_SCALE * (diffs + design @ offsets)
+        probs = _sigmoid_array(logits)
+        grad = _ELO_SCALE * (design.T @ (probs - outcomes))
+        grad = grad + ridge * offsets
+        weights = probs * (1.0 - probs)
+        hess = (_ELO_SCALE ** 2) * (
+            design.T @ (design * weights[:, None])
+        )
+        hess = hess + ridge * identity
+        step = np.linalg.solve(hess, grad)
+        offsets = offsets - step
+        if float(np.max(np.abs(step))) < _OFFSET_TOL:
+            return offsets, iteration
+    raise ValueError(
+        "region offset Newton fit did not converge within "
+        f"{_OFFSET_MAX_ITER} iterations"
+    )
+
+
+def _compute_region_offsets(
+    date: str,
+    query: pd.Timestamp,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    k: float,
+    initial_rating: float,
+    prior_sd: float,
+) -> RegionOffsets:
+    """Compute the as-of region offsets and connectivity block.
+
+    The uncached core of :func:`region_offsets_as_of`: builds the team
+    league regions and the cross-region map table, filters the table to
+    maps dated strictly before ``query``, fits the offsets, and
+    assembles the connectivity diagnostics on :class:`RegionOffsets`.
+
+    Args:
+        date: The original cutoff string stored on the result.
+        query: The parsed cutoff timestamp (strict ``<`` filter).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        k: The validated K-factor.
+        initial_rating: The validated starting rating.
+        prior_sd: The validated prior SD.
+
+    Returns:
+        A :class:`RegionOffsets` for the cutoff.
+
+    Raises:
+        KeyError: If a table lacks a required column (propagated).
+        ValueError: If a team spans multiple league regions, completed
+            matches have duplicate ids, a league map has a null/tied
+            score, or the Newton fit does not converge (propagated).
+    """
+    regions = team_league_regions(matches_df)
+    region_list = sorted(set(regions.values()))
+    cross = _cross_region_maps(
+        matches_df, maps_df, regions, k, initial_rating
+    )
+    if cross.empty:
+        sub = cross
+    else:
+        parsed = asof.parse_date_column(cross[asof.DATE_COL])
+        sub = cross.loc[(parsed < query).to_numpy()].reset_index(drop=True)
+    offsets_arr, n_iter = _fit_offsets(sub, region_list, prior_sd)
+    offsets = {
+        region: float(offsets_arr[i])
+        for i, region in enumerate(region_list)
+    }
+    maps_by_region = {region: 0 for region in region_list}
+    pair_map_counts: dict[str, int] = {}
+    pair_match_ids: dict[str, set] = {}
+    pairs: set[tuple[str, str]] = set()
+    for row in sub.itertuples(index=False):
+        r1 = row.r1
+        r2 = row.r2
+        maps_by_region[r1] = maps_by_region.get(r1, 0) + 1
+        maps_by_region[r2] = maps_by_region.get(r2, 0) + 1
+        a, b = (r1, r2) if r1 < r2 else (r2, r1)
+        key = f"{a}|{b}"
+        pair_map_counts[key] = pair_map_counts.get(key, 0) + 1
+        pair_match_ids.setdefault(key, set()).add(row.match_id)
+        pairs.add((a, b))
+    pair_maps = dict(sorted(pair_map_counts.items()))
+    pair_matches = {
+        key: len(ids) for key, ids in sorted(pair_match_ids.items())
+    }
+    components = _region_components(region_list, pairs)
+    return RegionOffsets(
+        date=date,
+        prior_sd=prior_sd,
+        offsets=offsets,
+        n_cross_maps=int(len(sub)),
+        n_cross_matches=int(
+            sub[asof.MATCH_ID_COL].nunique() if not sub.empty else 0
+        ),
+        maps_by_region=dict(sorted(maps_by_region.items())),
+        pair_maps=pair_maps,
+        pair_matches=pair_matches,
+        components=components,
+        is_connected=len(components) <= 1,
+        n_iter=n_iter,
+    )
+
+
+def region_offsets_as_of(
+    date: str,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    *,
+    k: float = DEFAULT_K,
+    initial_rating: float = INITIAL_RATING,
+    prior_sd: float = REGION_OFFSET_PRIOR_SD,
+) -> RegionOffsets:
+    """Return the as-of cross-region Elo offsets and connectivity block.
+
+    Fits the ridge Bradley-Terry region offsets from cross-region maps
+    dated strictly before ``date`` (see the module docstring's
+    "Region offset (M47.1b)" section) and returns them with the
+    connectivity diagnostics on :class:`RegionOffsets`. Results are
+    memoised in a module-level cache keyed by ``(id(matches_df),
+    id(maps_df), date, k, initial_rating, prior_sd)``, storing the two
+    frames and the result and verifying ``is`` identity on a hit; the
+    cache is cleared when it reaches 4,096 entries. Dates are parsed
+    through :func:`utils.asof.parse_query_date` / :func:`parse_date_column`.
+
+    Args:
+        date: The as-of cutoff; cross-region maps dated equal to or
+            after this are excluded (strict ``<``).
+        matches_df: The materialised ``matches`` table (may carry
+            ``region``; without it every offset is 0.0).
+        maps_df: The materialised ``maps`` table.
+        k: The K-factor for the as-of Elo differentials (validated).
+        initial_rating: The starting rating (validated).
+        prior_sd: The Gaussian prior SD in Elo points (validated;
+            ``0.0`` disables the offset fit).
+
+    Returns:
+        A :class:`RegionOffsets` for the cutoff.
+
+    Raises:
+        ValueError: If ``k``/``initial_rating``/``prior_sd`` is
+            invalid; if the query date or a cross-region row date is
+            null/unparseable/timezone-aware; if a team spans multiple
+            league regions; if completed matches contain duplicate
+            ``match_id`` values; if a league map has a null/tied score;
+            or if the Newton fit does not converge.
+        KeyError: If a table lacks a required column (propagated).
+        TypeError: If the query date is list-like (propagated from
+            :func:`utils.asof.parse_query_date`).
+    """
+    prior = _validate_prior_sd(prior_sd)
+    k_value = _validate_k(k)
+    initial = _validate_initial_rating(initial_rating)
+    query = asof.parse_query_date(date)
+    key = (id(matches_df), id(maps_df), date, k_value, initial, prior)
+    entry = _REGION_OFFSET_CACHE.get(key)
+    if (
+        entry is not None
+        and entry[0] is matches_df
+        and entry[1] is maps_df
+    ):
+        return entry[2]
+    result = _compute_region_offsets(
+        date,
+        query,
+        matches_df,
+        maps_df,
+        k_value,
+        initial,
+        prior,
+    )
+    if len(_REGION_OFFSET_CACHE) >= _REGION_OFFSET_CACHE_MAX:
+        _REGION_OFFSET_CACHE.clear()
+    _REGION_OFFSET_CACHE[key] = (matches_df, maps_df, result)
+    return result
+
+
+def region_offset_adjustment(
+    team1_id: str,
+    team2_id: str,
+    date: str,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    *,
+    k: float = DEFAULT_K,
+    initial_rating: float = INITIAL_RATING,
+    prior_sd: float = REGION_OFFSET_PRIOR_SD,
+) -> float:
+    """Return the single-row region-offset adjustment in Elo points.
+
+    The adjustment is ``offsets[r1] - offsets[r2]`` from
+    :func:`region_offsets_as_of` at ``date``. It is exactly 0.0 when
+    either team's region is unknown, both teams share a region,
+    ``prior_sd == 0.0``, or the v1 fast path applies (no ``region``
+    column or fewer than two league regions among completed matches).
+
+    Args:
+        team1_id: Team 1's stable id.
+        team2_id: Team 2's stable id.
+        date: The as-of cutoff (strict ``<``).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        k: The K-factor for the as-of Elo differentials (validated).
+        initial_rating: The starting rating (validated).
+        prior_sd: The Gaussian prior SD in Elo points (validated).
+
+    Returns:
+        The adjustment in Elo points (``0.0`` on the no-op cases).
+
+    Raises:
+        ValueError: If ``k``/``initial_rating``/``prior_sd`` is
+            invalid, or any error propagated from
+            :func:`region_offsets_as_of`.
+        KeyError: If a table lacks a required column (propagated).
+        TypeError: If the query date is list-like (propagated).
+    """
+    prior = _validate_prior_sd(prior_sd)
+    k_value = _validate_k(k)
+    initial = _validate_initial_rating(initial_rating)
+    if prior == 0.0 or not _spans_multiple_league_regions(matches_df):
+        return 0.0
+    regions = team_league_regions(matches_df)
+    r1 = regions.get(team1_id)
+    r2 = regions.get(team2_id)
+    if r1 is None or r2 is None or r1 == r2:
+        return 0.0
+    offsets = region_offsets_as_of(
+        date,
+        matches_df,
+        maps_df,
+        k=k_value,
+        initial_rating=initial,
+        prior_sd=prior,
+    ).offsets
+    return offsets[r1] - offsets[r2]
+
+
+def batched_region_offset_adjustment(
+    rows_df: pd.DataFrame,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    *,
+    k: float = DEFAULT_K,
+    initial_rating: float = INITIAL_RATING,
+    prior_sd: float = REGION_OFFSET_PRIOR_SD,
+) -> np.ndarray:
+    """Return per-row region-offset adjustments (batched sibling).
+
+    The v1 fast path (no ``region`` column, fewer than two league
+    regions, or ``prior_sd == 0.0``) returns zeros without building
+    anything. Otherwise the cross-region map table is built once and
+    the offset fit runs once per distinct row date (cached inside the
+    call), then each row's ``offsets[r1] - offsets[r2]`` is written; a
+    row whose region is unknown or shared gets exactly 0.0. Exact
+    parity with :func:`region_offset_adjustment` holds because both
+    paths use the same cross table, region order and Newton fit.
+
+    Args:
+        rows_df: The row table; needs ``team1_id``, ``team2_id`` and
+            ``date`` columns. Row order is preserved in the output.
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        k: The K-factor for the as-of Elo differentials (validated).
+        initial_rating: The starting rating (validated).
+        prior_sd: The Gaussian prior SD in Elo points (validated).
+
+    Returns:
+        A ``(n,)`` numpy array of ``float`` adjustments in Elo points.
+
+    Raises:
+        KeyError: If a table lacks a required column (propagated).
+        ValueError: If ``k``/``initial_rating``/``prior_sd`` is
+            invalid; if any row date is null/unparseable/timezone-aware
+            (when its regions differ); or the fit errors propagated
+            from :func:`_compute_region_offsets`'s helpers.
+        TypeError: If a row date is list-like (propagated).
+    """
+    prior = _validate_prior_sd(prior_sd)
+    k_value = _validate_k(k)
+    initial = _validate_initial_rating(initial_rating)
+    asof.require_columns(
+        rows_df,
+        (asof.TEAM1_ID_COL, asof.TEAM2_ID_COL, asof.DATE_COL),
+        "rows_df",
+    )
+    n_rows = len(rows_df)
+    out = np.zeros(n_rows, dtype=float)
+    if n_rows == 0 or prior == 0.0:
+        return out
+    if not _spans_multiple_league_regions(matches_df):
+        return out
+    regions = team_league_regions(matches_df)
+    region_list = sorted(set(regions.values()))
+    cross = _cross_region_maps(
+        matches_df, maps_df, regions, k_value, initial
+    )
+    cross_dates = (
+        None
+        if cross.empty
+        else asof.parse_date_column(cross[asof.DATE_COL]).to_numpy()
+    )
+    fits: dict = {}
+    team1_values = rows_df[asof.TEAM1_ID_COL].tolist()
+    team2_values = rows_df[asof.TEAM2_ID_COL].tolist()
+    date_values = rows_df[asof.DATE_COL].tolist()
+    for i in range(n_rows):
+        r1 = regions.get(team1_values[i])
+        r2 = regions.get(team2_values[i])
+        if r1 is None or r2 is None or r1 == r2:
+            continue
+        row_date = date_values[i]
+        if row_date not in fits:
+            query = asof.parse_query_date(row_date)
+            if cross.empty:
+                sub = cross
+            else:
+                sub = cross.loc[cross_dates < query.to_datetime64()]
+            offsets_arr, _n_iter = _fit_offsets(
+                sub.reset_index(drop=True), region_list, prior
+            )
+            fits[row_date] = {
+                region: float(offsets_arr[j])
+                for j, region in enumerate(region_list)
+            }
+        offsets = fits[row_date]
+        out[i] = offsets[r1] - offsets[r2]
+    return out
