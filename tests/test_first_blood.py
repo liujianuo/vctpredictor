@@ -2,9 +2,10 @@
 
 Covers the two estimators (``team_overall_first_blood_rate`` /
 ``team_map_first_blood_rate``) and their Beta-posterior dataclasses, the
-two hard invariants (a null ``first_kills``/``first_deaths`` in a
-resolved roster raises; a per-map ``sum(first_kills) !=
-sum(first_deaths)`` over the full group raises), the exact-``0.5``
+two data-quality skip rules (a null ``first_kills``/``first_deaths`` in
+a group and a per-map ``sum(first_kills) != sum(first_deaths)`` over the
+full group each contribute nothing and are counted in ``maps_skipped``,
+on both the single-row and batched paths), the exact-``0.5``
 identity (the inner prior is the literal
 :data:`LEAGUE_FIRST_BLOOD_RATE` constant, never re-derived from data),
 the shrinkage-behaviour contracts (zero history -> full shrinkage, small
@@ -553,26 +554,64 @@ def _cv_scenario(n_matches=70):
 
 
 # --------------------------------------------------------------------------
-# the two hard invariants
+# the two skip-and-count data-quality rules
 # --------------------------------------------------------------------------
 
 
-def test_null_first_kills_in_roster_raises_value_error():
-    # A null first_kills value in the resolved roster must fail loudly
-    # (the no-nulls hard invariant), not be silently summed as zero.
-    matches, maps, pms, _query = _core_tables()
-    pms.loc[
-        (pms["match_id"] == "m1") & (pms["team_name"] == "Alpha"),
+def test_null_first_kills_map_is_skipped_single_and_batched():
+    # A map with a null first_kills value contributes nothing: the result
+    # equals the same table with that map's player rows removed, on both
+    # the single-row and batched paths, and the map is counted skipped.
+    matches, maps, pms, query = _core_tables()
+    pms_null = pms.copy()
+    pms_null.loc[
+        (pms_null["match_id"] == "m1")
+        & (pms_null["team_name"] == "Alpha"),
         "first_kills",
     ] = None
-    with pytest.raises(ValueError, match="null"):
-        fb.team_overall_first_blood_rate("T1", _query, matches, maps, pms)
+    pms_removed = pms[pms["match_id"] != "m1"].reset_index(drop=True)
+
+    got = fb.team_overall_first_blood_rate(
+        "T1", query, matches, maps, pms_null
+    )
+    expected = fb.team_overall_first_blood_rate(
+        "T1", query, matches, maps, pms_removed
+    )
+    assert got.first_kills == expected.first_kills
+    assert got.first_deaths == expected.first_deaths
+    assert got.mean == expected.mean
+    assert got.maps_skipped == expected.maps_skipped >= 1
+
+    got_map = fb.team_map_first_blood_rate(
+        "T1", "Haven", query, matches, maps, pms_null, fb.BEST_K
+    )
+    expected_map = fb.team_map_first_blood_rate(
+        "T1", "Haven", query, matches, maps, pms_removed, fb.BEST_K
+    )
+    assert got_map.mean == expected_map.mean
+    assert got_map.maps_skipped == expected_map.maps_skipped >= 1
+
+    rows_df = pd.DataFrame(
+        [
+            {"team1_id": "T1", "team2_id": "T2", "map_name": "Haven",
+             "date": query},
+            {"team1_id": "T1", "team2_id": "T4", "map_name": "Bind",
+             "date": _stamp(4)},
+        ]
+    )
+    got_batched = fb.batched_first_blood_diff(
+        rows_df, matches, maps, pms_null
+    )
+    expected_batched = fb.batched_first_blood_diff(
+        rows_df, matches, maps, pms_removed
+    )
+    assert np.array_equal(got_batched, expected_batched)
 
 
-def test_conservation_violation_raises_value_error():
+def test_conservation_violation_map_is_skipped_single_and_batched():
     # A map whose full-group sums violate sum(first_kills) ==
-    # sum(first_deaths) (here 10 + 5 = 15 vs 5 + 5 = 10) must raise the
-    # conservation ValueError naming the map, not silently proceed.
+    # sum(first_deaths) contributes nothing: the result equals the same
+    # table with that map's player rows removed, single-row and batched.
     match = {
         "match_id": "m1",
         "date": _stamp(0),
@@ -585,11 +624,51 @@ def test_conservation_violation_raises_value_error():
         "t2_fk": 5,
         "t2_fd": 5,
     }
-    matches, maps, pms = _scenario([match])
-    query = _stamp(1)
-    with pytest.raises(ValueError, match="conservation") as excinfo:
-        fb.team_overall_first_blood_rate("T1", query, matches, maps, pms)
-    assert "m1" in str(excinfo.value)
+    second = {
+        "match_id": "m2",
+        "date": _stamp(1),
+        "team1_id": "T1",
+        "team2_id": "T3",
+        "team1_name": "Alpha",
+        "team2_name": "Gamma",
+        "t1_fk": 8,
+        "t1_fd": 6,
+        "t2_fk": 6,
+        "t2_fd": 8,
+    }
+    matches, maps, pms = _scenario([match, second])
+    query = _stamp(2)
+    pms_removed = pms[pms["match_id"] != "m1"].reset_index(drop=True)
+
+    got = fb.team_overall_first_blood_rate(
+        "T1", query, matches, maps, pms
+    )
+    expected = fb.team_overall_first_blood_rate(
+        "T1", query, matches, maps, pms_removed
+    )
+    assert got.first_kills == expected.first_kills == 8
+    assert got.first_deaths == expected.first_deaths == 6
+    assert got.mean == expected.mean
+    assert got.maps_skipped == expected.maps_skipped >= 1
+
+    got_map = fb.team_map_first_blood_rate(
+        "T1", "Haven", query, matches, maps, pms, fb.BEST_K
+    )
+    expected_map = fb.team_map_first_blood_rate(
+        "T1", "Haven", query, matches, maps, pms_removed, fb.BEST_K
+    )
+    assert got_map.mean == expected_map.mean
+    assert got_map.maps_skipped == expected_map.maps_skipped >= 1
+
+    rows_df = pd.DataFrame(
+        [{"team1_id": "T1", "team2_id": "T3", "map_name": "Haven",
+          "date": query}]
+    )
+    got_batched = fb.batched_first_blood_diff(rows_df, matches, maps, pms)
+    expected_batched = fb.batched_first_blood_diff(
+        rows_df, matches, maps, pms_removed
+    )
+    assert np.array_equal(got_batched, expected_batched)
 
 
 # --------------------------------------------------------------------------
@@ -1173,10 +1252,10 @@ def test_batched_first_blood_diff_bit_exact_parity():
     assert np.array_equal(got, expected)
 
 
-def test_batched_first_blood_conservation_violation_still_raises():
-    # The batched path's one-time group validation must still raise the
-    # conservation ValueError when a corrupt fixture group violates the
-    # per-map invariant, exactly as the single-row path does.
+def test_batched_first_blood_conservation_violation_is_skipped():
+    # The batched path's one-time group check skips a non-conserving map
+    # (contributes nothing) exactly as the single-row path does, rather
+    # than raising.
     matches_df, maps_df, pms_df, _query = _core_tables()
     pms_bad = pms_df.copy()
     # Break conservation on m1's team1 side (Alpha: fk 11 -> 20; the
@@ -1187,5 +1266,9 @@ def test_batched_first_blood_conservation_violation_still_raises():
         [{"team1_id": "T1", "team2_id": "T2", "map_name": "Haven",
           "date": _stamp(4)}]
     )
-    with pytest.raises(ValueError, match="conservation"):
-        fb.batched_first_blood_diff(rows_df, matches_df, maps_df, pms_bad)
+    got = fb.batched_first_blood_diff(rows_df, matches_df, maps_df, pms_bad)
+    pms_removed = pms_df[pms_df["match_id"] != "m1"].reset_index(drop=True)
+    expected = fb.batched_first_blood_diff(
+        rows_df, matches_df, maps_df, pms_removed
+    )
+    assert np.array_equal(got, expected)

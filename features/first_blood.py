@@ -46,30 +46,35 @@ M38.1-M38.3; this milestone was explicitly built in parallel against
 ``player_map_stats`` and must not import it just because the allowance
 exists).
 
-**Two hard invariants, asserted; one soft fact, documented only
-(decision 4).** (a) *No nulls* in ``first_kills``/``first_deaths``: each
-resolved group's two columns are null-checked before any sum (the
-resolved roster is a subset of the group, so this subsumes the
-roster-level check the roadmap asks for, and it keeps the conservation
-sums well-defined), and a null raises ``ValueError`` — the source data
-is clean (0 nulls in v1), so this is defensive fail-loud coverage, not
-a live-data fix. (b)
+**Two data-quality invariants, skipped-and-counted; one soft fact,
+documented only (decision 4, updated by M47.1b).** (a) *No nulls* in
+``first_kills``/``first_deaths``: each resolved group's two columns are
+null-checked before any sum (the resolved roster is a subset of the
+group, so this subsumes the roster-level check the roadmap asks for,
+and it keeps the conservation sums well-defined); a null anywhere in
+the full group returns ``None`` (the same skip-and-count signal as an
+absent group), so the map contributes nothing and is counted in
+``maps_skipped`` — the ``player_form`` skip-and-count precedent. This
+is required by ``world2026`` (27 null maps) and v2 (2 null maps); v1
+has 0, so v1 is unaffected. (b)
 *Per-map conservation* ``Σ FK == Σ FD`` over the **full**
 ``(match_id, map_index)`` group (both teams' up-to-10 rows): FK on one
 side is definitionally an FD on the other (a round's first-kill event
 always has exactly one killer and exactly one victim, on opposite
 teams), so the two totals are two countings of the same event set and
 must be exactly equal; the check runs at the group-lookup site, before
-roster filtering, and a violation raises ``ValueError`` naming the
-offending ``(match_id, map_index)``. The *rounds-agreement* fact
-(``Σ FK`` over both teams ≈ the map's rounds played) is **not** asserted
-anywhere — it is recorded in the Data-shape findings below as a soft
-observation only (per the roadmap-reading ambiguity #6 in the task
-brief).
+roster filtering, and a violation also returns ``None`` (skip-and-count;
+no exception naming the map is raised any more). The team-name
+reconciliation (:func:`features._shared._validated_roster`) still
+raises ``ValueError``. The *rounds-agreement* fact (``Σ FK`` over both
+teams ≈ the map's rounds played) is **not** asserted anywhere — it is
+recorded in the Data-shape findings below as a soft observation only
+(per the roadmap-reading ambiguity #6 in the task brief).
 
 **The exact-``0.5`` league identity — why the inner prior is a literal
 constant (decision 6/Ground truth).** Because ``Σ FK == Σ FD`` holds on
-every individual map, it holds on the sum over *any* subset of maps (a
+every individual conserved map (non-conserving maps are skipped and
+contribute nothing), it holds on the sum over *any* subset of maps (a
 sum of exact equalities is exact) — including every as-of pool at every
 cutoff date. The league-wide pooled first-blood rate
 ``ΣFK / (ΣFK + ΣFD)`` is therefore **exactly ``0.5``, always, by
@@ -142,8 +147,10 @@ a match-712803 team is exactly 2.
 ``maps.parquet`` (244 rows) + ``matches.parquet`` (98 rows), no as-of
 filter):**
 
-- **No nulls.** ``first_kills``/``first_deaths`` have 0 null values
-  across all 2420 ``player_map_stats`` rows.
+- **No nulls in v1.** ``first_kills``/``first_deaths`` have 0 null
+  values across all 2420 ``player_map_stats`` rows. (``world2026`` has
+  27 null maps and 1 conservation-violating map, 701052 map 0; these
+  are skipped-and-counted by the M47.1b skip rule.)
 - **Exactly 5 players per ``(match_id, map_index, team_name)`` group**,
   every time (484 groups, all size 5) — "summed over the map's five
   players" is a literal, universal shape in v1, not just the common
@@ -506,18 +513,18 @@ def _side_counts_from_group(
 
     The shared per-map resolver behind both the team-level aggregators
     and :func:`select_k`'s validation-instance collector (plan decision
-    4, steps in one place). It enforces the two hard invariants on the
-    group: (a) the **no-nulls check** runs first over the full group's
-    ``first_kills``/``first_deaths`` columns — a null anywhere in the
-    group (including the opponent's rows, which the conservation check
-    below must sum) raises ``ValueError``; this subsumes the resolved-
-    roster check, since the roster is a subset of the group; (b) the
+    4, steps in one place). It applies the two data-quality checks as
+    skip-and-count (M47.1b, decision D4): (a) the **no-nulls check**
+    runs first over the full group's ``first_kills``/``first_deaths``
+    columns — a null anywhere in the group (including the opponent's
+    rows, which the conservation check below must sum) returns ``None``
+    so the map is skipped-and-counted; this subsumes the resolved-
+    roster check, since the roster is a subset of the group. (b) The
     **conservation check** then runs on the full (now null-free) group
     (both teams' up-to-10 rows — it needs both sides present, so it
     runs here at the group site, before any roster filtering): if
-    ``sum(first_kills) != sum(first_deaths)`` over the whole group, a
-    ``ValueError`` naming the offending ``(match_id, map_index)`` is
-    raised. The group is then passed through
+    ``sum(first_kills) != sum(first_deaths)`` over the whole group, it
+    also returns ``None``. The group is then passed through
     :func:`features._shared._validated_roster` (the fail-loud
     team-name reconciliation: a row whose ``team_name`` matches neither
     side of the match raises). An empty resolved roster (the group
@@ -533,44 +540,33 @@ def _side_counts_from_group(
             (``team1_name`` if the team was team1 else ``team2_name``).
         valid_names: The match's two side names
             (``{team1_name, team2_name}``).
-        match_id: The match id (used in error messages).
-        map_index: The map index (used in error messages).
+        match_id: The match id (passed through to the roster
+            reconciliation's error message).
+        map_index: The map index (passed through to the roster
+            reconciliation's error message).
 
     Returns:
         A ``(first_kills, first_deaths)`` tuple of ``int`` for the
-        queried team's roster rows, or ``None`` when the queried team has
-        no rows in the group (skip-and-count case).
+        queried team's roster rows, or ``None`` when the map is skipped
+        and counted: the group has any null ``first_kills``/
+        ``first_deaths`` value, the full group's ``sum(first_kills)``
+        differs from ``sum(first_deaths)``, or the queried team has no
+        rows in the group.
 
     Raises:
-        ValueError: If any ``first_kills``/``first_deaths`` value in the
-            full group is null (no-nulls hard invariant); if the full
-            group's ``sum(first_kills)`` differs from
-            ``sum(first_deaths)`` (per-map conservation violation; the
-            message names the ``(match_id, map_index)`` and both sums);
-            or if any row's ``team_name`` matches neither side of the
-            match (propagated from :func:`_validated_roster`).
+        ValueError: If any row's ``team_name`` matches neither side of
+            the match (propagated from :func:`_validated_roster`; the
+            name reconciliation still fails loud).
     """
     if (
         group[FIRST_KILLS_COL].isna().any()
         or group[FIRST_DEATHS_COL].isna().any()
     ):
-        raise ValueError(
-            f"player_map_stats for match {match_id!r} map_index {map_index} "
-            "contains a null first_kills/first_deaths value; the no-nulls "
-            "hard invariant requires every value in the full group to be "
-            "present (a null would also poison the conservation sums)"
-        )
+        return None
     group_fk = int(group[FIRST_KILLS_COL].sum())
     group_fd = int(group[FIRST_DEATHS_COL].sum())
     if group_fk != group_fd:
-        raise ValueError(
-            f"player_map_stats for match {match_id!r} map_index {map_index} "
-            "violates the per-map first-blood conservation invariant: "
-            f"sum(first_kills) == {group_fk} != sum(first_deaths) == "
-            f"{group_fd} over the full group (both teams); FK on one side "
-            "is definitionally an FD on the other, so the two totals must "
-            "be exactly equal"
-        )
+        return None
     roster = _validated_roster(
         group, resolved_name, valid_names, match_id, map_index
     )
@@ -625,9 +621,10 @@ def _team_first_bloods(
     strictly-earlier maps through :func:`utils.asof.maps_as_of` (never by
     reading the Parquet tables directly), resolves each as-of map's
     ``(match_id, map_index)`` group in ``player_map_stats_df`` and passes
-    it through :func:`_side_counts_from_group` (conservation check on the
-    full group, then roster validation/name reconciliation, then the
-    no-nulls check) to get the queried team's roster-summed pair. When
+    it through :func:`_side_counts_from_group` (no-nulls and
+    conservation skip checks on the full group, then roster
+    validation/name reconciliation) to get the queried team's
+    roster-summed pair. When
     ``map_name`` is given the as-of frame is first filtered to that map
     (both sides normalized through
     :func:`utils.config.normalize_map_name`, matching
@@ -671,10 +668,10 @@ def _team_first_bloods(
             ``team1_name``/``team2_name``, ``map_index``, ``map_name``
             (when a map filter is requested) and the
             ``player_map_stats`` columns).
-        ValueError: If a group violates the conservation or no-nulls hard
-            invariants, or carries a ``team_name`` matching neither side
-            of its match (see :func:`_side_counts_from_group` /
-            :func:`features._shared._validated_roster`); if a match's two
+        ValueError: If a group carries a ``team_name`` matching neither
+            side of its match (see :func:`_side_counts_from_group` /
+            :func:`features._shared._validated_roster`; null or
+            non-conserving groups are skipped); if a match's two
             side names are identical (see
             :func:`features._shared._build_match_name_lookup`); or if the
             query date or a row date is null/unparseable/timezone-aware
@@ -783,10 +780,11 @@ def team_overall_first_blood_rate(
     Raises:
         ValueError: If ``k`` is not a positive finite real number (see
             :func:`features._shared._validate_k`); if an as-of map's
-            group violates the conservation/no-nulls invariants or the
-            team-name reconciliation (see :func:`_team_first_bloods`); or
-            if the query date or a row date is null/unparseable/
-            timezone-aware (propagated from the as-of helpers).
+            group fails the team-name reconciliation (see
+            :func:`_team_first_bloods`; null/non-conserving groups are
+            skipped-and-counted, not raised); or if the query date or a
+            row date is null/unparseable/timezone-aware (propagated from
+            the as-of helpers).
         KeyError: If either table lacks a required column (propagated
             from the as-of helpers).
         TypeError: If the query date is list-like (propagated from the
@@ -879,10 +877,11 @@ def team_map_first_blood_rate(
     Raises:
         ValueError: If ``k`` is not a positive finite real number (see
             :func:`features._shared._validate_k`); if an as-of map's
-            group violates the conservation/no-nulls invariants or the
-            team-name reconciliation (see :func:`_team_first_bloods`); or
-            if the query date or a row date is null/unparseable/
-            timezone-aware (propagated from the as-of helpers).
+            group fails the team-name reconciliation (see
+            :func:`_team_first_bloods`; null/non-conserving groups are
+            skipped-and-counted, not raised); or if the query date or a
+            row date is null/unparseable/timezone-aware (propagated from
+            the as-of helpers).
         KeyError: If either table lacks a required column (propagated
             from the as-of helpers; includes ``map_name``).
         TypeError: If the query date is list-like (propagated from the
@@ -943,12 +942,13 @@ def _collect_validation_instances(
     estimate, the same "both sides are independent instances" convention
     as M13's assumption 8). Each side's pair comes from the map's
     ``player_map_stats`` group through :func:`_side_counts_from_group`,
-    so the two hard invariants (per-map conservation on the full group;
-    no nulls on the resolved roster) apply to validation maps exactly as
-    they do to as-of history. A validation map with no ``player_map_stats``
-    group at all (the real 242/244 gap) contributes no instance for
-    either side — it is skipped, not raised; a side whose roster is empty
-    inside a present group contributes no instance for that side.
+    so the no-nulls and per-map conservation skip rules apply to
+    validation maps exactly as they do to as-of history. A validation
+    map with no ``player_map_stats`` group at all (the real 242/244
+    gap), a null-valued group or a non-conserving group contributes no
+    instance for either side — it is skipped, not raised; a side whose
+    roster is empty inside a present group contributes no instance for
+    that side.
 
     Args:
         matches_df: The materialised ``matches`` table (needs
@@ -972,10 +972,10 @@ def _collect_validation_instances(
     Raises:
         ValueError: If ``matches_df`` contains duplicate ``match_id``
             values; if a validation ``match_id`` is absent from
-            ``matches_df``; or if a validation map's group violates the
-            conservation/no-nulls invariants or the team-name
-            reconciliation (see :func:`_side_counts_from_group` /
-            :func:`features._shared._validated_roster`).
+            ``matches_df``; or if a validation map's group fails the
+            team-name reconciliation (see :func:`_side_counts_from_group`
+            / :func:`features._shared._validated_roster`; null or
+            non-conserving groups are skipped).
         KeyError: If a table lacks a required column (propagated from
             pandas / :func:`features._shared._build_match_name_lookup`).
     """
@@ -1112,8 +1112,9 @@ def select_k(
             :func:`utils.splits.walk_forward_folds`); if the folds
             produce zero scoreable validation instances; if a validation
             ``match_id`` is missing from ``matches_df`` or a validation
-            map's group violates the conservation/no-nulls/name
-            invariants (see :func:`_collect_validation_instances`); or if
+            map's group fails the name reconciliation (see
+            :func:`_collect_validation_instances`; null or non-conserving
+            groups are skipped); or if
             an as-of query inside scoring fails (propagated from
             :func:`_team_first_bloods` /
             :func:`team_overall_first_blood_rate`).
@@ -1204,8 +1205,8 @@ def _league_first_blood_events(
     The league event source for the batched first-blood path (task
     052): groups ``player_map_stats`` once by ``(match_id, map_index)``
     and, for every eligible map (finished map of a completed match)
-    whose group exists, runs the module's per-group validation exactly
-    once — the no-nulls hard invariant, the per-map conservation check
+    whose group exists, runs the module's per-group checks exactly
+    once — the no-nulls and per-map conservation skip checks
     (``sum(first_kills) == sum(first_deaths)`` over the full group) and
     the fail-loud team-name reconciliation — via the same
     :func:`_side_counts_from_group` resolver the single-row path uses.
@@ -1237,10 +1238,9 @@ def _league_first_blood_events(
     Raises:
         KeyError: If a table lacks a required column (propagated from
             ``utils.asof.require_columns``).
-        ValueError: If a group violates the conservation/no-nulls hard
-            invariants or the team-name reconciliation (see
-            :func:`_side_counts_from_group`); if a match's two side
-            names are identical (see
+        ValueError: If a group fails the team-name reconciliation (see
+            :func:`_side_counts_from_group`; null/non-conserving groups
+            are skipped); if a match's two side names are identical (see
             :func:`features._shared._build_match_name_lookup`); or if
             ``matches_df`` contains duplicate ``match_id`` values among
             the completed rows.
@@ -1374,10 +1374,10 @@ def batched_first_blood_diff(
         KeyError: If a table lacks a required column (propagated from
             the event builder / as-of helpers).
         ValueError: If ``k``/``overall_k`` is invalid (see
-            :func:`features._shared._validate_k`), if a group violates
-            the conservation/no-nulls invariants or the team-name
-            reconciliation (see :func:`_league_first_blood_events`), or
-            if a row date is null/unparseable (propagated from
+            :func:`features._shared._validate_k`), if a group fails the
+            team-name reconciliation (see :func:`_league_first_blood_events`;
+            null/non-conserving groups are skipped), or if a row date is
+            null/unparseable (propagated from
             ``utils.asof.parse_date_column``).
         ConfigError: If a map name is not a string (propagated from
             :func:`utils.config.normalize_map_name`).
