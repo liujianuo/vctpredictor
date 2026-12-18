@@ -320,6 +320,97 @@ def test_event_stage_non_string_raises():
         h2h_context.event_stage(None)
 
 
+def test_event_stage_international_names_return_neutral():
+    # The three world2026 Masters/Champions names return 1.5.
+    for name in (
+        "Valorant Masters London 2026",
+        "Valorant Masters Santiago 2026",
+        "Valorant Champions 2026",
+    ):
+        assert h2h_context.event_stage(name) == 1.5
+        assert h2h_context.INTERNATIONAL_EVENT_STAGE == 1.5
+
+
+def test_event_stage_league_names_unchanged():
+    # v1/v2 league names still parse to their integer stage numbers,
+    # including the older "Champions Tour" prefix.
+    assert h2h_context.event_stage("VCT 2026: EMEA Stage 1") == 1
+    assert h2h_context.event_stage("VCT 2026: EMEA Stage 2") == 2
+    assert (
+        h2h_context.event_stage("Champions Tour 2024: EMEA Stage 1")
+        == 1
+    )
+    assert (
+        h2h_context.event_stage("Champions Tour 2024: EMEA Stage 2")
+        == 2
+    )
+    assert h2h_context.event_stage("VCT 2025: EMEA Stage 1") == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "VCT 2026: EMEA Kickoff",
+        "Champions Tour 2024: Masters Madrid",
+        "valorant champions 2026",
+        "Stage",
+    ],
+)
+def test_event_stage_non_international_unparseable_raises(bad):
+    # Non-Stage, non-international, lower-case and bare-Stage names raise.
+    with pytest.raises(ValueError):
+        h2h_context.event_stage(bad)
+
+
+def test_batched_event_stage_mixed_international_table():
+    # The batched path matches the single path on a mixed table of
+    # international and league names.
+    matches_df = _matches_df(
+        [
+            {
+                "match_id": "m1",
+                "date": "2026-01-01T10:00:00",
+                "team1_id": "A",
+                "team2_id": "B",
+                "team1_name": "Alpha",
+                "team2_name": "Beta",
+                "event_name": "VCT 2026: EMEA Stage 1",
+                "status": "completed",
+            },
+            {
+                "match_id": "m2",
+                "date": "2026-01-02T10:00:00",
+                "team1_id": "A",
+                "team2_id": "C",
+                "team1_name": "Alpha",
+                "team2_name": "Gamma",
+                "event_name": "Valorant Champions 2026",
+                "status": "completed",
+            },
+            {
+                "match_id": "m3",
+                "date": "2026-01-03T10:00:00",
+                "team1_id": "B",
+                "team2_id": "C",
+                "team1_name": "Beta",
+                "team2_name": "Gamma",
+                "event_name": "VCT 2026: EMEA Stage 2",
+                "status": "completed",
+            },
+        ]
+    )
+    rows_df = pd.DataFrame({"match_id": ["m1", "m2", "m3"]})
+    expected = np.asarray(
+        [
+            float(h2h_context.match_event_stage(mid, matches_df))
+            for mid in rows_df["match_id"]
+        ]
+    )
+    got = h2h_context.batched_event_stage(rows_df, matches_df)
+    assert np.array_equal(got, expected)
+    assert list(got) == [1.0, 1.5, 2.0]
+
+
 def test_match_event_stage_lookup_and_missing_match():
     # match_event_stage composes the lookup with event_stage; a match id
     # absent from the table fails loudly rather than defaulting.

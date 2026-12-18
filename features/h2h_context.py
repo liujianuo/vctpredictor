@@ -5,8 +5,10 @@ A pure in-memory library producing four features from the materialised
 
 - :func:`team_pair_h2h` — a Bayesian-shrunk head-to-head win rate for a
   pair of teams, overall or restricted to one map;
-- :func:`event_stage` / :func:`match_event_stage` — the integer stage
-  number parsed out of a match's ``event_name``;
+- :func:`event_stage` / :func:`match_event_stage` — the stage number
+  parsed out of a match's ``event_name`` (an integer stage for league
+  events, the neutral :data:`INTERNATIONAL_EVENT_STAGE` for Masters /
+  Champions names);
 - :func:`days_since_last_match` — a team's rest gap (days since its most
   recent strictly-prior match);
 - :func:`team_roster_change` — a roster-change flag (Jaccard similarity
@@ -28,8 +30,8 @@ reimplemented), so a row dated equal to or after the query date never
 enters any estimate. ``player_map_stats`` carries no date of its own;
 its rows enter a query *only* through the ``(match_id, map_index)`` keys
 of the as-of-filtered maps, so they inherit the same strict-``<``
-boundary automatically. ``event_stage`` is a pure ``str -> int`` parse
-with no history and therefore no leakage surface of its own.
+boundary automatically. ``event_stage`` is a pure ``str -> int | float``
+parse with no history and therefore no leakage surface of its own.
 
 **H2H shrinkage design.** The head-to-head rate is a Beta-posterior
 shrinkage estimator reusing ``features.map_win_rate``'s arithmetic and
@@ -53,26 +55,33 @@ so even a perfect 8-0 head-to-head record only moves the posterior mean
 to ``(8 + 10) / (8 + 20) = 0.643``. That is the "heavily shrunk" regime
 M17 asks for.
 
-**Event stage — brittle by design, fail loud on format drift.** The real
-``data/v1`` ``event_name`` values are exactly ``"VCT 2026: EMEA Stage
-1"`` and ``"VCT 2026: EMEA Stage 2"`` (nothing finer — no "Group"/
-"Playoffs"/region tokens exist in this column). :func:`event_stage`
-therefore parses with the strict regex ``Stage\\s+(\\d+)`` (a ``search``,
-so the token may appear anywhere in the string, but the literal token
-must be present) and returns the stage number as an **ordinal int**
-(stages are chronologically ordered within a season, so an ordinal is
-more defensible than an unordered categorical). A string that does not
-contain a parseable ``Stage N`` token raises ``ValueError`` rather than
-emitting a sentinel/default stage. **Known limitation, intentionally
-brittle:** the day a differently-named event or region appears in
-``event_name`` (a playoffs finale, another region's formatting), this
-*will* raise. That is deliberate — a wrong stage number would silently
-corrupt every downstream feature using it, and the repo convention
-(``utils.config``, M13/M16/M17) is to fail at the first sign of
-unrecognised input, not to guess. Parsing a region or sub-stage
-("Group"/"Playoffs") is explicitly **out of scope**: no such substrings
-exist in real ``data/v1``, so inventing that parsing now would be a
-second brittle regex with no payoff.
+**Event stage — stage number first, neutral international fallback.**
+The real ``data/v1`` ``event_name`` values are exactly ``"VCT 2026: EMEA
+Stage 1"`` and ``"VCT 2026: EMEA Stage 2"`` (nothing finer — no
+"Group"/"Playoffs"/region tokens exist in this column).
+:func:`event_stage` therefore parses with the strict regex
+``Stage\\s+(\\d+)`` (a ``search``, so the token may appear anywhere in
+the string, but the literal token must be present) and returns the stage
+number as an **ordinal int** (stages are chronologically ordered within
+a season, so an ordinal is more defensible than an unordered
+categorical). A string with no ``Stage N`` token is then checked against
+the international pattern ``^Valorant (Masters|Champions)\\b`` (the
+three ``world2026`` international event names); a match returns the
+neutral :data:`INTERNATIONAL_EVENT_STAGE` (``1.5`` — the midpoint of the
+1/2 stage grid, which standardizes to about zero on v1's stage
+distribution, i.e. "no claim" about a listing/seeding asymmetry the
+feature has never seen in international brackets). Anything else raises
+``ValueError`` rather than emitting a sentinel/default stage.
+**Known limitation, intentionally brittle:** the day a differently-named
+event or region appears in ``event_name`` (a playoffs finale, an older
+``Champions Tour 2024: Masters Madrid`` name, another region's
+formatting), this *will* raise. That is deliberate — a wrong stage
+number would silently corrupt every downstream feature using it, and the
+repo convention (``utils.config``, M13/M16/M17) is to fail at the first
+sign of unrecognised input, not to guess. The ``^Valorant`` anchor
+deliberately excludes ``"Champions Tour 2024: EMEA Stage 1"`` (whose
+``Stage N`` token wins first anyway). Parsing a region or sub-stage
+("Group"/"Playoffs") is explicitly **out of scope**.
 
 **Days since last match — honest ``None`` on empty history.** For the
 queried team, the most recent strictly-prior match's date is found via
@@ -203,6 +212,19 @@ DEFAULT_HALF_LIFE_DAYS = 14.0
 # string) that requires the literal "Stage" token followed by whitespace
 # and one or more digits, so "Stage" without a number never matches.
 _STAGE_PATTERN = re.compile(r"Stage\s+(\d+)")
+
+# The neutral stage value for Masters/Champions international events
+# (M47.1b): the midpoint of the 1/2 league stage grid, which
+# standardizes to about zero on v1's stage distribution, so it adds no
+# listing-asymmetry claim. Only consulted when ``Stage N`` does not
+# match.
+INTERNATIONAL_EVENT_STAGE = 1.5
+
+# The international event-name pattern: anchored at the start on the
+# literal "Valorant Masters" / "Valorant Champions" prefix (the
+# ``world2026`` international names). Case-sensitive on purpose, so
+# lower-case drift still fails loud.
+_INTERNATIONAL_EVENT_PATTERN = re.compile(r"^Valorant (Masters|Champions)\b")
 
 # Column names this module reads. ``match_id``, ``date``, ``team_is_team1``
 # come from utils.asof's constants / maps_as_of output; ``map_index`` is
@@ -527,45 +549,56 @@ def team_pair_h2h(
     )
 
 
-def event_stage(event_name: str) -> int:
-    """Parse the integer stage number out of an ``event_name`` string.
+def event_stage(event_name: str) -> int | float:
+    """Parse the stage number out of an ``event_name`` string.
 
-    The strict, fail-loud stage parser. It requires the literal token
-    ``Stage`` followed by whitespace and one or more digits somewhere in
-    the string (``Stage\\s+(\\d+)``, searched, not full-matched) and
-    returns that number as an ``int``. A string without such a token —
-    including a bare ``"Stage"`` with no number, a different casing, or a
-    differently-formatted event/region name — raises ``ValueError``
-    rather than emitting a sentinel/default. This brittleness is
-    intentional and documented in the module docstring.
+    The strict stage parser. It requires the literal token ``Stage``
+    followed by whitespace and one or more digits somewhere in the string
+    (``Stage\\s+(\\d+)``, searched, not full-matched) and returns that
+    number as an ``int``. A string with no such token (including a bare
+    ``"Stage"`` with no number or a different casing) is then checked
+    against the international pattern ``^Valorant (Masters|Champions)\\b``
+    (the ``world2026`` Masters/Champions names); a match returns the
+    neutral float :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``). Anything
+    else raises ``ValueError`` rather than emitting a sentinel/default.
+    This brittleness is intentional and documented in the module
+    docstring.
 
     Args:
         event_name: The match's ``event_name`` string (e.g.
-            ``"VCT 2026: EMEA Stage 1"``).
+            ``"VCT 2026: EMEA Stage 1"`` or ``"Valorant Masters London
+            2026"``).
 
     Returns:
-        The integer stage number (e.g. ``1``).
+        The integer stage number (e.g. ``1``) for a ``Stage N`` name, or
+        the neutral float :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``)
+        for a Masters/Champions international name.
 
     Raises:
         TypeError: If ``event_name`` is not a ``str``.
-        ValueError: If ``event_name`` does not contain a parseable
-            ``Stage N`` token.
+        ValueError: If ``event_name`` contains neither a parseable
+            ``Stage N`` token nor the international
+            ``^Valorant (Masters|Champions)`` prefix.
     """
     if not isinstance(event_name, str):
         raise TypeError(
             f"event_name must be a string, got {type(event_name).__name__}: {event_name!r}"
         )
     match = _STAGE_PATTERN.search(event_name)
-    if match is None:
-        raise ValueError(
-            f"event_name {event_name!r} does not contain a parseable "
-            "'Stage N' token (expected e.g. 'VCT 2026: EMEA Stage 1'); "
-            "refusing to guess a stage number"
-        )
-    return int(match.group(1))
+    if match is not None:
+        return int(match.group(1))
+    if _INTERNATIONAL_EVENT_PATTERN.search(event_name) is not None:
+        return INTERNATIONAL_EVENT_STAGE
+    raise ValueError(
+        f"event_name {event_name!r} does not contain a parseable "
+        "'Stage N' token (expected e.g. 'VCT 2026: EMEA Stage 1'); "
+        "refusing to guess a stage number"
+    )
 
 
-def match_event_stage(match_id: str, matches_df: pd.DataFrame) -> int:
+def match_event_stage(
+    match_id: str, matches_df: pd.DataFrame
+) -> int | float:
     """Return a match's stage number by parsing its ``event_name``.
 
     A thin composition convenience: it looks up the given ``match_id`` in
@@ -581,7 +614,9 @@ def match_event_stage(match_id: str, matches_df: pd.DataFrame) -> int:
             ``match_id`` and ``event_name``).
 
     Returns:
-        The integer stage number (see :func:`event_stage`).
+        The stage number — an ``int`` for a ``Stage N`` name, or the
+        neutral float ``1.5`` for an international Masters/Champions
+        name (see :func:`event_stage`).
 
     Raises:
         KeyError: If ``matches_df`` lacks ``match_id`` or ``event_name``
@@ -1072,8 +1107,8 @@ def batched_event_stage(
     re-resolution is needed), so the stage is a pure vectorized
     ``match_id -> event_name -> event_stage`` map built once from
     ``matches_df``; every row's stage parses through the same strict
-    :func:`event_stage` parser (``Stage\\s+(\\d+)``, fail loud on
-    drift).
+    :func:`event_stage` parser (``Stage\\s+(\\d+)``, then the neutral
+    international ``1.5`` fallback, fail loud on drift).
 
     Args:
         rows_df: The row table; needs a ``match_id`` column. Row order
@@ -1083,15 +1118,17 @@ def batched_event_stage(
 
     Returns:
         A ``(n,)`` numpy array of ``float``: each row's stage number
-        (e.g. ``1.0``/``2.0``).
+        (e.g. ``1.0``/``2.0``, or ``1.5`` for an international
+        Masters/Champions name).
 
     Raises:
         KeyError: If a table lacks a required column (propagated from
             ``utils.asof.require_columns``).
         ValueError: If a row's ``match_id`` is absent from
-            ``matches_df``, or if any match's ``event_name`` does not
-            contain a parseable ``Stage N`` token (propagated from
-            :func:`event_stage`).
+            ``matches_df``, or if any match's ``event_name`` contains
+            neither a parseable ``Stage N`` token nor an international
+            ``Valorant Masters``/``Valorant Champions`` prefix
+            (propagated from :func:`event_stage`).
         TypeError: If a match's ``event_name`` cell is not a string
             (propagated from :func:`event_stage`).
     """
