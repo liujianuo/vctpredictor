@@ -256,7 +256,12 @@ def _stub_matches_df():
 
     Returns:
         A ``pandas.DataFrame`` mapping ``"A"`` → ``"Team A"`` and
-        ``"B"`` → ``"Team B"``.
+        ``"B"`` → ``"Team B"``, carrying ``date``, ``match_id``,
+        ``event_name``, ``status``, ``team1_score``, ``team2_score``
+        and ``best_of`` besides the four id/name columns. The event is
+        ``"Stub Event"`` (out of results scope) and match ``"0"`` has
+        no forecast-log entry, so existing export tests produce
+        ``results: []``.
 
     Raises:
         Nothing.

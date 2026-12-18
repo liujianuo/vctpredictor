@@ -353,9 +353,13 @@ def _stub_matches_df():
     """Build the synthetic matches table backing the name-map stubs.
 
     Returns:
-        A ``pandas.DataFrame`` with the four id/name columns (plus a
-        ``date`` column) mapping ``"A"`` → ``"Team A"`` and ``"B"`` →
-        ``"Team B"``.
+        A ``pandas.DataFrame`` mapping ``"A"`` → ``"Team A"`` and
+        ``"B"`` → ``"Team B"``, carrying the four id/name columns plus
+        ``date``, ``match_id``, ``event_name``, ``status``,
+        ``team1_score``, ``team2_score`` and ``best_of``. The single
+        row's event is ``"Stub Event"`` (never in the results scope)
+        and its ``match_id`` ``"0"`` has no forecast-log entry, so
+        existing export tests produce ``results: []``.
 
     Raises:
         Nothing.
