@@ -723,6 +723,52 @@ def test_daily_promotion_reject_restores_and_exits_4(tmp_path):
     assert "drivers.append_forecast_log" not in modules
 
 
+def test_daily_trainer_failure_restores_snapshot(tmp_path):
+    # review finding 2: a trainer failing (exit 1) after the snapshot
+    # restores the fitted files + model_provenance.json via the EXIT
+    # trap, and the chain exits 1.
+    out = tmp_path / "out"
+    version_dir = out / "v9"
+    version_dir.mkdir(parents=True)
+    model_file = version_dir / "ordinal_logit_model.json"
+    model_file.write_text("old")
+    prov_file = version_dir / "model_provenance.json"
+    prov_file.write_text("old_prov")
+
+    shim = tmp_path / "custom_python.sh"
+    shim.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' \"$0 $*\" >> \"$FAKE_LOG\"\n"
+        "if [[ \"$2\" == \"drivers.train_ordinal_logit\" ]]; then\n"
+        "  printf 'changed' > \"$FAKE_OUT_DIR/v9/ordinal_logit_model.json\"\n"
+        "  exit 1\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    shim.chmod(0o755)
+    log_path = tmp_path / "calls.log"
+    full_env = dict(os.environ)
+    full_env.update(
+        {
+            "PYTHON": str(shim),
+            "FAKE_LOG": str(log_path),
+            "FAKE_OUT_DIR": str(out),
+        }
+    )
+    proc = subprocess.run(
+        ["bash", str(_SCRIPT), "daily", "--version", "v9",
+         "--output-dir", str(out)],
+        cwd=str(tmp_path),
+        env=full_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert model_file.read_text() == "old"
+    assert prov_file.read_text() == "old_prov"
+
+
 def test_script_executable_in_git():
     # The committed mode must be 100755.
     proc = subprocess.run(

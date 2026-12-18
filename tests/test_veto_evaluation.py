@@ -432,7 +432,7 @@ def test_verify_raises_on_veto_match_absent_from_matches():
 )
 def test_real_v1_held_out_builder_shape():
     # The held-out builder on real v1: exactly the 15 test-split
-    # matches (all Bo3), one row per veto step = 105 rows total,
+    # matches (13 Bo3 + 2 Bo5), one row per veto step = 105 rows total,
     # columns exactly HELD_OUT_VETO_COLUMNS, sorted by
     # (match_id, step_index), with team_id None exactly on decider
     # rows and the split column all "test".
@@ -445,7 +445,7 @@ def test_real_v1_held_out_builder_shape():
     assert list(held.columns) == list(ve.HELD_OUT_VETO_COLUMNS)
     assert len(held) == 105
     assert held["match_id"].nunique() == 15
-    assert set(held["best_of"].unique()) == {"Bo3"}
+    assert set(held["best_of"].unique()) == {"Bo3", "Bo5"}
     assert set(held["split"].unique()) == {"test"}
     # Sorted by (match_id, step_index).
     keys = list(zip(held["match_id"], held["step_index"]))
@@ -984,12 +984,12 @@ def test_build_pick_training_examples_excludes_deciders_by_action_filter():
     "splits.py first)",
 )
 def test_real_v1_pick_training_examples_on_train_split():
-    # The decision-14 builder on real v1 train split: 79 Bo3 matches
-    # (2 pick steps each = 158) plus 2 Bo5 matches (4 pick steps each =
-    # 8) give exactly 166 pick training examples, each with a resolved
+    # The decision-14 builder on real v1 train split: 84 Bo3 matches
+    # (2 pick steps each = 168) plus 2 Bo5 matches (4 pick steps each =
+    # 8) give exactly 176 pick training examples, each with a resolved
     # opponent (never None), a sorted remaining list whose true-map
     # index is in range, and a date equal to its match's date. The
-    # 81 decider rows of the train split are excluded by the
+    # 86 decider rows of the train split are excluded by the
     # action == "pick" filter.
     import pandas as pd
 
@@ -999,7 +999,7 @@ def test_real_v1_pick_training_examples_on_train_split():
     maps_df = pd.read_parquet("data/v1/maps.parquet")
     held = ve.build_held_out_veto_matches(veto_df, matches_df, splits_df, split="train")
     examples = ve.build_pick_training_examples(held, matches_df, maps_df)
-    assert len(examples) == 166
+    assert len(examples) == 176
     assert len({e.acting_team_id for e in examples}) > 1
     for example in examples:
         assert example.opponent_team_id is not None
@@ -1171,9 +1171,9 @@ def test_real_v1_veto_evaluation_end_to_end():
     "splits.py first)",
 )
 def test_real_v1_ban_training_examples_on_train_split():
-    # The decision-12 builder on real v1 train split: 81 matches have
-    # veto rows, of which 79 are Bo3 (4 ban steps each = 316) and 2 are
-    # Bo5 (2 ban steps each = 4), so exactly 320 ban training examples,
+    # The decision-12 builder on real v1 train split: 86 matches have
+    # veto rows, of which 84 are Bo3 (4 ban steps each = 336) and 2 are
+    # Bo5 (2 ban steps each = 4), so exactly 340 ban training examples,
     # each with a resolved opponent (never None), a sorted remaining
     # list whose true-map index is in range, and a date equal to its
     # match's date.
@@ -1185,7 +1185,7 @@ def test_real_v1_ban_training_examples_on_train_split():
     maps_df = pd.read_parquet("data/v1/maps.parquet")
     held = ve.build_held_out_veto_matches(veto_df, matches_df, splits_df, split="train")
     examples = ve.build_ban_training_examples(held, matches_df, maps_df)
-    assert len(examples) == 320
+    assert len(examples) == 340
     assert len({e.acting_team_id for e in examples}) > 1
     for example in examples:
         assert example.opponent_team_id is not None

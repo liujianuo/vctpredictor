@@ -158,11 +158,23 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # D3: allow a test/CI/venv override of the interpreter.
 PY="${PYTHON:-python}"
 
-# The daily chain's snapshot directory (created lazily in run_daily). It
-# is global so the EXIT trap below can clean it up after the function's
-# locals are gone.
+# The daily chain's snapshot state (created lazily in run_daily). These
+# are global so the EXIT trap below can restore the snapshot on any
+# failure between the snapshot and check_training_set stamp (finding 2),
+# then clean it up after the function's locals are gone.
 daily_snapshot=""
-trap 'if [[ -n "$daily_snapshot" ]]; then rm -rf -- "$daily_snapshot"; fi' EXIT
+daily_restore_pending="no"
+daily_fitted_files=()
+trap 'if [[ "$daily_restore_pending" == "yes" ]]; then
+        for f in "${daily_fitted_files[@]}"; do
+          if [[ -f "$daily_snapshot/$f" ]]; then
+            cp -- "$daily_snapshot/$f" "$OUTPUT_DIR/$VERSION/$f"
+          else
+            rm -f -- "$OUTPUT_DIR/$VERSION/$f"
+          fi
+        done
+      fi
+      if [[ -n "$daily_snapshot" ]]; then rm -rf -- "$daily_snapshot"; fi' EXIT
 
 rm_stale_stamp() {
   local stamp="$OUTPUT_DIR/$VERSION/model_provenance.json"
@@ -242,19 +254,22 @@ run_daily() {
 
   retrained="yes"
 
-  # Snapshot the current fitted files as the promotion baseline.
+  # Snapshot the current fitted files as the promotion baseline. The
+  # EXIT trap restores this snapshot on any failure from here until
+  # check_training_set stamp succeeds (finding 2).
   daily_snapshot="$(mktemp -d "${TMPDIR:-/tmp}/pipeline-baseline.XXXXXX")"
-  local -a fitted_files=(
+  daily_fitted_files=(
     ordinal_logit_model.json temperature_scaling_model.json
     conditional_logit_ban_model.json conditional_logit_pick_model.json
     ordinal_bootstrap_replicates.json model_provenance.json
   )
   local f
-  for f in "${fitted_files[@]}"; do
+  for f in "${daily_fitted_files[@]}"; do
     if [[ -f "$OUTPUT_DIR/$VERSION/$f" ]]; then
       cp -- "$OUTPUT_DIR/$VERSION/$f" "$daily_snapshot/$f"
     fi
   done
+  daily_restore_pending="yes"
 
   for step in "${trainers[@]}"; do
     index=$((index + 1))
@@ -274,13 +289,14 @@ run_daily() {
     --baseline-dir "$daily_snapshot" \
     --version "$VERSION" --output-dir "$OUTPUT_DIR" || promo_rc=$?
   if (( promo_rc == 4 )); then
-    for f in "${fitted_files[@]}"; do
+    for f in "${daily_fitted_files[@]}"; do
       if [[ -f "$daily_snapshot/$f" ]]; then
         cp -- "$daily_snapshot/$f" "$OUTPUT_DIR/$VERSION/$f"
       else
         rm -f -- "$OUTPUT_DIR/$VERSION/$f"
       fi
     done
+    daily_restore_pending="no"
     printf 'pipeline: daily: promotion rejected; previous models restored\n' >&2
     exit 4
   fi
@@ -293,6 +309,7 @@ run_daily() {
   index=$((index + 1))
   run_step "$index" "$total" check_training_set stamp \
     --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  daily_restore_pending="no"
   index=$((index + 1))
   run_step "$index" "$total" model_provenance \
     --version "$VERSION" --output-dir "$OUTPUT_DIR"

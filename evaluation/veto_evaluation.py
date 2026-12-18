@@ -428,12 +428,25 @@ def resolve_veto_team_ids(
     """
     verify_team_abbreviation_map(veto_df, matches_df)
     resolved = veto_df.copy()
-    resolved["team_id"] = resolved["team"].map(
-        lambda abbreviation: (
-            TEAM_ABBREVIATION_TO_ID[abbreviation]
-            if abbreviation is not None
-            else None
-        )
+    # pandas 3 reads the parquet ``team`` column as a string dtype that
+    # surfaces decider rows' missing value as NA (``nan``), not Python
+    # ``None``. Normalise to ``None`` here (object dtype) so every
+    # downstream ``is None`` / ``is not None`` decider check and the
+    # documented "``None`` on decider rows" contract hold unchanged.
+    team_values = [
+        None if pd.isna(value) else str(value)
+        for value in veto_df["team"].tolist()
+    ]
+    resolved["team"] = pd.Series(
+        team_values, index=veto_df.index, dtype=object
+    )
+    resolved["team_id"] = pd.Series(
+        [
+            None if value is None else TEAM_ABBREVIATION_TO_ID[value]
+            for value in team_values
+        ],
+        index=veto_df.index,
+        dtype=object,
     )
     return resolved
 
@@ -902,7 +915,10 @@ def _iter_teacher_forced_steps(
             # builder consumes it, and that path always feeds full
             # held-out rows).
             opponent_team_id: str | None = None
-            if acting_team_id is not None:
+            # ``pd.notna`` (not ``is not None``): hand-built held-out
+            # frames and pandas 3 string columns both surface decider
+            # rows' missing team as ``nan`` rather than ``None``.
+            if pd.notna(acting_team_id):
                 try:
                     team1_id = str(row.team1_id)
                     team2_id = str(row.team2_id)
