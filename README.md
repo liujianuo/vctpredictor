@@ -1198,6 +1198,40 @@ identities, with 10 recency decisions that all carry Liquid's Stage 2
 roster to `474@644710` (each logged as a `disambiguate` event in
 `data/v2/identity_transitions.json`).
 
+#### `world2026` scope (M47.1a)
+
+`world2026` is a separate, isolated 2026 all-region dataset scope: all
+completed matches from the eight 2026 Stage 1/2 league events (EMEA,
+Americas, Pacific, China), the two 2026 Masters events (Santiago,
+London), and Valorant Champions 2026. Each match carries its *event's*
+region (`emea`, `americas`, `pacific`, `china`, or `international`),
+and the three-player identity rule runs across all regions (502
+matches, 63 identities at first build). `config.json` declares it under
+`event_scopes`, with an explicit event-name allowlist and its own cache
+`cache/vlr_cache_world2026.sqlite3`; identity overrides live in the
+tracked `team_identity_overrides.world2026.json` (never the global
+overrides file). Materialising `world2026` reads the scope cache,
+filters by the event allowlist, ignores `dataset_scopes`, and adds an
+additive `scope` block to `report.json`.
+
+Rebuild it locally (staged, strictly sequential, robots.txt respected,
+`--delay 3`; stop immediately on HTTP 403/429):
+
+```bash
+cp cache/vlr_cache.sqlite3 cache/vlr_cache_world2026.sqlite3  # optional seed
+python -m drivers.scrape --scope world2026 --delay 3
+python -m drivers.reparse_cache --db-path cache/vlr_cache_world2026.sqlite3
+python -m drivers.materialize --version world2026
+python -m drivers.resolve_identities --version world2026 \
+    --overrides team_identity_overrides.world2026.json
+python -m drivers.labels --version world2026
+```
+
+`world2026` is **not** run by `scripts/pipeline.sh` or the scheduled
+refresh workflow, and `data/world2026/` is not committed. `v1` and `v2`
+are unaffected: their default cache, scrape URLs, identity overrides,
+and materialised artifacts stay byte-identical.
+
 ### 14.2 Training
 
 ```bash
