@@ -39,8 +39,23 @@ kept in lockstep with the Python side by a drift-guard test
   both enforced in the schema by a Fixture-level ``allOf`` of
   ``if``/``then`` clauses keyed on ``best_of_int``;
 - ``scoreline_labels`` is exactly parallel to ``outcome_order`` (same
-  length) — enforced by :func:`validate_artifact` in Python, because
-  draft-07 JSON Schema cannot express cross-field length parity.
+  length) — enforced by :func:`validate_artifact` and
+  :func:`validate_completed_fixture` in Python, because draft-07 JSON
+  Schema cannot express cross-field length parity;
+- the artifact is versioned by the required top-level
+  ``contract_version`` (:data:`CONTRACT_VERSION` = 2; the unversioned
+  original artifact counts as version 1), carries upcoming fixtures
+  (each tagged ``status: "upcoming"``) and completed results (each
+  tagged ``status: "completed"``), and no ``match_id`` may appear more
+  than once across both arrays — enforced in Python by
+  :func:`validate_artifact`;
+- a completed result's ``forecast``, ``comparison`` and
+  ``no_forecast_reason`` are null-coupled (forecast is null iff
+  comparison is null iff no_forecast_reason is non-null), the
+  comparison's ``maps`` parallels ``result.maps`` and its
+  ``veto_step_matches`` parallels ``result.veto`` when both are present
+  — enforced in Python by :func:`validate_artifact` and
+  :func:`validate_completed_fixture`.
 
 Module placement (per the Conventions ruling in
 ``presentation_roadmap.md``): ``presentation/`` is a new top-level DAG
@@ -72,6 +87,10 @@ from jsonschema.exceptions import ValidationError
 # The checked-in schema, colocated with this module and resolved
 # relative to __file__ so loading never depends on the process CWD.
 _SCHEMA_PATH = Path(__file__).with_name("contract.schema.json")
+
+# The current wire contract version (P33/D2). The unversioned original
+# artifact counts as version 1; build_artifact always writes this.
+CONTRACT_VERSION = 2
 
 
 class Knobs(TypedDict):
@@ -305,6 +324,8 @@ class Fixture(TypedDict):
         scoreline_labels: Derived display labels parallel to
             ``outcome_order`` (same length — enforced by
             :func:`validate_artifact`, not expressible in JSON Schema).
+        status: Record discriminator; always ``"upcoming"`` for a
+            record in ``Artifact.fixtures``.
         overall: The top-level result.
         top_vetos: The top-N ranked veto listing.
         coverage_mass: Derived — the summed ``veto_probability`` over
@@ -325,6 +346,7 @@ class Fixture(TypedDict):
     team_b: Team
     outcome_order: list[list[int]]
     scoreline_labels: list[str]
+    status: Literal["upcoming"]
     overall: OverallResult
     top_vetos: list[RankedVeto]
     coverage_mass: float
@@ -332,10 +354,258 @@ class Fixture(TypedDict):
     narrative: str
 
 
+class ResultVetoAction(TypedDict):
+    """One step of the actual veto sequence (P33/D7).
+
+    Unlike :class:`VetoAction`, ``team`` / ``team_name`` / ``team_tag``
+    may be ``None`` on any step (an unresolved abbreviation tag, or a
+    decider step with no acting team); there is deliberately no
+    decider-only null conditional.
+
+    Attributes:
+        step_index: The 0-based position in the veto sequence.
+        action: One of ``"ban"``, ``"pick"`` or ``"decider"``.
+        map_name: The map acted on (raw table value).
+        team: The resolved acting team's stable ``team_id``, or
+            ``None`` for a decider or an unresolved tag.
+        team_name: The resolved acting team's display name, or ``None``
+            alongside ``team``.
+        team_tag: The raw vlr.gg abbreviation (e.g. ``"FNC"``), or
+            ``None`` for a decider step.
+    """
+
+    step_index: int
+    action: Literal["ban", "pick", "decider"]
+    map_name: str
+    team: str | None
+    team_name: str | None
+    team_tag: str | None
+
+
+class ResultMap(TypedDict):
+    """One played map of an actual result, oriented to A/B (P33/D10).
+
+    Attributes:
+        map_index: The map's index within the series.
+        map_name: The map's name.
+        a_score: Rounds won by side A (the fixture's ``team_a``).
+        b_score: Rounds won by side B (the fixture's ``team_b``).
+        winner: ``"a"`` or ``"b"`` by the larger score.
+        overtime: Whether ``min(a_score, b_score) >= 12``.
+        outcome_label: One of ``OUTCOME_LABELS`` oriented to A.
+        outcome_index: The 0-based index of ``outcome_label`` in
+            ``OUTCOME_LABELS``.
+    """
+
+    map_index: int
+    map_name: str
+    a_score: int
+    b_score: int
+    winner: Literal["a", "b"]
+    overtime: bool
+    outcome_label: Literal[
+        "A-regulation", "A-OT", "B-OT", "B-regulation"
+    ]
+    outcome_index: int
+
+
+class Result(TypedDict):
+    """Actual result of a completed match, oriented to A/B (P33).
+
+    Attributes:
+        series_score: ``[a_maps_won, b_maps_won]`` from the matches
+            table, oriented to ``team_a``/``team_b``.
+        winner: ``"a"`` or ``"b"`` by the larger series score, or
+            ``None`` when the scores are equal.
+        veto: The actual veto steps in order, or ``None`` when the
+            match has no veto rows or they are malformed.
+        maps: The played map rows ordered by ``map_index``; tied
+            (unplayed/forfeit placeholder) rows are skipped.
+        maps_complete: True iff the map wins counted from ``maps``
+            equal ``series_score``.
+    """
+
+    series_score: list[int]
+    winner: Literal["a", "b"] | None
+    veto: list[ResultVetoAction] | None
+    maps: list[ResultMap]
+    maps_complete: bool
+
+
+class Forecast(TypedDict):
+    """The frozen pre-match forecast block (P33/D3/D13).
+
+    Copies the prediction fields from the forecast-log entry's frozen
+    fixture plus that entry's provenance; never embeds the frozen
+    fixture itself.
+
+    Attributes:
+        forecast_kind: ``"live"`` or ``"retrospective"``.
+        cutoff: The forecast's as-of instant (features use only matches
+            strictly before it; the model trained on data no later
+            than it).
+        logged_at: When the entry was appended to the log.
+        model_version: The model version of this forecast's own entry
+            (never the artifact's top-level ``model_version``).
+        dataset_version: The dataset version of this forecast's entry.
+        bo5_unvalidated: Copied from the frozen fixture.
+        overall: Copied from the frozen fixture.
+        top_vetos: Copied from the frozen fixture.
+        coverage_mass: Copied from the frozen fixture.
+        map_leverage: Copied from the frozen fixture.
+        narrative: Copied from the frozen fixture.
+    """
+
+    forecast_kind: Literal["live", "retrospective"]
+    cutoff: str
+    logged_at: str
+    model_version: str
+    dataset_version: str
+    bo5_unvalidated: bool
+    overall: OverallResult
+    top_vetos: list[RankedVeto]
+    coverage_mass: float
+    map_leverage: list[MapLeverage]
+    narrative: str
+
+
+class MapComparison(TypedDict):
+    """One map's forecast-vs-actual comparison (P33/D9).
+
+    Attributes:
+        map_index: The map's index within the series.
+        map_name: The map's name.
+        forecast_source: ``"greedy"`` (from ``overall.per_map``),
+            ``"top_veto"`` (from a ``top_vetos`` entry's ``per_map``),
+            or ``None`` (no lookup hit).
+        p_actual_outcome: Forecast probability of the actual outcome
+            label, or ``None`` when no probabilities were found.
+        p_actual_map_winner: Forecast probability that the actual map
+            winner won, or ``None`` when no probabilities were found.
+        map_winner_correct: Whether the forecast favourite won the map,
+            or ``None`` when no probabilities were found or
+            ``p_a_wins_map`` is exactly 0.5.
+    """
+
+    map_index: int
+    map_name: str
+    forecast_source: Literal["greedy", "top_veto"] | None
+    p_actual_outcome: float | None
+    p_actual_map_winner: float | None
+    map_winner_correct: bool | None
+
+
+class Comparison(TypedDict):
+    """Python-computed forecast-vs-actual comparison (P33/D8/D12).
+
+    Every nullable scalar is ``None`` when not computable, never zero.
+
+    Attributes:
+        veto_reference: ``"top_veto"`` (top_vetos[0]) or ``"greedy"``
+            (``overall.greedy_veto`` when top_vetos is empty), or
+            ``None`` when the actual veto is null.
+        veto_step_matches: Per-actual-step match flags, or ``None``
+            when the actual veto is null.
+        veto_steps_matched: Count of True entries in
+            ``veto_step_matches``, or ``None``.
+        actual_veto_rank: 1-based rank of the first ``top_vetos`` entry
+            matching the actual veto on every step, or ``None``.
+        predicted_winner: ``"a"`` if ``p_a_wins_series > 0.5``,
+            ``"b"`` if below, ``None`` on an exact 0.5 tie.
+        p_actual_winner: Forecast probability of the actual series
+            winner, or ``None`` when ``result.winner`` is null.
+        correct_winner: Whether ``predicted_winner`` equals the actual
+            winner, or ``None`` if either side is null.
+        predicted_series_score: The ``outcome_order`` entry with the
+            largest ``overall.series_probabilities`` (first wins on a
+            tie).
+        actual_score_index: Index of the actual series score in
+            ``outcome_order``, or ``None`` when it is not present.
+        p_actual_series_score: ``overall.series_probabilities`` at
+            ``actual_score_index``, or ``None``.
+        series_score_correct: Whether ``predicted_series_score``
+            equals the actual series score, or ``None`` when
+            ``actual_score_index`` is null.
+        maps: Per-map comparison rows, parallel to ``result.maps``.
+        n_maps_compared: Number of map comparisons with non-null
+            ``map_winner_correct``.
+        n_map_winners_correct: How many of those are true.
+    """
+
+    veto_reference: Literal["top_veto", "greedy"] | None
+    veto_step_matches: list[bool] | None
+    veto_steps_matched: int | None
+    actual_veto_rank: int | None
+    predicted_winner: Literal["a", "b"] | None
+    p_actual_winner: float | None
+    correct_winner: bool | None
+    predicted_series_score: list[int]
+    actual_score_index: int | None
+    p_actual_series_score: float | None
+    series_score_correct: bool | None
+    maps: list[MapComparison]
+    n_maps_compared: int
+    n_map_winners_correct: int
+
+
+class CompletedFixture(TypedDict):
+    """One completed match in the results scope (P33).
+
+    Attributes:
+        match_id: The match's stable id.
+        event: The event display string.
+        scheduled_at: The actual match date (ISO-8601), not the
+            forecast's ``scheduled_at``.
+        best_of: One of ``"Bo1"``, ``"Bo3"`` or ``"Bo5"``.
+        best_of_int: The parsed map count (``1``/``3``/``5``).
+        team_a: Team A (orientation used for every oriented field).
+        team_b: Team B.
+        outcome_order: The ``best_of + 1`` terminal scorelines in
+            canonical order.
+        scoreline_labels: Derived labels parallel to
+            ``outcome_order``.
+        status: Record discriminator; always ``"completed"``.
+        result: The actual result.
+        forecast: The frozen pre-match forecast, or ``None`` when no
+            usable forecast exists.
+        no_forecast_reason: Why ``forecast`` is null, or ``None`` when
+            a forecast is present.
+        comparison: The forecast-vs-actual comparison, or ``None`` when
+            ``forecast`` is null.
+    """
+
+    match_id: str
+    event: str
+    scheduled_at: str
+    best_of: Literal["Bo1", "Bo3", "Bo5"]
+    best_of_int: Literal[1, 3, 5]
+    team_a: Team
+    team_b: Team
+    outcome_order: list[list[int]]
+    scoreline_labels: list[str]
+    status: Literal["completed"]
+    result: Result
+    forecast: Forecast | None
+    no_forecast_reason: (
+        Literal[
+            "no_logged_forecast",
+            "no_pre_match_forecast",
+            "forecast_teams_mismatch",
+            "forecast_best_of_mismatch",
+            "forecast_invalid",
+        ]
+        | None
+    )
+    comparison: Comparison | None
+
+
 class Artifact(TypedDict):
     """The top-level presentation artifact (§6).
 
     Attributes:
+        contract_version: The wire contract version
+            (:data:`CONTRACT_VERSION` = 2; the unversioned original
+            artifact counts as version 1).
         generated_at: ISO-8601 export run time (equal to the as-of
             date used for every prediction in the artifact).
         model_version: The git SHA of the training run.
@@ -344,17 +614,21 @@ class Artifact(TypedDict):
         intervals_present: Derived — whether D10's auto-load found
             bootstrap replicates (so the frontend can switch
             presentation wholesale rather than per-field).
-        fixtures: The list of per-fixture prediction records.
+        fixtures: The list of upcoming per-fixture prediction records.
+        results: The list of completed-match result records (newest
+            first), disjoint from ``fixtures``.
         metrics: The headline evaluation numbers (loosely-typed stub
             at P1, populated by P21a).
     """
 
+    contract_version: int
     generated_at: str
     model_version: str
     dataset_version: str
     knobs: Knobs
     intervals_present: bool
     fixtures: list[Fixture]
+    results: list[CompletedFixture]
     metrics: MetricsSummary
 
 
@@ -374,6 +648,13 @@ WIRE_TYPE_DEFINITIONS: dict[type, str] = {
     VetoAction: "VetoAction",
     PerMap: "PerMap",
     MapLeverage: "MapLeverage",
+    CompletedFixture: "CompletedFixture",
+    Result: "Result",
+    ResultVetoAction: "ResultVetoAction",
+    ResultMap: "ResultMap",
+    Forecast: "Forecast",
+    Comparison: "Comparison",
+    MapComparison: "MapComparison",
 }
 
 
@@ -429,42 +710,195 @@ def load_schema() -> dict:
     return copy.deepcopy(_load_schema_once())
 
 
-def _check_scoreline_label_parity(artifact: dict) -> None:
-    """Reject any fixture whose scoreline_labels is not parallel to
-    its outcome_order.
+def _check_label_parity(records, kind: str) -> None:
+    """Reject any record whose scoreline_labels is not parallel.
 
-    draft-07 JSON Schema cannot express "array A and array B have the
-    same length", so this cross-field parity is checked here in Python
-    after :func:`jsonschema.validate` has already confirmed the
-    individual fields are well-formed. §6 says the frontend indexes
+    Shared by upcoming fixtures and completed results: draft-07 JSON
+    Schema cannot express "array A and array B have the same length",
+    so this cross-field parity is checked here in Python after
+    :func:`jsonschema.validate` has already confirmed the individual
+    fields are well-formed. §6 says the frontend indexes
     ``scoreline_labels`` positionally against the hoisted
     ``outcome_order``, so a length mismatch would silently mislabel
     scorelines.
 
     Args:
-        artifact: An artifact dict that has already passed schema
-            validation (so ``fixtures`` is present and each fixture has
-            both ``scoreline_labels`` and ``outcome_order``).
+        records: The sequence of fixture or result dicts to check.
+        kind: The human-readable record kind used in the error
+            message (``"fixture"`` or ``"result"``).
 
     Returns:
-        None when every fixture's two lists have the same length.
+        None when every record's two lists have the same length.
 
     Raises:
-        jsonschema.exceptions.ValidationError: On the first fixture
+        jsonschema.exceptions.ValidationError: On the first record
             whose ``scoreline_labels`` length differs from its
-            ``outcome_order`` length, with a message naming the
-            fixture and the two lengths.
+            ``outcome_order`` length, with a message naming the record
+            and the two lengths.
     """
-    for fixture in artifact.get("fixtures", []):
-        labels = fixture["scoreline_labels"]
-        order = fixture["outcome_order"]
+    for record in records:
+        labels = record["scoreline_labels"]
+        order = record["outcome_order"]
         if len(labels) != len(order):
             raise ValidationError(
                 f"scoreline_labels has {len(labels)} entries but "
-                f"outcome_order has {len(order)} for fixture "
-                f"{fixture.get('match_id')!r}; the frontend indexes "
+                f"outcome_order has {len(order)} for {kind} "
+                f"{record.get('match_id')!r}; the frontend indexes "
                 "them positionally, so they must be the same length"
             )
+
+
+def _check_scoreline_label_parity(artifact: dict) -> None:
+    """Reject any fixture or result with unparallel scoreline labels.
+
+    Applies :func:`_check_label_parity` to both the upcoming
+    ``fixtures`` array and the completed ``results`` array.
+
+    Args:
+        artifact: An artifact dict that has already passed schema
+            validation (so both arrays are present and each record has
+            both ``scoreline_labels`` and ``outcome_order``).
+
+    Returns:
+        None when every fixture and result has parallel lists.
+
+    Raises:
+        jsonschema.exceptions.ValidationError: On the first fixture or
+            result whose ``scoreline_labels`` length differs from its
+            ``outcome_order`` length.
+    """
+    _check_label_parity(artifact.get("fixtures", []), "fixture")
+    _check_label_parity(artifact.get("results", []), "result")
+
+
+def _check_unique_match_ids(artifact: dict) -> None:
+    """Reject duplicate match ids within or across the two arrays (D15).
+
+    A ``match_id`` may not repeat within ``fixtures``, may not repeat
+    within ``results``, and may not appear in both, so the frontend's
+    ``/match/<id>/`` route stays unambiguous.
+
+    Args:
+        artifact: An artifact dict that has already passed schema
+            validation.
+
+    Returns:
+        None when every ``match_id`` is unique across both arrays.
+
+    Raises:
+        jsonschema.exceptions.ValidationError: On the first duplicate
+            ``match_id``, with a message naming the id and where the
+            conflict occurred.
+    """
+    seen: dict[str, str] = {}
+    for location, records in (
+        ("fixtures", artifact.get("fixtures", [])),
+        ("results", artifact.get("results", [])),
+    ):
+        for record in records:
+            match_id = record.get("match_id")
+            previous = seen.get(match_id)
+            if previous is not None:
+                raise ValidationError(
+                    f"duplicate match_id {match_id!r}: appears in both "
+                    f"{previous} and {location}"
+                    if previous != location
+                    else f"duplicate match_id {match_id!r} repeats "
+                    f"within {location}"
+                )
+            seen[match_id] = location
+
+
+def _check_completed_fixture_consistency(record: dict) -> None:
+    """Enforce the completed record's Python-only cross-field rules.
+
+    Implements D16 for one record that has already passed schema
+    validation:
+
+    - ``forecast is None`` iff ``comparison is None`` iff
+      ``no_forecast_reason is not None``;
+    - ``len(comparison["maps"]) == len(result["maps"])`` when a
+      comparison is present;
+    - ``len(comparison["veto_step_matches"]) == len(result["veto"])``
+      when both are present (non-null).
+
+    Args:
+        record: One ``CompletedFixture`` dict that has passed schema
+            validation.
+
+    Returns:
+        None when the record is internally consistent.
+
+    Raises:
+        jsonschema.exceptions.ValidationError: On the first violated
+            coupling rule, with a message naming the record and the
+            mismatched fields.
+    """
+    match_id = record.get("match_id")
+    forecast = record["forecast"]
+    comparison = record["comparison"]
+    reason = record["no_forecast_reason"]
+    if (forecast is None) != (comparison is None) or (
+        forecast is None
+    ) != (reason is not None):
+        raise ValidationError(
+            f"completed record {match_id!r}: forecast, comparison and "
+            "no_forecast_reason must agree (forecast is null iff "
+            "comparison is null iff no_forecast_reason is non-null)"
+        )
+    if comparison is None:
+        return
+    result = record["result"]
+    if len(comparison["maps"]) != len(result["maps"]):
+        raise ValidationError(
+            f"completed record {match_id!r}: comparison.maps has "
+            f"{len(comparison['maps'])} entries but result.maps has "
+            f"{len(result['maps'])}; they must be parallel"
+        )
+    step_matches = comparison["veto_step_matches"]
+    veto = result["veto"]
+    if (
+        step_matches is not None
+        and veto is not None
+        and len(step_matches) != len(veto)
+    ):
+        raise ValidationError(
+            f"completed record {match_id!r}: "
+            f"comparison.veto_step_matches has {len(step_matches)} "
+            f"entries but result.veto has {len(veto)}; they must be "
+            "parallel"
+        )
+
+
+def validate_completed_fixture(record: dict) -> None:
+    """Validate one completed-match record against the wire schema.
+
+    Validates ``record`` against the schema's ``CompletedFixture``
+    definition (the schema's ``definitions`` stay reachable through the
+    root document, so a ``$ref`` swap is enough), then runs the D16
+    consistency check (:func:`_check_completed_fixture_consistency`)
+    and the single-record scoreline-label parity check.
+
+    Args:
+        record: The candidate ``CompletedFixture`` dict to validate.
+
+    Returns:
+        None when the record is valid.
+
+    Raises:
+        jsonschema.exceptions.ValidationError: On the first schema
+            violation, or from the consistency or label-parity checks.
+        jsonschema.exceptions.SchemaError: If the checked-in schema
+            itself is malformed.
+        FileNotFoundError / json.JSONDecodeError / OSError: If the
+            schema file cannot be loaded (propagated from
+            :func:`load_schema`).
+    """
+    schema = load_schema()
+    schema["$ref"] = "#/definitions/CompletedFixture"
+    jsonschema.validate(record, schema)
+    _check_completed_fixture_consistency(record)
+    _check_label_parity([record], "result")
 
 
 def validate_artifact(artifact: dict) -> None:
@@ -472,12 +906,14 @@ def validate_artifact(artifact: dict) -> None:
 
     Loads the schema once (via :func:`load_schema`, which returns a
     fresh copy each call), validates ``artifact`` against it with
-    :func:`jsonschema.validate`, then applies the one cross-field rule
-    JSON Schema cannot express — ``scoreline_labels`` must be the same
-    length as ``outcome_order`` — via
-    :func:`_check_scoreline_label_parity`. Validation is **fail-fast**:
-    the first schema violation raises immediately, and no attempt is
-    made to aggregate multiple violations into a report.
+    :func:`jsonschema.validate`, then applies the Python-only
+    cross-field rules in order: scoreline-label parity over both
+    fixtures and results (:func:`_check_scoreline_label_parity`),
+    match-id uniqueness within and across both arrays
+    (:func:`_check_unique_match_ids`), and per-result consistency
+    (:func:`_check_completed_fixture_consistency`). Validation is
+    **fail-fast**: the first violation raises immediately, and no
+    attempt is made to aggregate multiple violations into a report.
 
     Args:
         artifact: The candidate artifact dict to validate (the
@@ -496,8 +932,9 @@ def validate_artifact(artifact: dict) -> None:
             ``RankedVeto``) — propagated unchanged from
             :func:`jsonschema.validate`, so callers get the library's
             descriptive message with the failing path; also raised by
-            :func:`_check_scoreline_label_parity` when a fixture's
-            ``scoreline_labels`` and ``outcome_order`` lengths differ.
+            :func:`_check_scoreline_label_parity`,
+            :func:`_check_unique_match_ids` or
+            :func:`_check_completed_fixture_consistency`.
         jsonschema.exceptions.SchemaError: If the checked-in schema
             itself is malformed (jsonschema validates the schema on
             every call) — propagated unchanged from
@@ -511,3 +948,6 @@ def validate_artifact(artifact: dict) -> None:
     """
     jsonschema.validate(artifact, load_schema())
     _check_scoreline_label_parity(artifact)
+    _check_unique_match_ids(artifact)
+    for record in artifact.get("results", []):
+        _check_completed_fixture_consistency(record)

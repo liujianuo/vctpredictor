@@ -1,23 +1,30 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Presentation artifact wire contract",
-  "description": "The wire data contract for a generated presentation artifact (presentation_layer.md §6), complete on day one per decision D: narrative and metrics are typed here and stubbed by the export driver (P5), not added at P20/P21a. Contract rules encoded mechanically: floats are always JSON numbers, never formatted strings; null means \"not computed\", never zero; structurally-constant fields are omitted, never shipped null (RankedVeto declares neither veto_sensitivity nor top_vetos and closes additionalProperties so a reshaping bug that re-includes either fails validation).",
+  "description": "The wire data contract for a generated presentation artifact (presentation_layer.md §6), complete on day one per decision D: narrative and metrics are typed here and stubbed by the export driver (P5), not added at P20/P21a. Versioned by the required top-level contract_version (2; the unversioned original artifact counts as version 1) and carrying both the upcoming fixtures array and the completed-match results array (P33). Contract rules encoded mechanically: floats are always JSON numbers, never formatted strings; null means \"not computed\", never zero; structurally-constant fields are omitted, never shipped null (RankedVeto declares neither veto_sensitivity nor top_vetos and closes additionalProperties so a reshaping bug that re-includes either fails validation).",
   "$ref": "#/definitions/Artifact",
   "definitions": {
     "Artifact": {
       "type": "object",
       "description": "Top-level artifact, written atomically by the export driver (§5.3).",
       "required": [
+        "contract_version",
         "generated_at",
         "model_version",
         "dataset_version",
         "knobs",
         "intervals_present",
         "fixtures",
+        "results",
         "metrics"
       ],
       "additionalProperties": false,
       "properties": {
+        "contract_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Wire contract version (2 for this schema; the unversioned original artifact counts as version 1)."
+        },
         "generated_at": {
           "type": "string",
           "description": "ISO-8601 export run time (== as_of_date)."
@@ -37,7 +44,13 @@
         },
         "fixtures": {
           "type": "array",
+          "description": "Upcoming fixtures with self-contained prediction records.",
           "items": { "$ref": "#/definitions/Fixture" }
+        },
+        "results": {
+          "type": "array",
+          "description": "Completed matches in the results scope, newest first, with actual result and optional frozen forecast plus comparison (P33).",
+          "items": { "$ref": "#/definitions/CompletedFixture" }
         },
         "metrics": { "$ref": "#/definitions/MetricsSummary" }
       }
@@ -72,6 +85,7 @@
         "team_b",
         "outcome_order",
         "scoreline_labels",
+        "status",
         "overall",
         "top_vetos",
         "coverage_mass",
@@ -190,6 +204,11 @@
         "narrative": {
           "type": "string",
           "description": "Deterministic template narrative (§10), filled by the P20 generator (presentation/narrative.py); never null."
+        },
+        "status": {
+          "type": "string",
+          "const": "upcoming",
+          "description": "Record discriminator: every record in fixtures is an upcoming fixture (completed matches live in the top-level results array)."
         }
       }
     },
@@ -448,6 +467,471 @@
         "n_vetos_backing": {
           "type": "integer",
           "description": "How many top-N entries played this map."
+        }
+      }
+    },
+    "CompletedFixture": {
+      "type": "object",
+      "description": "One completed match in the results scope (P33): actual result read from the materialised tables, plus its frozen pre-match forecast and a Python-computed comparison when one is available. Every field is required; additionalProperties is closed. The allOf pins outcome_order and, when forecast is present, forecast.overall and forecast.top_vetos series_probabilities to best_of_int + 1 (2/4/6 for Bo1/Bo3/Bo5).",
+      "required": [
+        "match_id",
+        "event",
+        "scheduled_at",
+        "best_of",
+        "best_of_int",
+        "team_a",
+        "team_b",
+        "outcome_order",
+        "scoreline_labels",
+        "status",
+        "result",
+        "forecast",
+        "no_forecast_reason",
+        "comparison"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "best_of_int": { "const": 1 } } },
+          "then": {
+            "properties": {
+              "outcome_order": { "minItems": 2, "maxItems": 2 },
+              "forecast": {
+                "properties": {
+                  "overall": {
+                    "properties": {
+                      "series_probabilities": {
+                        "minItems": 2,
+                        "maxItems": 2
+                      }
+                    }
+                  },
+                  "top_vetos": {
+                    "items": {
+                      "properties": {
+                        "series_probabilities": {
+                          "minItems": 2,
+                          "maxItems": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "best_of_int": { "const": 3 } } },
+          "then": {
+            "properties": {
+              "outcome_order": { "minItems": 4, "maxItems": 4 },
+              "forecast": {
+                "properties": {
+                  "overall": {
+                    "properties": {
+                      "series_probabilities": {
+                        "minItems": 4,
+                        "maxItems": 4
+                      }
+                    }
+                  },
+                  "top_vetos": {
+                    "items": {
+                      "properties": {
+                        "series_probabilities": {
+                          "minItems": 4,
+                          "maxItems": 4
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "best_of_int": { "const": 5 } } },
+          "then": {
+            "properties": {
+              "outcome_order": { "minItems": 6, "maxItems": 6 },
+              "forecast": {
+                "properties": {
+                  "overall": {
+                    "properties": {
+                      "series_probabilities": {
+                        "minItems": 6,
+                        "maxItems": 6
+                      }
+                    }
+                  },
+                  "top_vetos": {
+                    "items": {
+                      "properties": {
+                        "series_probabilities": {
+                          "minItems": 6,
+                          "maxItems": 6
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "match_id": { "type": "string" },
+        "event": { "type": "string" },
+        "scheduled_at": {
+          "type": "string",
+          "description": "Actual match date from the matches table (not the forecast's scheduled_at), ISO-8601."
+        },
+        "best_of": {
+          "type": "string",
+          "enum": ["Bo1", "Bo3", "Bo5"]
+        },
+        "best_of_int": {
+          "type": "integer",
+          "enum": [1, 3, 5]
+        },
+        "team_a": { "$ref": "#/definitions/Team" },
+        "team_b": { "$ref": "#/definitions/Team" },
+        "outcome_order": {
+          "type": "array",
+          "description": "The best_of + 1 terminal (a_wins, b_wins) scorelines in canonical order (oriented to team_a/team_b); length best_of_int + 1, enforced by the allOf.",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "integer" }
+          }
+        },
+        "scoreline_labels": {
+          "type": "array",
+          "description": "Derived display labels parallel to outcome_order (same length, enforced in Python by validate_artifact/validate_completed_fixture).",
+          "items": { "type": "string" }
+        },
+        "status": {
+          "type": "string",
+          "const": "completed"
+        },
+        "result": { "$ref": "#/definitions/Result" },
+        "forecast": {
+          "description": "Frozen pre-match forecast for this match, or null when no usable forecast exists (then no_forecast_reason is set and comparison is null).",
+          "oneOf": [
+            { "$ref": "#/definitions/Forecast" },
+            { "type": "null" }
+          ]
+        },
+        "no_forecast_reason": {
+          "type": ["string", "null"],
+          "description": "Why forecast is null; null exactly when a forecast is present.",
+          "enum": [
+            "no_logged_forecast",
+            "no_pre_match_forecast",
+            "forecast_teams_mismatch",
+            "forecast_best_of_mismatch",
+            "forecast_invalid",
+            null
+          ]
+        },
+        "comparison": {
+          "description": "Comparison of the frozen forecast against the actual result, computed in Python; null exactly when forecast is null.",
+          "oneOf": [
+            { "$ref": "#/definitions/Comparison" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "Result": {
+      "type": "object",
+      "description": "Actual result of a completed match, oriented to the CompletedFixture's team_a/team_b (forecast orientation when a forecast is used, else matches team1/team2). Null means not computable, never zero.",
+      "required": [
+        "series_score",
+        "winner",
+        "veto",
+        "maps",
+        "maps_complete"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "series_score": {
+          "type": "array",
+          "description": "[A maps won, B maps won] from the matches table, oriented to team_a/team_b.",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "integer" }
+        },
+        "winner": {
+          "type": ["string", "null"],
+          "description": "\"a\" or \"b\" by the larger series score; null when the scores are equal.",
+          "enum": ["a", "b", null]
+        },
+        "veto": {
+          "description": "Actual veto sequence in step order, or null when the match has no veto rows or they are malformed.",
+          "oneOf": [
+            {
+              "type": "array",
+              "items": { "$ref": "#/definitions/ResultVetoAction" }
+            },
+            { "type": "null" }
+          ]
+        },
+        "maps": {
+          "type": "array",
+          "description": "Played map rows, ordered by map_index; tied (unplayed/forfeit placeholder) rows are skipped.",
+          "items": { "$ref": "#/definitions/ResultMap" }
+        },
+        "maps_complete": {
+          "type": "boolean",
+          "description": "True iff the map wins counted from maps equal series_score; false for forfeits, missing map rows or skipped rows."
+        }
+      }
+    },
+    "ResultVetoAction": {
+      "type": "object",
+      "description": "One step of the actual veto sequence. Unlike VetoAction, team/team_name/team_tag may all be null on any step when the tag is unresolved or the step is a decider; there is deliberately no decider-only null conditional.",
+      "required": [
+        "step_index",
+        "action",
+        "map_name",
+        "team",
+        "team_name",
+        "team_tag"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "step_index": {
+          "type": "integer",
+          "description": "0-based position in the veto sequence."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["ban", "pick", "decider"]
+        },
+        "map_name": { "type": "string" },
+        "team": {
+          "type": ["string", "null"],
+          "description": "Resolved acting team id, or null for a decider step or an unresolved tag."
+        },
+        "team_name": {
+          "type": ["string", "null"],
+          "description": "Resolved acting team display name, or null alongside team."
+        },
+        "team_tag": {
+          "type": ["string", "null"],
+          "description": "Raw vlr.gg abbreviation from veto_actions (e.g. \"FNC\"), or null for a decider step."
+        }
+      }
+    },
+    "ResultMap": {
+      "type": "object",
+      "description": "One played map of an actual result, oriented to team_a/team_b.",
+      "required": [
+        "map_index",
+        "map_name",
+        "a_score",
+        "b_score",
+        "winner",
+        "overtime",
+        "outcome_label",
+        "outcome_index"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "map_index": { "type": "integer" },
+        "map_name": { "type": "string" },
+        "a_score": { "type": "integer" },
+        "b_score": { "type": "integer" },
+        "winner": {
+          "type": "string",
+          "enum": ["a", "b"]
+        },
+        "overtime": {
+          "type": "boolean",
+          "description": "True iff min(a_score, b_score) >= 12."
+        },
+        "outcome_label": {
+          "type": "string",
+          "description": "Four-way outcome label oriented to A.",
+          "enum": ["A-regulation", "A-OT", "B-OT", "B-regulation"]
+        },
+        "outcome_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "description": "0-based index of outcome_label in OUTCOME_LABELS."
+        }
+      }
+    },
+    "Forecast": {
+      "type": "object",
+      "description": "The frozen pre-match forecast block (copied from the forecast-log entry's frozen fixture plus per-entry provenance; never embeds the frozen fixture itself).",
+      "required": [
+        "forecast_kind",
+        "cutoff",
+        "logged_at",
+        "model_version",
+        "dataset_version",
+        "bo5_unvalidated",
+        "overall",
+        "top_vetos",
+        "coverage_mass",
+        "map_leverage",
+        "narrative"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "forecast_kind": {
+          "type": "string",
+          "enum": ["live", "retrospective"]
+        },
+        "cutoff": {
+          "type": "string",
+          "description": "As-of instant of the forecast: features use only matches strictly before it and the model trained on data no later than it."
+        },
+        "logged_at": { "type": "string" },
+        "model_version": {
+          "type": "string",
+          "description": "Model version of this forecast's own log entry (never the artifact's top-level model_version)."
+        },
+        "dataset_version": { "type": "string" },
+        "bo5_unvalidated": { "type": "boolean" },
+        "overall": { "$ref": "#/definitions/OverallResult" },
+        "top_vetos": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/RankedVeto" }
+        },
+        "coverage_mass": { "type": "number" },
+        "map_leverage": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/MapLeverage" }
+        },
+        "narrative": { "type": "string" }
+      }
+    },
+    "Comparison": {
+      "type": "object",
+      "description": "Python-computed comparison of the frozen forecast against the actual result. Every nullable scalar is null when not computable (never zero).",
+      "required": [
+        "veto_reference",
+        "veto_step_matches",
+        "veto_steps_matched",
+        "actual_veto_rank",
+        "predicted_winner",
+        "p_actual_winner",
+        "correct_winner",
+        "predicted_series_score",
+        "actual_score_index",
+        "p_actual_series_score",
+        "series_score_correct",
+        "maps",
+        "n_maps_compared",
+        "n_map_winners_correct"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "veto_reference": {
+          "type": ["string", "null"],
+          "description": "Which predicted veto was compared against: \"top_veto\" (top_vetos[0]) or \"greedy\" (overall.greedy_veto when top_vetos is empty); null when the actual veto is null.",
+          "enum": ["top_veto", "greedy", null]
+        },
+        "veto_step_matches": {
+          "type": ["array", "null"],
+          "description": "Per-actual-step match flags against the reference veto; null when the actual veto is null.",
+          "items": { "type": "boolean" }
+        },
+        "veto_steps_matched": {
+          "type": ["integer", "null"],
+          "description": "Count of True entries in veto_step_matches; null when the actual veto is null."
+        },
+        "actual_veto_rank": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "1-based rank of the first top_vetos entry matching the actual veto on every step; null when none matches or the actual veto is null."
+        },
+        "predicted_winner": {
+          "type": ["string", "null"],
+          "description": "\"a\" if p_a_wins_series > 0.5, \"b\" if below, null on an exact 0.5 tie.",
+          "enum": ["a", "b", null]
+        },
+        "p_actual_winner": {
+          "type": ["number", "null"],
+          "description": "Forecast probability of the actual series winner; null when result.winner is null."
+        },
+        "correct_winner": {
+          "type": ["boolean", "null"],
+          "description": "Whether predicted_winner equals the actual winner; null if either side is null."
+        },
+        "predicted_series_score": {
+          "type": "array",
+          "description": "The outcome_order entry with the largest overall.series_probabilities (first wins on a tie).",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "integer" }
+        },
+        "actual_score_index": {
+          "type": ["integer", "null"],
+          "description": "Index of the actual series score in outcome_order; null when it is not in outcome_order."
+        },
+        "p_actual_series_score": {
+          "type": ["number", "null"],
+          "description": "overall.series_probabilities[actual_score_index]; null when actual_score_index is null."
+        },
+        "series_score_correct": {
+          "type": ["boolean", "null"],
+          "description": "Whether predicted_series_score equals the actual series score; null when actual_score_index is null."
+        },
+        "maps": {
+          "type": "array",
+          "description": "Per-map comparison rows, parallel to result.maps.",
+          "items": { "$ref": "#/definitions/MapComparison" }
+        },
+        "n_maps_compared": {
+          "type": "integer",
+          "description": "Number of map comparisons with non-null map_winner_correct."
+        },
+        "n_map_winners_correct": {
+          "type": "integer",
+          "description": "How many of the compared maps have map_winner_correct true."
+        }
+      }
+    },
+    "MapComparison": {
+      "type": "object",
+      "description": "One map's forecast-vs-actual comparison. Null probability fields mean no lookup hit (not zero).",
+      "required": [
+        "map_index",
+        "map_name",
+        "forecast_source",
+        "p_actual_outcome",
+        "p_actual_map_winner",
+        "map_winner_correct"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "map_index": { "type": "integer" },
+        "map_name": { "type": "string" },
+        "forecast_source": {
+          "type": ["string", "null"],
+          "description": "Where the probabilities came from: \"greedy\" (overall.per_map), \"top_veto\" (a top_vetos entry's per_map), or null (no lookup hit).",
+          "enum": ["greedy", "top_veto", null]
+        },
+        "p_actual_outcome": {
+          "type": ["number", "null"],
+          "description": "Forecast probability of the actual outcome label; null when no probabilities were found."
+        },
+        "p_actual_map_winner": {
+          "type": ["number", "null"],
+          "description": "Forecast probability that the actual map winner won; null when no probabilities were found."
+        },
+        "map_winner_correct": {
+          "type": ["boolean", "null"],
+          "description": "Whether the forecast favourite won the map; null when no probabilities were found or p_a_wins_map is exactly 0.5."
         }
       }
     }
