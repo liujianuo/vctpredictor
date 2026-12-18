@@ -69,12 +69,12 @@ jobs:
       trigger: ${{ steps.decide.outputs.trigger }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.10"
 
@@ -147,7 +147,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 2
 
@@ -167,7 +167,7 @@ jobs:
           fi
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.10"
           cache: pip
@@ -180,7 +180,7 @@ jobs:
       # days, so a cold week just re-scrapes politely — see README 14.8).
       - name: Restore scrape cache
         id: cache-restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: cache/vlr_cache.sqlite3
           key: vlr-cache-${{ github.run_id }}
@@ -206,7 +206,7 @@ jobs:
       - name: Save scrape cache
         id: cache-save
         if: always() && hashFiles('cache/vlr_cache.sqlite3') != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: cache/vlr_cache.sqlite3
           key: vlr-cache-${{ github.run_id }}
@@ -241,7 +241,7 @@ jobs:
             "${extra[@]}"
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
           cache: npm
