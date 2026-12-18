@@ -52,6 +52,13 @@ ROBOTS_USER_AGENT = "vct-predictor-scraper"
 REQUEST_TIMEOUT = 15
 # Delay between consecutive uncached match fetches, to be polite to vlr.gg.
 POLITE_DELAY_SECONDS = 1.0
+# Consecutive HTTP 5xx responses before a run stops immediately: repeated
+# server errors mean the site is unhealthy, not one bad page (M47.1a
+# addendum). Reset on any 2xx and at the start of each scrape run.
+MAX_CONSECUTIVE_5XX = 3
+# The live count backing :data:`MAX_CONSECUTIVE_5XX`; mutated only by
+# :func:`_raise_for_status` and :func:`reset_block_tracking`.
+_consecutive_5xx_responses = 0
 # Where vlr.gg publishes its robots.txt; checked once per CLI run, before any
 # event URL is fetched (see scrape.py).
 ROBOTS_URL = BASE_URL + "/robots.txt"
@@ -79,8 +86,10 @@ class VlrFetchError(VlrError):
 
 
 class VlrBlockedError(VlrError):
-    """vlr.gg returned HTTP 403 or 429: stop the scrape immediately.
+    """vlr.gg blocked us (403/429 or repeated 5xx): stop immediately.
 
+    Raised on HTTP 403 or 429, including on the robots.txt request, or
+    after :data:`MAX_CONSECUTIVE_5XX` consecutive HTTP 5xx responses.
     Deliberately not part of :data:`RECOVERABLE_EXCEPTIONS`, so the
     per-match and per-event isolation layers do not swallow it and
     keep sending requests after the site has blocked or rate-limited
@@ -724,15 +733,36 @@ def _http_get(url: str) -> requests.Response:
         raise VlrFetchError(f"failed to fetch {url}: {exc}") from exc
 
 
-def _raise_for_status(resp: requests.Response, url: str) -> None:
-    """Raise :class:`VlrFetchError` if ``resp``'s status is not 2xx.
+def reset_block_tracking() -> None:
+    """Reset the consecutive HTTP 5xx response counter to zero.
 
-    Thin shared wrapper over ``requests.Response.raise_for_status`` used
-    by both :func:`fetch_page` and :func:`fetch_robots_parser`, so the
-    status-code-to-``VlrFetchError`` conversion (and its error-message
-    shape) lives in exactly one place. HTTP 403 and 429 are singled out
-    as :class:`VlrBlockedError` so scraping stops immediately instead
-    of retrying or skipping ahead.
+    Called at the start of each scrape run (and directly by tests) so
+    a previous run's 5xx responses cannot count toward another run's
+    :data:`MAX_CONSECUTIVE_5XX` threshold.
+
+    Args:
+        Nothing.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        Nothing.
+    """
+    global _consecutive_5xx_responses
+    _consecutive_5xx_responses = 0
+
+
+def _raise_for_status(resp: requests.Response, url: str) -> None:
+    """Raise on a non-2xx status and track consecutive HTTP 5xx errors.
+
+    Shared status-check helper used by :func:`fetch_page` and
+    :func:`fetch_robots_parser`: HTTP 403 and 429 raise
+    :class:`VlrBlockedError` immediately, and consecutive HTTP 5xx
+    responses are counted across the run. The counter resets on any
+    2xx response and is checked against :data:`MAX_CONSECUTIVE_5XX`,
+    raising :class:`VlrBlockedError` when the threshold is reached so
+    the scrape stops instead of retrying every remaining page.
 
     Args:
         resp: The response whose status is being checked.
@@ -740,20 +770,36 @@ def _raise_for_status(resp: requests.Response, url: str) -> None:
             keep it identifiable.
 
     Returns:
-        Nothing; returns normally for 2xx responses.
+        Nothing; returns normally for 2xx responses, resetting the
+        consecutive-5xx counter.
 
     Raises:
         VlrBlockedError: If ``resp``'s status is 403 (forbidden) or
-            429 (rate-limited): the caller must stop scraping rather
-            than retry or work around it.
+            429 (rate-limited), or if this response is an HTTP 5xx and
+            it brings the consecutive-5xx count to
+            :data:`MAX_CONSECUTIVE_5XX`: the caller must stop scraping
+            rather than retry or work around it.
         VlrFetchError: If ``resp.raise_for_status()`` raises (a non-2xx
-            status other than 403/429, e.g. 404 or 500).
+            status other than 403/429, e.g. 404, or a 5xx below the
+            consecutive threshold).
     """
+    global _consecutive_5xx_responses
     if resp.status_code in (403, 429):
         raise VlrBlockedError(
             f"failed to fetch {url}: HTTP {resp.status_code} "
             "(stopping immediately, no retry)"
         )
+    if 200 <= resp.status_code < 300:
+        reset_block_tracking()
+        return
+    if 500 <= resp.status_code < 600:
+        _consecutive_5xx_responses += 1
+        if _consecutive_5xx_responses >= MAX_CONSECUTIVE_5XX:
+            raise VlrBlockedError(
+                f"failed to fetch {url}: HTTP {resp.status_code} "
+                f"({_consecutive_5xx_responses} consecutive 5xx "
+                "responses; stopping immediately, no retry)"
+            )
     try:
         resp.raise_for_status()
     except requests.HTTPError as exc:
@@ -818,8 +864,10 @@ def fetch_page(
     Raises:
         VlrFetchError: If the HTTP request fails (network error,
             timeout, or non-2xx status via ``raise_for_status``).
-        VlrBlockedError: If vlr.gg returns HTTP 403 or 429; the caller
-            must stop scraping immediately (not retry or work around).
+        VlrBlockedError: If vlr.gg returns HTTP 403 or 429, or if
+            :data:`MAX_CONSECUTIVE_5XX` consecutive HTTP 5xx responses
+            have now been seen; the caller must stop scraping
+            immediately (not retry or work around).
         sqlite3.OperationalError: If the selected cache database cannot
             be opened or queried (propagated from the cache accessors).
     """
@@ -890,71 +938,88 @@ def fetch_robots_parser() -> RobotFileParser:
     Status handling mirrors ``urllib.robotparser.RobotFileParser.read``
     's four-way mapping (verified against CPython 3.10's
     ``Lib/urllib/robotparser.py`` — this mapping is undocumented public
-    behavior, so it should be re-verified on major Python upgrades):
+    behavior, so it should be re-verified on major Python upgrades),
+    except that HTTP 403 and 429 are a hard stop (M47.1a addendum):
 
     - ``2xx``: the body is parsed into rules normally.
-    - ``401``/``403`` (the file exists but we may not read it): the
-      fetch is retried once, since a transient WAF/bot-detection blip
-      on this single auxiliary request must not be accepted as
-      authoritative; if the retry also returns ``401``/``403``,
-      disallow-all — a parser whose ``can_fetch`` always returns
-      ``False``, matching ``read()``'s handling of these statuses
-      rather than aborting the run. A confirmed error-status
-      disallow-all is logged prominently, because it is an HTTP error
-      status, not a published ``Disallow: /`` rule.
-    - ``404`` (no robots.txt published) and any other ``4xx`` (e.g.
-      ``429`` rate-limited): allow-all — an empty parser whose
+    - ``403``/``429`` (forbidden or rate-limited):
+      :class:`VlrBlockedError` is raised immediately with no retry,
+      so the scrape stops before any event or match page is fetched.
+    - ``401`` (the file exists but we may not read it): the fetch is
+      retried once, since a transient WAF/bot-detection blip on this
+      single auxiliary request must not be accepted as authoritative;
+      if the retry also returns ``401``, disallow-all — a parser whose
+      ``can_fetch`` always returns ``False``, matching ``read()``'s
+      handling of this status rather than aborting the run. A
+      confirmed 401 disallow-all is logged prominently, because it is
+      an HTTP error status, not a published ``Disallow: /`` rule.
+    - ``404`` (no robots.txt published) and any other ``4xx`` (except
+      401/403/429, e.g. 410 gone): allow-all — an empty parser whose
       ``can_fetch`` always returns ``True`` (see
       :func:`_allow_all_parser`). A site that simply does not publish a
-      robots.txt, or that rate-limits the request, must not make the
-      whole scrape run abort while the event/match pages may still be
-      perfectly fetchable.
+      robots.txt must not make the whole scrape run abort while the
+      event/match pages may still be perfectly fetchable.
     - ``5xx``/network failure: fatal (``VlrFetchError``) — deliberately
       stricter than ``read()``, which silently disallow-alls on a 5xx;
       a server error on the robots endpoint fails loudly rather than
       silently skipping every event with a misleading "robots.txt
-      disallows" message.
+      disallows" message. Repeated 5xx responses raise
+      :class:`VlrBlockedError` via :func:`_raise_for_status`.
 
     Returns:
         A parsed :class:`RobotFileParser` for vlr.gg's robots.txt; an
         allow-all parser for ``404``/other ``4xx``; a disallow-all
-        parser for a confirmed ``401``/``403`` (after one retry).
+        parser for a confirmed ``401`` (after one retry).
 
     Raises:
+        VlrBlockedError: If robots.txt returns HTTP 403 or 429 (no
+            retry), or if :data:`MAX_CONSECUTIVE_5XX` consecutive HTTP
+            5xx responses have been seen.
         VlrFetchError: If the HTTP request fails at the transport level
-            (network error or timeout), or the response is ``5xx``.
+            (network error or timeout), or the response is a ``5xx``
+            below the consecutive threshold.
     """
     resp = _http_get(ROBOTS_URL)
-    if resp.status_code in (401, 403):
-        # The file exists but we may not read it — the one status that
-        # maps to a *disallow-all* parser, i.e. the one that would block
-        # every URL for the whole run. A transient WAF/bot-detection
-        # blip on this single request must not be accepted as
-        # authoritative: retry once before treating the status as real.
+    if resp.status_code in (403, 429):
+        # vlr.gg blocked or rate-limited us on the first request of the
+        # run: stop at once, with no retry (M47.1a addendum).
+        raise VlrBlockedError(
+            f"failed to fetch {ROBOTS_URL}: HTTP {resp.status_code} "
+            "(stopping immediately, no retry)"
+        )
+    if resp.status_code == 401:
+        # The file exists but we are not authorised to read it. A
+        # transient WAF/bot-detection blip on this single request must
+        # not be accepted as authoritative: retry once. A 403/429 on
+        # the retry is still a block and stops immediately.
         resp = _http_get(ROBOTS_URL)
-        if resp.status_code in (401, 403):
+        if resp.status_code in (403, 429):
+            raise VlrBlockedError(
+                f"failed to fetch {ROBOTS_URL}: HTTP {resp.status_code} "
+                "(stopping immediately, no retry)"
+            )
+        if resp.status_code == 401:
             # Confirmed on retry: disallow-all, matching read()'s
-            # handling of these statuses rather than aborting the run.
+            # handling of this status rather than aborting the run.
             # can_fetch checks disallow_all first, before any rule
             # matching, so no parse() call is needed. Log prominently
             # that this came from an HTTP error status rather than a
             # published rule, so an operator can distinguish "the site
             # says no" from "the robots fetch had a hiccup".
             logger.warning(
-                "robots.txt returned %s on both attempts; treating every "
+                "robots.txt returned 401 on both attempts; treating every "
                 "URL as disallowed (this is an HTTP error status, not a "
-                "published Disallow rule)",
-                resp.status_code,
+                "published Disallow rule)"
             )
             parser = RobotFileParser()
             parser.disallow_all = True
             return parser
     if 400 <= resp.status_code < 500:
-        # 404 (no robots.txt published), 429 (rate-limited), 410 (gone),
-        # ...: read() maps all of these to allow-all — the dedicated
-        # 404 branch was merged into this general 4xx branch in round-5
-        # because the two constructed identical allow-all parsers, so
-        # the split was pure duplication.
+        # 404 (no robots.txt published), 410 (gone), ...: read() maps
+        # all of these to allow-all — the dedicated 404 branch was
+        # merged into this general 4xx branch in round-5 because the
+        # two constructed identical allow-all parsers, so the split was
+        # pure duplication.
         return _allow_all_parser()
     # 2xx: parse the body. 5xx: fatal — see the docstring's status table
     # for why this is deliberately stricter than read()'s silent
@@ -1245,8 +1310,10 @@ def get_match(
             ``Match.veto_actions`` empty.
         VlrFetchError: If fetching the page over HTTP fails
             (propagated from :func:`fetch_page`).
-        VlrBlockedError: If vlr.gg returns HTTP 403 or 429
-            (propagated from :func:`fetch_page`); callers must stop.
+        VlrBlockedError: If vlr.gg returns HTTP 403 or 429, or if
+            :data:`MAX_CONSECUTIVE_5XX` consecutive 5xx responses have
+            been seen (propagated from :func:`fetch_page`); callers
+            must stop.
         IllegalScoreError: If a cached row for the match deserializes
             to an illegal final map score (propagated from
             :func:`cache.get_cached_match`; a ``ValueError`` subclass,
@@ -1495,9 +1562,11 @@ def get_matches_from_event(
             Per-match fetch failures no longer raise here: they are
             logged and the match is skipped.
         VlrBlockedError: If vlr.gg returns HTTP 403 or 429 on the
-            event page or on any match page. This is deliberately not
-            recoverable: it propagates out so the scrape stops
-            immediately instead of sending more requests.
+            event page or on any match page, or if
+            :data:`MAX_CONSECUTIVE_5XX` consecutive HTTP 5xx responses
+            have been seen. This is deliberately not recoverable: it
+            propagates out so the scrape stops immediately instead of
+            sending more requests.
         VlrParseError: If the event page is missing expected structure.
             Unrecognized veto-note phrasing does not raise —
             ``parse_match`` catches it, logs a warning, and leaves that

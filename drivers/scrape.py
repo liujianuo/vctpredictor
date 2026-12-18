@@ -31,6 +31,12 @@ Exit codes:
 - ``4`` — configuration error: ``--scope`` names an unknown scope or
   ``--event-id`` names an id outside the scope (M47.1a). Nothing has
   been scraped for that invocation.
+- ``5`` — vlr.gg blocked or rate-limited the scrape: HTTP 403 or 429 on
+  robots.txt or any page, or repeated HTTP 5xx responses. The run
+  stopped immediately, made no further requests, and logged the
+  summary of what was already scraped. **Do not retry** and do not
+  work around it; notify and investigate on vlr.gg before any manual
+  re-run (M47.1a addendum).
 """
 
 from __future__ import annotations
@@ -303,11 +309,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     calls (e.g. an unrecognized veto-note phrasing) are visible when
     run from the CLI. The robots.txt parser is then fetched once up
     front: if that fetch fails, the whole run aborts with exit code
-    ``2`` before any event is touched. Each configured event URL is
-    checked with :func:`scraper.vlr.assert_allowed`; a
-    ``VlrRobotsError`` skips that one event only (robots says no — a
-    hard stop for that URL, not a bug to route around) and is tracked
-    separately from genuine failures. Events that pass are scraped via
+    ``2`` before any event is touched; if vlr.gg blocks or rate-limits
+    that fetch (403/429 or repeated 5xx), the run stops with exit code
+    ``5`` and nothing is scraped. Each configured event URL is checked
+    with :func:`scraper.vlr.assert_allowed`; a ``VlrRobotsError`` skips
+    that one event only (robots says no — a hard stop for that URL,
+    not a bug to route around) and is tracked separately from genuine
+    failures. Events that pass are scraped via
     :func:`scraper.vlr.get_matches_from_event` (``use_cache`` forwarded
     from ``--no-cache``; the same robots parser is passed through so
     every individual match page is gated too, and the URLs it skips
@@ -320,9 +328,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ``_RECOVERABLE_EXCEPTIONS``, so one bad event is logged and skipped
     rather than taking down the remaining events — the same isolation
     principle ``parse_match`` applies to a single bad veto note. A
-    one-line summary of ok/failed/disallowed counts, per-match robots
-    skips and fetch/parse failures, and the total match count is
-    logged at the end.
+    ``VlrBlockedError`` (403/429 or repeated 5xx) is not recoverable:
+    the loop stops immediately, no further event or match is
+    requested, and the one-line summary of progress so far is logged
+    before returning exit code ``5`` (do not retry). A one-line summary
+    of ok/failed/disallowed counts, per-match robots skips and
+    fetch/parse failures, and the total match count is logged at the
+    end.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -339,18 +351,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     Returns:
         ``0`` if every configured event succeeded; ``1`` if at least
         one event — or individual match page — failed with a fetch or
-        parse error (a retryable condition), or if vlr.gg returned
-        HTTP 403/429 (the run stops immediately); ``2`` if the
-        robots.txt fetch itself failed, in which case nothing was
-        scraped; ``3`` if no event failed but at least one event — or
-        individual match page — was disallowed by robots.txt (a policy
-        stop, deliberately distinct from ``1`` so automation retrying
-        on ``1`` never retries a policy-disallowed URL; the match-page
-        case is a run whose event pages passed the gate but whose
-        match pages are all policy-blocked, which must not report
-        success with zero data); ``4`` if ``--scope`` names an unknown
-        scope or ``--event-id`` names an id outside the scope (a
-        configuration error; nothing is scraped).
+        parse error (a retryable condition); ``2`` if the robots.txt
+        fetch itself failed, in which case nothing was scraped; ``3``
+        if no event failed but at least one event — or individual match
+        page — was disallowed by robots.txt (a policy stop, deliberately
+        distinct from ``1`` so automation retrying on ``1`` never
+        retries a policy-disallowed URL; the match-page case is a run
+        whose event pages passed the gate but whose match pages are all
+        policy-blocked, which must not report success with zero data);
+        ``4`` if ``--scope`` names an unknown scope or ``--event-id``
+        names an id outside the scope (a configuration error; nothing is
+        scraped); ``5`` if vlr.gg blocked or rate-limited the run (HTTP
+        403/429 on robots.txt or any page, or repeated 5xx): the run
+        stopped immediately, logged what it had scraped, and must not
+        be retried automatically.
 
     Raises:
         Nothing; all expected failure modes are converted to exit
@@ -394,9 +408,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # Robots.txt is fetched once for the whole run, then reused for
     # every event URL check (assert_allowed with rp passed in makes no
     # additional network calls — see the corresponding test in
-    # tests/test_vlr.py).
+    # tests/test_vlr.py). The consecutive-5xx counter is reset so each
+    # run's block threshold starts from zero.
+    vlr.reset_block_tracking()
     try:
         robots_parser = vlr.fetch_robots_parser()
+    except vlr.VlrBlockedError as exc:
+        logger.error(
+            "stopping immediately: vlr.gg blocked or rate-limited the "
+            "robots.txt fetch (%s); nothing scraped; do not retry",
+            exc,
+        )
+        return 5
     except vlr.VlrFetchError as exc:
         logger.error(
             "aborting: could not fetch robots.txt (%s); "
@@ -439,8 +462,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     robots_skipped_matches: list[str] = []
     failed_matches: list[str] = []
     total_matches = 0
+    attempted_events = 0
+    blocked_url: str | None = None
 
     for url in event_urls:
+        attempted_events += 1
         # Robots gate: a disallowed event is skipped entirely and
         # tracked separately from genuine failures — robots says no is
         # a policy stop for that URL, not a retryable bug, and the two
@@ -465,10 +491,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except vlr.VlrBlockedError as exc:
             logger.error(
                 "stopping immediately: vlr.gg blocked or rate-limited the "
-                "scrape (%s); no further requests will be made",
+                "scrape (%s); no further requests will be made; "
+                "do not retry",
                 exc,
             )
-            return 1
+            blocked_url = url
+            break
         except _RECOVERABLE_EXCEPTIONS as exc:
             logger.error("event %s failed: %s; skipping", url, exc)
             failed_urls.append(url)
@@ -476,11 +504,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         total_matches += len(matches)
         logger.info("event %s: %d matches", url, len(matches))
 
-    # ok_count is derived from the two failure lists rather than tracked
-    # by hand, so a future failure path that forgets to append to a list
-    # cannot silently desync the printed "ok" count from the actual
-    # complement of failed/disallowed events.
-    ok_count = len(event_urls) - len(failed_urls) - len(disallowed_urls)
+    # ok_count is derived from the attempted events minus the failure
+    # lists rather than tracked by hand, so a future failure path that
+    # forgets to append to a list cannot silently desync the printed
+    # "ok" count. Events after a block are never attempted and so are
+    # not counted as ok.
+    ok_count = (
+        attempted_events
+        - len(failed_urls)
+        - len(disallowed_urls)
+        - (1 if blocked_url is not None else 0)
+    )
     summary = _build_summary(
         ok_count,
         len(event_urls),
@@ -490,6 +524,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         robots_skipped_matches,
         failed_matches,
     )
+    if blocked_url is not None:
+        logger.warning("summary: %s", summary)
+        return 5
     if failed_urls or failed_matches:
         logger.warning("summary: %s", summary)
         return 1

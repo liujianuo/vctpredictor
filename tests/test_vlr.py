@@ -647,29 +647,69 @@ def test_fetch_robots_parser_missing_robots_txt_is_allow_all(monkeypatch):
     )
 
 
-def test_fetch_robots_parser_401_403_is_disallow_all(monkeypatch):
-    # 401/403 (the file exists but we may not read it) mirror
-    # RobotFileParser.read()'s disallow-all handling: can_fetch must
-    # return False for every URL rather than raising, so a
-    # WAF/bot-detection 403 on the robots endpoint cannot abort the
-    # whole scrape run. The status is retried once before being
-    # accepted as authoritative (round-5 finding 3); these fakes return
-    # the same status on both attempts, so the confirmed disallow-all
-    # path is what is exercised.
-    for status in (401, 403):
-        monkeypatch.setattr(
-            vlr.requests,
-            "get",
-            lambda url, status=status, **kwargs: _FakeResponse(
-                "denied", status_code=status
-            ),
+def test_fetch_robots_parser_401_is_disallow_all_after_retry(monkeypatch):
+    # 401 (the file exists but we may not read it) mirrors
+    # RobotFileParser.read()'s disallow-all handling once confirmed on
+    # the single retry (round-5 finding 3). It is not a 403/429 block,
+    # so the retry still applies to 401.
+    calls = {"n": 0}
+
+    def fake_get(url, **kwargs):
+        calls["n"] += 1
+        return _FakeResponse("denied", status_code=401)
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    rp = vlr.fetch_robots_parser()
+    assert calls["n"] == 2
+    assert (
+        rp.can_fetch(
+            vlr.ROBOTS_USER_AGENT, "https://www.vlr.gg/712803/fut-vs-navi"
         )
-        rp = vlr.fetch_robots_parser()
-        assert (
-            rp.can_fetch(vlr.ROBOTS_USER_AGENT, "https://www.vlr.gg/712803/fut-vs-navi")
-            is False
+        is False
+    )
+    assert (
+        rp.can_fetch(
+            vlr.ROBOTS_USER_AGENT, "https://www.vlr.gg/forums/123/"
         )
-        assert rp.can_fetch(vlr.ROBOTS_USER_AGENT, "https://www.vlr.gg/forums/123/") is False
+        is False
+    )
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_fetch_robots_parser_403_429_raises_blocked_without_retry(
+    monkeypatch, status
+):
+    # M47.1a addendum: a 403 or 429 on robots.txt is a hard stop with
+    # no retry — never a disallow-all or allow-all parser that lets the
+    # scrape continue against a site that just blocked us.
+    calls = {"n": 0}
+
+    def fake_get(url, **kwargs):
+        calls["n"] += 1
+        return _FakeResponse("blocked", status_code=status)
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    with pytest.raises(vlr.VlrBlockedError):
+        vlr.fetch_robots_parser()
+    assert calls["n"] == 1
+
+
+def test_fetch_robots_parser_401_then_429_raises_blocked(monkeypatch):
+    # A 401 retry that comes back 429 is still a block: stop at once
+    # instead of treating it as a disallow-all parser.
+    responses = iter(
+        [
+            _FakeResponse("denied", status_code=401),
+            _FakeResponse("slow down", status_code=429),
+        ]
+    )
+
+    def fake_get(url, **kwargs):
+        return next(responses)
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    with pytest.raises(vlr.VlrBlockedError):
+        vlr.fetch_robots_parser()
 
 
 def test_fetch_robots_parser_401_then_200_retries_and_parses(monkeypatch):
@@ -702,10 +742,10 @@ def test_fetch_robots_parser_401_then_200_retries_and_parses(monkeypatch):
 def test_fetch_robots_parser_confirmed_401_logs_error_status_warning(
     monkeypatch, caplog
 ):
-    # Round-5 finding 3: when the retry confirms a 401/403, the
-    # resulting disallow-all parser must be logged as coming from an
-    # HTTP error status, not a published Disallow rule — so an operator
-    # can distinguish "the site says no" from "the robots fetch had a
+    # Round-5 finding 3: when the retry confirms a 401, the resulting
+    # disallow-all parser must be logged as coming from an HTTP error
+    # status, not a published Disallow rule — so an operator can
+    # distinguish "the site says no" from "the robots fetch had a
     # hiccup".
     monkeypatch.setattr(
         vlr.requests,
@@ -722,21 +762,27 @@ def test_fetch_robots_parser_confirmed_401_logs_error_status_warning(
 
 
 def test_fetch_robots_parser_other_4xx_is_allow_all(monkeypatch):
-    # Any other 4xx (429 rate-limited, 410 gone, ...) mirrors read()'s
-    # allow-all handling: a transient rate-limit response for the robots
-    # endpoint must not abort the run while the event/match pages may
-    # still be perfectly fetchable.
+    # Any other 4xx (410 gone, ...) mirrors read()'s allow-all handling:
+    # a missing or gone robots.txt must not abort the run while the
+    # event/match pages may still be perfectly fetchable.
     monkeypatch.setattr(
         vlr.requests,
         "get",
-        lambda url, **kwargs: _FakeResponse("slow down", status_code=429),
+        lambda url, **kwargs: _FakeResponse("gone", status_code=410),
     )
     rp = vlr.fetch_robots_parser()
     assert (
-        rp.can_fetch(vlr.ROBOTS_USER_AGENT, "https://www.vlr.gg/712803/fut-vs-navi")
+        rp.can_fetch(
+            vlr.ROBOTS_USER_AGENT, "https://www.vlr.gg/712803/fut-vs-navi"
+        )
         is True
     )
-    assert rp.can_fetch(vlr.ROBOTS_USER_AGENT, "https://www.vlr.gg/forums/123/") is True
+    assert (
+        rp.can_fetch(
+            vlr.ROBOTS_USER_AGENT, "https://www.vlr.gg/forums/123/"
+        )
+        is True
+    )
 
 
 def test_fetch_robots_parser_matches_targeted_user_agent(monkeypatch):
@@ -1149,3 +1195,78 @@ def test_get_matches_from_event_403_propagates_and_stops(
         vlr.get_matches_from_event(EVENT_URL)
     assert len(requested) == 2
     assert "111111" in requested[1]
+
+
+def _four_link_listing() -> str:
+    """Build an event listing with four distinct match links.
+
+    Returns:
+        An HTML snippet accepted by :func:`vlr.parse_event_match_links`
+        with four match URLs in order.
+
+    Raises:
+        Nothing.
+    """
+    return (
+        '<a class="wf-module-item match-item" '
+        'href="/111111/team-a-vs-team-b">A</a>'
+        '<a class="wf-module-item match-item" '
+        'href="/222222/team-c-vs-team-d">B</a>'
+        '<a class="wf-module-item match-item" '
+        'href="/333333/team-e-vs-team-f">C</a>'
+        '<a class="wf-module-item match-item" '
+        'href="/444444/team-g-vs-team-h">D</a>'
+    )
+
+
+def test_repeated_5xx_raises_blocked_at_threshold(monkeypatch, tmp_path):
+    # Three consecutive HTTP 5xx responses stop the run immediately
+    # (M47.1a addendum): each 5xx below the threshold is a recoverable
+    # per-match skip, but the third raises VlrBlockedError and no later
+    # match page is requested.
+    vlr.reset_block_tracking()
+    monkeypatch.setattr(cache, "DEFAULT_DB_PATH", tmp_path / "c.sqlite3")
+    monkeypatch.setattr(vlr, "POLITE_DELAY_SECONDS", 0)
+    listing = _four_link_listing()
+    requested = []
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        if "event/matches" in url:
+            return _FakeResponse(listing)
+        return _FakeResponse("oops", status_code=503)
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    with pytest.raises(vlr.VlrBlockedError):
+        vlr.get_matches_from_event(EVENT_URL)
+    # Listing + the first three match pages (third hits the threshold).
+    assert len(requested) == 4
+    assert "333333" in requested[-1]
+    assert all("444444" not in url for url in requested)
+    vlr.reset_block_tracking()
+
+
+def test_2xx_resets_consecutive_5xx_counter(monkeypatch, tmp_path):
+    # A successful 2xx response resets the consecutive-5xx counter, so
+    # two 5xx responses, a success, then another 5xx never reaches the
+    # three-in-a-row block threshold.
+    vlr.reset_block_tracking()
+    monkeypatch.setattr(cache, "DEFAULT_DB_PATH", tmp_path / "c.sqlite3")
+    monkeypatch.setattr(vlr, "POLITE_DELAY_SECONDS", 0)
+    listing = _four_link_listing()
+    failed_matches = []
+
+    def fake_get(url, **kwargs):
+        if "event/matches" in url:
+            return _FakeResponse(listing)
+        if any(mid in url for mid in ("111111", "222222", "444444")):
+            return _FakeResponse("oops", status_code=500)
+        return _FakeResponse(MATCH_HTML)
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    matches = vlr.get_matches_from_event(
+        EVENT_URL, failed_matches=failed_matches
+    )
+    assert [m.match_id for m in matches] == ["333333"]
+    assert len(failed_matches) == 3
+    vlr.reset_block_tracking()

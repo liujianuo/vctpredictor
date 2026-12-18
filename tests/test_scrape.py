@@ -173,6 +173,22 @@ def _raise_robots_fetch_error():
     raise vlr.VlrFetchError("robots.txt unreachable")
 
 
+def _raise_robots_blocked():
+    """Robots-fetch fake that always raises ``VlrBlockedError``.
+
+    Args:
+        Nothing.
+
+    Returns:
+        Nothing; always raises instead.
+
+    Raises:
+        vlr.VlrBlockedError: Always, simulating an HTTP 403/429 or
+            repeated-5xx block on the robots.txt request.
+    """
+    raise vlr.VlrBlockedError("HTTP 429 (stopping immediately, no retry)")
+
+
 # --------------------------------------------------------------------------
 # parse_args
 # --------------------------------------------------------------------------
@@ -748,8 +764,10 @@ def test_main_default_mode_never_forwards_db_path(monkeypatch, caplog):
 
 
 def test_main_blocked_status_stops_immediately(monkeypatch, caplog):
-    # A VlrBlockedError (HTTP 403/429) stops the event loop at once:
-    # the second event is never requested and exit is 1.
+    # A VlrBlockedError (HTTP 403/429 or repeated 5xx) stops the event
+    # loop at once: the second event is never requested, the summary is
+    # still logged, and exit is 5 (do not retry) rather than 1
+    # (retryable).
     caplog.set_level(logging.INFO)
     monkeypatch.setattr(scrape.config, "ACTIVE", _FakeEventUrls(EVENT_URLS))
     monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
@@ -760,6 +778,49 @@ def test_main_blocked_status_stops_immediately(monkeypatch, caplog):
         fail_error=vlr.VlrBlockedError("HTTP 403 (stopping immediately)"),
     )
     monkeypatch.setattr(scrape.vlr, "get_matches_from_event", fake)
-    assert scrape.main([]) == 1
+    assert scrape.main([]) == 5
     assert [r["url"] for r in records] == [EVENT_URLS[0]]
     assert "stopping immediately" in caplog.text
+    assert "do not retry" in caplog.text
+    assert "summary: 0/2 events ok" in caplog.text
+
+
+def test_main_blocked_after_progress_logs_summary_and_returns_5(
+    monkeypatch, caplog
+):
+    # A block on the second event keeps the first event's progress in
+    # the summary, and the remaining events are never requested.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _FakeEventUrls(EVENT_URLS))
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    records = []
+    fake = _RecordingScraper(
+        records,
+        fail_url=EVENT_URLS[1],
+        fail_error=vlr.VlrBlockedError("HTTP 429 (stopping immediately)"),
+    )
+    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", fake)
+    assert scrape.main([]) == 5
+    assert [r["url"] for r in records] == list(EVENT_URLS)
+    assert "1/2 events ok" in caplog.text
+    assert "1 total matches" in caplog.text
+
+
+def test_main_robots_block_returns_5_and_scrapes_nothing(
+    monkeypatch, caplog
+):
+    # A 403/429 on the robots.txt request itself stops the run before
+    # any event is touched and returns exit 5 (blocked, do not retry).
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _FakeEventUrls(EVENT_URLS))
+    monkeypatch.setattr(
+        scrape.vlr, "fetch_robots_parser", _raise_robots_blocked
+    )
+    calls = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _FakeScraper(calls)
+    )
+    assert scrape.main([]) == 5
+    assert calls == []
+    assert "stopping immediately" in caplog.text
+    assert "nothing scraped" in caplog.text
