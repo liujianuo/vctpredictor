@@ -6,55 +6,127 @@
       "name": "2024-s1",
       "start": "2024-04-03",
       "end": "2024-06-25",
-      "map_pool": ["Ascent", "Bind", "Breeze", "Icebox", "Lotus", "Split", "Sunset"]
+      "map_pool": [
+        "Ascent",
+        "Bind",
+        "Breeze",
+        "Icebox",
+        "Lotus",
+        "Split",
+        "Sunset"
+      ]
     },
     {
       "name": "2024-s2-haven",
       "start": "2024-06-25",
       "end": "2024-07-15",
-      "map_pool": ["Ascent", "Bind", "Haven", "Icebox", "Lotus", "Split", "Sunset"]
+      "map_pool": [
+        "Ascent",
+        "Bind",
+        "Haven",
+        "Icebox",
+        "Lotus",
+        "Split",
+        "Sunset"
+      ]
     },
     {
       "name": "2024-s2-abyss",
       "start": "2024-07-15",
       "end": "2025-03-26",
-      "map_pool": ["Abyss", "Ascent", "Bind", "Haven", "Icebox", "Lotus", "Sunset"]
+      "map_pool": [
+        "Abyss",
+        "Ascent",
+        "Bind",
+        "Haven",
+        "Icebox",
+        "Lotus",
+        "Sunset"
+      ]
     },
     {
       "name": "2025-s1-fracture",
       "start": "2025-03-26",
       "end": "2025-07-16",
-      "map_pool": ["Ascent", "Fracture", "Haven", "Icebox", "Lotus", "Pearl", "Split"]
+      "map_pool": [
+        "Ascent",
+        "Fracture",
+        "Haven",
+        "Icebox",
+        "Lotus",
+        "Pearl",
+        "Split"
+      ]
     },
     {
       "name": "2025-s2-bind",
       "start": "2025-07-16",
       "end": "2026-04-01",
-      "map_pool": ["Ascent", "Bind", "Corrode", "Haven", "Icebox", "Lotus", "Sunset"]
+      "map_pool": [
+        "Ascent",
+        "Bind",
+        "Corrode",
+        "Haven",
+        "Icebox",
+        "Lotus",
+        "Sunset"
+      ]
     },
     {
       "name": "2026-s1-bind",
       "start": "2026-04-01",
       "end": "2026-05-02",
-      "map_pool": ["Bind", "Breeze", "Fracture", "Haven", "Lotus", "Pearl", "Split"]
+      "map_pool": [
+        "Bind",
+        "Breeze",
+        "Fracture",
+        "Haven",
+        "Lotus",
+        "Pearl",
+        "Split"
+      ]
     },
     {
       "name": "2026-s1-ascent",
       "start": "2026-05-02",
       "end": "2026-07-15",
-      "map_pool": ["Ascent", "Breeze", "Fracture", "Haven", "Lotus", "Pearl", "Split"]
+      "map_pool": [
+        "Ascent",
+        "Breeze",
+        "Fracture",
+        "Haven",
+        "Lotus",
+        "Pearl",
+        "Split"
+      ]
     },
     {
       "name": "2026-s2-breeze",
       "start": "2026-07-15",
       "end": "2026-08-17",
-      "map_pool": ["Ascent", "Breeze", "Haven", "Lotus", "Split", "Summit", "Sunset"]
+      "map_pool": [
+        "Ascent",
+        "Breeze",
+        "Haven",
+        "Lotus",
+        "Split",
+        "Summit",
+        "Sunset"
+      ]
     },
     {
       "name": "2026-abyss",
       "start": "2026-08-17",
       "end": null,
-      "map_pool": ["Abyss", "Ascent", "Haven", "Lotus", "Split", "Summit", "Sunset"]
+      "map_pool": [
+        "Abyss",
+        "Ascent",
+        "Haven",
+        "Lotus",
+        "Split",
+        "Summit",
+        "Sunset"
+      ]
     }
   ],
   "event_urls": [
@@ -77,11 +149,86 @@
     }
   },
   "results_scope": {
-    "event_names": ["Valorant Champions 2026"]
+    "event_names": [
+      "Valorant Champions 2026"
+    ]
   },
   "narrative": {
     "min_vetos_backing": 2,
     "flip_min_p_played": 0.25,
     "swing_min": 0.05
+  },
+  "event_scopes": {
+    "world2026": {
+      "cache_db": "cache/vlr_cache_world2026.sqlite3",
+      "events": [
+        {
+          "id": 2863,
+          "name": "VCT 2026: EMEA Stage 1",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2863/vct-2026-emea-stage-1/?group=completed"
+        },
+        {
+          "id": 2976,
+          "name": "VCT 2026: EMEA Stage 2",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2976/vct-2026-emea-stage-2/?group=completed"
+        },
+        {
+          "id": 2860,
+          "name": "VCT 2026: Americas Stage 1",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2860/vct-2026-americas-stage-1/?group=completed"
+        },
+        {
+          "id": 2977,
+          "name": "VCT 2026: Americas Stage 2",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2977/vct-2026-americas-stage-2/?group=completed"
+        },
+        {
+          "id": 2775,
+          "name": "VCT 2026: Pacific Stage 1",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2775/vct-2026-pacific-stage-1/?group=completed"
+        },
+        {
+          "id": 2776,
+          "name": "VCT 2026: Pacific Stage 2",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2776/vct-2026-pacific-stage-2/?group=completed"
+        },
+        {
+          "id": 2864,
+          "name": "VCT 2026: China Stage 1",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2864/vct-2026-china-stage-1/?group=completed"
+        },
+        {
+          "id": 2978,
+          "name": "VCT 2026: China Stage 2",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2978/vct-2026-china-stage-2/?group=completed"
+        },
+        {
+          "id": 2760,
+          "name": "Valorant Masters Santiago 2026",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2760/valorant-masters-santiago-2026/?group=completed"
+        },
+        {
+          "id": 2765,
+          "name": "Valorant Masters London 2026",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2765/valorant-masters-london-2026/?group=completed"
+        },
+        {
+          "id": 2766,
+          "name": "Valorant Champions 2026",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2766/valorant-champions-2026/?group=completed"
+        }
+      ]
+    }
   }
 }

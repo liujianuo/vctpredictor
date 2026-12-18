@@ -40,6 +40,7 @@ Design rules:
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -51,6 +52,16 @@ from typing import Optional, Union
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
 
 _PATH_T = Union[str, Path, None]
+
+# Valid event-scope names: the same character rule pipeline.sh applies
+# to version directory names, and never "." or "..".
+_SCOPE_NAME_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._-]*$")
+
+# The event regions a scoped dataset may tag its events with (M47.1a
+# D4): the four league regions plus international for Masters/Champions.
+SCOPE_REGIONS = frozenset(
+    {"emea", "americas", "pacific", "china", "international"}
+)
 
 
 class ConfigError(Exception):
@@ -202,6 +213,83 @@ class Era:
 
 
 @dataclass(frozen=True)
+class ScopeEvent:
+    """One event belonging to an ``event_scopes`` version (M47.1a).
+
+    Attributes:
+        id: Positive vlr.gg event id (never a ``bool``).
+        name: Stripped event name exactly as the match-page header
+            carries it; this is the materialisation allowlist key.
+        region: One of :data:`SCOPE_REGIONS` (an event attribute, not a
+            team's home region).
+        url: Validated absolute vlr.gg event-matches URL containing
+            ``/event/matches/<id>/``.
+    """
+
+    id: int
+    name: str
+    region: str
+    url: str
+
+
+@dataclass(frozen=True)
+class EventScope:
+    """A named, isolated dataset scope (M47.1a).
+
+    An event scope owns its own SQLite cache file and an explicit event
+    allowlist, so materialising it can never pick up matches outside
+    its events and its scrape can never pollute the default cache.
+
+    Attributes:
+        name: The scope key, which is also the ``data/<version>``
+            directory name.
+        cache_db: Resolved absolute path of the scope's SQLite cache
+            database, never the default scrape cache.
+        events: The configured events in config order (non-empty).
+    """
+
+    name: str
+    cache_db: Path
+    events: tuple[ScopeEvent, ...]
+
+    def event_urls(self) -> tuple[str, ...]:
+        """Return the event-matches URLs of this scope in config order.
+
+        Returns:
+            A tuple of the ``url`` strings of every configured event,
+            in the order they appear in ``config.json``.
+
+        Raises:
+            Nothing.
+        """
+        return tuple(event.url for event in self.events)
+
+    def region_by_event_name(self) -> dict[str, str]:
+        """Map every configured event name to its configured region.
+
+        Returns:
+            A dict keyed by event ``name`` with each event's ``region``
+            string as the value, in config order.
+
+        Raises:
+            Nothing.
+        """
+        return {event.name: event.region for event in self.events}
+
+    def event_names(self) -> tuple[str, ...]:
+        """Return the configured event names in config order.
+
+        Returns:
+            A tuple of the event ``name`` strings used as the
+            materialisation allowlist.
+
+        Raises:
+            Nothing.
+        """
+        return tuple(event.name for event in self.events)
+
+
+@dataclass(frozen=True)
 class Config:
     """Validated project configuration loaded from ``config.json``."""
 
@@ -212,6 +300,7 @@ class Config:
     fixture_event_urls: tuple[str, ...] = ()
     history_event_urls: tuple[str, ...] = ()
     dataset_scopes: Mapping[str, date] = MappingProxyType({})
+    event_scopes: Mapping[str, EventScope] = MappingProxyType({})
 
     def era_as_of(self, d: date) -> Era:
         """Find the era whose window contains a given date.
@@ -398,10 +487,195 @@ def _normalize_dataset_scopes(raw) -> dict[str, date]:
     return scopes
 
 
+def _normalize_event_scopes(raw, dataset_scopes) -> dict[str, EventScope]:
+    """Validate and normalise the optional ``event_scopes`` mapping.
+
+    An event scope (M47.1a) is an isolated dataset version: it owns its
+    own SQLite cache file and an explicit event-name allowlist, and
+    each event carries the region tag materialised onto its matches.
+    The key is optional — absent or empty yields ``{}`` so configs
+    written before M47.1a keep loading unchanged.
+
+    Args:
+        raw: The raw ``event_scopes`` value read from ``config.json``.
+            Must be a JSON object mapping a scope name to an object
+            with ``cache_db`` (a non-empty relative path string) and
+            ``events`` (a non-empty list of objects with exactly the
+            keys ``id``, ``name``, ``region`` and ``url``).
+        dataset_scopes: The already-normalised ``dataset_scopes``
+            mapping of version-name floors; a scope name may not
+            collide with one of those keys (D9).
+
+    Returns:
+        A ``dict`` mapping each scope name to its validated
+        :class:`EventScope`, in the order the entries appeared in
+        ``raw``.
+
+    Raises:
+        ConfigError: If ``raw`` is not a dict; if a scope name is not
+            a non-empty string matching the version-name pattern (or
+            is ``"."``/``".."``) or collides with ``dataset_scopes``;
+            if ``cache_db`` is missing, not a relative path string,
+            resolves to the default scrape cache, or is shared by two
+            scopes; or if ``events`` is empty/malformed, has missing
+            or extra keys, a non-positive/bool id, a blank name, an
+            unknown region, a URL that fails the event-URL rule or
+            lacks ``/event/matches/<id>/``, or a duplicate id, name or
+            URL within one scope.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(
+            "event_scopes must be a JSON object mapping scope names to "
+            f"scope objects, got {type(raw).__name__}"
+        )
+    if not raw:
+        return {}
+    root = DEFAULT_CONFIG_PATH.parent
+    default_cache = (root / "cache" / "vlr_cache.sqlite3").resolve()
+    seen_cache_dbs: dict[Path, str] = {}
+    scopes: dict[str, EventScope] = {}
+    for scope_name, entry in raw.items():
+        if (
+            not isinstance(scope_name, str)
+            or not scope_name
+            or scope_name in {".", ".."}
+            or not _SCOPE_NAME_RE.match(scope_name)
+        ):
+            raise ConfigError(
+                "event_scopes scope name must be a non-empty string "
+                f"matching {_SCOPE_NAME_RE.pattern!r} and not '.' or '..'; "
+                f"got {scope_name!r}"
+            )
+        prefix = f"event_scopes[{scope_name!r}]"
+        if scope_name in dataset_scopes:
+            raise ConfigError(
+                f"{prefix}: name collides with dataset_scopes; a scoped "
+                "version must not also have a dataset_scopes floor"
+            )
+        if not isinstance(entry, dict):
+            raise ConfigError(
+                f"{prefix} must be an object, got {type(entry).__name__}"
+            )
+        cache_raw = entry.get("cache_db")
+        if not isinstance(cache_raw, str) or not cache_raw.strip():
+            raise ConfigError(
+                f"{prefix}.cache_db must be a non-empty relative path "
+                f"string, got {cache_raw!r}"
+            )
+        cache_candidate = Path(cache_raw.strip())
+        if cache_candidate.is_absolute():
+            raise ConfigError(
+                f"{prefix}.cache_db must be a relative path, got "
+                f"{cache_raw!r}"
+            )
+        cache_db = (root / cache_candidate).resolve()
+        if cache_db == default_cache:
+            raise ConfigError(
+                f"{prefix}.cache_db resolves to the default scrape cache "
+                f"({default_cache}); event scopes need their own cache"
+            )
+        if cache_db in seen_cache_dbs:
+            raise ConfigError(
+                f"{prefix}.cache_db shares a database with "
+                f"event_scopes[{seen_cache_dbs[cache_db]!r}]: {cache_db}"
+            )
+        seen_cache_dbs[cache_db] = scope_name
+        events_raw = entry.get("events")
+        if not isinstance(events_raw, list) or not events_raw:
+            raise ConfigError(
+                f"{prefix}.events must be a non-empty list"
+            )
+        events: list[ScopeEvent] = []
+        seen_ids: set[int] = set()
+        seen_names: set[str] = set()
+        seen_urls: set[str] = set()
+        expected_keys = {"id", "name", "region", "url"}
+        for index, event_raw in enumerate(events_raw):
+            eprefix = f"{prefix}.events[{index}]"
+            if not isinstance(event_raw, dict):
+                raise ConfigError(
+                    f"{eprefix} must be an object, got "
+                    f"{type(event_raw).__name__}"
+                )
+            keys = set(event_raw)
+            missing = expected_keys - keys
+            if missing:
+                raise ConfigError(
+                    f"{eprefix} is missing required field(s): "
+                    f"{sorted(missing)}"
+                )
+            extra = keys - expected_keys
+            if extra:
+                raise ConfigError(
+                    f"{eprefix} has unexpected field(s): {sorted(extra)}"
+                )
+            event_id = event_raw["id"]
+            if (
+                isinstance(event_id, bool)
+                or not isinstance(event_id, int)
+                or event_id <= 0
+            ):
+                raise ConfigError(
+                    f"{eprefix}.id must be a positive int (not bool), "
+                    f"got {event_id!r}"
+                )
+            name_raw = event_raw["name"]
+            if not isinstance(name_raw, str) or not name_raw.strip():
+                raise ConfigError(
+                    f"{eprefix}.name must be a non-empty stripped string, "
+                    f"got {name_raw!r}"
+                )
+            name = name_raw.strip()
+            region = event_raw["region"]
+            if not isinstance(region, str) or region not in SCOPE_REGIONS:
+                raise ConfigError(
+                    f"{eprefix}.region must be one of "
+                    f"{sorted(SCOPE_REGIONS)}, got {region!r}"
+                )
+            url_field = f"{eprefix}.url"
+            url = _normalize_event_urls(
+                [event_raw["url"]], url_field, allow_empty=False
+            )[0]
+            if f"/event/matches/{event_id}/" not in url:
+                raise ConfigError(
+                    f"{url_field} must contain /event/matches/{event_id}/; "
+                    f"got {url!r}"
+                )
+            if event_id in seen_ids:
+                raise ConfigError(
+                    f"{eprefix}.id duplicates another event id in "
+                    f"{prefix}: {event_id}"
+                )
+            if name in seen_names:
+                raise ConfigError(
+                    f"{eprefix}.name duplicates another event name in "
+                    f"{prefix}: {name!r}"
+                )
+            if url in seen_urls:
+                raise ConfigError(
+                    f"{eprefix}.url duplicates another event url in "
+                    f"{prefix}: {url!r}"
+                )
+            seen_ids.add(event_id)
+            seen_names.add(name)
+            seen_urls.add(url)
+            events.append(
+                ScopeEvent(id=event_id, name=name, region=region, url=url)
+            )
+        scopes[scope_name] = EventScope(
+            name=scope_name,
+            cache_db=cache_db,
+            events=tuple(events),
+        )
+    return scopes
+
+
 def load_config(path: _PATH_T = None, as_of: Optional[date] = None) -> Config:
     """Load, parse and validate ``config.json`` into a :class:`Config`.
 
-    Reads the JSON file at ``path``, then runs it through nine
+    Reads the JSON file at ``path``, then runs it through ten
     validation rules in order (required keys present; each era has a
     non-empty, duplicate-free map pool; each era's dates parse and
     ``end`` is strictly after ``start``; era windows are contiguous
@@ -602,6 +876,12 @@ def load_config(path: _PATH_T = None, as_of: Optional[date] = None) -> Config:
         _normalize_dataset_scopes(raw.get("dataset_scopes"))
     )
 
+    # Rule 10: optional event_scopes (M47.1a). Absent or empty is
+    # valid; otherwise each scope has its own cache and event allowlist.
+    event_scopes = MappingProxyType(
+        _normalize_event_scopes(raw.get("event_scopes"), dataset_scopes)
+    )
+
     return Config(
         region=region,
         eras=tuple(eras),
@@ -610,6 +890,7 @@ def load_config(path: _PATH_T = None, as_of: Optional[date] = None) -> Config:
         fixture_event_urls=fixture_event_urls,
         history_event_urls=history_event_urls,
         dataset_scopes=dataset_scopes,
+        event_scopes=event_scopes,
     )
 
 

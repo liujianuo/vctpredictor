@@ -687,3 +687,269 @@ def test_is_active_map_tracks_rotation_across_midnight(monkeypatch, tmp_path):
 
     FakeDate._today = FakeDate(2026, 8, 23)  # inside 2026-abyss
     assert cfg.is_active_map("Abyss") is True
+
+
+# --------------------------------------------------------------------------
+# event_scopes (M47.1a, rule 10) — isolated dataset scopes
+# --------------------------------------------------------------------------
+
+
+def _scope_event(event_id=2863, name="VCT 2026: EMEA Stage 1",
+                 region="emea", slug="vct-2026-emea-stage-1"):
+    """Build one valid raw scope-event dict for config tests.
+
+    Args:
+        event_id: Positive integer vlr.gg event id.
+        name: Event name stored in the scope allowlist.
+        region: One of the allowed scope region strings.
+        slug: URL slug segment for the vlr.gg event-matches URL.
+
+    Returns:
+        A dict with the four required scope-event keys.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "id": event_id,
+        "name": name,
+        "region": region,
+        "url": (
+            f"https://www.vlr.gg/event/matches/{event_id}/{slug}/"
+            "?group=completed"
+        ),
+    }
+
+
+def _config_with_scope(scope):
+    """Return base config data carrying one ``world2026`` scope.
+
+    Args:
+        scope: Raw scope object to place under ``event_scopes``.
+
+    Returns:
+        A deep-enough copy of ``base_config_data()`` with
+        ``event_scopes={"world2026": scope}``.
+
+    Raises:
+        Nothing.
+    """
+    data = base_config_data()
+    data["event_scopes"] = {"world2026": scope}
+    return data
+
+
+def _valid_scope():
+    """Build one valid raw scope object with a single event.
+
+    Returns:
+        A dict with ``cache_db`` and one valid ``events`` entry.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "cache_db": "cache/vlr_cache_world2026.sqlite3",
+        "events": [_scope_event()],
+    }
+
+
+def test_real_config_world2026_scope():
+    # The shipped config declares world2026 with the 11 verified events
+    # and the expected region counts.
+    cfg = load_config()
+    scope = cfg.event_scopes["world2026"]
+    assert scope.name == "world2026"
+    assert scope.cache_db == (
+        REPO_ROOT / "cache" / "vlr_cache_world2026.sqlite3"
+    )
+    assert len(scope.events) == 11
+    counts = {}
+    for event in scope.events:
+        counts[event.region] = counts.get(event.region, 0) + 1
+    assert counts == {
+        "emea": 2,
+        "americas": 2,
+        "pacific": 2,
+        "china": 2,
+        "international": 3,
+    }
+    assert [e.id for e in scope.events] == [
+        2863, 2976, 2860, 2977, 2775, 2776, 2864, 2978, 2760, 2765, 2766,
+    ]
+
+
+def test_event_scopes_absent_defaults_empty(tmp_path):
+    # The key is optional: configs written before M47.1a still load.
+    cfg = load_config(write_json(tmp_path, base_config_data()))
+    assert dict(cfg.event_scopes) == {}
+
+
+def test_event_scopes_empty_object_gives_empty(tmp_path):
+    data = base_config_data()
+    data["event_scopes"] = {}
+    cfg = load_config(write_json(tmp_path, data))
+    assert dict(cfg.event_scopes) == {}
+
+
+def test_event_scope_helpers(tmp_path):
+    # Helper methods return the configured URLs, names and region map
+    # in config order.
+    data = _config_with_scope(_valid_scope())
+    cfg = load_config(write_json(tmp_path, data))
+    scope = cfg.event_scopes["world2026"]
+    assert scope.event_urls() == (
+        (
+            "https://www.vlr.gg/event/matches/2863/"
+            "vct-2026-emea-stage-1/?group=completed"
+        ),
+    )
+    assert scope.event_names() == ("VCT 2026: EMEA Stage 1",)
+    assert scope.region_by_event_name() == {
+        "VCT 2026: EMEA Stage 1": "emea",
+    }
+
+
+@pytest.mark.parametrize("bad_name", ["", ".", "..", "bad/name", "-bad"])
+def test_error_event_scope_bad_key(tmp_path, bad_name):
+    data = base_config_data()
+    data["event_scopes"] = {bad_name: _valid_scope()}
+    with pytest.raises(ConfigError, match="event_scopes"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_event_scope_collides_with_dataset_scopes(tmp_path):
+    data = _config_with_scope(_valid_scope())
+    data["dataset_scopes"] = {"world2026": {"from": "2026-04-01"}}
+    with pytest.raises(ConfigError, match="dataset_scopes"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_event_scope_cache_resolves_to_default(tmp_path):
+    scope = _valid_scope()
+    scope["cache_db"] = "./cache/../cache/vlr_cache.sqlite3"
+    data = _config_with_scope(scope)
+    with pytest.raises(ConfigError, match="default scrape cache"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_event_scope_cache_db_absolute(tmp_path):
+    scope = _valid_scope()
+    scope["cache_db"] = "/tmp/abs_cache.sqlite3"
+    data = _config_with_scope(scope)
+    with pytest.raises(ConfigError, match="cache_db"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_event_scope_shared_cache_db(tmp_path):
+    data = base_config_data()
+    scope_a = _valid_scope()
+    scope_b = _valid_scope()
+    scope_b["events"] = [
+        _scope_event(
+            event_id=2976,
+            name="VCT 2026: EMEA Stage 2",
+            slug="vct-2026-emea-stage-2",
+        )
+    ]
+    data["event_scopes"] = {"a": scope_a, "b": scope_b}
+    with pytest.raises(ConfigError, match="shares a database"):
+        load_config(write_json(tmp_path, data))
+
+
+def test_error_event_scope_missing_event_key(tmp_path):
+    scope = _valid_scope()
+    del scope["events"][0]["region"]
+    with pytest.raises(ConfigError, match="region"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+def test_error_event_scope_extra_event_key(tmp_path):
+    scope = _valid_scope()
+    scope["events"][0]["extra"] = 1
+    with pytest.raises(ConfigError, match="extra"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+@pytest.mark.parametrize("bad_id", [True, 0, -1, "2863", 1.5])
+def test_error_event_scope_bad_id(tmp_path, bad_id):
+    scope = _valid_scope()
+    scope["events"][0]["id"] = bad_id
+    with pytest.raises(ConfigError, match="id"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+def test_error_event_scope_unknown_region(tmp_path):
+    scope = _valid_scope()
+    scope["events"][0]["region"] = "europe"
+    with pytest.raises(ConfigError, match="region"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+def test_error_event_scope_url_without_id(tmp_path):
+    scope = _valid_scope()
+    scope["events"][0]["url"] = (
+        "https://www.vlr.gg/event/matches/9999/other/?group=completed"
+    )
+    with pytest.raises(ConfigError, match="url"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+def test_error_event_scope_url_not_vlr(tmp_path):
+    scope = _valid_scope()
+    scope["events"][0]["url"] = "https://example.com/event/matches/2863/x/"
+    with pytest.raises(ConfigError, match="vlr.gg"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+def test_error_event_scope_duplicate_id(tmp_path):
+    scope = _valid_scope()
+    second = _scope_event(
+        event_id=2863, name="Other", region="emea", slug="other-slug"
+    )
+    scope["events"].append(second)
+    with pytest.raises(ConfigError, match="id duplicates"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+def test_error_event_scope_duplicate_name(tmp_path):
+    scope = _valid_scope()
+    second = _scope_event(
+        event_id=2976, name="VCT 2026: EMEA Stage 1",
+        region="emea", slug="vct-2026-emea-stage-2",
+    )
+    scope["events"].append(second)
+    with pytest.raises(ConfigError, match="name duplicates"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+def test_error_event_scope_duplicate_url(tmp_path):
+    # A URL containing both ids is the only way two distinct-id events
+    # can share one URL while both pass the per-event id-in-URL rule.
+    shared = (
+        "https://www.vlr.gg/event/matches/2863/x/event/matches/2976/"
+    )
+    scope = _valid_scope()
+    scope["events"][0]["url"] = shared
+    second = _scope_event(
+        event_id=2976, name="VCT 2026: EMEA Stage 2",
+        region="emea", slug="vct-2026-emea-stage-2",
+    )
+    second["url"] = shared
+    scope["events"].append(second)
+    with pytest.raises(ConfigError, match="url duplicates"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+def test_error_event_scope_empty_events(tmp_path):
+    scope = _valid_scope()
+    scope["events"] = []
+    with pytest.raises(ConfigError, match="events"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+def test_error_event_scopes_not_object(tmp_path):
+    data = base_config_data()
+    data["event_scopes"] = []
+    with pytest.raises(ConfigError, match="event_scopes"):
+        load_config(write_json(tmp_path, data))
