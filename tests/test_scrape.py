@@ -7,6 +7,7 @@ testing a root-level module.
 """
 
 import logging
+from pathlib import Path
 from urllib.robotparser import RobotFileParser
 
 import pytest
@@ -523,3 +524,242 @@ def test_recoverable_exceptions_single_source_of_truth():
         vlr.VlrParseError,
         IllegalScoreError,
     }
+
+
+# --------------------------------------------------------------------------
+# scope mode, --event-id and --delay (M47.1a)
+# --------------------------------------------------------------------------
+
+
+class _ScopedConfig:
+    """Fake ``config.ACTIVE`` carrying ``event_scopes`` for scope tests.
+
+    Also exposes ``event_urls``/``history_event_urls`` so a test can
+    assert default mode never reads the scope mapping.
+    """
+
+    def __init__(self, scopes, urls=EVENT_URLS, history_urls=()):
+        """Store the fake config state.
+
+        Args:
+            scopes: Mapping of scope name to an EventScope-like object.
+            urls: Tuple of default event URLs.
+            history_urls: Tuple of history event URLs.
+
+        Returns:
+            Nothing; stores the attributes.
+
+        Raises:
+            Nothing.
+        """
+        self.event_scopes = scopes
+        self.event_urls = tuple(urls)
+        self.history_event_urls = tuple(history_urls)
+
+
+class _RecordingScraper:
+    """Fake ``get_matches_from_event`` recording every keyword argument."""
+
+    def __init__(self, records, fail_url=None, fail_error=None):
+        """Configure the recorder.
+
+        Args:
+            records: List to append one record dict to per call.
+            fail_url: URL whose call raises ``fail_error``; None never.
+            fail_error: Exception instance raised for ``fail_url``.
+
+        Returns:
+            Nothing; stores the state.
+
+        Raises:
+            Nothing.
+        """
+        self.records = records
+        self.fail_url = fail_url
+        self.fail_error = fail_error
+
+    def __call__(self, url, **kwargs):
+        """Record one call and optionally raise a configured error.
+
+        Args:
+            url: The event URL passed by the driver.
+            kwargs: Every keyword argument the driver forwarded.
+
+        Returns:
+            A one-element list of fake matches.
+
+        Raises:
+            The configured ``fail_error`` when ``url == fail_url``.
+        """
+        self.records.append({"url": url, **kwargs})
+        if url == self.fail_url:
+            raise self.fail_error
+        return ["match-0"]
+
+
+def _scope_fixture():
+    """Build a small real EventScope with two events for scrape tests.
+
+    Returns:
+        A :class:`utils.config.EventScope` named ``world2026``.
+
+    Raises:
+        Nothing.
+    """
+    from utils.config import EventScope, ScopeEvent
+
+    events = (
+        ScopeEvent(
+            id=2863,
+            name="VCT 2026: EMEA Stage 1",
+            region="emea",
+            url=EVENT_URLS[1],
+        ),
+        ScopeEvent(
+            id=2976,
+            name="VCT 2026: EMEA Stage 2",
+            region="emea",
+            url=EVENT_URLS[0],
+        ),
+    )
+    return EventScope(
+        name="world2026", cache_db=Path("/tmp/scope-test.sqlite3"),
+        events=events,
+    )
+
+
+def test_parse_args_scope_and_event_id_defaults():
+    # Scope is off by default and event_ids is an empty list.
+    args = scrape.parse_args([])
+    assert args.scope is None
+    assert args.event_ids == []
+
+
+def test_parse_args_event_id_requires_scope():
+    # --event-id without --scope is an argument error.
+    with pytest.raises(SystemExit):
+        scrape.parse_args(["--event-id", "2863"])
+
+
+def test_parse_args_scope_and_history_mutually_exclusive():
+    # Scope mode and --include-history cannot be combined.
+    with pytest.raises(SystemExit):
+        scrape.parse_args(["--scope", "world2026", "--include-history"])
+
+
+def test_parse_args_delay_default_and_minimum():
+    # --delay defaults to POLITE_DELAY_SECONDS and rejects < 1.0.
+    assert scrape.parse_args([]).delay == vlr.POLITE_DELAY_SECONDS
+    assert scrape.parse_args(["--delay", "3"]).delay == 3.0
+    with pytest.raises(SystemExit):
+        scrape.parse_args(["--delay", "0.5"])
+
+
+def test_main_scope_scrapes_scope_urls_with_db_path(monkeypatch, caplog):
+    # Scope mode scrapes exactly the scope URLs in config order and
+    # forwards db_path and delay_seconds to every call.
+    caplog.set_level(logging.INFO)
+    scope = _scope_fixture()
+    fake_cfg = _ScopedConfig({"world2026": scope})
+    monkeypatch.setattr(scrape.config, "ACTIVE", fake_cfg)
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    records = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
+    )
+    assert scrape.main(["--scope", "world2026", "--delay", "3"]) == 0
+    assert [r["url"] for r in records] == list(scope.event_urls())
+    assert all(r["db_path"] == scope.cache_db for r in records)
+    assert all(r["delay_seconds"] == 3.0 for r in records)
+    assert "2/2 events ok" in caplog.text
+
+
+def test_main_scope_event_id_filters(monkeypatch, caplog):
+    # --event-id restricts the scope to the requested event(s), keeping
+    # scope order.
+    caplog.set_level(logging.INFO)
+    scope = _scope_fixture()
+    fake_cfg = _ScopedConfig({"world2026": scope})
+    monkeypatch.setattr(scrape.config, "ACTIVE", fake_cfg)
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    records = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
+    )
+    assert scrape.main(
+        ["--scope", "world2026", "--event-id", "2863", "--delay", "2"]
+    ) == 0
+    assert [r["url"] for r in records] == [EVENT_URLS[1]]
+    assert "1/1 events ok" in caplog.text
+
+
+def test_main_unknown_scope_returns_4(monkeypatch, caplog):
+    # An unknown --scope is a configuration error (exit 4) and nothing
+    # is fetched, not even robots.txt.
+    caplog.set_level(logging.INFO)
+    fake_cfg = _ScopedConfig({"world2026": _scope_fixture()})
+    monkeypatch.setattr(scrape.config, "ACTIVE", fake_cfg)
+    called = []
+    monkeypatch.setattr(
+        scrape.vlr,
+        "fetch_robots_parser",
+        lambda: called.append("robots"),
+    )
+    assert scrape.main(["--scope", "nope"]) == 4
+    assert called == []
+    assert "unknown --scope" in caplog.text
+    assert "world2026" in caplog.text
+
+
+def test_main_unknown_event_id_returns_4(monkeypatch, caplog):
+    # An --event-id outside the scope is a configuration error (exit 4)
+    # and nothing is fetched.
+    caplog.set_level(logging.INFO)
+    fake_cfg = _ScopedConfig({"world2026": _scope_fixture()})
+    monkeypatch.setattr(scrape.config, "ACTIVE", fake_cfg)
+    called = []
+    monkeypatch.setattr(
+        scrape.vlr,
+        "fetch_robots_parser",
+        lambda: called.append("robots"),
+    )
+    assert scrape.main(
+        ["--scope", "world2026", "--event-id", "9999"]
+    ) == 4
+    assert called == []
+    assert "not in scope" in caplog.text
+
+
+def test_main_default_mode_never_forwards_db_path(monkeypatch, caplog):
+    # Default mode forwards exactly today's keywords: no db_path, no
+    # delay_seconds when --delay is not passed.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _FakeEventUrls(EVENT_URLS))
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    records = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
+    )
+    assert scrape.main([]) == 0
+    assert len(records) == 2
+    for record in records:
+        assert "db_path" not in record
+        assert "delay_seconds" not in record
+
+
+def test_main_blocked_status_stops_immediately(monkeypatch, caplog):
+    # A VlrBlockedError (HTTP 403/429) stops the event loop at once:
+    # the second event is never requested and exit is 1.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _FakeEventUrls(EVENT_URLS))
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    records = []
+    fake = _RecordingScraper(
+        records,
+        fail_url=EVENT_URLS[0],
+        fail_error=vlr.VlrBlockedError("HTTP 403 (stopping immediately)"),
+    )
+    monkeypatch.setattr(scrape.vlr, "get_matches_from_event", fake)
+    assert scrape.main([]) == 1
+    assert [r["url"] for r in records] == [EVENT_URLS[0]]
+    assert "stopping immediately" in caplog.text

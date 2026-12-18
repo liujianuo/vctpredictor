@@ -28,12 +28,16 @@ Exit codes:
   match page) was disallowed by robots.txt: a policy stop for those
   URLs, deliberately distinct from ``1`` so automation retrying on
   ``1`` never retries a policy-disallowed URL.
+- ``4`` — configuration error: ``--scope`` names an unknown scope or
+  ``--event-id`` names an id outside the scope (M47.1a). Nothing has
+  been scraped for that invocation.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import math
 import sys
 from typing import List, Optional, Sequence
 
@@ -80,6 +84,36 @@ def _dedupe_preserving_order(urls: Sequence[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _parse_delay(value: str) -> float:
+    """Parse and validate one ``--delay`` argument value.
+
+    Args:
+        value: The raw command-line string for ``--delay``.
+
+    Returns:
+        The delay in seconds as a finite ``float`` of at least 1.0.
+
+    Raises:
+        argparse.ArgumentTypeError: If ``value`` is not a finite
+            number, or is less than 1.0 second.
+    """
+    try:
+        delay = float(value)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid delay {value!r}: expected a number >= 1.0"
+        ) from exc
+    if not math.isfinite(delay):
+        raise argparse.ArgumentTypeError(
+            f"invalid delay {value!r}: expected a finite number >= 1.0"
+        )
+    if delay < 1.0:
+        raise argparse.ArgumentTypeError(
+            f"delay must be >= 1.0 second, got {delay:g}"
+        )
+    return delay
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     """Parse the scrape.py command line.
 
@@ -90,14 +124,21 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with two attributes: ``no_cache``
+        An ``argparse.Namespace`` with attributes ``no_cache``
         (``bool``): ``True`` when ``--no-cache`` was passed, ``False``
-        otherwise; and ``include_history`` (``bool``): ``True`` when
-        ``--include-history`` was passed, ``False`` otherwise.
+        otherwise; ``include_history`` (``bool``): ``True`` when
+        ``--include-history`` was passed, ``False`` otherwise;
+        ``scope`` (``Optional[str]``): the ``--scope`` name or
+        ``None``; ``event_ids`` (``list[int]``): the repeatable
+        ``--event-id`` ids (empty when omitted); and ``delay``
+        (``float``): the polite delay in seconds between uncached
+        match fetches (default ``POLITE_DELAY_SECONDS``, minimum 1.0).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior,
-            e.g. an unknown flag).
+            e.g. an unknown flag, ``--event-id`` without ``--scope``,
+            ``--scope`` combined with ``--include-history``, or a
+            ``--delay`` below 1.0 second).
     """
     parser = argparse.ArgumentParser(
         description=(
@@ -122,7 +163,41 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             "so the weekly refresh and CI cache are unchanged"
         ),
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--scope",
+        default=None,
+        help=(
+            "scrape one isolated config.event_scopes entry using its own "
+            "cache DB and event allowlist (M47.1a); mutually exclusive "
+            "with --include-history"
+        ),
+    )
+    parser.add_argument(
+        "--event-id",
+        dest="event_ids",
+        action="append",
+        type=int,
+        default=[],
+        help=(
+            "restrict a --scope scrape to this event id (repeatable); "
+            "requires --scope and must be an id in that scope"
+        ),
+    )
+    parser.add_argument(
+        "--delay",
+        type=_parse_delay,
+        default=vlr.POLITE_DELAY_SECONDS,
+        help=(
+            "polite delay in seconds between uncached match fetches "
+            f"(default {vlr.POLITE_DELAY_SECONDS}; minimum 1.0)"
+        ),
+    )
+    args = parser.parse_args(argv)
+    if args.event_ids and args.scope is None:
+        parser.error("--event-id requires --scope")
+    if args.scope is not None and args.include_history:
+        parser.error("--scope and --include-history are mutually exclusive")
+    return args
 
 
 def _build_summary(
@@ -255,20 +330,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             is passed, the configured ``history_event_urls`` are
             scraped in addition to ``event_urls`` (de-duplicated,
             order preserved); without it only ``event_urls`` are
-            scraped.
+            scraped. When ``--scope`` is passed, that scope's event
+            URLs (optionally filtered by ``--event-id``) are scraped
+            with ``db_path=scope.cache_db`` and ``delay_seconds`` set
+            to ``--delay``; default mode never reads ``event_scopes``
+            and forwards no ``db_path``.
 
     Returns:
         ``0`` if every configured event succeeded; ``1`` if at least
         one event — or individual match page — failed with a fetch or
-        parse error (a retryable condition); ``2`` if the robots.txt
-        fetch itself failed, in which case nothing was scraped; ``3``
-        if no event failed but at least one event — or individual
-        match page — was disallowed by robots.txt (a policy stop,
-        deliberately distinct from ``1`` so automation retrying on
-        ``1`` never retries a policy-disallowed URL; the match-page
+        parse error (a retryable condition), or if vlr.gg returned
+        HTTP 403/429 (the run stops immediately); ``2`` if the
+        robots.txt fetch itself failed, in which case nothing was
+        scraped; ``3`` if no event failed but at least one event — or
+        individual match page — was disallowed by robots.txt (a policy
+        stop, deliberately distinct from ``1`` so automation retrying
+        on ``1`` never retries a policy-disallowed URL; the match-page
         case is a run whose event pages passed the gate but whose
         match pages are all policy-blocked, which must not report
-        success with zero data).
+        success with zero data); ``4`` if ``--scope`` names an unknown
+        scope or ``--event-id`` names an id outside the scope (a
+        configuration error; nothing is scraped).
 
     Raises:
         Nothing; all expected failure modes are converted to exit
@@ -281,6 +363,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    scope = None
+    if args.scope is not None:
+        scopes = config.ACTIVE.event_scopes
+        scope = scopes.get(args.scope)
+        if scope is None:
+            logger.error(
+                "unknown --scope %r; known scopes: %s",
+                args.scope,
+                ", ".join(sorted(scopes)) or "(none configured)",
+            )
+            return 4
+        if args.event_ids:
+            known_ids = {event.id for event in scope.events}
+            unknown = [
+                event_id
+                for event_id in args.event_ids
+                if event_id not in known_ids
+            ]
+            if unknown:
+                logger.error(
+                    "--event-id %s not in scope %r; scope ids: %s",
+                    ", ".join(str(i) for i in unknown),
+                    args.scope,
+                    ", ".join(str(event.id) for event in scope.events),
+                )
+                return 4
 
     # Robots.txt is fetched once for the whole run, then reused for
     # every event URL check (assert_allowed with rp passed in makes no
@@ -296,12 +405,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 2
 
-    event_urls = config.ACTIVE.event_urls
-    if args.include_history:
-        event_urls = _dedupe_preserving_order(
-            tuple(event_urls) + tuple(config.ACTIVE.history_event_urls)
-        )
+    if scope is not None:
+        selected_events = scope.events
+        if args.event_ids:
+            wanted = set(args.event_ids)
+            selected_events = tuple(
+                event for event in selected_events if event.id in wanted
+            )
+        event_urls = tuple(event.url for event in selected_events)
+    else:
+        event_urls = config.ACTIVE.event_urls
+        if args.include_history:
+            event_urls = _dedupe_preserving_order(
+                tuple(event_urls) + tuple(config.ACTIVE.history_event_urls)
+            )
     use_cache = not args.no_cache
+    scope_db = scope.cache_db if scope is not None else None
+    default_delay = vlr.POLITE_DELAY_SECONDS
+    extra_kwargs = {}
+    if scope is not None:
+        extra_kwargs["db_path"] = scope_db
+        extra_kwargs["delay_seconds"] = args.delay
+    elif args.delay != default_delay:
+        extra_kwargs["delay_seconds"] = args.delay
     failed_urls: List[str] = []
     disallowed_urls: List[str] = []
     # Match URLs skipped by the per-match robots gate inside
@@ -334,7 +460,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 robots_parser=robots_parser,
                 robots_skipped=robots_skipped_matches,
                 failed_matches=failed_matches,
+                **extra_kwargs,
             )
+        except vlr.VlrBlockedError as exc:
+            logger.error(
+                "stopping immediately: vlr.gg blocked or rate-limited the "
+                "scrape (%s); no further requests will be made",
+                exc,
+            )
+            return 1
         except _RECOVERABLE_EXCEPTIONS as exc:
             logger.error("event %s failed: %s; skipping", url, exc)
             failed_urls.append(url)
