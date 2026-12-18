@@ -615,6 +615,67 @@ changing which category or which side the model picks. It also carries a
 staleness guard, storing a provenance copy of the base model's thresholds and
 refusing to pair with a retrained base model whose thresholds differ.
 
+### 6.6 Cross-region model path (M47.1b)
+
+A Champions map between teams from different leagues needs a model fitted on
+`world2026` (all regions) plus a small set of additive changes so the existing
+13-feature vector keeps working. **v1 production is unchanged, with no
+retrain**: no new feature column, no vector-order change, and no edit to
+`drivers/predict.py`, the pipeline or the committed `data/v1/*` artifacts.
+
+- **International `event_stage`.** `features.h2h_context.event_stage` still
+  parses `Stage N` first (so all v1/v2 names are unchanged). A name with no
+  `Stage N` token that matches `^Valorant (Masters|Champions)\b` returns the
+  neutral `1.5` (the midpoint of the 1/2 league grid, ~zero on the v1 stage
+  distribution, so it makes no listing-asymmetry claim). Anything else still
+  raises `ValueError` (including older names such as `Champions Tour 2024:
+  Masters Madrid`).
+- **As-of region offset.** `features.elo` fits a ridge Bradley-Terry region
+  offset, in Elo points, from cross-region maps dated strictly before the row
+  date, shrunk toward 0 with default Gaussian prior SD
+  `REGION_OFFSET_PRIOR_SD = 50.0` Elo. Team league regions are static
+  franchise metadata from completed non-`international` rows (one region per
+  team; a multi-region team raises). The offset `offset[r1] - offset[r2]` is
+  **added into the existing `elo_differential` column** rather than adding a
+  14th feature, so it rides the already-learned Elo coefficient and requires
+  no v1 retrain. `prior_sd = 0.0` disables it (the no-offset baseline arm).
+  Single-region tables (v1) and tables without a `region` column take a
+  fast path that returns the Elo column untouched, bit-for-bit.
+  `features.elo.region_offsets_as_of` also carries the minimal connectivity
+  block (region graph components, cross map/match counts) and memoises
+  single-row fits.
+- **First-blood skip.** `features.first_blood` now skips-and-counts (returns
+  `None`, counted in `maps_skipped`) any map group with a null
+  `first_kills`/`first_deaths` value or with `sum(FK) != sum(FD)` over the
+  full group, instead of raising. `world2026` needs this (27 null maps plus
+  one non-conserving map); v1 has neither and is unaffected. The team-name
+  reconciliation still raises.
+- **Fit strictly before a date (`--train-before`).**
+  `utils.splits.split_matches_before(df, cutoff)` labels matches dated
+  strictly before the cutoff `train` and the rest `test`; `drivers.splits
+  --train-before YYYY-MM-DD` selects it (mutually exclusive with an explicit
+  `--test-frac`). P32's per-day recipe, always in a scratch directory outside
+  the repo — **never train into `data/world2026/`** (its `.gitignore`
+  negation would make `*_model.json` committable):
+
+  ```bash
+  W=/tmp/fit-$D
+  mkdir -p $W/world2026
+  ln -s "$PWD"/data/world2026/*.parquet "$PWD"/data/world2026/*.json $W/world2026/
+  python -m drivers.splits --version world2026 --output-dir $W --train-before $D
+  python -m drivers.train_ordinal_logit --version world2026 --output-dir $W
+  python -m drivers.train_temperature_scaling --version world2026 --output-dir $W
+  ```
+
+- **Evaluation.** `python -m drivers.evaluate_cross_region` runs the Champions
+  2026 held-out evaluation (cutoff `2026-09-24`, event `Valorant Champions
+  2026`) plus the Masters London validation window and writes
+  `data/world2026/cross_region_evaluation_report.json` (no model artifacts).
+  The report covers the baseline / no-offset / offset / temperature arms, a
+  pure-Elo diagnostic grid, a paired match-level bootstrap, connectivity, the
+  offset trajectory and runtime; see section 14.3 for other evaluation
+  commands.
+
 ---
 
 ## 7. Stage 1, veto prediction
