@@ -236,6 +236,7 @@ def _fixture(
         "team_b": {"id": "398", "name": "Team B"},
         "outcome_order": [[2, 0], [2, 1], [1, 2], [0, 2]],
         "scoreline_labels": ["2-0", "2-1", "1-2", "0-2"],
+        "status": "upcoming",
         "overall": _overall(
             greedy_rank=greedy_rank,
             with_intervals=with_intervals,
@@ -245,6 +246,227 @@ def _fixture(
         "coverage_mass": coverage_mass,
         "map_leverage": list(map_leverage),
         "narrative": narrative,
+    }
+
+
+def _completed_map(
+    map_index=0,
+    map_name="Ascent",
+    a_score=13,
+    b_score=10,
+    winner="a",
+    overtime=False,
+    outcome_label="A-regulation",
+    outcome_index=0,
+):
+    """Build a valid ``ResultMap`` wire dict.
+
+    Args:
+        map_index: The map's series index.
+        map_name: The map's name.
+        a_score: Rounds won by A.
+        b_score: Rounds won by B.
+        winner: ``"a"`` or ``"b"``.
+        overtime: Whether the map went to overtime.
+        outcome_label: One of the four outcome labels.
+        outcome_index: The label's 0-based index.
+
+    Returns:
+        A ``ResultMap`` dict.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "map_index": map_index,
+        "map_name": map_name,
+        "a_score": a_score,
+        "b_score": b_score,
+        "winner": winner,
+        "overtime": overtime,
+        "outcome_label": outcome_label,
+        "outcome_index": outcome_index,
+    }
+
+
+def _completed_result(veto=None):
+    """Build a valid ``Result`` wire dict (two A map wins, 2-0).
+
+    Args:
+        veto: The ``veto`` value (a list of ``ResultVetoAction`` dicts
+            or ``None``).
+
+    Returns:
+        A ``Result`` dict with ``series_score`` ``[2, 0]``, winner
+        ``"a"``, two maps and ``maps_complete`` true.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "series_score": [2, 0],
+        "winner": "a",
+        "veto": veto,
+        "maps": [
+            _completed_map(),
+            _completed_map(
+                map_index=1,
+                map_name="Haven",
+                a_score=14,
+                b_score=12,
+                overtime=True,
+                outcome_label="A-OT",
+                outcome_index=1,
+            ),
+        ],
+        "maps_complete": True,
+    }
+
+
+def _completed_result_veto():
+    """Build a valid actual veto list for tests.
+
+    Returns:
+        A one-element list with a decider ``ResultVetoAction``.
+
+    Raises:
+        Nothing.
+    """
+    return [
+        {
+            "step_index": 6,
+            "action": "decider",
+            "map_name": "Sunset",
+            "team": None,
+            "team_name": None,
+            "team_tag": None,
+        }
+    ]
+
+
+def _completed_forecast():
+    """Build a valid ``Forecast`` wire block for tests.
+
+    Returns:
+        A ``Forecast`` dict copying the Bo3 prediction fields.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "forecast_kind": "live",
+        "cutoff": "2026-08-27T12:00:00",
+        "logged_at": "2026-08-27T12:00:00",
+        "model_version": "abc1234",
+        "dataset_version": "v1",
+        "bo5_unvalidated": False,
+        "overall": _overall(),
+        "top_vetos": [],
+        "coverage_mass": 0.0,
+        "map_leverage": [],
+        "narrative": "",
+    }
+
+
+def _completed_comparison(result=None):
+    """Build a valid ``Comparison`` wire dict parallel to a result.
+
+    Args:
+        result: The ``Result`` the comparison describes; defaults to
+            ``_completed_result()``.
+
+    Returns:
+        A ``Comparison`` dict whose ``maps`` parallel ``result.maps``
+        and whose veto fields are all null (when ``result.veto`` is
+        null).
+
+    Raises:
+        Nothing.
+    """
+    if result is None:
+        result = _completed_result()
+    maps = [
+        {
+            "map_index": m["map_index"],
+            "map_name": m["map_name"],
+            "forecast_source": "greedy",
+            "p_actual_outcome": 0.5,
+            "p_actual_map_winner": 0.6,
+            "map_winner_correct": m["winner"] == "a",
+        }
+        for m in result["maps"]
+    ]
+    has_veto = result["veto"] is not None
+    return {
+        "veto_reference": "top_veto" if has_veto else None,
+        "veto_step_matches": (
+            [True] * len(result["veto"]) if has_veto else None
+        ),
+        "veto_steps_matched": 1 if has_veto else None,
+        "actual_veto_rank": 1 if has_veto else None,
+        "predicted_winner": "a",
+        "p_actual_winner": 0.7,
+        "correct_winner": True,
+        "predicted_series_score": [2, 0],
+        "actual_score_index": 0,
+        "p_actual_series_score": 0.4,
+        "series_score_correct": True,
+        "maps": maps,
+        "n_maps_compared": len(maps),
+        "n_map_winners_correct": sum(
+            1 for m in maps if m["map_winner_correct"]
+        ),
+    }
+
+
+def _completed_fixture(
+    match_id="c1",
+    *,
+    with_forecast=True,
+    with_veto=False,
+    team_ids=("397", "398"),
+):
+    """Build a valid ``CompletedFixture`` wire dict.
+
+    Args:
+        match_id: The completed match id.
+        with_forecast: Whether the record carries a forecast and
+            comparison (True) or a null forecast with a reason (False).
+        with_veto: Whether the result carries an actual veto list.
+        team_ids: The ``(team_a_id, team_b_id)`` id pair.
+
+    Returns:
+        A ``CompletedFixture`` dict with a Bo3 outcome order/labels.
+
+    Raises:
+        Nothing.
+    """
+    result = _completed_result(
+        _completed_result_veto() if with_veto else None
+    )
+    if with_forecast:
+        forecast = _completed_forecast()
+        comparison = _completed_comparison(result)
+        reason = None
+    else:
+        forecast = None
+        comparison = None
+        reason = "no_logged_forecast"
+    return {
+        "match_id": match_id,
+        "event": "Example Event",
+        "scheduled_at": "2026-08-27T12:00:00",
+        "best_of": "Bo3",
+        "best_of_int": 3,
+        "team_a": {"id": team_ids[0], "name": "Team A"},
+        "team_b": {"id": team_ids[1], "name": "Team B"},
+        "outcome_order": [[2, 0], [2, 1], [1, 2], [0, 2]],
+        "scoreline_labels": ["2-0", "2-1", "1-2", "0-2"],
+        "status": "completed",
+        "result": result,
+        "forecast": forecast,
+        "no_forecast_reason": reason,
+        "comparison": comparison,
     }
 
 
@@ -261,12 +483,14 @@ def _minimal_artifact():
         Nothing.
     """
     return {
+        "contract_version": 2,
         "generated_at": "2026-08-28T12:00:00",
         "model_version": "abc1234",
         "dataset_version": "v1",
         "knobs": {"n_samples": 30, "seed": 5, "ci_level": 0.9, "top_n": 10},
         "intervals_present": False,
         "fixtures": [_fixture()],
+        "results": [],
         "metrics": {},
     }
 
@@ -286,11 +510,16 @@ def _maximal_artifact():
         Nothing.
     """
     return {
+        "contract_version": 2,
         "generated_at": "2026-08-28T12:00:00",
         "model_version": "abc1234",
         "dataset_version": "v1",
         "knobs": {"n_samples": 30, "seed": 5, "ci_level": 0.9, "top_n": 10},
         "intervals_present": True,
+        "results": [
+            _completed_fixture("c1", with_forecast=True, with_veto=True),
+            _completed_fixture("c2", with_forecast=False),
+        ],
         "fixtures": [
             _fixture(
                 match_id="1",
@@ -596,4 +825,147 @@ def test_veto_action_non_string_non_null_team_rejected():
     artifact = _maximal_artifact()
     artifact["fixtures"][0]["top_vetos"][0]["actions"][0]["team"] = 5
     with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_fixture_status_must_be_upcoming():
+    # Every upcoming Fixture carries status: "upcoming" (schema const);
+    # any other value is rejected.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["status"] = "completed"
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_completed_status_must_be_completed():
+    # Every CompletedFixture carries status: "completed" (schema const).
+    artifact = _maximal_artifact()
+    artifact["results"][0]["status"] = "upcoming"
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_missing_results_rejected():
+    # results is a required top-level Artifact array.
+    artifact = _minimal_artifact()
+    del artifact["results"]
+    with pytest.raises(
+        ValidationError, match="'results' is a required property"
+    ):
+        contract.validate_artifact(artifact)
+
+
+def test_missing_contract_version_rejected():
+    # contract_version is a required top-level Artifact integer.
+    artifact = _minimal_artifact()
+    del artifact["contract_version"]
+    with pytest.raises(
+        ValidationError, match="'contract_version' is a required property"
+    ):
+        contract.validate_artifact(artifact)
+
+
+def test_completed_series_probabilities_wrong_length_rejected():
+    # The CompletedFixture allOf pins forecast.overall.series_probabilities
+    # to best_of_int + 1 (4 for this Bo3).
+    artifact = _maximal_artifact()
+    artifact["results"][0]["forecast"]["overall"][
+        "series_probabilities"
+    ] = [0.5, 0.5, 0.0]
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_completed_null_forecast_requires_reason():
+    # A null forecast must carry a no_forecast_reason (D16).
+    artifact = _maximal_artifact()
+    record = artifact["results"][1]
+    record["no_forecast_reason"] = None
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_completed_forecast_with_reason_rejected():
+    # A present forecast must have no_forecast_reason null (D16).
+    artifact = _maximal_artifact()
+    record = artifact["results"][0]
+    record["no_forecast_reason"] = "no_logged_forecast"
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_completed_comparison_without_forecast_rejected():
+    # A null forecast must have a null comparison (D16).
+    artifact = _maximal_artifact()
+    record = artifact["results"][1]
+    record["comparison"] = _completed_comparison()
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_completed_comparison_maps_length_mismatch_rejected():
+    # comparison.maps must parallel result.maps (D16).
+    artifact = _maximal_artifact()
+    record = artifact["results"][0]
+    record["comparison"]["maps"] = record["comparison"]["maps"][:1]
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_duplicate_match_id_across_fixtures_and_results_rejected():
+    # A match_id may not appear in both fixtures and results (D15).
+    artifact = _maximal_artifact()
+    artifact["results"][0]["match_id"] = "1"
+    with pytest.raises(ValidationError, match="duplicate match_id"):
+        contract.validate_artifact(artifact)
+
+
+def test_result_veto_action_null_team_on_ban_validates():
+    # ResultVetoAction deliberately has no decider-only null conditional:
+    # a ban step with null team/name (an unresolved tag) is legal.
+    record = _completed_fixture("c1", with_forecast=False)
+    record["result"]["veto"] = [
+        {
+            "step_index": 0,
+            "action": "ban",
+            "map_name": "Ascent",
+            "team": None,
+            "team_name": None,
+            "team_tag": "TA",
+        }
+    ]
+    assert contract.validate_completed_fixture(record) is None
+
+
+def test_no_forecast_reason_enum_matches_results_constant():
+    # The schema enum (excluding the null entry) matches the Python
+    # NO_FORECAST_REASONS tuple in order.
+    from presentation import results
+
+    schema = contract.load_schema()
+    enum = schema["definitions"]["CompletedFixture"]["properties"][
+        "no_forecast_reason"
+    ]["enum"]
+    assert tuple(x for x in enum if x is not None) == (
+        results.NO_FORECAST_REASONS
+    )
+
+
+def test_validate_completed_fixture_accepts_valid_record():
+    # Both a forecast-carrying and a no-forecast completed record pass
+    # validate_completed_fixture.
+    assert contract.validate_completed_fixture(
+        _completed_fixture("c1", with_forecast=True, with_veto=True)
+    ) is None
+    assert contract.validate_completed_fixture(
+        _completed_fixture("c2", with_forecast=False)
+    ) is None
+
+
+def test_completed_results_scoreline_label_parity_enforced():
+    # validate_artifact enforces scoreline_labels / outcome_order parity
+    # on results records too, not only fixtures.
+    artifact = _maximal_artifact()
+    artifact["results"][0]["scoreline_labels"] = ["2-0", "2-1"]
+    with pytest.raises(ValidationError, match="scoreline_labels"):
         contract.validate_artifact(artifact)

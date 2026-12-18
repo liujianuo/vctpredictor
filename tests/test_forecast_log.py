@@ -14,10 +14,12 @@ from presentation.forecast_log import (
     REQUIRED_KEYS,
     build_entry,
     content_hash,
+    forecast_provenance,
     latest_entry_by_match,
     live_forecast_for,
     parse_log_lines,
     read_log,
+    result_forecast_for,
     select_new_entries,
 )
 
@@ -349,3 +351,65 @@ def test_timezone_aware_or_unparseable_timestamps_raise():
     ]
     with pytest.raises(ValueError, match="timezone-aware"):
         live_forecast_for(tz_scheduled_entry, "m1")
+
+
+def test_forecast_provenance_live_for_schema_1():
+    # Schema-1 entries are live and their cutoff is logged_at.
+    entry = {
+        "log_schema": 1,
+        "logged_at": "2026-01-01T10:00:00",
+    }
+    assert forecast_provenance(entry) == {
+        "forecast_kind": "live",
+        "cutoff": "2026-01-01T10:00:00",
+    }
+
+
+def test_forecast_provenance_rejects_unknown_schema():
+    # Any schema other than 1 is unsupported (P32 extends this).
+    with pytest.raises(ValueError, match="log_schema"):
+        forecast_provenance(
+            {"log_schema": 2, "logged_at": "2026-01-01T10:00:00"}
+        )
+
+
+def test_result_forecast_for_no_entries():
+    # No entry for the match at all -> no_logged_forecast.
+    entries = [_entry("other")]
+    assert result_forecast_for(entries, "m1") == (
+        None,
+        "no_logged_forecast",
+    )
+
+
+def test_result_forecast_for_only_post_start_entries():
+    # Entries exist but were all logged at or after scheduled_at ->
+    # no_pre_match_forecast.
+    entries = [
+        _entry(
+            "m1",
+            logged_at="2026-01-01T12:00:00",
+            scheduled_at="2026-01-01T12:00:00",
+        )
+    ]
+    assert result_forecast_for(entries, "m1") == (
+        None,
+        "no_pre_match_forecast",
+    )
+
+
+def test_result_forecast_for_returns_latest_pre_match():
+    # Among pre-match entries the latest logged_at wins, with no reason.
+    early = _entry(
+        "m1",
+        logged_at="2026-01-01T09:00:00",
+        content_hash="early",
+    )
+    late = _entry(
+        "m1",
+        logged_at="2026-01-01T11:00:00",
+        content_hash="late",
+    )
+    entry, reason = result_forecast_for([early, late], "m1")
+    assert entry is late
+    assert reason is None

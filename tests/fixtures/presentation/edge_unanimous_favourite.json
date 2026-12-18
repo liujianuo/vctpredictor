@@ -1,11 +1,12 @@
 {
+  "contract_version": 2,
   "dataset_version": "v1",
   "fixtures": [
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
-      "coverage_mass": 0.6250000000000001,
+      "coverage_mass": 0.625,
       "event": "Example Event",
       "map_leverage": [
         {
@@ -14,7 +15,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.6816091954022987,
           "p_a_given_played": 0.7452631578947368,
-          "p_played": 0.30399999999999994,
+          "p_played": 0.304,
           "swing": 0.06365396249243815
         },
         {
@@ -23,7 +24,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.6841975308641975,
           "p_a_given_played": 0.7318181818181818,
-          "p_played": 0.3519999999999999,
+          "p_played": 0.352,
           "swing": 0.04762065095398427
         },
         {
@@ -32,7 +33,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.6841975308641975,
           "p_a_given_played": 0.7318181818181818,
-          "p_played": 0.3519999999999999,
+          "p_played": 0.352,
           "swing": 0.04762065095398427
         },
         {
@@ -41,7 +42,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.7072222222222222,
           "p_a_given_played": 0.6611764705882353,
-          "p_played": 0.13599999999999998,
+          "p_played": 0.136,
           "swing": -0.04604575163398694
         },
         {
@@ -50,7 +51,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.7065420560747663,
           "p_a_given_played": 0.6677777777777777,
-          "p_played": 0.144,
+          "p_played": 0.14400000000000002,
           "swing": -0.038764278296988586
         },
         {
@@ -59,7 +60,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.7056880733944954,
           "p_a_given_played": 0.6687500000000001,
-          "p_played": 0.12799999999999997,
+          "p_played": 0.128,
           "swing": -0.036938073394495285
         },
         {
@@ -68,7 +69,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.7055913978494621,
           "p_a_given_played": 0.6875000000000001,
-          "p_played": 0.25599999999999995,
+          "p_played": 0.256,
           "swing": -0.01809139784946201
         },
         {
@@ -77,7 +78,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.705,
           "p_a_given_played": 0.666153846153846,
-          "p_played": 0.10399999999999998,
+          "p_played": 0.10400000000000001,
           "swing": -0.038846153846153975
         },
         {
@@ -86,7 +87,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.7043243243243243,
           "p_a_given_played": 0.6742857142857142,
-          "p_played": 0.11199999999999999,
+          "p_played": 0.11200000000000002,
           "swing": -0.030038610038610192
         },
         {
@@ -95,7 +96,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.7035398230088495,
           "p_a_given_played": 0.6766666666666665,
-          "p_played": 0.09599999999999999,
+          "p_played": 0.096,
           "swing": -0.026873156342183013
         },
         {
@@ -104,7 +105,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.7034615384615385,
           "p_a_given_played": 0.6885714285714286,
-          "p_played": 0.16799999999999995,
+          "p_played": 0.16799999999999998,
           "swing": -0.01489010989010986
         },
         {
@@ -113,7 +114,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.703157894736842,
           "p_a_given_played": 0.6940000000000001,
-          "p_played": 0.23999999999999994,
+          "p_played": 0.24,
           "swing": -0.00915789473684192
         },
         {
@@ -122,7 +123,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.703157894736842,
           "p_a_given_played": 0.6940000000000001,
-          "p_played": 0.23999999999999994,
+          "p_played": 0.24,
           "swing": -0.00915789473684192
         },
         {
@@ -131,7 +132,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.7029702970297029,
           "p_a_given_played": 0.6925000000000001,
-          "p_played": 0.19199999999999995,
+          "p_played": 0.192,
           "swing": -0.010470297029702813
         },
         {
@@ -140,7 +141,7 @@
           "n_vetos_backing": 2,
           "p_a_given_not": 0.7027184466019417,
           "p_a_given_played": 0.6927272727272727,
-          "p_played": 0.17599999999999996,
+          "p_played": 0.176,
           "swing": -0.009991173874668968
         }
       ],
@@ -309,6 +310,7 @@
         "1-2",
         "0-2"
       ],
+      "status": "upcoming",
       "team_a": {
         "id": "A",
         "name": "Team A"
@@ -970,5 +972,6 @@
     "top_n": 10
   },
   "metrics": {},
-  "model_version": "unstamped"
+  "model_version": "unstamped",
+  "results": []
 }

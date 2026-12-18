@@ -2,7 +2,7 @@
 
 Covers, in plan order: the export CLI's ``parse_args`` defaults and
 overrides; fixture reading (D2/D3 validation, D9's past-drop, the
-file-level failure modes); ``build_fixture``'s fifteen-key assembly and
+file-level failure modes); ``build_fixture``'s sixteen-key assembly and
 the D5 ``bo5_unvalidated`` flag; a full schema round-trip through
 ``contract.validate_artifact`` and ``json``; an end-to-end ``main()``
 run with a stubbed ``Predictor`` and stubbed ``load_matches_table``;
@@ -40,7 +40,7 @@ from jsonschema.exceptions import ValidationError
 from drivers import export_predictions as ep
 from drivers import model_provenance, predict
 from models.greedy_veto_simulator import SimulatedVetoAction
-from presentation import contract, metrics, narrative
+from presentation import contract, forecast_log, metrics, narrative
 from tests._presentation_fixture_builders import (
     _load_matches_table_stub,
     _make_actions,
@@ -521,17 +521,20 @@ _FIXTURE_KEYS = {
     "coverage_mass",
     "map_leverage",
     "narrative",
+    "status",
 }
 
 
-def test_build_fixture_exact_fifteen_keys():
-    # Exactly the fifteen schema-required keys; identity fields verbatim
-    # from the spec; narrative is the decline headline for an empty
-    # listing; map_leverage [] for an empty listing.
+def test_build_fixture_exact_sixteen_keys():
+    # Exactly the sixteen schema-required keys; identity fields verbatim
+    # from the spec; status is upcoming; narrative is the decline
+    # headline for an empty listing; map_leverage [] for an empty
+    # listing.
     result = _make_result()
     spec = _make_spec("1")
     fixture = ep.build_fixture(result, spec, _team_names())
     assert set(fixture) == _FIXTURE_KEYS
+    assert fixture["status"] == "upcoming"
     assert fixture["narrative"] == "Team A is favoured at 70%."
     assert fixture["bo5_unvalidated"] is False
     assert fixture["best_of_int"] == 3
@@ -714,6 +717,19 @@ def test_full_artifact_validates_and_round_trips_json():
     assert json.loads(json.dumps(artifact)) == artifact
     assert artifact["metrics"] == {}
     assert artifact["knobs"] == knobs
+    assert set(artifact) == {
+        "contract_version",
+        "generated_at",
+        "model_version",
+        "dataset_version",
+        "knobs",
+        "intervals_present",
+        "fixtures",
+        "results",
+        "metrics",
+    }
+    assert artifact["contract_version"] == 2
+    assert artifact["results"] == []
 
 
 # --------------------------------------------------------------------------
@@ -854,7 +870,165 @@ def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
         "--seed", "7",
         "--ci-level", "0.85",
     ]
-    _run_export_main(tmp_path, monkeypatch, records, argv, stub)
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    forecast_fixture = ep.build_fixture(
+        result_bo3,
+        _make_spec(
+            "9101",
+            event="Golden Event 1",
+            scheduled_at="2026-09-10T11:00:00",
+        ),
+        _team_names(),
+    )
+    forecast_artifact = {
+        "generated_at": "2026-09-09T00:00:00",
+        "model_version": "golden-model",
+        "dataset_version": "v1",
+    }
+    entry = forecast_log.build_entry(
+        forecast_artifact, forecast_fixture
+    )
+    (version_dir / "forecast_log.jsonl").write_text(
+        json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    pd.DataFrame(
+        [
+            {
+                "match_id": "9101",
+                "map_index": 0,
+                "map_name": "Ascent",
+                "team1_score": 13,
+                "team2_score": 5,
+            },
+            {
+                "match_id": "9101",
+                "map_index": 1,
+                "map_name": "Haven",
+                "team1_score": 14,
+                "team2_score": 12,
+            },
+            {
+                "match_id": "9101",
+                "map_index": 2,
+                "map_name": "Lotus",
+                "team1_score": 10,
+                "team2_score": 13,
+            },
+            {
+                "match_id": "9102",
+                "map_index": 0,
+                "map_name": "Ascent",
+                "team1_score": 5,
+                "team2_score": 13,
+            },
+            {
+                "match_id": "9102",
+                "map_index": 1,
+                "map_name": "Haven",
+                "team1_score": 9,
+                "team2_score": 13,
+            },
+        ]
+    ).to_parquet(version_dir / "maps.parquet", index=False)
+    veto_sequence = (
+        "ban",
+        "ban",
+        "pick",
+        "pick",
+        "ban",
+        "ban",
+        "decider",
+    )
+    veto_maps = (
+        "Ascent",
+        "Haven",
+        "Lotus",
+        "Split",
+        "Summit",
+        "Abyss",
+        "Sunset",
+    )
+    veto_rows = []
+    for index, action in enumerate(veto_sequence):
+        if action == "decider":
+            tag = None
+        else:
+            tag = "TA" if index % 2 == 0 else "TB"
+        veto_rows.append(
+            {
+                "match_id": "9101",
+                "step_index": index,
+                "team": tag,
+                "action": action,
+                "map_name": veto_maps[index],
+            }
+        )
+    pd.DataFrame(veto_rows).to_parquet(
+        version_dir / "veto_actions.parquet", index=False
+    )
+    matches_df = pd.DataFrame(
+        [
+            {
+                "match_id": "0",
+                "event_name": "Stub Event",
+                "status": "completed",
+                "date": "2026-01-01",
+                "team1_id": "A",
+                "team1_name": "Team A",
+                "team2_id": "B",
+                "team2_name": "Team B",
+                "team1_score": 2,
+                "team2_score": 0,
+                "best_of": "Bo3",
+            },
+            {
+                "match_id": "9101",
+                "event_name": "Golden Event 1",
+                "status": "completed",
+                "date": "2026-09-10T11:00:00",
+                "team1_id": "A",
+                "team1_name": "Team A",
+                "team2_id": "B",
+                "team2_name": "Team B",
+                "team1_score": 2,
+                "team2_score": 1,
+                "best_of": "Bo3",
+            },
+            {
+                "match_id": "9102",
+                "event_name": "Golden Champions",
+                "status": "completed",
+                "date": "2026-09-11T11:00:00",
+                "team1_id": "A",
+                "team1_name": "Team A",
+                "team2_id": "B",
+                "team2_name": "Team B",
+                "team1_score": 0,
+                "team2_score": 2,
+                "best_of": "Bo3",
+            },
+        ]
+    )
+    monkeypatch.setattr(
+        ep.results,
+        "load_results_scope",
+        lambda: ("Golden Champions",),
+    )
+    monkeypatch.setattr(
+        ep.veto_evaluation,
+        "TEAM_ABBREVIATION_TO_ID",
+        {"TA": "A", "TB": "B"},
+    )
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        records,
+        argv,
+        stub,
+        matches_df=matches_df,
+    )
 
     # Read the artifact back from disk (the same path a real run takes,
     # including the D15 atomic write) rather than reaching into ep.
@@ -875,7 +1049,7 @@ def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
     # must be True (every other stub dataset here leaves it False).
     assert artifact["intervals_present"] is True
     # (d) The golden assertion: every top-level key, every one of the
-    # fifteen Fixture keys, and every nested RankedVeto / PerMap /
+    # sixteen Fixture keys, and every nested RankedVeto / PerMap /
     # VetoAction entry equals the checked-in expected artifact exactly.
     # generated_at pins to the fixed --as-of-date, model_version to the
     # sidecar reader's "unstamped" fallback (no sidecar in tmp_path),
@@ -890,6 +1064,32 @@ def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
         f["narrative"] == "Team A is favoured at 63%."
         for f in artifact["fixtures"]
     )
+    # (f) Results: 9102 (dated later) sorts first; 9101 carries the
+    # frozen live forecast with provenance from its log entry; 9102 is
+    # a no-forecast match and is never dropped.
+    assert [r["match_id"] for r in artifact["results"]] == [
+        "9102",
+        "9101",
+    ]
+    record_9101 = artifact["results"][1]
+    assert record_9101["forecast"]["forecast_kind"] == "live"
+    assert (
+        record_9101["forecast"]["cutoff"] == "2026-09-09T00:00:00"
+    )
+    assert record_9101["forecast"]["logged_at"] == "2026-09-09T00:00:00"
+    assert record_9101["comparison"]["correct_winner"] is True
+    assert (
+        record_9101["comparison"]["veto_steps_matched"] == 7
+    )
+    assert record_9101["comparison"]["actual_veto_rank"] == 1
+    assert [
+        m["outcome_label"] for m in record_9101["result"]["maps"]
+    ] == ["A-regulation", "A-OT", "B-regulation"]
+    record_9102 = artifact["results"][0]
+    assert record_9102["forecast"] is None
+    assert record_9102["comparison"] is None
+    assert record_9102["no_forecast_reason"] == "no_logged_forecast"
+    assert record_9102["result"]["winner"] == "b"
 
 
 # --------------------------------------------------------------------------
@@ -1787,3 +1987,296 @@ def test_real_v1_export_smoke(tmp_path):
         k: v for k, v in second.items() if k not in identity_keys
     }
     assert artifact["model_version"]
+
+
+# --------------------------------------------------------------------------
+# P33 results export
+# --------------------------------------------------------------------------
+
+
+def _export_matches_df(rows):
+    """Build a matches DataFrame with every column the export reads.
+
+    Args:
+        rows: A list of partial row dicts overriding the defaults.
+
+    Returns:
+        A ``pandas.DataFrame`` with one row per input dict, each
+        carrying the default columns (stub event/team names) updated by
+        the row's keys.
+
+    Raises:
+        Nothing.
+    """
+    defaults = {
+        "match_id": "0",
+        "event_name": "Stub Event",
+        "status": "completed",
+        "date": "2026-01-01",
+        "team1_id": "A",
+        "team1_name": "Team A",
+        "team2_id": "B",
+        "team2_name": "Team B",
+        "team1_score": 2,
+        "team2_score": 0,
+        "best_of": "Bo3",
+    }
+    records = []
+    for row in rows:
+        record = dict(defaults)
+        record.update(row)
+        records.append(record)
+    return pd.DataFrame(records)
+
+
+def _patch_empty_result_tables(monkeypatch):
+    """Stub the maps and veto table loaders to empty frames.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        Nothing.
+    """
+    monkeypatch.setattr(
+        ep.evaluate,
+        "load_maps_table",
+        lambda output_dir, version: pd.DataFrame(
+            columns=[
+                "match_id",
+                "map_index",
+                "map_name",
+                "team1_score",
+                "team2_score",
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        ep.evaluate,
+        "load_veto_actions_table",
+        lambda output_dir, version: pd.DataFrame(
+            columns=[
+                "match_id",
+                "step_index",
+                "team",
+                "action",
+                "map_name",
+            ]
+        ),
+    )
+
+
+def test_export_results_empty_when_nothing_in_scope_skips_table_loads(
+    tmp_path, monkeypatch
+):
+    # No in-scope ids -> no maps/veto table load and zero counts.
+    def boom(*args, **kwargs):
+        raise AssertionError("result table loader must not be called")
+
+    monkeypatch.setattr(ep.evaluate, "load_maps_table", boom)
+    monkeypatch.setattr(ep.evaluate, "load_veto_actions_table", boom)
+    monkeypatch.setattr(
+        ep.results,
+        "load_results_scope",
+        lambda: ("Scoped Event",),
+    )
+    matches_df = _export_matches_df(
+        [{"match_id": "m1", "event_name": "Other Event"}]
+    )
+    records, counts = ep.export_results(
+        matches_df,
+        _team_names(),
+        output_dir=tmp_path,
+        version="v1",
+    )
+    assert records == []
+    assert counts == {
+        "results": 0,
+        "results_no_forecast": 0,
+        "results_failed": 0,
+    }
+
+
+def test_export_results_invalid_forecast_degrades_to_forecast_invalid(
+    tmp_path, monkeypatch, caplog
+):
+    # A schema-invalid frozen fixture (hash consistent) degrades to a
+    # no-forecast record with reason forecast_invalid, not a failure.
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    fixture = ep.build_fixture(
+        _make_result(),
+        _make_spec(
+            "9101",
+            event="Scoped Event",
+            scheduled_at="2026-09-10T11:00:00",
+        ),
+        _team_names(),
+    )
+    fixture["narrative"] = None
+    artifact = {
+        "generated_at": "2026-09-09T00:00:00",
+        "model_version": "model-x",
+        "dataset_version": "v1",
+    }
+    entry = forecast_log.build_entry(artifact, fixture)
+    (version_dir / "forecast_log.jsonl").write_text(
+        json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ())
+    _patch_empty_result_tables(monkeypatch)
+    matches_df = _export_matches_df(
+        [
+            {
+                "match_id": "9101",
+                "event_name": "Scoped Event",
+                "date": "2026-09-10T11:00:00",
+                "scheduled_at_iso": "2026-09-10T11:00:00",
+            }
+        ]
+    )
+    caplog.set_level(logging.WARNING)
+    records, counts = ep.export_results(
+        matches_df,
+        _team_names(),
+        output_dir=tmp_path,
+        version="v1",
+    )
+    assert len(records) == 1
+    assert counts == {
+        "results": 1,
+        "results_no_forecast": 1,
+        "results_failed": 0,
+    }
+    record = records[0]
+    assert record["forecast"] is None
+    assert record["comparison"] is None
+    assert record["no_forecast_reason"] == "forecast_invalid"
+    assert contract.validate_completed_fixture(record) is None
+    assert "9101" in caplog.text
+
+
+def test_export_results_corrupt_result_row_excluded_and_counted(
+    tmp_path, monkeypatch, caplog
+):
+    # An unknown best_of is corrupt result data: that row is excluded
+    # and counted results_failed while the other row is kept.
+    monkeypatch.setattr(
+        ep.results,
+        "load_results_scope",
+        lambda: ("Scoped Event",),
+    )
+    _patch_empty_result_tables(monkeypatch)
+    matches_df = _export_matches_df(
+        [
+            {
+                "match_id": "m_bad",
+                "event_name": "Scoped Event",
+                "date": "2026-09-05T11:00:00",
+                "best_of": "Bo7",
+            },
+            {
+                "match_id": "m_good",
+                "event_name": "Scoped Event",
+                "date": "2026-09-06T11:00:00",
+                "best_of": "Bo3",
+            },
+        ]
+    )
+    caplog.set_level(logging.ERROR)
+    records, counts = ep.export_results(
+        matches_df,
+        _team_names(),
+        output_dir=tmp_path,
+        version="v1",
+    )
+    assert [r["match_id"] for r in records] == ["m_good"]
+    assert counts == {
+        "results": 1,
+        "results_no_forecast": 1,
+        "results_failed": 1,
+    }
+    assert "m_bad" in caplog.text
+
+
+def test_main_drops_upcoming_spec_already_completed(
+    tmp_path, monkeypatch, caplog
+):
+    # D15: an upcoming spec whose match_id is already completed is
+    # dropped with one INFO line and never predicted.
+    monkeypatch.setattr(
+        ep.results,
+        "load_results_scope",
+        lambda: ("Scoped Event",),
+    )
+    _patch_empty_result_tables(monkeypatch)
+    matches_df = _export_matches_df(
+        [
+            {"match_id": "0"},
+            {
+                "match_id": "1",
+                "event_name": "Scoped Event",
+                "date": "2026-09-05T11:00:00",
+                "team1_score": 2,
+                "team2_score": 1,
+            },
+        ]
+    )
+    stub = _StubPredictor(results=[])
+    caplog.set_level(logging.INFO)
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [_good_record("1")],
+        ["--as-of-date", "2026-09-01T00:00:00"],
+        stub,
+        matches_df=matches_df,
+    )
+    assert stub.calls == []
+    assert "dropped 1 upcoming fixture(s) already completed" in caplog.text
+    artifact_path = tmp_path / "v1" / "predictions.json"
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert artifact["fixtures"] == []
+    assert [r["match_id"] for r in artifact["results"]] == ["1"]
+
+
+def test_main_summary_line_has_results_counts(
+    tmp_path, monkeypatch, caplog
+):
+    # The summary line ends with the three results counts.
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.INFO)
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [_good_record("1")],
+        ["--as-of-date", "2026-09-01T00:00:00"],
+        stub,
+    )
+    assert (
+        "results=0 results_no_forecast=0 results_failed=0"
+        in caplog.text
+    )
+
+
+def test_main_malformed_forecast_log_is_fatal(tmp_path, monkeypatch):
+    # A malformed forecast log is fatal via read_log and writes nothing.
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    (version_dir / "forecast_log.jsonl").write_text(
+        "not json\n", encoding="utf-8"
+    )
+    stub = _StubPredictor(results=[_make_result()])
+    with pytest.raises(ValueError, match="forecast log line 1"):
+        _run_export_main(
+            tmp_path,
+            monkeypatch,
+            [_good_record("1")],
+            ["--as-of-date", "2026-09-01T00:00:00"],
+            stub,
+        )
+    assert not (version_dir / "predictions.json").exists()

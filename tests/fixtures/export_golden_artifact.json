@@ -1,4 +1,5 @@
 {
+  "contract_version": 2,
   "dataset_version": "v1",
   "fixtures": [
     {
@@ -188,6 +189,7 @@
         "1-2",
         "0-2"
       ],
+      "status": "upcoming",
       "team_a": {
         "id": "A",
         "name": "Team A"
@@ -493,6 +495,7 @@
         "1-3",
         "0-3"
       ],
+      "status": "upcoming",
       "team_a": {
         "id": "A",
         "name": "Team A"
@@ -580,5 +583,566 @@
     "top_n": 3
   },
   "metrics": {},
-  "model_version": "unstamped"
+  "model_version": "unstamped",
+  "results": [
+    {
+      "best_of": "Bo3",
+      "best_of_int": 3,
+      "comparison": null,
+      "event": "Golden Champions",
+      "forecast": null,
+      "match_id": "9102",
+      "no_forecast_reason": "no_logged_forecast",
+      "outcome_order": [
+        [
+          2,
+          0
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          0,
+          2
+        ]
+      ],
+      "result": {
+        "maps": [
+          {
+            "a_score": 5,
+            "b_score": 13,
+            "map_index": 0,
+            "map_name": "Ascent",
+            "outcome_index": 3,
+            "outcome_label": "B-regulation",
+            "overtime": false,
+            "winner": "b"
+          },
+          {
+            "a_score": 9,
+            "b_score": 13,
+            "map_index": 1,
+            "map_name": "Haven",
+            "outcome_index": 3,
+            "outcome_label": "B-regulation",
+            "overtime": false,
+            "winner": "b"
+          }
+        ],
+        "maps_complete": true,
+        "series_score": [
+          0,
+          2
+        ],
+        "veto": null,
+        "winner": "b"
+      },
+      "scheduled_at": "2026-09-11T11:00:00",
+      "scoreline_labels": [
+        "2-0",
+        "2-1",
+        "1-2",
+        "0-2"
+      ],
+      "status": "completed",
+      "team_a": {
+        "id": "A",
+        "name": "Team A"
+      },
+      "team_b": {
+        "id": "B",
+        "name": "Team B"
+      }
+    },
+    {
+      "best_of": "Bo3",
+      "best_of_int": 3,
+      "comparison": {
+        "actual_score_index": 1,
+        "actual_veto_rank": 1,
+        "correct_winner": true,
+        "maps": [
+          {
+            "forecast_source": "greedy",
+            "map_index": 0,
+            "map_name": "Ascent",
+            "map_winner_correct": true,
+            "p_actual_map_winner": 0.625,
+            "p_actual_outcome": 0.5
+          },
+          {
+            "forecast_source": "greedy",
+            "map_index": 1,
+            "map_name": "Haven",
+            "map_winner_correct": null,
+            "p_actual_map_winner": 0.5,
+            "p_actual_outcome": 0.125
+          },
+          {
+            "forecast_source": null,
+            "map_index": 2,
+            "map_name": "Lotus",
+            "map_winner_correct": null,
+            "p_actual_map_winner": null,
+            "p_actual_outcome": null
+          }
+        ],
+        "n_map_winners_correct": 1,
+        "n_maps_compared": 1,
+        "p_actual_series_score": 0.25,
+        "p_actual_winner": 0.625,
+        "predicted_series_score": [
+          2,
+          0
+        ],
+        "predicted_winner": "a",
+        "series_score_correct": false,
+        "veto_reference": "top_veto",
+        "veto_step_matches": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "veto_steps_matched": 7
+      },
+      "event": "Golden Event 1",
+      "forecast": {
+        "bo5_unvalidated": false,
+        "coverage_mass": 0.75,
+        "cutoff": "2026-09-09T00:00:00",
+        "dataset_version": "v1",
+        "forecast_kind": "live",
+        "logged_at": "2026-09-09T00:00:00",
+        "map_leverage": [
+          {
+            "flips_favorite": true,
+            "map_name": "Lotus",
+            "n_vetos_backing": 1,
+            "p_a_given_not": 0.375,
+            "p_a_given_played": 0.75,
+            "p_played": 0.6666666666666666,
+            "swing": 0.375
+          },
+          {
+            "flips_favorite": true,
+            "map_name": "Pearl",
+            "n_vetos_backing": 1,
+            "p_a_given_not": 0.75,
+            "p_a_given_played": 0.375,
+            "p_played": 0.3333333333333333,
+            "swing": -0.375
+          }
+        ],
+        "model_version": "golden-model",
+        "narrative": "Team A is favoured at 63%.",
+        "overall": {
+          "greedy_rank": 1,
+          "greedy_veto": [
+            {
+              "action": "ban",
+              "map_name": "Ascent",
+              "step_index": 0,
+              "team": "A",
+              "team_name": "Team A"
+            },
+            {
+              "action": "ban",
+              "map_name": "Haven",
+              "step_index": 1,
+              "team": "B",
+              "team_name": "Team B"
+            },
+            {
+              "action": "pick",
+              "map_name": "Lotus",
+              "step_index": 2,
+              "team": "A",
+              "team_name": "Team A"
+            },
+            {
+              "action": "pick",
+              "map_name": "Split",
+              "step_index": 3,
+              "team": "B",
+              "team_name": "Team B"
+            },
+            {
+              "action": "ban",
+              "map_name": "Summit",
+              "step_index": 4,
+              "team": "A",
+              "team_name": "Team A"
+            },
+            {
+              "action": "ban",
+              "map_name": "Abyss",
+              "step_index": 5,
+              "team": "B",
+              "team_name": "Team B"
+            },
+            {
+              "action": "decider",
+              "map_name": "Sunset",
+              "step_index": 6,
+              "team": null,
+              "team_name": null
+            }
+          ],
+          "p_a_wins_series": 0.625,
+          "per_map": [
+            {
+              "interval_high": [
+                0.625,
+                0.25,
+                0.25,
+                0.375
+              ],
+              "interval_low": [
+                0.375,
+                0.0,
+                0.0,
+                0.125
+              ],
+              "map_name": "Ascent",
+              "n_games_backing": 12,
+              "p_a_wins_map": 0.625,
+              "p_overtime": 0.25,
+              "probabilities": [
+                0.5,
+                0.125,
+                0.125,
+                0.25
+              ]
+            },
+            {
+              "interval_high": null,
+              "interval_low": null,
+              "map_name": "Haven",
+              "n_games_backing": 9,
+              "p_a_wins_map": 0.5,
+              "p_overtime": 0.375,
+              "probabilities": [
+                0.375,
+                0.125,
+                0.25,
+                0.25
+              ]
+            }
+          ],
+          "series_probabilities": [
+            0.375,
+            0.25,
+            0.25,
+            0.125
+          ],
+          "veto_sensitivity": {
+            "band_widths": [
+              0.2,
+              0.2,
+              0.2,
+              0.2
+            ],
+            "mean_band_width": 0.2,
+            "unweighted_band_high": [
+              0.5,
+              0.4,
+              0.3,
+              0.2
+            ],
+            "unweighted_band_low": [
+              0.3,
+              0.2,
+              0.1,
+              0.0
+            ],
+            "weighted_mean": [
+              0.4,
+              0.3,
+              0.2,
+              0.1
+            ],
+            "weighted_variance": [
+              0.01,
+              0.01,
+              0.01,
+              0.01
+            ]
+          }
+        },
+        "top_vetos": [
+          {
+            "actions": [
+              {
+                "action": "ban",
+                "map_name": "Ascent",
+                "step_index": 0,
+                "team": "A",
+                "team_name": "Team A"
+              },
+              {
+                "action": "ban",
+                "map_name": "Haven",
+                "step_index": 1,
+                "team": "B",
+                "team_name": "Team B"
+              },
+              {
+                "action": "pick",
+                "map_name": "Lotus",
+                "step_index": 2,
+                "team": "A",
+                "team_name": "Team A"
+              },
+              {
+                "action": "pick",
+                "map_name": "Split",
+                "step_index": 3,
+                "team": "B",
+                "team_name": "Team B"
+              },
+              {
+                "action": "ban",
+                "map_name": "Summit",
+                "step_index": 4,
+                "team": "A",
+                "team_name": "Team A"
+              },
+              {
+                "action": "ban",
+                "map_name": "Abyss",
+                "step_index": 5,
+                "team": "B",
+                "team_name": "Team B"
+              },
+              {
+                "action": "decider",
+                "map_name": "Sunset",
+                "step_index": 6,
+                "team": null,
+                "team_name": null
+              }
+            ],
+            "favorite_flips": false,
+            "p_a_wins_series": 0.75,
+            "per_map": [],
+            "rank": 1,
+            "series_probabilities": [
+              0.5,
+              0.25,
+              0.125,
+              0.125
+            ],
+            "veto_probability": 0.5
+          },
+          {
+            "actions": [
+              {
+                "action": "ban",
+                "map_name": "Haven",
+                "step_index": 0,
+                "team": "A",
+                "team_name": "Team A"
+              },
+              {
+                "action": "ban",
+                "map_name": "Lotus",
+                "step_index": 1,
+                "team": "B",
+                "team_name": "Team B"
+              },
+              {
+                "action": "pick",
+                "map_name": "Pearl",
+                "step_index": 2,
+                "team": "A",
+                "team_name": "Team A"
+              },
+              {
+                "action": "pick",
+                "map_name": "Split",
+                "step_index": 3,
+                "team": "B",
+                "team_name": "Team B"
+              },
+              {
+                "action": "ban",
+                "map_name": "Summit",
+                "step_index": 4,
+                "team": "A",
+                "team_name": "Team A"
+              },
+              {
+                "action": "ban",
+                "map_name": "Abyss",
+                "step_index": 5,
+                "team": "B",
+                "team_name": "Team B"
+              },
+              {
+                "action": "decider",
+                "map_name": "Sunset",
+                "step_index": 6,
+                "team": null,
+                "team_name": null
+              }
+            ],
+            "favorite_flips": true,
+            "p_a_wins_series": 0.375,
+            "per_map": [],
+            "rank": 2,
+            "series_probabilities": [
+              0.125,
+              0.25,
+              0.375,
+              0.25
+            ],
+            "veto_probability": 0.25
+          }
+        ]
+      },
+      "match_id": "9101",
+      "no_forecast_reason": null,
+      "outcome_order": [
+        [
+          2,
+          0
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          0,
+          2
+        ]
+      ],
+      "result": {
+        "maps": [
+          {
+            "a_score": 13,
+            "b_score": 5,
+            "map_index": 0,
+            "map_name": "Ascent",
+            "outcome_index": 0,
+            "outcome_label": "A-regulation",
+            "overtime": false,
+            "winner": "a"
+          },
+          {
+            "a_score": 14,
+            "b_score": 12,
+            "map_index": 1,
+            "map_name": "Haven",
+            "outcome_index": 1,
+            "outcome_label": "A-OT",
+            "overtime": true,
+            "winner": "a"
+          },
+          {
+            "a_score": 10,
+            "b_score": 13,
+            "map_index": 2,
+            "map_name": "Lotus",
+            "outcome_index": 3,
+            "outcome_label": "B-regulation",
+            "overtime": false,
+            "winner": "b"
+          }
+        ],
+        "maps_complete": true,
+        "series_score": [
+          2,
+          1
+        ],
+        "veto": [
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 0,
+            "team": "A",
+            "team_name": "Team A",
+            "team_tag": "TA"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 1,
+            "team": "B",
+            "team_name": "Team B",
+            "team_tag": "TB"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 2,
+            "team": "A",
+            "team_name": "Team A",
+            "team_tag": "TA"
+          },
+          {
+            "action": "pick",
+            "map_name": "Split",
+            "step_index": 3,
+            "team": "B",
+            "team_name": "Team B",
+            "team_tag": "TB"
+          },
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 4,
+            "team": "A",
+            "team_name": "Team A",
+            "team_tag": "TA"
+          },
+          {
+            "action": "ban",
+            "map_name": "Abyss",
+            "step_index": 5,
+            "team": "B",
+            "team_name": "Team B",
+            "team_tag": "TB"
+          },
+          {
+            "action": "decider",
+            "map_name": "Sunset",
+            "step_index": 6,
+            "team": null,
+            "team_name": null,
+            "team_tag": null
+          }
+        ],
+        "winner": "a"
+      },
+      "scheduled_at": "2026-09-10T11:00:00",
+      "scoreline_labels": [
+        "2-0",
+        "2-1",
+        "1-2",
+        "0-2"
+      ],
+      "status": "completed",
+      "team_a": {
+        "id": "A",
+        "name": "Team A"
+      },
+      "team_b": {
+        "id": "B",
+        "name": "Team B"
+      }
+    }
+  ]
 }

@@ -1,4 +1,5 @@
 {
+  "contract_version": 2,
   "dataset_version": "v1",
   "fixtures": [],
   "generated_at": "2026-08-01T00:00:00",
@@ -10,5 +11,6 @@
     "top_n": 10
   },
   "metrics": {},
-  "model_version": "unstamped"
+  "model_version": "unstamped",
+  "results": []
 }

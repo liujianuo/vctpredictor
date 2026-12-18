@@ -57,10 +57,12 @@ layout is explicitly P8's job, not this script's.
 import sys
 from pathlib import Path
 
+import pandas as pd
+
 from drivers import export_predictions as ep
 from drivers import predict
 from models.greedy_veto_simulator import SimulatedVetoAction
-from presentation import metrics
+from presentation import forecast_log, metrics, results
 from tests._presentation_fixture_builders import (
     _make_per_map,
     _make_ranked_entry,
@@ -201,7 +203,8 @@ def _make_veto_sequence(pick_a, pick_b, decider, *, team_a_id="A",
 
 
 def _export_artifact(
-    entries, team_names, *, generated_at, output_name, metrics=None
+    entries, team_names, *, generated_at, output_name, metrics=None,
+    results=None
 ):
     """Run the real P5 assembly chain for one artifact and write it.
 
@@ -231,6 +234,9 @@ def _export_artifact(
             (e.g. ``"edge_off_season.json"``).
         metrics: The P21a metrics summary dict to embed, or ``None``
             for the empty ``{}`` default (the six edge fixtures).
+        results: The completed-match records to embed, or ``None`` for
+            the empty ``[]`` default (every artifact except the dev
+            one).
 
     Returns:
         The written artifact's path (``FIXTURE_DIR / output_name``).
@@ -270,6 +276,7 @@ def _export_artifact(
         knobs=dict(_KNOBS),
         intervals_present=intervals_present,
         metrics=metrics,
+        results=results,
     )
     path = FIXTURE_DIR / output_name
     ep.write_artifact(artifact, path)
@@ -762,6 +769,159 @@ def _dev_fixture(match_id, scheduled_at, team_a_id, team_b_id, best_of,
     return spec, result
 
 
+def _dev_results(base_result):
+    """Build the dev artifact's two completed-result records.
+
+    One record carries a live frozen forecast whose ``team_a`` is the
+    match's team2 (exercising the D6 orientation flip); the other has
+    no logged forecast (exercising ``forecast: null`` with
+    ``no_logged_forecast``). Both are built through
+    :func:`presentation.results.build_completed_fixture` from synthetic
+    DataFrames and sorted newest first.
+
+    Args:
+        base_result: The dev fixture's canned ``PredictionResult`` used
+            to assemble the frozen forecast fixture via
+            :func:`drivers.export_predictions.build_fixture`.
+
+    Returns:
+        A list of two :class:`presentation.contract.CompletedFixture`
+        dicts, newest first.
+
+    Raises:
+        Nothing (all inputs are fixed literals).
+    """
+    scheduled_at = "2026-08-31T10:00:00"
+    log_artifact = {
+        "generated_at": "2026-08-30T12:00:00",
+        "model_version": _MODEL_VERSION,
+        "dataset_version": _DATASET_VERSION,
+    }
+    spec = _make_spec(
+        "9201",
+        best_of="Bo3",
+        best_of_int=3,
+        team_a_id="101",
+        team_b_id="102",
+        scheduled_at=scheduled_at,
+        event="VCT 2026 EMEA — Stage 3",
+    )
+    frozen_fixture = ep.build_fixture(base_result, spec, _DEV_TEAM_NAMES)
+    entry = forecast_log.build_entry(log_artifact, frozen_fixture)
+    abbreviation_to_id = {"T1": "101", "T2": "102"}
+    match_9201 = {
+        "match_id": "9201",
+        "event_name": "VCT 2026 EMEA — Stage 3",
+        "scheduled_at_iso": scheduled_at,
+        "team1_id": "102",
+        "team2_id": "101",
+        "team1_score": 1,
+        "team2_score": 2,
+        "best_of": "Bo3",
+    }
+    maps_9201 = pd.DataFrame(
+        [
+            {
+                "map_index": 0,
+                "map_name": "Lotus",
+                "team1_score": 10,
+                "team2_score": 13,
+            },
+            {
+                "map_index": 1,
+                "map_name": "Split",
+                "team1_score": 14,
+                "team2_score": 12,
+            },
+            {
+                "map_index": 2,
+                "map_name": "Sunset",
+                "team1_score": 9,
+                "team2_score": 13,
+            },
+        ]
+    )
+    veto_sequence = (
+        "ban",
+        "ban",
+        "pick",
+        "pick",
+        "ban",
+        "ban",
+        "decider",
+    )
+    veto_maps = (
+        "Ascent",
+        "Icebox",
+        "Lotus",
+        "Split",
+        "Breeze",
+        "Pearl",
+        "Sunset",
+    )
+    veto_rows = []
+    for index, action in enumerate(veto_sequence):
+        if action == "decider":
+            tag = None
+        else:
+            tag = "T1" if index % 2 == 0 else "T2"
+        veto_rows.append(
+            {
+                "step_index": index,
+                "team": tag,
+                "action": action,
+                "map_name": veto_maps[index],
+            }
+        )
+    veto_9201 = pd.DataFrame(veto_rows)
+    record_9201 = results.build_completed_fixture(
+        match_9201,
+        maps_9201,
+        veto_9201,
+        [entry],
+        _DEV_TEAM_NAMES,
+        abbreviation_to_id,
+    )
+    match_9202 = {
+        "match_id": "9202",
+        "event_name": "VCT 2026 EMEA — Stage 3",
+        "scheduled_at_iso": "2026-08-29T15:00:00",
+        "team1_id": "103",
+        "team2_id": "104",
+        "team1_score": 0,
+        "team2_score": 2,
+        "best_of": "Bo3",
+    }
+    maps_9202 = pd.DataFrame(
+        [
+            {
+                "map_index": 0,
+                "map_name": "Ascent",
+                "team1_score": 5,
+                "team2_score": 13,
+            },
+            {
+                "map_index": 1,
+                "map_name": "Haven",
+                "team1_score": 9,
+                "team2_score": 13,
+            },
+        ]
+    )
+    empty_veto = pd.DataFrame(
+        columns=["step_index", "team", "action", "map_name"]
+    )
+    record_9202 = results.build_completed_fixture(
+        match_9202,
+        maps_9202,
+        empty_veto,
+        [entry],
+        _DEV_TEAM_NAMES,
+        abbreviation_to_id,
+    )
+    return results.sort_results([record_9201, record_9202])
+
+
 def dev_metrics_summary():
     """Build the dev artifact's populated P21a ``metrics`` block (D8).
 
@@ -1050,6 +1210,7 @@ def generate_dev_artifact():
         generated_at=RUN_GENERATED_AT,
         output_name="dev_artifact.json",
         metrics=dev_metrics_summary(),
+        results=_dev_results(entries[0][1]),
     )
 
 

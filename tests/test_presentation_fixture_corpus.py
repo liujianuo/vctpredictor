@@ -322,3 +322,49 @@ def test_metrics_block_populated_only_in_dev_artifact():
             )
         else:
             assert artifact["metrics"] == {}
+
+
+def test_every_artifact_has_contract_version_2():
+    # P33: every committed corpus artifact carries contract_version 2.
+    for name in _ARTIFACT_NAMES:
+        artifact = _load_artifact(name)
+        assert artifact["contract_version"] == 2
+
+
+def test_every_fixture_has_upcoming_status():
+    # P33: every record in the fixtures array is tagged upcoming.
+    for name in _ARTIFACT_NAMES:
+        artifact = _load_artifact(name)
+        for fixture in artifact["fixtures"]:
+            assert fixture["status"] == "upcoming"
+
+
+def test_every_result_has_completed_status():
+    # P33: every record in the results array is tagged completed.
+    for name in _ARTIFACT_NAMES:
+        artifact = _load_artifact(name)
+        for record in artifact["results"]:
+            assert record["status"] == "completed"
+
+
+def test_dev_artifact_has_results_with_and_without_forecast():
+    # P33: the dev artifact carries at least one result with a frozen
+    # forecast and at least one no-forecast result (never dropped).
+    artifact = _load_artifact("dev_artifact.json")
+    result_records = artifact["results"]
+    assert any(r["forecast"] is not None for r in result_records)
+    assert any(r["forecast"] is None for r in result_records)
+
+
+def test_placeholder_artifact_is_byte_identical_to_dev_artifact():
+    # P33: web/src/data/placeholder-artifact.json stays a byte-identical
+    # copy of the regenerated dev_artifact.json.
+    dev = _FIXTURE_DIR / "dev_artifact.json"
+    placeholder = (
+        Path(__file__).resolve().parent.parent
+        / "web"
+        / "src"
+        / "data"
+        / "placeholder-artifact.json"
+    )
+    assert placeholder.read_bytes() == dev.read_bytes()

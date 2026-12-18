@@ -1,4 +1,5 @@
 {
+  "contract_version": 2,
   "dataset_version": "v1",
   "fixtures": [],
   "generated_at": "2026-12-18T03:00:29",
@@ -10,5 +11,6 @@
     "top_n": 10
   },
   "metrics": {},
-  "model_version": "a7dedddcf3ad85f815654597cfb8b115f49c5e01"
+  "model_version": "a7dedddcf3ad85f815654597cfb8b115f49c5e01",
+  "results": []
 }

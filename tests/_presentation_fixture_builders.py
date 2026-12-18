@@ -362,11 +362,17 @@ def _stub_matches_df():
     """
     return pd.DataFrame(
         {
+            "match_id": ["0"],
+            "event_name": ["Stub Event"],
+            "status": ["completed"],
             "date": ["2026-01-01"],
             "team1_id": ["A"],
             "team1_name": ["Team A"],
             "team2_id": ["B"],
             "team2_name": ["Team B"],
+            "team1_score": [2],
+            "team2_score": [0],
+            "best_of": ["Bo3"],
         }
     )
 
