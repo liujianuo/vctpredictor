@@ -1,4 +1,4 @@
-"""P31 daily-retrain promotion gate (D4).
+"""P31 promotion gate: noise-aware paired rule + force (D1/D2/D5).
 
 Decides whether freshly retrained candidate models may replace the
 previously committed models, right after the trainers have run and before
@@ -9,21 +9,30 @@ previously committed models, right after the trainers have run and before
    ``conditional_logit_pick_model.json``) must carry ``"converged":
    true``; ``temperature_scaling_model.json`` and
    ``ordinal_bootstrap_replicates.json`` must exist and parse as JSON.
-2. **Held-out comparison.** Score the candidate ordinal model and the
-   snapshot baseline on the current M10 **test** split (both are out of
-   sample on it). The candidate passes only if its mean per-map log loss
-   and RPS each stay within tolerance of the baseline's. The tolerance
-   exists because new data can legitimately make the test split harder;
-   a larger regression signals a bug, not a slightly different dataset.
+2. **Paired, noise-aware held-out comparison.** Score the candidate and
+   baseline ordinal models on the current M10 **test** split, then join
+   the two per-map score frames on ``(match_id, map_index)`` and compare
+   each map's two scores. For each metric (log loss, RPS) the candidate
+   fails only when the mean per-map difference exceeds
+   ``max(floor, Z * paired SE)`` — so an unchanged-code retrain on a
+   slightly larger dataset is not rejected by random sampling noise. The
+   floor (log loss 0.01, RPS 0.005) still catches a real regression even
+   when the paired SE is near zero.
 
 The decision and the numbers are written to the gitignored
-``<output_dir>/<version>/promotion_report.json`` (never tracked).
+``<output_dir>/<version>/promotion_report.json`` (never tracked). A
+missing baseline (the first-ever retrain) skips the comparison and
+records ``"paired": null``.
+
+``--force`` overrides a metric-only failure (still scores, still writes
+the would-be reasons, sets ``forced: true`` and exits 0); a convergence
+failure is never overridden and still exits 4.
 
 Exit codes:
 
-- ``0`` — promotion passed.
+- ``0`` — promotion passed (including a forced metric-only override).
 - ``4`` — promotion failed (a convergence rule, or a held-out regression
-  beyond tolerance).
+  beyond the paired threshold with no ``--force``).
 - ``2`` — a required candidate file is missing.
 - Any other failure (malformed model/report JSON, an unreadable table, a
   scoring error) raises, so the process exits nonzero and the pipeline
@@ -35,6 +44,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -48,11 +58,23 @@ from utils.table_io import DEFAULT_OUTPUT_DIR
 
 logger = logging.getLogger(__name__)
 
-# The tolerated held-out regression (D4.3). New data can make the test
-# split harder, so a small regression is allowed; a larger one is treated
-# as a bug and rejects the retrain.
-LOG_LOSS_TOLERANCE = 0.02
-RPS_TOLERANCE = 0.005
+# The paired rule's noise multiplier (D1): a mean per-map difference must
+# exceed max(floor, Z * paired_SE) to reject.
+Z = 2.0
+
+# The per-metric floor below the paired threshold (D1). A real regression
+# still fails even when the paired SE collapses to near zero.
+LOG_LOSS_FLOOR = 0.01
+RPS_FLOOR = 0.005
+
+# The two comparison metrics, in report order.
+METRICS = ("log_loss", "rps")
+
+# The per-metric floor, keyed by metric name.
+FLOORS = {"log_loss": LOG_LOSS_FLOOR, "rps": RPS_FLOOR}
+
+# The identifying columns the two per-map score frames are joined on.
+KEY_COLUMNS = ("match_id", "map_index")
 
 # The three fitted models whose ``converged`` flag is checked.
 CONVERGED_MODEL_FILENAMES = (
@@ -121,7 +143,8 @@ def score_ordinal(model_dict: dict, tables) -> dict:
     :func:`models.ordinal_logit.make_model_fn` (closing over the current
     ``player_map_stats`` table), scores every held-out map with
     :func:`evaluation.harness.score_held_out_maps`, and returns the mean
-    per-map log loss and RPS plus the held-out map count.
+    per-map log loss and RPS, the held-out map count, and the full
+    per-map score frame.
 
     Args:
         model_dict: A parsed ordinal-logit model dict (as produced by
@@ -133,8 +156,10 @@ def score_ordinal(model_dict: dict, tables) -> dict:
             loads them.
 
     Returns:
-        A dict with ``log_loss`` (float), ``rps`` (float) and
-        ``n_test_maps`` (int).
+        A dict with ``log_loss`` (float mean), ``rps`` (float mean),
+        ``n_test_maps`` (int) and ``frame`` (the per-map scored
+        ``pandas.DataFrame`` from
+        :func:`evaluation.harness.score_held_out_maps`).
 
     Raises:
         ValueError / KeyError: Propagated from
@@ -158,50 +183,106 @@ def score_ordinal(model_dict: dict, tables) -> dict:
         "log_loss": float(scored["log_loss"].mean()),
         "rps": float(scored["rps"].mean()),
         "n_test_maps": len(scored),
+        "frame": scored,
     }
 
 
-def decide(baseline: dict | None, candidate: dict) -> tuple[bool, list[str]]:
-    """Apply the held-out pass rule to baseline/candidate score dicts (D4.3).
+def compute_paired(baseline_frame, candidate_frame) -> dict:
+    """Compute per-metric paired mean/SE/threshold for two score frames.
 
-    With a ``None`` baseline (the first-ever retrain) the comparison is
-    skipped and the decision passes. Otherwise the candidate fails if its
-    mean log loss exceeds the baseline's by more than
-    :data:`LOG_LOSS_TOLERANCE`, or its mean RPS exceeds the baseline's by
-    more than :data:`RPS_TOLERANCE`.
+    Joins the baseline and candidate per-map frames on
+    :data:`KEY_COLUMNS` (``match_id``, ``map_index``) — never by row
+    order — after asserting both frames carry exactly the same key set.
+    For each metric the per-map difference ``candidate - baseline`` gives
+    the mean difference, the paired standard error
+    (``std(ddof=1) / sqrt(n)``, or ``0.0`` when ``n < 2``) and the
+    rejection threshold ``max(floor, Z * se)`` (D1).
 
     Args:
-        baseline: The baseline score dict from :func:`score_ordinal`, or
-            ``None`` to skip the comparison.
-        candidate: The candidate score dict from :func:`score_ordinal`.
+        baseline_frame: The baseline per-map score frame (needs
+            ``match_id``, ``map_index`` and the metric columns).
+        candidate_frame: The candidate per-map score frame (same shape).
+
+    Returns:
+        A dict ``{metric: {"mean_diff": float, "se": float,
+        "threshold": float}}`` for each metric in :data:`METRICS`.
+
+    Raises:
+        ValueError: If the two frames' ``(match_id, map_index)`` key
+            sets differ.
+        KeyError: If a frame lacks ``match_id``, ``map_index`` or a
+            metric column (propagated from pandas).
+    """
+    base_keys = set(
+        zip(
+            baseline_frame["match_id"].tolist(),
+            baseline_frame["map_index"].tolist(),
+        )
+    )
+    cand_keys = set(
+        zip(
+            candidate_frame["match_id"].tolist(),
+            candidate_frame["map_index"].tolist(),
+        )
+    )
+    if base_keys != cand_keys:
+        raise ValueError(
+            "baseline and candidate per-map frames disagree on their "
+            f"(match_id, map_index) key sets: {len(base_keys)} vs "
+            f"{len(cand_keys)} rows"
+        )
+    merged = baseline_frame.merge(
+        candidate_frame, on=list(KEY_COLUMNS), suffixes=("_base", "_cand")
+    )
+    paired: dict = {}
+    for metric in METRICS:
+        diff = merged[f"{metric}_cand"] - merged[f"{metric}_base"]
+        n = len(diff)
+        mean_diff = float(diff.mean())
+        se = float(diff.std(ddof=1)) / math.sqrt(n) if n >= 2 else 0.0
+        threshold = max(FLOORS[metric], Z * se)
+        paired[metric] = {
+            "mean_diff": mean_diff,
+            "se": se,
+            "threshold": threshold,
+        }
+    return paired
+
+
+def decide(paired: dict | None) -> tuple[bool, list[str]]:
+    """Apply the paired pass rule to a :func:`compute_paired` result.
+
+    With a ``None`` paired result (no baseline) the comparison is skipped
+    and the decision passes. Otherwise each metric fails when its mean
+    per-map difference exceeds its threshold (``max(floor, Z * se)``).
+
+    Args:
+        paired: The dict returned by :func:`compute_paired`, or ``None``
+            to skip the comparison.
 
     Returns:
         A ``(passed, reasons)`` tuple; ``reasons`` is empty on pass and
-        holds one string per failed rule otherwise.
+        holds one string per failed metric (naming the mean diff, SE and
+        threshold) otherwise.
 
     Raises:
         Nothing.
     """
-    if baseline is None:
+    if paired is None:
         return True, []
     reasons: list[str] = []
-    if candidate["log_loss"] > baseline["log_loss"] + LOG_LOSS_TOLERANCE:
-        reasons.append(
-            f"log_loss regressed: candidate {candidate['log_loss']:.4f} "
-            f"vs baseline {baseline['log_loss']:.4f} "
-            f"(tolerance {LOG_LOSS_TOLERANCE})"
-        )
-    if candidate["rps"] > baseline["rps"] + RPS_TOLERANCE:
-        reasons.append(
-            f"rps regressed: candidate {candidate['rps']:.4f} "
-            f"vs baseline {baseline['rps']:.4f} "
-            f"(tolerance {RPS_TOLERANCE})"
-        )
+    for metric in METRICS:
+        stats = paired[metric]
+        if stats["mean_diff"] > stats["threshold"]:
+            reasons.append(
+                f"{metric} regressed: mean_diff {stats['mean_diff']:.4f} "
+                f"SE {stats['se']:.4f} threshold {stats['threshold']:.4f}"
+            )
     return (not reasons, reasons)
 
 
 def write_report_atomic(path, report: dict) -> None:
-    """Write the promotion report atomically (D4).
+    """Write the promotion report atomically (D2).
 
     Serializes with ``json.dumps(report, indent=2, sort_keys=True)``,
     writes to a temp file in the same directory, fsyncs, and
@@ -254,8 +335,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
     Returns:
         An ``argparse.Namespace`` with ``version`` (default ``"v1"``),
-        ``output_dir`` (default ``"data"``) and ``baseline_dir``
-        (required — the snapshot directory holding the previous models).
+        ``output_dir`` (default ``"data"``), ``baseline_dir`` (required —
+        the snapshot directory holding the previous models) and ``force``
+        (``bool``, default ``False`` — override a metric-only failure).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior).
@@ -263,7 +345,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Run the daily-retrain promotion gate: convergence plus a "
-            "held-out comparison against the snapshot baseline."
+            "noise-aware paired comparison against the snapshot baseline."
         )
     )
     parser.add_argument(
@@ -287,34 +369,45 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "to compare against"
         ),
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "override a metric-only failure (convergence failures still "
+            "reject); the report records forced=true"
+        ),
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the promotion gate end to end (D4).
+    """Run the promotion gate end to end (D1/D2/D5).
 
     Checks the required candidate files exist (exit 2 otherwise), parses
     the temperature/replicates artifacts, collects convergence reasons,
     and returns 4 immediately on a convergence failure (writing a report
-    with ``candidate``/``baseline`` null and ``n_test_maps`` 0, since a
-    non-converged model is never scored). Otherwise it loads the five
-    current tables, scores the candidate (and the baseline when present)
-    on the test split, writes ``promotion_report.json``, logs one
-    summary line, and returns 0 on pass or 4 on fail.
+    with ``candidate``/``baseline`` null, ``paired`` null,
+    ``n_test_maps`` 0 and ``forced`` false — a non-converged model is
+    never scored, and ``--force`` never overrides convergence). Otherwise
+    it loads the five current tables, scores the candidate (and the
+    baseline when present) on the test split, applies the paired rule,
+    writes ``promotion_report.json``, logs one summary line, and returns
+    0 on pass (or a forced metric-only override) or 4 on fail.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
             ``None`` means ``sys.argv[1:]``.
 
     Returns:
-        ``0`` (pass), ``4`` (fail) or ``2`` (missing candidate file).
+        ``0`` (pass or forced override), ``4`` (fail) or ``2`` (missing
+        candidate file).
 
     Raises:
         json.JSONDecodeError: If a model/report file is malformed.
         FileNotFoundError: If a required table is missing (propagated
             from :func:`drivers.evaluate` loaders).
-        ValueError / KeyError: Propagated from scoring on a bad model or
-            an empty test split.
+        ValueError / KeyError: Propagated from scoring on a bad model, an
+            empty test split, or a paired key-set mismatch.
         OSError / TypeError: If the report cannot be written.
     """
     args = parse_args(argv)
@@ -344,12 +437,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name in (TEMPERATURE_FILENAME, REPLICATES_FILENAME):
         json.loads((model_dir / name).read_text(encoding="utf-8"))
 
-    reasons = check_convergence(model_dir)
-
-    tolerances = {
-        "log_loss": LOG_LOSS_TOLERANCE,
-        "rps": RPS_TOLERANCE,
+    rule = {
+        "z": Z,
+        "floors": {"log_loss": LOG_LOSS_FLOOR, "rps": RPS_FLOOR},
     }
+    reasons = check_convergence(model_dir)
     if reasons:
         # A non-converged model is rejected before scoring: scoring it
         # would run a broken model over the test split, and the synthetic
@@ -360,7 +452,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             "n_test_maps": 0,
             "baseline": None,
             "candidate": None,
-            "tolerances": tolerances,
+            "rule": rule,
+            "paired": None,
+            "forced": False,
         }
         write_report_atomic(model_dir / "promotion_report.json", report)
         logger.info(
@@ -383,9 +477,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         (model_dir / "ordinal_logit_model.json").read_text(encoding="utf-8")
     )
     candidate_score = score_ordinal(candidate_dict, tables)
+    candidate_block = {
+        "log_loss": candidate_score["log_loss"],
+        "rps": candidate_score["rps"],
+        "n_train": candidate_dict["n_train"],
+    }
 
     baseline_path = Path(args.baseline_dir) / "ordinal_logit_model.json"
     baseline_block = None
+    paired = None
     if baseline_path.exists():
         baseline_dict = json.loads(baseline_path.read_text(encoding="utf-8"))
         baseline_score = score_ordinal(baseline_dict, tables)
@@ -394,34 +494,42 @@ def main(argv: Sequence[str] | None = None) -> int:
             "rps": baseline_score["rps"],
             "n_train": baseline_dict["n_train"],
         }
-        _, cmp_reasons = decide(baseline_score, candidate_score)
-        reasons.extend(cmp_reasons)
+        paired = compute_paired(
+            baseline_score["frame"], candidate_score["frame"]
+        )
+        _, metric_reasons = decide(paired)
+        reasons = metric_reasons
 
-    candidate_block = {
-        "log_loss": candidate_score["log_loss"],
-        "rps": candidate_score["rps"],
-        "n_train": candidate_dict["n_train"],
-    }
+    forced = args.force
+    passed = not reasons or forced
+    if forced and reasons:
+        logger.warning(
+            "promotion forced: overriding metric failure(s): %s", reasons
+        )
+
     report = {
-        "passed": not reasons,
+        "passed": passed,
         "reasons": reasons,
         "n_test_maps": candidate_score["n_test_maps"],
         "baseline": baseline_block,
         "candidate": candidate_block,
-        "tolerances": tolerances,
+        "rule": rule,
+        "paired": paired,
+        "forced": forced,
     }
     write_report_atomic(model_dir / "promotion_report.json", report)
     logger.info(
-        "promotion gate: passed=%s reasons=%s n_test_maps=%d "
+        "promotion gate: passed=%s forced=%s reasons=%s n_test_maps=%d "
         "candidate(log_loss=%.4f rps=%.4f) baseline=%s",
-        report["passed"],
+        passed,
+        forced,
         reasons,
         candidate_score["n_test_maps"],
         candidate_score["log_loss"],
         candidate_score["rps"],
         baseline_block,
     )
-    return 0 if report["passed"] else 4
+    return 0 if passed else 4
 
 
 if __name__ == "__main__":

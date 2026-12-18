@@ -1,21 +1,23 @@
-"""Tests for ``drivers/check_model_promotion.py`` (P31, D4).
+"""Tests for ``drivers/check_model_promotion.py`` (P31 follow-up, D1/D2/D5).
 
-Pure ``decide`` tests plus synthetic-file tests for ``check_convergence``
-and the ``main`` exit codes. One slow real-v1 smoke test (guarded by the
-shared availability helper) exercises the full scoring path against the
-committed tables/models.
+Pure ``compute_paired`` / ``decide`` tests on hand-built per-map frames,
+synthetic-file tests for ``check_convergence`` and the ``main`` exit
+codes, and slow real-v1 smoke tests for the full scoring path.
 """
 
 import json
 import shutil
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from drivers.check_model_promotion import (
-    LOG_LOSS_TOLERANCE,
-    RPS_TOLERANCE,
+    LOG_LOSS_FLOOR,
+    RPS_FLOOR,
+    Z,
     check_convergence,
+    compute_paired,
     decide,
     main,
 )
@@ -65,36 +67,84 @@ def _write_model_files(tmp_path, converged, subdir="."):
     )
 
 
-def test_decide_passes_within_tolerance():
-    # A small log-loss/RPS regression within tolerance passes.
-    baseline = {"log_loss": 0.5, "rps": 0.2, "n_test_maps": 10}
-    candidate = {"log_loss": 0.51, "rps": 0.204, "n_test_maps": 10}
-    passed, reasons = decide(baseline, candidate)
-    assert passed is True
-    assert reasons == []
+def _frame(rows):
+    """Build a per-map score frame from (match_id, map_index, log_loss, rps).
+
+    Args:
+        rows: An iterable of ``(match_id, map_index, log_loss, rps)``
+            tuples.
+
+    Returns:
+        A ``pandas.DataFrame`` with the identifying columns plus the two
+        metric columns.
+
+    Raises:
+        Nothing.
+    """
+    return pd.DataFrame(
+        [
+            {"match_id": m, "map_index": i, "log_loss": ll, "rps": r}
+            for m, i, ll, r in rows
+        ]
+    )
 
 
-def test_decide_fails_on_log_loss_regression():
-    # A log-loss regression > 0.02 fails.
-    baseline = {"log_loss": 0.5, "rps": 0.2}
-    candidate = {"log_loss": 0.5 + LOG_LOSS_TOLERANCE + 0.01, "rps": 0.2}
-    passed, reasons = decide(baseline, candidate)
+def test_compute_paired_noise_below_threshold():
+    # A small, noisy mean difference below max(floor, 2*SE) passes.
+    baseline = _frame([("m1", 0, 0.5, 0.2), ("m1", 1, 0.5, 0.2)])
+    candidate = _frame([("m1", 0, 0.51, 0.21), ("m1", 1, 0.49, 0.19)])
+    paired = compute_paired(baseline, candidate)
+    assert paired["log_loss"]["mean_diff"] == pytest.approx(0.0)
+    assert paired["rps"]["mean_diff"] == pytest.approx(0.0)
+    assert decide(paired) == (True, [])
+
+
+def test_compute_paired_regression_fails_with_floor():
+    # A uniform regression collapses the SE to 0, so the floor applies
+    # and the candidate fails.
+    baseline = _frame([("m1", 0, 0.5, 0.2), ("m1", 1, 0.5, 0.2)])
+    candidate = _frame([("m1", 0, 0.55, 0.25), ("m1", 1, 0.55, 0.25)])
+    paired = compute_paired(baseline, candidate)
+    assert paired["log_loss"]["se"] == 0.0
+    assert paired["log_loss"]["threshold"] == LOG_LOSS_FLOOR
+    assert paired["log_loss"]["mean_diff"] == pytest.approx(0.05)
+    passed, reasons = decide(paired)
     assert passed is False
     assert any("log_loss" in reason for reason in reasons)
 
 
-def test_decide_fails_on_rps_regression():
-    # An RPS regression > 0.005 fails.
-    baseline = {"log_loss": 0.5, "rps": 0.2}
-    candidate = {"log_loss": 0.5, "rps": 0.2 + RPS_TOLERANCE + 0.001}
-    passed, reasons = decide(baseline, candidate)
+def test_compute_paired_rps_regression_fails():
+    # An RPS-only regression fails on the rps metric.
+    baseline = _frame([("m1", 0, 0.5, 0.2), ("m1", 1, 0.5, 0.2)])
+    candidate = _frame([("m1", 0, 0.5, 0.21), ("m1", 1, 0.5, 0.21)])
+    paired = compute_paired(baseline, candidate)
+    passed, reasons = decide(paired)
     assert passed is False
     assert any("rps" in reason for reason in reasons)
 
 
-def test_decide_passes_with_none_baseline():
-    # First-ever retrain (no baseline) always passes the comparison.
-    assert decide(None, {"log_loss": 0.5, "rps": 0.2}) == (True, [])
+def test_compute_paired_n_1_gives_zero_se():
+    # A single map has no paired SE, so the threshold is the floor.
+    baseline = _frame([("m1", 0, 0.5, 0.2)])
+    candidate = _frame([("m1", 0, 0.51, 0.2)])
+    paired = compute_paired(baseline, candidate)
+    assert paired["log_loss"]["se"] == 0.0
+    assert paired["log_loss"]["threshold"] == LOG_LOSS_FLOOR
+    assert paired["rps"]["threshold"] == RPS_FLOOR
+
+
+def test_compute_paired_mismatched_keys_raise():
+    # Different (match_id, map_index) key sets are rejected, never joined
+    # by row order.
+    baseline = _frame([("m1", 0, 0.5, 0.2)])
+    candidate = _frame([("m2", 0, 0.5, 0.2)])
+    with pytest.raises(ValueError, match="key sets"):
+        compute_paired(baseline, candidate)
+
+
+def test_decide_none_baseline_passes():
+    # No baseline -> the comparison is skipped and passes.
+    assert decide(None) == (True, [])
 
 
 def test_check_convergence_flags_unconverged_models(tmp_path):
@@ -153,6 +203,27 @@ def test_main_non_convergence_returns_4(tmp_path):
     assert report["passed"] is False
     assert report["candidate"] is None
     assert report["baseline"] is None
+    assert report["paired"] is None
+    assert report["forced"] is False
+    assert report["rule"] == {
+        "z": Z,
+        "floors": {"log_loss": LOG_LOSS_FLOOR, "rps": RPS_FLOOR},
+    }
+
+
+def test_main_force_with_convergence_failure_returns_4(tmp_path):
+    # --force never overrides a convergence failure.
+    _write_model_files(tmp_path, converged=False, subdir="v1")
+    argv = [
+        "--version",
+        "v1",
+        "--output-dir",
+        str(tmp_path),
+        "--baseline-dir",
+        str(tmp_path),
+        "--force",
+    ]
+    assert main(argv) == 4
 
 
 @pytest.mark.slow
@@ -185,9 +256,54 @@ def test_real_v1_identical_baseline_and_candidate_passes(tmp_path):
         (scratch_v1 / "promotion_report.json").read_text(encoding="utf-8")
     )
     assert report["passed"] is True
+    assert report["forced"] is False
     assert report["baseline"]["log_loss"] == pytest.approx(
         report["candidate"]["log_loss"]
     )
     assert report["baseline"]["rps"] == pytest.approx(
         report["candidate"]["rps"]
     )
+    assert report["paired"]["log_loss"]["mean_diff"] == pytest.approx(0.0)
+    assert report["paired"]["rps"]["mean_diff"] == pytest.approx(0.0)
+
+
+@pytest.mark.slow
+def test_real_v1_force_overrides_metric_failure(tmp_path):
+    # A deliberately regressed candidate (flipped coefficients) fails the
+    # metric gate, but --force overrides it and exits 0 with forced true.
+    if not _real_v1_available():
+        pytest.skip(
+            "materialised v1 dataset not present (run materialize.py first)"
+        )
+
+    scratch_v1 = tmp_path / "v1"
+    shutil.copytree(REPO_ROOT / "data" / "v1", scratch_v1)
+    baseline_dir = tmp_path / "baseline"
+    baseline_dir.mkdir()
+    shutil.copy(
+        scratch_v1 / "ordinal_logit_model.json",
+        baseline_dir / "ordinal_logit_model.json",
+    )
+    cand_path = scratch_v1 / "ordinal_logit_model.json"
+    cand = json.loads(cand_path.read_text(encoding="utf-8"))
+    # A confidently-wrong model: every coefficient forced to a large
+    # positive value. This deterministically regresses both metrics.
+    cand["coefficients"] = [5.0] * len(cand["coefficients"])
+    cand_path.write_text(json.dumps(cand), encoding="utf-8")
+
+    argv = [
+        "--version",
+        "v1",
+        "--output-dir",
+        str(tmp_path),
+        "--baseline-dir",
+        str(baseline_dir),
+        "--force",
+    ]
+    assert main(argv) == 0
+    report = json.loads(
+        (scratch_v1 / "promotion_report.json").read_text(encoding="utf-8")
+    )
+    assert report["forced"] is True
+    assert report["passed"] is True
+    assert report["reasons"]
