@@ -14,9 +14,10 @@ Python scalars, null/NaN become ``null``) and no timestamps or commit
 SHAs are stored, so rebuilding from the same tables yields identical
 bytes.
 
-This is a presentation module: its imports are limited to the standard
-library, ``pandas``, ``utils.asof`` and sibling presentation modules are
-not needed (however the tiny ``MATCH_COLUMNS`` constant is local).
+This is a presentation module: its imports are limited to the
+standard library, ``pandas`` and ``utils.asof``. Sibling presentation
+modules are not needed (the small ``MATCH_COLUMNS`` constant is
+defined locally).
 """
 
 from __future__ import annotations

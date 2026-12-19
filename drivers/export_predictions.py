@@ -1223,6 +1223,7 @@ def export_results(
                 archive_records.append(record)
     return results.sort_results(version_records + archive_records), counts
 
+
 def export_fixtures(
     predictor,
     specs: Sequence[FixtureSpec],
