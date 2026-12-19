@@ -106,20 +106,24 @@ function yOfProbability(probability: number): number {
  * @param props.bandHigh - Optional upper band endpoints, parallel to
  *   `probabilities`. Wire source:
  *   `veto_sensitivity.unweighted_band_high`.
+ * @param props.highlightIndex - Optional index of the actual outcome to
+ *   mark; null/undefined marks nothing. Must be an integer in `0..n-1`.
  * @returns An `<svg>` element with one bar (and optional band region) per
  *   index plus the tick labels; band regions carry "spread …" <title>
- *   fallbacks.
+ *   fallbacks. The highlighted bar carries `data-actual-score="true"`, a
+ *   text-coloured outline stroke and a bolder tick label.
  * @throws Error — when `probabilities` is empty, when `labels.length` does
- *   not match `probabilities.length`, or when exactly one of `bandLow`/
- *   `bandHigh` is supplied or their lengths do not match (a mismatched
- *   overlay would silently drop or misalign data, so it fails loudly
- *   instead).
+ *   not match `probabilities.length`, when `highlightIndex` is not an
+ *   integer in `0..n-1`, or when exactly one of `bandLow`/`bandHigh` is
+ *   supplied or their lengths do not match (a mismatched overlay would
+ *   silently drop or misalign data, so it fails loudly instead).
  */
 export function ScorelineDistributionBar({
   probabilities,
   labels,
   bandLow,
   bandHigh,
+  highlightIndex,
 }: ScorelineDistributionBarProps): JSX.Element {
   const n = probabilities.length;
   if (n === 0) {
@@ -130,6 +134,17 @@ export function ScorelineDistributionBar({
   if (labels.length !== n) {
     throw new Error(
       `ScorelineDistributionBar: labels (${labels.length}) and probabilities (${n}) must be parallel arrays of equal length`,
+    );
+  }
+  if (
+    highlightIndex !== undefined &&
+    highlightIndex !== null &&
+    (!Number.isInteger(highlightIndex) ||
+      highlightIndex < 0 ||
+      highlightIndex >= n)
+  ) {
+    throw new Error(
+      `ScorelineDistributionBar: highlightIndex (${highlightIndex}) out of range for ${n} scorelines`,
     );
   }
   const hasBands = bandLow !== undefined || bandHigh !== undefined;
@@ -160,6 +175,7 @@ export function ScorelineDistributionBar({
         const barTop = yOfProbability(probability);
         const barHeight = roundSvg(SCORELINE_BASELINE_Y - barTop);
         const label = labels[i];
+        const isHighlight = i === highlightIndex;
         return (
           <g key={i}>
             {hasBands ? (
@@ -177,7 +193,16 @@ export function ScorelineDistributionBar({
               y={roundSvg(barTop)}
               width={SCORELINE_BAR_WIDTH}
               height={barHeight}
-              style={{ fill: "var(--vct-color-regulation)" }}
+              data-actual-score={isHighlight ? "true" : undefined}
+              style={{
+                fill: "var(--vct-color-regulation)",
+                ...(isHighlight
+                  ? {
+                      stroke: "var(--vct-color-text)",
+                      strokeWidth: 1.5,
+                    }
+                  : {}),
+              }}
             />
             <text
               x={roundSvg(centreX)}
@@ -185,6 +210,7 @@ export function ScorelineDistributionBar({
               textAnchor="middle"
               style={{ fill: "var(--vct-color-text)" }}
               fontSize={CHART_FONT_SIZE}
+              fontWeight={isHighlight ? 600 : undefined}
             >
               {label}
             </text>
@@ -222,4 +248,9 @@ export interface ScorelineDistributionBarProps {
    * together with `bandLow`, with equal length.
    */
   bandHigh?: number[];
+  /**
+   * Index of the actual outcome to mark; null/undefined marks nothing.
+   * Must be an integer in `0..probabilities.length - 1`.
+   */
+  highlightIndex?: number | null;
 }

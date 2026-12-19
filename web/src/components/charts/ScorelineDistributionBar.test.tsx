@@ -270,6 +270,63 @@ describe("ScorelineDistributionBar — Bo5 and ordering", () => {
   });
 });
 
+describe("ScorelineDistributionBar — highlightIndex", () => {
+  it("marks exactly one bar when highlightIndex is set", () => {
+    const { container } = render(
+      <ScorelineDistributionBar
+        probabilities={[0.5, 0.3, 0.15, 0.05]}
+        labels={["2-0", "2-1", "1-2", "0-2"]}
+        highlightIndex={2}
+      />,
+    );
+    const marked = container.querySelectorAll("[data-actual-score]");
+    expect(marked).toHaveLength(1);
+    expect(marked[0].getAttribute("data-actual-score")).toBe("true");
+    expect(marked[0].getAttribute("style")).toContain(
+      "--vct-color-text",
+    );
+    const texts = [...container.querySelectorAll("text")];
+    expect(texts[2].getAttribute("font-weight")).toBe("600");
+    expect(texts[0].getAttribute("font-weight")).toBeNull();
+  });
+
+  it("marks nothing when highlightIndex is omitted or null", () => {
+    for (const highlightIndex of [undefined, null]) {
+      const { container } = render(
+        <ScorelineDistributionBar
+          probabilities={[0.5, 0.3, 0.15, 0.05]}
+          labels={["2-0", "2-1", "1-2", "0-2"]}
+          highlightIndex={highlightIndex}
+        />,
+      );
+      expect(container.querySelectorAll("[data-actual-score]")).toHaveLength(
+        0,
+      );
+    }
+  });
+
+  it("throws for an out-of-range highlightIndex", () => {
+    expect(() =>
+      render(
+        <ScorelineDistributionBar
+          probabilities={[0.5, 0.3, 0.15, 0.05]}
+          labels={["2-0", "2-1", "1-2", "0-2"]}
+          highlightIndex={4}
+        />,
+      ),
+    ).toThrow(/highlightIndex \(4\) out of range for 4 scorelines/);
+    expect(() =>
+      render(
+        <ScorelineDistributionBar
+          probabilities={[0.5, 0.3, 0.15, 0.05]}
+          labels={["2-0", "2-1", "1-2", "0-2"]}
+          highlightIndex={1.5}
+        />,
+      ),
+    ).toThrow(/highlightIndex \(1.5\) out of range for 4 scorelines/);
+  });
+});
+
 describe("ScorelineDistributionBar — malformed-input guards", () => {
   // A mismatched overlay or label array would silently drop or misalign
   // data; the component must fail loudly instead.

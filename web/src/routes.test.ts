@@ -6,7 +6,11 @@
 
 import { describe, expect, it } from "vitest";
 
-import { METHODOLOGY_HREF, matchHref } from "./routes";
+import {
+  METHODOLOGY_HREF,
+  PAST_FORECASTS_HREF,
+  matchHref,
+} from "./routes";
 
 describe("matchHref", () => {
   it("builds a trailing-slash href for a numeric match id", () => {
@@ -21,5 +25,11 @@ describe("matchHref", () => {
 describe("METHODOLOGY_HREF", () => {
   it("is the trailing-slash methodology route", () => {
     expect(METHODOLOGY_HREF).toBe("/methodology/");
+  });
+});
+
+describe("PAST_FORECASTS_HREF", () => {
+  it("is the methodology page's past-forecasts anchor", () => {
+    expect(PAST_FORECASTS_HREF).toBe("/methodology/#past-forecasts");
   });
 });

@@ -365,6 +365,12 @@ export interface MapComparison {
   p_actual_map_winner: number | null;
   /** Whether the forecast favourite won the map, or null. */
   map_winner_correct: boolean | null;
+  /** The four OUTCOME_LABELS-order probabilities the comparison used, or null when no lookup hit (v3). */
+  probabilities: number[] | null;
+  /** That entry's p_a_wins_map, or null when no lookup hit (v3). */
+  p_a_wins_map: number | null;
+  /** That entry's n_games_backing, or null when no lookup hit (v3). */
+  n_games_backing: number | null;
 }
 
 /** Python-computed comparison of a frozen forecast against a result (P33). */
@@ -385,6 +391,8 @@ export interface Comparison {
   correct_winner: boolean | null;
   /** The outcome_order entry with the largest series probability. */
   predicted_series_score: number[];
+  /** Index of predicted_series_score in outcome_order (v3). */
+  predicted_score_index: number;
   /** Index of the actual series score in outcome_order, or null. */
   actual_score_index: number | null;
   /** series_probabilities[actual_score_index], or null. */
@@ -434,7 +442,7 @@ export interface CompletedFixture {
 
 /** Top-level artifact written atomically by the export driver (§5.3). */
 export interface Artifact {
-  /** Wire contract version (2 for this schema). */
+  /** Wire contract version (3 for this schema). */
   contract_version: number;
   /** ISO-8601 export run time (== as_of_date). */
   generated_at: string;
