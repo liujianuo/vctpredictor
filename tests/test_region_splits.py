@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from evaluation import region_splits
-from models import ordinal_logit, temperature_scaling
+from models import _shared, ordinal_logit, temperature_scaling
 from utils import asof, splits
 
 
@@ -678,4 +678,300 @@ def test_decide_prior_sd_rule_cases():
             within_delta={0.0: 0.0},
             cross_rps_delta={0.0: 0.0},
             baseline_sd=50.0,
+        )
+
+
+def _region_decision_kwargs(
+    candidates=None,
+    cross_ll=None,
+    ci_high=None,
+    rps=None,
+    intl=None,
+    within=None,
+    events=None,
+    ece=None,
+):
+    """Assemble plausible ``decide_region_feature`` inputs for tests.
+
+    Args:
+        candidates: Candidate names (default two passing candidates).
+        cross_ll: Optional candidate -> cross log loss override.
+        ci_high: Optional candidate -> bootstrap ci95_high override.
+        rps: Optional candidate -> cross RPS delta override.
+        intl: Optional candidate -> international delta override.
+        within: Optional candidate -> within delta override.
+        events: Optional candidate -> event delta mapping override.
+        ece: Optional config -> cross ECE override.
+
+    Returns:
+        A kwargs dict for ``region_splits.decide_region_feature``.
+
+    Raises:
+        Nothing.
+    """
+    names = list(candidates) if candidates is not None else ["c1", "c2"]
+    cross_map = (
+        dict(cross_ll)
+        if cross_ll is not None
+        else {"c1": 0.91, "c2": 0.92}
+    )
+    ci_map = (
+        dict(ci_high)
+        if ci_high is not None
+        else {name: -0.01 for name in names}
+    )
+    rps_map = (
+        dict(rps)
+        if rps is not None
+        else {name: -0.001 for name in names}
+    )
+    intl_map = (
+        dict(intl)
+        if intl is not None
+        else {name: -0.001 for name in names}
+    )
+    within_map = (
+        dict(within)
+        if within is not None
+        else {name: 0.0 for name in names}
+    )
+    events_map = (
+        dict(events)
+        if events is not None
+        else {name: {"London": -0.001} for name in names}
+    )
+    ece_map = (
+        dict(ece)
+        if ece is not None
+        else {
+            "sd50": 0.10,
+            **{name: 0.09 for name in names},
+        }
+    )
+    return {
+        "candidates": names,
+        "baseline_name": "sd50",
+        "cross_ll": cross_map,
+        "cross_ll_bootstrap": {
+            name: {"ci95_high": value}
+            for name, value in ci_map.items()
+        },
+        "cross_rps_delta": rps_map,
+        "international_ll_delta": intl_map,
+        "within_ll_delta": within_map,
+        "event_cross_delta": events_map,
+        "cross_ece": ece_map,
+    }
+
+
+# run_rolling_evaluation accepts an extended width and validates it.
+def test_run_rolling_evaluation_extended_width():
+    feature_rows, match_dates, X = _synthetic_rows()
+    windows = region_splits.build_windows(
+        match_dates, "2026-02-01", 7
+    )
+    names14 = _shared.FEATURE_NAMES + ("extra_feature",)
+    X14 = np.column_stack([X, np.linspace(0.0, 1.0, len(X))])
+
+    def feature_fn(rows):
+        """Return the 14-column synthetic design matrix.
+
+        Args:
+            rows: The feature-row table.
+
+        Returns:
+            The ``(n, 14)`` matrix.
+
+        Raises:
+            Nothing.
+        """
+        return X14
+
+    config = region_splits.ModelConfig(
+        name="wide",
+        feature_fn=feature_fn,
+        feature_names=names14,
+    )
+    result = region_splits.run_rolling_evaluation(
+        feature_rows, match_dates, windows, config
+    )
+    assert len(result["windows"]) > 0
+    for summary in result["windows"]:
+        assert summary["feature_names"] == list(names14)
+        assert list(summary["coefficients"]) == list(names14)
+        assert list(summary["standardizer_stds"]) == list(names14)
+        assert len(summary["coefficients"]) == 14
+    bad_config = region_splits.ModelConfig(
+        name="bad_wide",
+        feature_fn=lambda rows: X,
+        feature_names=names14,
+    )
+    with pytest.raises(ValueError):
+        region_splits.run_rolling_evaluation(
+            feature_rows, match_dates, windows, bad_config
+        )
+
+
+# region_side_breakdown orients cross rows per region and ignores same.
+def test_region_side_breakdown_hand_computed():
+    frame = pd.DataFrame(
+        [
+            {
+                "team1_id": "e1",
+                "team2_id": "a1",
+                "pair_kind": "cross",
+            },
+            {
+                "team1_id": "a1",
+                "team2_id": "e1",
+                "pair_kind": "cross",
+            },
+            {
+                "team1_id": "e1",
+                "team2_id": "a1",
+                "pair_kind": "cross",
+            },
+            {
+                "team1_id": "a1",
+                "team2_id": "e1",
+                "pair_kind": "cross",
+            },
+            {
+                "team1_id": "e1",
+                "team2_id": "e2",
+                "pair_kind": "same",
+            },
+        ]
+    )
+    p_a = np.asarray([0.7, 0.4, 0.2, 0.8, 0.99])
+    a_won = np.asarray([True, False, False, True, True])
+    team_regions = {
+        "e1": "emea",
+        "e2": "emea",
+        "a1": "americas",
+        "a2": "americas",
+        "c1": "china",
+    }
+    block = region_splits.region_side_breakdown(
+        frame, p_a, a_won, team_regions
+    )
+    assert set(block) == {"americas", "china", "emea"}
+    emea = block["emea"]
+    assert emea["n_maps"] == 4
+    assert abs(emea["mean_p"] - 0.425) <= 1e-12
+    assert abs(emea["observed"] - 0.5) <= 1e-12
+    assert abs(emea["gap"] - 0.075) <= 1e-12
+    assert emea["calibration_slope"] is None
+    americas = block["americas"]
+    assert americas["n_maps"] == 4
+    assert abs(americas["mean_p"] - 0.575) <= 1e-12
+    assert abs(americas["observed"] - 0.5) <= 1e-12
+    assert abs(americas["gap"] + 0.075) <= 1e-12
+    china = block["china"]
+    assert china["n_maps"] == 0
+    assert china["mean_p"] is None
+    assert china["observed"] is None
+    assert china["gap"] is None
+    assert china["binary_log_loss"] is None
+    assert china["calibration_slope"] is None
+
+
+# decide_region_feature implements every D7 rule branch.
+def test_decide_region_feature_rule_cases():
+    # (a) two pass, lower cross log loss is adopted.
+    passed = region_splits.decide_region_feature(
+        **_region_decision_kwargs()
+    )
+    assert passed["passing"] == ["c1", "c2"]
+    assert passed["adopted"] == "c1"
+    assert passed["reason"] == "adopted:c1"
+    # (b) R1 fails when the bootstrap CI crosses zero.
+    ci_fail = region_splits.decide_region_feature(
+        **_region_decision_kwargs(
+            ci_high={"c1": 0.001, "c2": -0.01}
+        )
+    )
+    assert ci_fail["checks"]["c1"]["R1_cross_ci95_high_lt_0"][
+        "pass"
+    ] is False
+    assert ci_fail["passing"] == ["c2"]
+    # (c) R4 fails at within delta 0.0011.
+    within_fail = region_splits.decide_region_feature(
+        **_region_decision_kwargs(
+            within={"c1": 0.0011, "c2": 0.0}
+        )
+    )
+    assert within_fail["checks"]["c1"][
+        "R4_within_ll_delta_le_tol"
+    ]["pass"] is False
+    assert within_fail["passing"] == ["c2"]
+    # (d) R5 fails when one event delta is +0.0021.
+    event_fail = region_splits.decide_region_feature(
+        **_region_decision_kwargs(
+            events={
+                "c1": {"London": -0.001, "Champions": 0.0021},
+                "c2": {"London": -0.001, "Champions": -0.001},
+            }
+        )
+    )
+    assert event_fail["checks"]["c1"]["R5_event_cross_le_tol"][
+        "pass"
+    ] is False
+    assert event_fail["passing"] == ["c2"]
+    # (e) R6 fails when the candidate ECE is higher than baseline.
+    ece_fail = region_splits.decide_region_feature(
+        **_region_decision_kwargs(
+            ece={"sd50": 0.10, "c1": 0.11, "c2": 0.09}
+        )
+    )
+    assert ece_fail["checks"]["c1"][
+        "R6_cross_ece_le_baseline"
+    ]["pass"] is False
+    assert ece_fail["passing"] == ["c2"]
+    # (f) an exact tie goes to the earlier candidate.
+    tied = region_splits.decide_region_feature(
+        **_region_decision_kwargs(
+            cross_ll={"c1": 0.92, "c2": 0.92}
+        )
+    )
+    assert tied["adopted"] == "c1"
+    # (g) no candidate passes.
+    none_pass = region_splits.decide_region_feature(
+        **_region_decision_kwargs(
+            ci_high={"c1": 0.01, "c2": 0.02}
+        )
+    )
+    assert none_pass["adopted"] is None
+    assert none_pass["passing"] == []
+    assert none_pass["reason"] == "no_candidate_passed"
+    # (h) a None value fails its check.
+    none_value = region_splits.decide_region_feature(
+        **_region_decision_kwargs(
+            rps={"c1": None, "c2": -0.001}
+        )
+    )
+    assert none_value["checks"]["c1"][
+        "R2_cross_rps_delta_le_0"
+    ]["pass"] is False
+    assert none_value["passing"] == ["c2"]
+    # (i) empty candidates or baseline among candidates raises.
+    with pytest.raises(ValueError):
+        region_splits.decide_region_feature(
+            **_region_decision_kwargs(candidates=[])
+        )
+    with pytest.raises(ValueError):
+        region_splits.decide_region_feature(
+            **_region_decision_kwargs(
+                candidates=["c1", "sd50"],
+                cross_ll={"c1": 0.91, "sd50": 0.95},
+                ci_high={"c1": -0.01, "sd50": -0.01},
+                rps={"c1": -0.001, "sd50": -0.001},
+                intl={"c1": -0.001, "sd50": -0.001},
+                within={"c1": 0.0, "sd50": 0.0},
+                events={
+                    "c1": {"London": -0.001},
+                    "sd50": {"London": -0.001},
+                },
+                ece={"sd50": 0.10, "c1": 0.09},
+            )
         )
