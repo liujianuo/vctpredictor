@@ -62,6 +62,15 @@ Design summary (D1-D10 of the M49 plan):
   :func:`predict_rows` applies to cross rows via
   ``temperature_scaling.select_temperature``. With both left at their
   defaults the code path is exactly the pre-M48c one.
+- **D12 M50b additions.** Additive
+  :func:`run_rolling_alternative_arm` scores the two non-ordinal
+  Stage 2 arms (``ALTERNATIVE_ARMS``: ``multinomial`` and ``binary``)
+  over the same expanding windows, with the exact window masks of
+  :func:`run_rolling_evaluation`. Binary predictions are encoded as a
+  placeholder four-way vector ``(p_A, 0.0, 1 - p_A, 0.0)`` so the
+  existing map and series metric helpers work unchanged; the driver
+  nulls the four-way metrics. With the old API untouched the pre-M50b
+  code path is unchanged.
 
 Duplication notes: the OOF fold loop and the small metric/bootstrap
 helpers are local reimplementations of logic that also exists in
@@ -80,7 +89,13 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from models import _shared, ordinal_logit, temperature_scaling
+from models import (
+    _shared,
+    binary_logit,
+    multinomial_logit,
+    ordinal_logit,
+    temperature_scaling,
+)
 from utils import asof, scoring, series_paths, splits
 
 # Named subsets every metric table reports (D6). ``event:<name>`` is
@@ -134,6 +149,10 @@ DEFAULT_REFIT_DAYS = 7
 
 # The two reported probability kinds (D4).
 PROB_KINDS = ("ordinal", "temperature")
+
+# The non-ordinal Stage 2 arms scored by run_rolling_alternative_arm
+# (D12).
+ALTERNATIVE_ARMS = ("multinomial", "binary")
 
 # Fixed column order for the predictions table returned by
 # ``run_rolling_evaluation``.
@@ -938,6 +957,165 @@ def run_rolling_evaluation(
         "predictions": predictions_df,
         "windows": window_summaries,
         "feature_seconds": float(feature_seconds),
+    }
+
+
+def run_rolling_alternative_arm(
+    feature_rows: pd.DataFrame,
+    train_matches_df: pd.DataFrame,
+    windows: Sequence[EvalWindow],
+    X: np.ndarray,
+    arm: str,
+    feature_names: tuple[str, ...] | None = None,
+    l2_lambda: float = 1.0,
+) -> dict:
+    """Run the expanding-window loop for a non-ordinal arm (D12).
+
+    Mirrors :func:`run_rolling_evaluation`'s window masks exactly,
+    without an OOF temperature: for each window every played map dated
+    strictly before the window start trains one ``multinomial_logit``
+    (four-way target ``y``) or ``binary_logit`` (target ``y <= 1``,
+    P(A wins) = ``predict_proba(...)[0]``), and every row (played and
+    unplayed) dated in ``[start, end)`` is predicted. Predictions use
+    the same :data:`PREDICTION_COLUMNS` layout for both arms:
+    multinomial fills ``ord_p* = tmp_p* = (p0, p1, p2, p3)`` and
+    binary fills ``ord_p* = tmp_p* = (p_A, 0.0, 1 - p_A, 0.0)`` so
+    ``p0 + p1 = p_A`` and the existing series builder works unchanged.
+
+    Args:
+        feature_rows: The full feature-row table
+            (:data:`FEATURE_ROW_COLUMNS`).
+        train_matches_df: The match table (needs ``match_id`` and
+            ``date``); unused for fitting but kept for signature
+            symmetry with :func:`run_rolling_evaluation` (the caller
+            passes the same table).
+        windows: The evaluation windows from :func:`build_windows`.
+        X: The precomputed ``(n, p)`` design matrix aligned to
+            ``feature_rows``.
+        arm: One of :data:`ALTERNATIVE_ARMS` (``"multinomial"`` or
+            ``"binary"``).
+        feature_names: Optional feature-name tuple for an extended
+            feature set; ``None`` uses
+            ``models._shared.FEATURE_NAMES`` (the 13-column default).
+        l2_lambda: L2 regularization strength passed to the arm's
+            ``fit`` for every window.
+
+    Returns:
+        A dict with ``predictions`` (a DataFrame with
+        :data:`PREDICTION_COLUMNS`), ``windows`` (one dict per window
+        with ``index``, ``start``, ``end``, ``n_train_maps``,
+        ``n_eval_maps``, ``converged``, ``n_train`` and
+        ``fit_seconds``) and ``fit_seconds_total`` (float).
+
+    Raises:
+        ValueError: If ``arm`` is not in :data:`ALTERNATIVE_ARMS`; if
+            ``X`` does not have shape
+            ``(len(feature_rows), len(feature_names or
+            FEATURE_NAMES))``; if a window has zero training rows; if
+            a date cannot be parsed (propagated from
+            :func:`utils.asof.parse_date_column`); or if a fit or
+            prediction rejects its inputs (propagated from
+            ``models.multinomial_logit`` / ``models.binary_logit``).
+        KeyError: If ``feature_rows`` lacks a required column
+            (``match_id``, ``map_index``, ``date``, ``is_played``,
+            ``outcome_ordinal``).
+    """
+    if arm not in ALTERNATIVE_ARMS:
+        raise ValueError(
+            f"unknown alternative arm {arm!r}; expected one of "
+            f"{ALTERNATIVE_ARMS}"
+        )
+    X_arr = np.asarray(X, dtype=float)
+    expected_width = len(feature_names or _shared.FEATURE_NAMES)
+    expected_shape = (len(feature_rows), expected_width)
+    if X_arr.ndim != 2 or X_arr.shape != expected_shape:
+        raise ValueError(
+            f"feature matrix must have shape {expected_shape}, got "
+            f"{X_arr.shape}"
+        )
+    parsed_dates = asof.parse_date_column(feature_rows["date"])
+    is_played = feature_rows["is_played"].to_numpy(dtype=bool)
+    y_all = feature_rows["outcome_ordinal"].to_numpy(dtype=int)
+    row_ids = feature_rows["match_id"].to_numpy()
+    map_indices = feature_rows["map_index"].to_numpy(dtype=int)
+    prediction_rows: list[dict] = []
+    window_summaries: list[dict] = []
+    fit_seconds_total = 0.0
+    for window in windows:
+        train_mask = (
+            is_played
+            & (parsed_dates < window.start).to_numpy()
+            & (y_all >= 0)
+        )
+        eval_mask = (
+            (parsed_dates >= window.start) & (parsed_dates < window.end)
+        ).to_numpy()
+        n_train_maps = int(train_mask.sum())
+        if n_train_maps == 0:
+            raise ValueError(
+                f"window {window.index} starting {window.start} has "
+                "zero training rows"
+            )
+        fit_start = time.perf_counter()
+        if arm == "multinomial":
+            model = multinomial_logit.fit(
+                X_arr[train_mask],
+                y_all[train_mask],
+                l2_lambda=l2_lambda,
+                feature_names=feature_names,
+            )
+        else:
+            model = binary_logit.fit(
+                X_arr[train_mask],
+                (y_all[train_mask] <= 1).astype(int),
+                l2_lambda=l2_lambda,
+                feature_names=feature_names,
+            )
+        fit_seconds = time.perf_counter() - fit_start
+        fit_seconds_total += fit_seconds
+        eval_positions = np.flatnonzero(eval_mask)
+        for row_i in eval_positions:
+            if arm == "multinomial":
+                p0, p1, p2, p3 = multinomial_logit.predict_proba(
+                    X_arr[row_i], model
+                )
+                ord_probs = (float(p0), float(p1), float(p2), float(p3))
+            else:
+                p_a = float(
+                    binary_logit.predict_proba(
+                        X_arr[row_i], model
+                    )[0]
+                )
+                ord_probs = (p_a, 0.0, 1.0 - p_a, 0.0)
+            row: dict = {
+                "match_id": row_ids[row_i],
+                "map_index": int(map_indices[row_i]),
+                "is_played": bool(is_played[row_i]),
+                "window_index": int(window.index),
+            }
+            for j in range(4):
+                row[f"ord_p{j}"] = ord_probs[j]
+                row[f"tmp_p{j}"] = ord_probs[j]
+            prediction_rows.append(row)
+        window_summaries.append(
+            {
+                "index": int(window.index),
+                "start": window.start.strftime("%Y-%m-%d"),
+                "end": window.end.strftime("%Y-%m-%d"),
+                "n_train_maps": n_train_maps,
+                "n_eval_maps": int(eval_mask.sum()),
+                "converged": bool(model.converged),
+                "n_train": int(model.n_train),
+                "fit_seconds": float(fit_seconds),
+            }
+        )
+    predictions_df = pd.DataFrame(
+        prediction_rows, columns=list(PREDICTION_COLUMNS)
+    )
+    return {
+        "predictions": predictions_df,
+        "windows": window_summaries,
+        "fit_seconds_total": float(fit_seconds_total),
     }
 
 
