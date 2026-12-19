@@ -13,8 +13,10 @@ import pandas as pd
 import pytest
 
 from drivers import retrospective_forecasts as rf
+from presentation import forecast_log
 from tests._presentation_fixture_builders import (
     _make_result,
+    _make_series,
     _StubPredictor,
 )
 
@@ -862,6 +864,82 @@ def test_dry_run_trains_nothing(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "2026-09-24\tpending\tm1,m2" in out
     assert "2026-09-25\tpending\tm3" in out
+
+
+def test_reforecast_requires_days(tmp_path, monkeypatch):
+    # --reforecast without --days is a usage error and trains nothing.
+    argv, trainer, stub, target_parent = _setup_run(tmp_path, monkeypatch)
+    assert rf.main(argv + ["--reforecast"]) == 64
+    assert trainer.calls == []
+    assert stub.calls == []
+    assert not (target_parent / "v1").exists()
+
+
+def test_reforecast_appends_new_entry_and_keeps_old_lines(
+    tmp_path, monkeypatch
+):
+    # A reforecast with a changed stub result appends new lines while
+    # keeping the old log bytes as a prefix and reusing the day models.
+    argv, trainer, stub, target_parent = _setup_run(tmp_path, monkeypatch)
+    assert rf.main(argv) == 0
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    old_bytes = log_path.read_bytes()
+    old_lines = old_bytes.decode("utf-8").splitlines()
+    assert len(old_lines) == 3
+    stub.results = [
+        _make_result(series=_make_series((0.1, 0.2, 0.3, 0.4), 3))
+    ]
+    trainer.calls.clear()
+    assert rf.main(argv + ["--reforecast", "--days", "2026-09-24"]) == 0
+    assert trainer.calls == []
+    new_bytes = log_path.read_bytes()
+    assert new_bytes.startswith(old_bytes)
+    lines = new_bytes.decode("utf-8").splitlines()
+    assert len(lines) == len(old_lines) + 2
+    appended = [json.loads(line) for line in lines[len(old_lines):]]
+    entries = forecast_log.read_log(log_path)
+    for mid in ("m1", "m2"):
+        chosen = forecast_log.result_forecast_for(entries, mid)[0]
+        expected = next(e for e in appended if e["match_id"] == mid)
+        assert chosen == expected
+
+
+def test_reforecast_unchanged_is_noop(tmp_path, monkeypatch, caplog):
+    # Re-running the same reforecast appends nothing and leaves the log
+    # bytes identical.
+    argv, trainer, _stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv) == 0
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    before = log_path.read_bytes()
+    trainer.calls.clear()
+    caplog.set_level("INFO")
+    assert rf.main(argv + ["--reforecast", "--days", "2026-09-24"]) == 0
+    assert trainer.calls == []
+    assert log_path.read_bytes() == before
+    assert "reforecast unchanged" in caplog.text
+
+
+def test_dry_run_reforecast_status(tmp_path, monkeypatch, capsys):
+    # --dry-run with --reforecast prints the reforecast status.
+    argv, trainer, stub, target_parent = _setup_run(tmp_path, monkeypatch)
+    assert (
+        rf.main(
+            argv + [
+                "--reforecast",
+                "--days",
+                "2026-09-24",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    assert trainer.calls == []
+    assert stub.calls == []
+    assert not (target_parent / "v1").exists()
+    out = capsys.readouterr().out
+    assert "2026-09-24\treforecast\tm1,m2" in out
 
 
 def test_driver_imports_no_network_modules():

@@ -26,12 +26,22 @@ Design rules (P32 D1/D5):
 - No network: nothing here imports ``scraper/`` or ``requests`` and no
   trainer or predictor makes a network request.
 
+P35 ``--reforecast``: with ``--days``, every match of the selected days
+is re-predicted with the saved (sha256-verified) day models even if it
+is already logged, and the new schema-2 retrospective entries are
+appended to the log (the latest retrospective entry wins). A fresh
+entry whose ``content_hash`` equals the latest retrospective entry for
+the same match is not appended, so re-running an unchanged reforecast
+is a no-op on the log. ``--reforecast`` without ``--days`` is a usage
+error (exit 64).
+
 Exit codes: ``0`` when every event match has a retrospective entry (or
 for ``--dry-run``); ``1`` when at least one event match was not logged
 (errors are recorded as no-forecast notes and the archive is still
-written); ``64`` for usage errors, a dirty tree without
-``--allow-dirty``, a work dir inside the repo, or a bad ``--days`` value.
-Corrupt logs/archives and missing source tables raise.
+written); ``64`` for usage errors, ``--reforecast`` without ``--days``,
+a dirty tree without ``--allow-dirty``, a work dir inside the repo, or a
+bad ``--days`` value. Corrupt logs/archives and missing source tables
+raise.
 """
 
 from __future__ import annotations
@@ -876,6 +886,59 @@ def predict_day(
     return entries, failures
 
 
+def drop_unchanged_reforecasts(entries, new_entries) -> list[dict]:
+    """Drop re-forecast entries unchanged from the latest one logged.
+
+    In ``--reforecast`` mode an entry is kept only when its
+    ``content_hash`` differs from the latest prior retrospective entry
+    for the same ``match_id`` (file order, last wins, schema-2
+    ``forecast_kind == "retrospective"``). A match with no prior
+    retrospective entry is kept. Each dropped entry is logged at INFO
+    level as ``"match <id>: reforecast unchanged (content_hash
+    <hash>), not appended"``.
+
+    Args:
+        entries: The existing parsed forecast-log entries in file
+            order.
+        new_entries: The freshly built schema-2 retrospective entries.
+
+    Returns:
+        A new list holding the entries of ``new_entries`` that are not
+        unchanged from the latest prior retrospective entry for their
+        match.
+
+    Raises:
+        KeyError: If an existing schema-2 entry lacks ``match_id``,
+            ``content_hash`` or ``forecast_kind``, or a new entry lacks
+            ``match_id`` or ``content_hash``.
+    """
+    latest: dict[str, dict] = {}
+    for entry in entries:
+        if (
+            entry["log_schema"]
+            == forecast_log.RETROSPECTIVE_LOG_SCHEMA
+            and entry["forecast_kind"] == "retrospective"
+        ):
+            latest[str(entry["match_id"])] = entry
+    kept: list[dict] = []
+    for entry in new_entries:
+        match_id = str(entry["match_id"])
+        previous = latest.get(match_id)
+        if (
+            previous is not None
+            and previous["content_hash"] == entry["content_hash"]
+        ):
+            logger.info(
+                "match %s: reforecast unchanged (content_hash %s), "
+                "not appended",
+                match_id,
+                entry["content_hash"],
+            )
+            continue
+        kept.append(entry)
+    return kept
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse the retrospective_forecasts command line.
 
@@ -887,8 +950,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         An ``argparse.Namespace`` carrying ``source_version``,
         ``source_dir``, ``event_name``, ``target_version``,
         ``target_dir``, ``work_dir``, ``days``, ``dry_run``,
-        ``allow_dirty``, ``n_samples``, ``seed``, ``ci_level`` and
-        ``top_n``.
+        ``reforecast``, ``allow_dirty``, ``n_samples``, ``seed``,
+        ``ci_level`` and ``top_n``.
 
     Raises:
         SystemExit: On invalid arguments (argparse behavior).
@@ -965,6 +1028,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--reforecast",
+        action="store_true",
+        help=(
+            "re-predict every match of --days even if already logged "
+            "and append the new entries (the latest retrospective "
+            "entry wins); requires --days"
+        ),
+    )
+    parser.add_argument(
         "--allow-dirty",
         action="store_true",
         help="permit a dirty git tree (tests/smoke only)",
@@ -1015,7 +1087,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     the source matches/maps/veto tables, groups the event's matches by
     day, skips already-logged days, trains/predicts each pending day,
     appends new schema-2 entries atomically, writes the results archive
-    for every event match and logs a summary line.
+    for every event match and logs a summary line. With ``--reforecast``
+    (which requires ``--days``) every match of the selected days is
+    pending even when already logged; unchanged re-forecasts (same
+    ``content_hash`` as the latest retrospective entry) are dropped, so
+    the appended log keeps the old lines and the newest entry wins.
 
     Args:
         argv: The argument list to parse; ``None`` means
@@ -1037,6 +1113,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     started = time.perf_counter()
+    if args.reforecast and args.days is None:
+        logger.error("--reforecast requires --days")
+        return 64
     repo_root = REPO_ROOT
     work_dir = Path(args.work_dir).resolve()
     resolved_root = repo_root.resolve()
@@ -1114,11 +1193,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dry_run:
         for day, day_matches in selected_days:
             ids = [match["match_id"] for match in day_matches]
-            status = (
-                "logged"
-                if all(mid in done for mid in ids)
-                else "pending"
-            )
+            if args.reforecast:
+                status = "reforecast"
+            elif all(mid in done for mid in ids):
+                status = "logged"
+            else:
+                status = "pending"
             print(f"{day}\t{status}\t{','.join(ids)}")
         return 0
 
@@ -1159,11 +1239,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     failed_days = 0
     logged_this_run = 0
     for day, day_matches in selected_days:
-        pending = [
-            match
-            for match in day_matches
-            if match["match_id"] not in done
-        ]
+        pending = (
+            day_matches
+            if args.reforecast
+            else [
+                match
+                for match in day_matches
+                if match["match_id"] not in done
+            ]
+        )
         if not pending:
             logger.info(
                 "day %s: all %d match(es) already logged, skipped",
@@ -1214,6 +1298,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             code_dirty=bool(code_dirty),
             logged_at=logged_at,
         )
+        if args.reforecast:
+            new_entries = drop_unchanged_reforecasts(
+                entries, new_entries
+            )
         if new_entries:
             existing_text = ""
             if log_path.exists():
