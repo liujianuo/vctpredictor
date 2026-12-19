@@ -28,10 +28,14 @@ Design decisions (recorded here, do not re-derive in later milestones):
    (its weakest map) and picks the remaining map where *its own*
    shrunk win rate is highest (its strongest map). Each team's scores
    are computed independently from its own as-of history.
-2. **Turn order alternates strictly by step index**, regardless of
-   action type: step 0 = team_a, step 1 = team_b, step 2 = team_a, ...
-   This matches every real Bo3/Bo5 veto note in the fixture suite
-   (``tests/test_veto_fixtures.py``) and in
+2. **Turn order follows the format's actor order** (M47.1d, via
+   :mod:`utils.veto_format`), regardless of action type. Every format
+   and stage keeps strict alternation by step index (step 0 = team_a,
+   step 1 = team_b, step 2 = team_a, ...); a **Bo5 Grand Final**
+   instead uses the upper-bracket advantage order A A A B A B + decider
+   (``utils.veto_format.GRAND_FINAL_BO5_ACTORS``), with ``team_a`` as
+   A. Alternation matches every real Bo3/Bo5 veto note in the fixture
+   suite (``tests/test_veto_fixtures.py``) and in
    ``data/v1/veto_actions.parquet`` except one Bo5 outlier (match
    660386, where one team bans twice in a row) — that outlier is a
    real-world deviation the simulator is not expected to reproduce; it
@@ -100,7 +104,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 from features import map_win_rate
-from utils import asof, config
+from utils import asof, config, veto_format
 
 # The three supported veto formats mapped to their 7-element action
 # sequences. Data, not code — the evidence for these shapes lives in
@@ -134,8 +138,9 @@ class SimulatedVetoAction:
         step_index: 0-based position of this action in the veto
             sequence (0 for the first ban, 1 for the second, ...),
             matching the real ``VetoAction.step_index``.
-        team: The acting team's stable ``team_id`` (``team_a_id`` on
-            even steps, ``team_b_id`` on odd steps), or ``None`` for a
+        team: The acting team's stable ``team_id`` (which steps each
+            side acts is given by the format's actor order,
+            :func:`utils.veto_format.actor_order`), or ``None`` for a
             decider action — the last remaining map is forced, not
             chosen, so no team is credited with the decision.
         action: One of ``"ban"``, ``"pick"`` or ``"decider"``.
@@ -254,6 +259,8 @@ def simulate_veto(
     maps_df: pd.DataFrame,
     k,
     map_pool=None,
+    *,
+    series_stage: str | None = None,
 ) -> list[SimulatedVetoAction]:
     """Simulate a full greedy veto for one match.
 
@@ -263,8 +270,11 @@ def simulate_veto(
     :func:`features.map_win_rate.team_map_win_rate` at the single
     as-of ``date`` passed in (decision 5: the as-of snapshot cannot
     change mid-simulation) — giving two
-    ``{normalized_map_name: mean}`` dicts. The walk then alternates turns strictly by step-index parity
-    (even -> ``team_a_id``, odd -> ``team_b_id``; decision 2), removes
+    ``{normalized_map_name: mean}`` dicts. The walk then follows the
+    actor order from :func:`utils.veto_format.actor_order`
+    (``series_stage``, decision 2): strict alternation for every
+    format/stage except a Bo5 Grand Final, which uses A A A B A B +
+    decider with ``team_a_id`` as A. It removes
     each chosen map from the ``remaining`` set, and picks:
 
     - **ban**: the remaining map with the lowest acting-team mean,
@@ -287,12 +297,12 @@ def simulate_veto(
     (decision 3's fail-loud clause).
 
     Args:
-        team_a_id: The stable id of the team acting on even steps
-            ("team A"); whichever team the caller passes first — the
-            simulator does not know or guess who really won a coin
-            toss.
-        team_b_id: The stable id of the team acting on odd steps
-            ("team B").
+        team_a_id: The stable id of the team acting as side A (acts
+            first; side A also acts steps 0, 1, 2 and 4 in a Bo5
+            Grand Final); whichever team the caller passes first —
+            the simulator does not know or guess who really won a
+            coin toss.
+        team_b_id: The stable id of the team acting as side B.
         best_of: The veto format; must be a key of
             :data:`ACTION_SEQUENCES` (``"Bo1"``, ``"Bo3"`` or
             ``"Bo5"``).
@@ -319,6 +329,12 @@ def simulate_veto(
             :func:`utils.config.normalize_map_name`; duplicates after
             normalization raise ``ValueError`` (they would collapse in
             the ``remaining`` set and mis-sync the walk).
+        series_stage: The raw vlr series-stage label, or ``None``
+            (keyword-only, default ``None``). Under decision D1/D2 of
+            :mod:`utils.veto_format`, a ``"Bo5"`` whose stage is a
+            Grand Final (e.g. ``"Playoffs: Grand Final"``) uses the
+            A A A B A B actor order; ``None``, blank or any other
+            stage keeps strict alternation.
 
     Returns:
         A list of exactly ``len(ACTION_SEQUENCES[best_of])``
@@ -330,7 +346,11 @@ def simulate_veto(
     Raises:
         ValueError: If ``best_of`` is not a key of
             :data:`ACTION_SEQUENCES` (the message names the invalid
-            value); if ``len(map_pool) != len(ACTION_SEQUENCES[best_of])``
+            value); if ``series_stage`` is neither a ``str`` nor
+            ``None`` (from :func:`utils.veto_format.actor_order`); if
+            the actor order is inconsistent with the action sequence
+            (an internal error); if
+            ``len(map_pool) != len(ACTION_SEQUENCES[best_of])``
             after normalization; if the normalized pool contains
             duplicates; if more or fewer than one map remains at the
             decider step (an internal pool/sequence desync, raised as
@@ -360,6 +380,16 @@ def simulate_veto(
         raise ValueError(
             f"best_of {best_of!r} is not a supported veto format; "
             f"expected one of {sorted(ACTION_SEQUENCES)}"
+        )
+
+    actors = veto_format.actor_order(best_of, series_stage)
+    if len(actors) != len(sequence) or any(
+        (actor is None) != (action == "decider")
+        for actor, action in zip(actors, sequence)
+    ):
+        raise ValueError(
+            f"internal error: actor order {actors!r} does not match "
+            f"the action sequence {sequence!r} for {best_of!r}"
         )
 
     if map_pool is None:
@@ -422,7 +452,7 @@ def simulate_veto(
                 f"ACTION_SEQUENCES[{best_of!r}]"
             )
 
-        if step_index % 2 == 0:
+        if actors[step_index] == "a":
             acting_id = team_a_id
             scores = scores_a
         else:
