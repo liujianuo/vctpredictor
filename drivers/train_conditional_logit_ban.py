@@ -17,7 +17,10 @@ flattening them into the ragged-group design matrix
 flat matrix, ``y_true_row_index`` holding each step's true-map row),
 calling :func:`models.conditional_logit_ban.fit`, and writing the
 serialized model artifact
-``data/<version>/conditional_logit_ban_model.json``.
+``data/<version>/conditional_logit_ban_model.json``. The
+``--multi-region`` flag switches the veto label mode to derived tag
+resolution and the observed map pool (decision 15); the default keeps
+the closed EMEA table and the config era pool (v1).
 
 The train-split assembly needs ``evaluation/veto_evaluation.py``'s
 shared teacher-forced replay (era-pool resolution, the real-map-set
@@ -73,12 +76,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with two attributes: ``version``
+        An ``argparse.Namespace`` with three attributes: ``version``
         (``str``, the input/output subdirectory name, default
-        ``"v1"``) and ``output_dir`` (``str``, the parent directory the
-        version subdirectory lives under, default ``"data"``). Together
-        they locate the four input tables under
-        ``<output_dir>/<version>/*.parquet`` and the output artifact
+        ``"v1"``), ``output_dir`` (``str``, the parent directory the
+        version subdirectory lives under, default ``"data"``), and
+        ``multi_region`` (``bool``, default ``False``; set by
+        ``--multi-region``). ``version`` and ``output_dir`` locate the
+        four input tables under ``<output_dir>/<version>/*.parquet``
+        and the output artifact
         ``<output_dir>/<version>/conditional_logit_ban_model.json``.
         There are deliberately no hyperparameter flags: ``l2_lambda``/
         ``max_iter``/``grad_tol``/``loss_tol`` stay as
@@ -112,6 +117,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "(default: data)"
         ),
     )
+    parser.add_argument(
+        "--multi-region",
+        action="store_true",
+        default=False,
+        dest="multi_region",
+        help=(
+            "derive veto tag->team ids from the data and use each "
+            "match's observed veto map set as its pool (for "
+            "multi-region scopes such as world2026; v1 uses the "
+            "closed EMEA table)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -119,7 +136,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Train the conditional-logit ban model end to end.
 
     Logging is configured first so the summary line is visible from the
-    CLI. The four input tables are loaded for the requested version
+    CLI. ``--multi-region`` selects derived veto tag resolution
+    (``tag_resolution="derived"``) and the observed map pool
+    (``pool_source="observed"``); without it the calls use the v1
+    defaults ``"closed"`` and ``"era"``, and one INFO line names the
+    chosen mode. The four input tables are loaded for the requested
+    version
     (matches/maps/splits via the ``drivers.evaluate`` helpers, plus
     ``veto_actions`` via
     :func:`drivers.evaluate.load_veto_actions_table`), the train-split
@@ -161,7 +183,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             exist for the requested version (i.e. ``materialize.py`` /
             ``splits.py`` have not been run for it) — propagated as-is
             from the ``load_*`` helpers.
-        ValueError: If the train split's held-out veto set is empty,
+        ValueError: If ``tag_resolution`` or ``pool_source`` is
+            invalid; if the train split's held-out veto set is empty,
             contains no ban rows, has a match whose real normalized
             map-name set mismatches its era pool, has a ban row whose
             acting ``team_id`` is neither of its match's
@@ -186,11 +209,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     splits_df = evaluate.load_splits_table(output_dir, args.version)
     veto_df = evaluate.load_veto_actions_table(output_dir, args.version)
 
+    tag_resolution = "derived" if args.multi_region else "closed"
+    pool_source = "observed" if args.multi_region else "era"
+    logger.info(
+        "veto label mode: tag_resolution=%s pool_source=%s",
+        tag_resolution,
+        pool_source,
+    )
     held_out = veto_evaluation.build_held_out_veto_matches(
-        veto_df, matches_df, splits_df, split="train"
+        veto_df,
+        matches_df,
+        splits_df,
+        split="train",
+        tag_resolution=tag_resolution,
     )
     examples = veto_evaluation.build_ban_training_examples(
-        held_out, matches_df, maps_df
+        held_out, matches_df, maps_df, pool_source=pool_source
     )
 
     # Flatten every training ban step's candidate-map feature rows into
