@@ -5,6 +5,7 @@ Each test builds minimal valid-shaped fixture/artifact/entry dicts with
 the local helpers below.
 """
 
+import hashlib
 import json
 
 import pytest
@@ -12,7 +13,9 @@ import pytest
 from presentation.forecast_log import (
     FORECAST_LOG_SCHEMA,
     REQUIRED_KEYS,
+    REQUIRED_KEYS_V2,
     build_entry,
+    build_retrospective_entry,
     content_hash,
     forecast_provenance,
     latest_entry_by_match,
@@ -20,6 +23,7 @@ from presentation.forecast_log import (
     parse_log_lines,
     read_log,
     result_forecast_for,
+    retrospective_match_ids,
     select_new_entries,
 )
 
@@ -108,6 +112,7 @@ def _entry(
         "logged_at": logged_at,
         "scheduled_at": scheduled_at,
         "content_hash": content_hash,
+        "log_schema": 1,
     }
 
 
@@ -249,7 +254,7 @@ def test_parse_log_lines_errors_name_line_number():
         parse_log_lines([json.dumps(missing, sort_keys=True)])
 
     wrong_schema = dict(entry)
-    wrong_schema["log_schema"] = 2
+    wrong_schema["log_schema"] = 3
     with pytest.raises(ValueError, match="line 1"):
         parse_log_lines([json.dumps(wrong_schema, sort_keys=True)])
 
@@ -366,10 +371,10 @@ def test_forecast_provenance_live_for_schema_1():
 
 
 def test_forecast_provenance_rejects_unknown_schema():
-    # Any schema other than 1 is unsupported (P32 extends this).
+    # Any schema outside (1, 2) is unsupported.
     with pytest.raises(ValueError, match="log_schema"):
         forecast_provenance(
-            {"log_schema": 2, "logged_at": "2026-01-01T10:00:00"}
+            {"log_schema": 3, "logged_at": "2026-01-01T10:00:00"}
         )
 
 
@@ -413,3 +418,234 @@ def test_result_forecast_for_returns_latest_pre_match():
     entry, reason = result_forecast_for([early, late], "m1")
     assert entry is late
     assert reason is None
+
+
+def _retro_entry(
+    match_id="m1",
+    *,
+    cutoff="2026-01-01T00:00:00",
+    scheduled_at="2026-01-01T12:00:00",
+    provenance=None,
+    model_version="retro-m",
+    p_a_wins_series=0.6,
+):
+    """Build a valid schema-2 retrospective entry for tests.
+
+    Args:
+        match_id: The fixture match id.
+        cutoff: The entry's cutoff ISO string.
+        scheduled_at: The fixture's scheduled-at ISO string.
+        provenance: Optional provenance dict (defaults to a minimal
+            dict with a single ``train_before`` key).
+        model_version: The entry's model version string.
+        p_a_wins_series: The fixture's series-win probability.
+
+    Returns:
+        The schema-2 entry dict built via
+        :func:`build_retrospective_entry`.
+
+    Raises:
+        ValueError: If the cutoff/timestamps are invalid (propagated).
+    """
+    if provenance is None:
+        provenance = {"train_before": cutoff[:10]}
+    fixture = _fixture(match_id, scheduled_at, p_a_wins_series)
+    return build_retrospective_entry(
+        fixture,
+        logged_at="2026-12-18T12:00:00",
+        model_version=model_version,
+        dataset_version="v1",
+        cutoff=cutoff,
+        provenance=provenance,
+    )
+
+
+def test_content_hash_extra_none_is_legacy_hash():
+    # content_hash with extra=None is byte-identical to the old canonical
+    # JSON form rebuilt here from scratch.
+    fixture = _fixture("m1", "2026-01-02T00:00:00", 0.6)
+    legacy = json.dumps(
+        {
+            "fixture": fixture,
+            "model_version": "m",
+            "dataset_version": "v1",
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    expected = hashlib.sha256(legacy.encode("utf-8")).hexdigest()
+    assert content_hash(fixture, "m", "v1") == expected
+    assert content_hash(fixture, "m", "v1", None) == expected
+
+
+def test_content_hash_extra_collision_raises():
+    # An extra key colliding with a canonical key raises ValueError.
+    fixture = _fixture("m1", "2026-01-02T00:00:00")
+    with pytest.raises(ValueError, match="collide"):
+        content_hash(
+            fixture, "m", "v1", extra={"fixture": fixture}
+        )
+
+
+def test_build_retrospective_entry_shape_and_hash():
+    # A retrospective entry has exactly the 14 schema-2 keys, log_schema
+    # 2, forecast_kind retrospective, and a matching content hash.
+    entry = _retro_entry()
+    assert set(entry) == set(REQUIRED_KEYS_V2)
+    assert entry["log_schema"] == 2
+    assert entry["forecast_kind"] == "retrospective"
+    assert entry["cutoff"] == "2026-01-01T00:00:00"
+    assert entry["provenance"] == {"train_before": "2026-01-01"}
+    expected = content_hash(
+        entry["fixture"],
+        entry["model_version"],
+        entry["dataset_version"],
+        extra={
+            "forecast_kind": entry["forecast_kind"],
+            "cutoff": entry["cutoff"],
+            "provenance": entry["provenance"],
+        },
+    )
+    assert entry["content_hash"] == expected
+
+
+def test_build_retrospective_entry_rejects_cutoff_not_before_scheduled():
+    # cutoff >= scheduled_at is rejected.
+    with pytest.raises(ValueError, match="strictly before"):
+        _retro_entry(
+            cutoff="2026-01-01T12:00:00",
+            scheduled_at="2026-01-01T12:00:00",
+        )
+    with pytest.raises(ValueError, match="strictly before"):
+        _retro_entry(
+            cutoff="2026-01-01T13:00:00",
+            scheduled_at="2026-01-01T12:00:00",
+        )
+
+
+def test_build_retrospective_entry_rejects_aware_cutoff():
+    # A timezone-aware cutoff is rejected.
+    with pytest.raises(ValueError, match="timezone-aware"):
+        _retro_entry(cutoff="2026-01-01T00:00:00+00:00")
+
+
+def test_build_retrospective_entry_rejects_non_dict_provenance():
+    # A non-dict provenance is a TypeError.
+    with pytest.raises(TypeError, match="provenance must be a dict"):
+        _retro_entry(provenance=["not", "a", "dict"])
+
+
+def test_parse_log_lines_accepts_mixed_schema_1_and_2():
+    # A log with a schema-1 live entry and a schema-2 retrospective entry
+    # parses in order.
+    live_fixture = _fixture("m1", "2026-01-02T00:00:00")
+    live = build_entry(_artifact([live_fixture]), live_fixture)
+    retro = _retro_entry("m2")
+    lines = [
+        json.dumps(e, sort_keys=True, ensure_ascii=False)
+        for e in (live, retro)
+    ]
+    assert parse_log_lines(lines) == [live, retro]
+
+
+def test_parse_log_lines_schema2_missing_key_raises():
+    # A schema-2 line missing one of its extra keys is rejected.
+    entry = _retro_entry()
+    del entry["provenance"]
+    with pytest.raises(ValueError, match="line 1"):
+        parse_log_lines([json.dumps(entry, sort_keys=True)])
+
+
+def test_parse_log_lines_schema2_bad_kind_raises():
+    # A schema-2 line whose forecast_kind is not in FORECAST_KINDS fails.
+    entry = _retro_entry()
+    entry["forecast_kind"] = "prematch"
+    with pytest.raises(ValueError, match="forecast_kind"):
+        parse_log_lines([json.dumps(entry, sort_keys=True)])
+
+
+def test_parse_log_lines_schema2_tampered_provenance_raises():
+    # Tampering with any hashed schema-2 field breaks content_hash.
+    entry = _retro_entry()
+    entry["provenance"] = {"train_before": "1999-01-01"}
+    with pytest.raises(ValueError, match="content_hash"):
+        parse_log_lines([json.dumps(entry, sort_keys=True)])
+
+
+def test_forecast_provenance_schema2():
+    # Schema-2 provenance returns its explicit forecast_kind and cutoff.
+    entry = _retro_entry()
+    assert forecast_provenance(entry) == {
+        "forecast_kind": "retrospective",
+        "cutoff": "2026-01-01T00:00:00",
+    }
+
+
+def test_live_forecast_for_ignores_retrospective():
+    # A retrospective entry is never selected as a live forecast even
+    # though its logged_at is before scheduled_at.
+    entry = _retro_entry()
+    assert live_forecast_for([entry], "m1") is None
+
+
+def test_result_forecast_for_retrospective_fallback():
+    # With no live entry, a retrospective entry with cutoff before
+    # scheduled_at is selected with no reason.
+    entry = _retro_entry()
+    assert result_forecast_for([entry], "m1") == (entry, None)
+
+    late = _retro_entry()
+    late["scheduled_at"] = "2026-01-01T00:00:00"
+    assert result_forecast_for([late], "m1") == (
+        None,
+        "no_pre_match_forecast",
+    )
+
+
+def test_result_forecast_for_live_beats_retrospective():
+    # A live pre-match forecast wins over any retrospective entry.
+    live = _entry("m1", logged_at="2026-01-01T10:00:00")
+    retro = _retro_entry()
+    assert result_forecast_for([retro, live], "m1") == (live, None)
+
+
+def test_result_forecast_for_latest_retrospective_wins():
+    # On a tie for last-in-file position the last retrospective entry for
+    # the match with a valid pre-match cutoff wins.
+    first = _retro_entry(provenance={"train_before": "first"})
+    second = _retro_entry(provenance={"train_before": "second"})
+    assert result_forecast_for([first, second], "m1") == (second, None)
+
+
+def test_retrospective_match_ids():
+    # Only schema-2 retrospective entries contribute their match ids.
+    retro = _retro_entry("m2")
+    live_fixture = _fixture("m1", "2026-01-02T00:00:00")
+    live = build_entry(_artifact([live_fixture]), live_fixture)
+    assert retrospective_match_ids([live, retro]) == {"m2"}
+
+
+def test_select_new_entries_dedupes_against_live_only():
+    # A retrospective entry with the same content hash does not suppress
+    # a live append for the same match.
+    fixture = _fixture("m1", "2026-01-02T00:00:00", 0.6)
+    artifact = _artifact([fixture], "2026-01-01T00:00:00")
+    live = build_entry(artifact, fixture)
+    retro = build_retrospective_entry(
+        fixture,
+        logged_at="2026-12-18T12:00:00",
+        model_version="retro-m",
+        dataset_version="v1",
+        cutoff="2026-01-01T00:00:00",
+        provenance={"train_before": "2026-01-01"},
+    )
+    to_append, counts = select_new_entries(artifact, [live, retro])
+    # The live entry's hash matches, so it dedupes; the retrospective
+    # entry did not interfere with the live reference.
+    assert to_append == []
+    assert counts["unchanged"] == 1
+    to_append, counts = select_new_entries(artifact, [retro])
+    assert len(to_append) == 1
+    assert to_append[0]["log_schema"] == 1
+    assert counts["appended"] == 1

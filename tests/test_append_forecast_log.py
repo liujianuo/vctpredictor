@@ -14,7 +14,11 @@ import pytest
 
 from drivers.append_forecast_log import main
 from presentation.contract import ValidationError, validate_artifact
-from presentation.forecast_log import read_log
+from presentation.forecast_log import (
+    build_entry,
+    build_retrospective_entry,
+    read_log,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -181,3 +185,54 @@ def test_log_with_unicode_line_separators_round_trips(tmp_path):
     before = log_path.read_bytes()
     assert main(argv) == 0
     assert log_path.read_bytes() == before
+
+
+def test_append_preserves_retrospective_lines_verbatim(tmp_path):
+    # A schema-1 and a schema-2 line already in the log survive an append
+    # byte-for-byte: the old file bytes are an exact prefix of the new
+    # file, with exactly one line appended.
+    artifact = _golden("export_golden_artifact.json")
+    artifact["fixtures"] = [artifact["fixtures"][0]]
+    validate_artifact(artifact)
+
+    old_live_fixture = json.loads(
+        json.dumps(artifact["fixtures"][0])
+    )
+    old_live_fixture["match_id"] = "old-live"
+    old_live_fixture["scheduled_at"] = "2026-01-02T12:00:00"
+    live_entry = build_entry(artifact, old_live_fixture)
+
+    old_retro_fixture = json.loads(
+        json.dumps(artifact["fixtures"][0])
+    )
+    old_retro_fixture["match_id"] = "old-retro"
+    old_retro_fixture["scheduled_at"] = "2026-01-03T12:00:00"
+    retro_entry = build_retrospective_entry(
+        old_retro_fixture,
+        logged_at="2026-12-18T12:00:00",
+        model_version="retro-m",
+        dataset_version="v1",
+        cutoff="2026-01-02T00:00:00",
+        provenance={"train_before": "2026-01-02"},
+    )
+
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir(parents=True)
+    log_path = version_dir / "forecast_log.jsonl"
+    old_text = "".join(
+        json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n"
+        for entry in (live_entry, retro_entry)
+    )
+    log_path.write_text(old_text, encoding="utf-8")
+    before = log_path.read_bytes()
+
+    _write_predictions(tmp_path, artifact)
+    assert main(["--version", "v1", "--output-dir", str(tmp_path)]) == 0
+
+    after = log_path.read_bytes()
+    assert after.startswith(before)
+    new_lines = after[len(before):].decode("utf-8").splitlines()
+    assert len(new_lines) == 1
+    entries = read_log(log_path)
+    assert entries[:2] == [live_entry, retro_entry]
+    assert len(entries) == 3
