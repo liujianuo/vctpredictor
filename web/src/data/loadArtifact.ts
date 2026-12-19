@@ -377,7 +377,21 @@ export interface MapComparison {
 export interface Comparison {
   /** "top_veto" | "greedy" | null (typed as string | null: Q1). */
   veto_reference: string | null;
-  /** Per-actual-step match flags, or null when the veto is null. */
+  /**
+   * The reference predicted veto with each reversed stage's two steps
+   * swapped to line up with the team that actually acted; list position
+   * is the row (v4).
+   */
+  veto_aligned_actions: VetoAction[] | null;
+  /**
+   * Parallel to veto_aligned_actions: true where the row was reordered
+   * within its stage (v4).
+   */
+  veto_step_swapped: boolean[] | null;
+  /**
+   * Per-actual-step match flags against veto_aligned_actions, or null
+   * when the veto is null.
+   */
   veto_step_matches: boolean[] | null;
   /** Count of true entries in veto_step_matches, or null. */
   veto_steps_matched: number | null;
@@ -442,7 +456,7 @@ export interface CompletedFixture {
 
 /** Top-level artifact written atomically by the export driver (§5.3). */
 export interface Artifact {
-  /** Wire contract version (3 for this schema). */
+  /** Wire contract version (4 for this schema). */
   contract_version: number;
   /** ISO-8601 export run time (== as_of_date). */
   generated_at: string;

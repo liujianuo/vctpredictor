@@ -12,6 +12,7 @@ import type { Artifact, CompletedFixture } from "@/data/loadArtifact";
 
 import { FORECAST_KIND_COPY } from "./ForecastKindBadge";
 import { ResultDetailView } from "./ResultDetailView";
+import { vetoStepText } from "./resultFormat";
 
 /**
  * Reads one committed presentation fixture from the repo-root corpus.
@@ -183,6 +184,8 @@ describe("ResultDetailView — malformed or edge-case clones", () => {
     clone.result.veto = null;
     const comparison = comparisonOf(clone);
     comparison.veto_reference = null;
+    comparison.veto_aligned_actions = null;
+    comparison.veto_step_swapped = null;
     comparison.veto_step_matches = null;
     comparison.veto_steps_matched = null;
     comparison.actual_veto_rank = null;
@@ -218,6 +221,70 @@ describe("ResultDetailView — malformed or edge-case clones", () => {
     expect(text).toContain("Retrospective");
     expect(text).toContain(FORECAST_KIND_COPY.retrospective.explanation);
     expect(text).toContain("trained only on matches before 2026-08-30");
+  });
+
+  it("renders the predicted veto from veto_aligned_actions", () => {
+    const clone = cloneResult(RESULT_9201);
+    const comparison = comparisonOf(clone);
+    if (comparison.veto_aligned_actions === null) {
+      throw new Error("expected 9201 to carry veto_aligned_actions");
+    }
+    const aligned = comparison.veto_aligned_actions;
+    const first = aligned[0];
+    aligned[0] = aligned[1];
+    aligned[1] = first;
+    comparison.veto_step_swapped = [
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ];
+    const { container } = render(
+      <ResultDetailView result={clone} headings />,
+    );
+    const rows = container.querySelectorAll("li[data-step-swapped]");
+    expect(rows[0]?.textContent).toContain(vetoStepText(aligned[0]));
+    expect(
+      container.querySelectorAll('li[data-step-swapped="true"]'),
+    ).toHaveLength(2);
+    const text = container.textContent ?? "";
+    expect(text.split("(reordered within stage)")).toHaveLength(3);
+    expect(
+      container.querySelector("[data-veto-aligned-note]"),
+    ).not.toBeNull();
+  });
+
+  it("omits the aligned note when no stage was swapped", () => {
+    const clone = cloneResult(RESULT_9201);
+    const comparison = comparisonOf(clone);
+    if (comparison.veto_aligned_actions === null) {
+      throw new Error("expected 9201 to carry veto_aligned_actions");
+    }
+    comparison.veto_step_swapped = comparison.veto_aligned_actions.map(
+      () => false,
+    );
+    const { container } = render(
+      <ResultDetailView result={clone} headings />,
+    );
+    expect(
+      container.querySelector("[data-veto-aligned-note]"),
+    ).toBeNull();
+    expect(
+      container.querySelectorAll('li[data-step-swapped="true"]'),
+    ).toHaveLength(0);
+  });
+
+  it("throws when a recorded veto has no veto_aligned_actions", () => {
+    const clone = cloneResult(RESULT_9201);
+    const comparison = comparisonOf(clone);
+    comparison.veto_aligned_actions = null;
+    comparison.veto_step_swapped = null;
+    expect(() =>
+      render(<ResultDetailView result={clone} headings />),
+    ).toThrow(/no veto_aligned_actions/);
   });
 
   it("throws when comparison.maps is not parallel to result.maps", () => {

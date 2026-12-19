@@ -7,10 +7,12 @@
  * the methodology's past-forecasts section.
  *
  * Every derived value comes from the wire (`result`, `forecast`,
- * `comparison`); nothing is recomputed here except display formatting and
- * the pure selection of the predicted veto by `comparison.veto_reference`
- * (D5). The component throws on a malformed record so a bad artifact fails
- * the static-export build rather than rendering a misleading page.
+ * `comparison`); nothing is recomputed here except display formatting.
+ * The predicted veto rows come from `comparison.veto_aligned_actions`,
+ * already stage-aligned in Python (P35), and `comparison.veto_reference`
+ * only selects the intro text and top-veto probability (D5). The component
+ * throws on a malformed record so a bad artifact fails the static-export
+ * build rather than rendering a misleading page.
  */
 
 import Link from "next/link";
@@ -409,7 +411,8 @@ interface VetoBlockProps {
  * @returns The veto `<section>`; when the result has no recorded veto it
  *   contains only the not-recorded sentence.
  * @throws Error — when `veto_reference` is `"top_veto"` but
- *   `forecast.top_vetos` is empty, or propagated from `vetoStepText` and
+ *   `forecast.top_vetos` is empty, when a recorded veto has no
+ *   `veto_aligned_actions`, or propagated from `vetoStepText` and
  *   `formatPercent`.
  */
 function VetoBlock({
@@ -432,7 +435,6 @@ function VetoBlock({
     );
   }
 
-  let predictedActions: VetoStepLike[];
   let intro: string;
   if (comparison.veto_reference === "top_veto") {
     const top = forecast.top_vetos[0];
@@ -441,7 +443,6 @@ function VetoBlock({
         `ResultDetailView: match ${result.match_id} has veto_reference "top_veto" but no top_vetos`,
       );
     }
-    predictedActions = top.actions;
     intro =
       "Predicted: the model's single most likely veto (" +
       `${formatPercent(
@@ -449,9 +450,17 @@ function VetoBlock({
       )} of all sequences). Exact vetos are rarely predicted in full, ` +
       "so the useful signal is how many steps matched.";
   } else {
-    predictedActions = forecast.overall.greedy_veto;
     intro = "Predicted: the model's step-by-step most likely veto.";
   }
+  const predictedActions: VetoStepLike[] | null =
+    comparison.veto_aligned_actions;
+  if (predictedActions === null) {
+    throw new Error(
+      `ResultDetailView: match ${result.match_id} has a veto but no veto_aligned_actions`,
+    );
+  }
+  const swapped = comparison.veto_step_swapped;
+  const anySwapped = swapped?.some(Boolean) ?? false;
 
   let summary =
     `${comparison.veto_steps_matched} of ${actualVeto.length} steps ` +
@@ -473,6 +482,14 @@ function VetoBlock({
     <section aria-labelledby="result-veto">
       <SectionHeading id="result-veto" label="Veto" headings={headings} />
       <p className="text-sm text-muted">{intro}</p>
+      {anySwapped ? (
+        <p className="text-sm text-muted" data-veto-aligned-note="true">
+          {"Teams act in pairs (both ban, then both pick, and so on). " +
+            "Where the model had the two teams of a pair in the other " +
+            "order, its two steps are swapped so each row lines up " +
+            "with the team that actually acted."}
+        </p>
+      ) : null}
       <p>{summary}</p>
       <ol className="flex flex-col">
         {Array.from({ length: stepCount }, (_, i) => {
@@ -481,14 +498,24 @@ function VetoBlock({
             <li
               key={i}
               data-step-match={flag ? "true" : "false"}
+              data-step-swapped={swapped?.[i] ? "true" : "false"}
               className="grid grid-cols-1 gap-x-4 border-b border-border py-2 text-sm sm:grid-cols-[3rem_1fr_1fr_6rem]"
             >
               <span className="text-muted">Step {i + 1}</span>
               <span>
                 <span className="text-muted">Predicted: </span>
-                {i < predictedActions.length
-                  ? vetoStepText(predictedActions[i])
-                  : "—"}
+                {i < predictedActions.length ? (
+                  <>
+                    {vetoStepText(predictedActions[i])}
+                    {swapped?.[i] ? (
+                      <span className="text-xs text-muted">
+                        {" (reordered within stage)"}
+                      </span>
+                    ) : null}
+                  </>
+                ) : (
+                  "—"
+                )}
               </span>
               <span>
                 <span className="text-muted">Actual: </span>
