@@ -303,8 +303,9 @@ def match_days(matches_df, event_name) -> list[tuple[str, list[dict]]]:
     Returns:
         A list of ``(day_iso, matches)`` tuples where each match dict
         has ``match_id``, ``event_name``, ``team1_id``, ``team2_id``,
-        ``best_of`` and ``scheduled_at`` (ISO seconds), with ids as
-        strings.
+        ``best_of``, ``scheduled_at`` (ISO seconds) and the optional
+        ``series_stage`` (``None`` when the column is absent or the
+        value is NA; M47.1d), with ids as strings.
 
     Raises:
         ValueError: If the event has zero completed rows.
@@ -335,6 +336,13 @@ def match_days(matches_df, event_name) -> list[tuple[str, list[dict]]]:
     rows: list[tuple[pd.Timestamp, str, dict]] = []
     for (_, row), parsed in zip(selected.iterrows(), parsed_dates):
         day = parsed.date().isoformat()
+        if "series_stage" in matches_df.columns:
+            raw_stage = row["series_stage"]
+            series_stage = (
+                None if pd.isna(raw_stage) else str(raw_stage)
+            )
+        else:
+            series_stage = None
         rows.append(
             (
                 parsed,
@@ -348,6 +356,7 @@ def match_days(matches_df, event_name) -> list[tuple[str, list[dict]]]:
                     "scheduled_at": parsed.isoformat(
                         timespec="seconds"
                     ),
+                    "series_stage": series_stage,
                 },
             )
         )
@@ -746,8 +755,9 @@ def predict_day(
     """Predict one day's matches and build retrospective log entries.
 
     Builds one :class:`drivers.predict.Predictor` for the day, calls
-    :meth:`Predictor.predict` with the ``<day>T00:00:00`` as-of cutoff
-    and the event name, assembles and validates each contract fixture,
+    :meth:`Predictor.predict` with the ``<day>T00:00:00`` as-of cutoff,
+    the event name and the match's ``series_stage`` (M47.1d),
+    assembles and validates each contract fixture,
     and builds a schema-2 retrospective entry with the exact provenance
     key set. Per-match failures in
     :data:`drivers.export_predictions.PER_FIXTURE_ERRORS` or
@@ -823,6 +833,7 @@ def predict_day(
                 ],
                 team_a_id=str(match["team1_id"]),
                 team_b_id=str(match["team2_id"]),
+                series_stage=match.get("series_stage"),
             )
             result = predictor.predict(
                 spec.team_a_id,
@@ -832,6 +843,7 @@ def predict_day(
                 cutoff,
                 top_n=knobs["top_n"],
                 event_name=spec.event,
+                series_stage=spec.series_stage,
             )
             fixture = export_predictions.build_fixture(
                 result, spec, team_names, thresholds=thresholds

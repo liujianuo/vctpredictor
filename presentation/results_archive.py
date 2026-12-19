@@ -64,6 +64,11 @@ MATCH_COLUMNS = (
     "status",
 )
 
+# Optional additive match columns (M47.1d): emitted only when present
+# in the source matches table, and filled with None on parse when a
+# row lacks them.
+OPTIONAL_MATCH_COLUMNS = ("series_stage",)
+
 # Columns that carry match/team ids and must be strings in the payload.
 _MATCH_ID_COLUMNS = ("match_id", "team1_id", "team2_id")
 
@@ -152,7 +157,11 @@ def build_archive_payload(
 
     Args:
         matches_df: The source matches table (must carry every
-            :data:`MATCH_COLUMNS` column).
+            :data:`MATCH_COLUMNS` column). Each
+            :data:`OPTIONAL_MATCH_COLUMNS` column present is emitted
+            as ``_json_native(row[col])`` (NA becomes ``None``);
+            absent optional columns are omitted so the payload stays
+            byte-identical to before.
         maps_df: The source maps table (every column is archived).
         veto_df: The source veto-actions table (every column is
             archived).
@@ -195,6 +204,9 @@ def build_archive_payload(
             column: _json_native(row[column])
             for column in MATCH_COLUMNS
         }
+        for column in OPTIONAL_MATCH_COLUMNS:
+            if column in matches_df.columns:
+                converted[column] = _json_native(row[column])
         match_id = str(converted["match_id"])
         if converted["status"] != "completed":
             raise ValueError(
@@ -375,7 +387,9 @@ def parse_archive(payload: dict) -> ResultsArchive:
     Raises:
         ValueError: If the top-level key set is not exactly
             :data:`ARCHIVE_KEYS`; if ``archive_schema`` is not ``1``;
-            if a match row misses a :data:`MATCH_COLUMNS` key; if
+            if a match row misses a :data:`MATCH_COLUMNS` key; if a
+            match row's optional ``series_stage`` is neither a string
+            nor ``None``; if
             ``match_id`` values repeat; if a match is not ``completed``;
             if a map/veto row references an unarchived match; if an
             ``abbreviation_to_id`` entry does not resolve to the match's
@@ -430,11 +444,21 @@ def parse_archive(payload: dict) -> ResultsArchive:
                 f"archive match {match_id!r} has status "
                 f"{row['status']!r}, expected 'completed'"
             )
+        if "series_stage" in row:
+            stage = row["series_stage"]
+            if stage is not None and not isinstance(stage, str):
+                raise ValueError(
+                    f"archive match {match_id!r} series_stage must "
+                    f"be a string or null, got {stage!r}"
+                )
         pairs[match_id] = {
             str(row["team1_id"]),
             str(row["team2_id"]),
         }
-        raw_match_rows.append(dict(row))
+        row_copy = dict(row)
+        for column in OPTIONAL_MATCH_COLUMNS:
+            row_copy.setdefault(column, None)
+        raw_match_rows.append(row_copy)
 
     map_rows = payload["maps"]
     if not isinstance(map_rows, list):
@@ -512,12 +536,13 @@ def parse_archive(payload: dict) -> ResultsArchive:
             )
         no_forecast_notes[match_id] = str(note)
 
+    all_columns = list(MATCH_COLUMNS) + list(OPTIONAL_MATCH_COLUMNS)
     if raw_match_rows:
         matches_df = pd.DataFrame(
-            raw_match_rows, columns=list(MATCH_COLUMNS)
+            raw_match_rows, columns=all_columns
         )
     else:
-        matches_df = pd.DataFrame(columns=list(MATCH_COLUMNS))
+        matches_df = pd.DataFrame(columns=all_columns)
     matches_df = _coerce_id_columns(
         matches_df, _MATCH_ID_COLUMNS
     )
