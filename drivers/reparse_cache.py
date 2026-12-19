@@ -1,14 +1,17 @@
-"""Offline backfill driver: re-parse cached matches for player IDs (M43a).
+"""Offline backfill driver: re-parse cached matches for player IDs and
+series stage (M43a, M47.1d).
 
 Runs :func:`scraper.vlr.reparse_cached_matches` over the local SQLite
 page/match cache and logs the resulting :class:`ReparseSummary`. It
 never fetches from the network — every row is re-parsed from its
 already-cached page HTML, so an existing cache gains the M43a
-``player_id`` column without a single request to vlr.gg.
+``player_id`` column and the M47.1d ``series_stage`` field without a
+single request to vlr.gg.
 
 Runbook: ``python -m drivers.reparse_cache``, then
 ``scripts/pipeline.sh retrain`` (materialise then emits ``player_id``
-and ``report.json`` gains ``player_rows_missing_id``).
+and ``series_stage``; ``report.json`` gains
+``player_rows_missing_id``).
 
 Exit codes:
 
@@ -50,7 +53,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Re-parse every cached match from its cached page HTML to "
-            "populate player_id, without touching the network."
+            "backfill player_id and series_stage (M47.1d), without "
+            "touching the network."
         )
     )
     parser.add_argument(
@@ -65,7 +69,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the player-ID reparse backfill and return its exit code.
+    """Run the player-ID/series-stage reparse backfill and return the
+    exit code.
 
     Args:
         argv: The argument list; ``None`` uses ``sys.argv[1:]``.

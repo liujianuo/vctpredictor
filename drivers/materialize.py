@@ -105,6 +105,7 @@ MATCHES_COLUMNS = (
     "status",
     SEASON_COL,
     REGION_COL,
+    "series_stage",
 )
 MAPS_COLUMNS = (
     "match_id",
@@ -420,7 +421,9 @@ def build_matches_table(
     so pandas does not re-interpret the timezone. Columns follow
     ``MATCHES_COLUMNS`` in exactly that order.
 
-    M44 adds the two trailing ``season`` and ``region`` columns. The
+    M44 adds the ``season`` and ``region`` columns, and M47.1d appends
+    the trailing ``series_stage`` column (the match's normalised vlr
+    stage label, or ``None`` when absent). The
     season is derived once per match by :func:`utils.season.derive_season`
     (the event-name year token, then the match date's year, then null)
     and written as a nullable ``Int64``; ``region`` is the constant
@@ -447,7 +450,8 @@ def build_matches_table(
         dataframe has one row per match with columns ``MATCHES_COLUMNS``
         (``match_id, url, event_name, date, team1_name, team1_id,
         team2_name, team2_id, team1_score, team2_score, best_of,
-        status, season, region``), and ``season_derivation`` is a dict
+        status, season, region, series_stage``), and
+        ``season_derivation`` is a dict
         with keys ``event_name``, ``date``, ``missing`` and ``mismatch``
         counting how each row's season was derived (and how many
         token/date disagreements were seen). Missing optional values
@@ -519,6 +523,7 @@ def build_matches_table(
                 "status": match.status,
                 SEASON_COL: season,
                 REGION_COL: row_region,
+                "series_stage": match.series_stage,
             }
         )
     df = pd.DataFrame(rows, columns=MATCHES_COLUMNS)
