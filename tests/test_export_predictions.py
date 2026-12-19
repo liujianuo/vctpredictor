@@ -40,7 +40,13 @@ from jsonschema.exceptions import ValidationError
 from drivers import export_predictions as ep
 from drivers import model_provenance, predict
 from models.greedy_veto_simulator import SimulatedVetoAction
-from presentation import contract, forecast_log, metrics, narrative
+from presentation import (
+    contract,
+    forecast_log,
+    metrics,
+    narrative,
+    results_archive,
+)
 from tests._presentation_fixture_builders import (
     _load_matches_table_stub,
     _make_actions,
@@ -2452,3 +2458,352 @@ def test_main_malformed_forecast_log_is_fatal(tmp_path, monkeypatch):
             stub,
         )
     assert not (version_dir / "predictions.json").exists()
+
+
+# --------------------------------------------------------------------------
+# P32 results archive wiring
+# --------------------------------------------------------------------------
+
+
+def _archive_frame_row(match_id, **overrides):
+    """Build one archive match row dict with completed defaults.
+
+    Args:
+        match_id: The match id string.
+        **overrides: Fields overriding the defaults.
+
+    Returns:
+        A dict carrying every archive match column.
+
+    Raises:
+        Nothing.
+    """
+    row = {
+        "match_id": match_id,
+        "event_name": "Valorant Champions 2026",
+        "date": "2026-09-24T05:00:00",
+        "team1_id": "A",
+        "team1_name": "Archive Team A",
+        "team2_id": "B",
+        "team2_name": "Archive Team B",
+        "team1_score": 2,
+        "team2_score": 0,
+        "best_of": "Bo3",
+        "status": "completed",
+    }
+    row.update(overrides)
+    return row
+
+
+def _write_test_archive(tmp_path, match_ids=("777",), **kwargs):
+    """Write a minimal valid results archive under tmp_path/v1.
+
+    Args:
+        tmp_path: The pytest tmp dir.
+        match_ids: The archived match ids to include.
+        **kwargs: Overrides forwarded to the match/map row builders
+            (``matches``, ``maps``, ``abbrev``, ``notes``).
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If the archive file cannot be written.
+    """
+    matches_rows = kwargs.get(
+        "matches",
+        [_archive_frame_row(mid) for mid in match_ids],
+    )
+    maps_rows = kwargs.get(
+        "maps",
+        [
+            {
+                "match_id": match_ids[0],
+                "map_index": 0,
+                "map_name": "Ascent",
+                "team1_score": 13,
+                "team2_score": 5,
+            }
+        ],
+    )
+    veto_rows = kwargs.get("veto", [])
+    abbrev = kwargs.get("abbrev", {})
+    notes = kwargs.get("notes", {})
+    payload = results_archive.build_archive_payload(
+        pd.DataFrame(matches_rows),
+        pd.DataFrame(maps_rows),
+        pd.DataFrame(
+            veto_rows,
+            columns=[
+                "match_id",
+                "step_index",
+                "team",
+                "action",
+                "map_name",
+            ],
+        ),
+        abbrev,
+        match_ids=list(match_ids),
+        source={
+            "version": "world2026",
+            "event_names": ["Valorant Champions 2026"],
+            "tables_sha256": {
+                "matches.parquet": "m",
+                "maps.parquet": "p",
+                "veto_actions.parquet": "v",
+            },
+        },
+        no_forecast_notes=notes,
+    )
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    (version_dir / "results_archive.json").write_text(
+        results_archive.serialize_archive(payload),
+        encoding="utf-8",
+    )
+
+
+def _retrospective_log_entry(match_id, cutoff, scheduled_at):
+    """Build a schema-2 retrospective entry for a synthetic fixture.
+
+    Args:
+        match_id: The fixture match id.
+        cutoff: The retrospective cutoff ISO string.
+        scheduled_at: The fixture scheduled-at ISO string.
+
+    Returns:
+        The schema-2 log entry dict.
+
+    Raises:
+        ValueError: If the cutoff is not before scheduled_at.
+    """
+    team_names = {"A": "Archive Team A", "B": "Archive Team B"}
+    fixture = ep.build_fixture(
+        _make_result(),
+        _make_spec(
+            match_id,
+            event="Valorant Champions 2026",
+            scheduled_at=scheduled_at,
+            team_a_id="A",
+            team_b_id="B",
+        ),
+        team_names,
+    )
+    return forecast_log.build_retrospective_entry(
+        fixture,
+        logged_at="2026-12-18T12:00:00",
+        model_version="retro-world2026-2026-09-24-abcdef123456",
+        dataset_version="world2026",
+        cutoff=cutoff,
+        provenance={"train_before": cutoff[:10]},
+    )
+
+
+def _write_log_entries(tmp_path, entries):
+    """Write parsed entries to tmp_path/v1/forecast_log.jsonl.
+
+    Args:
+        tmp_path: The pytest tmp dir.
+        entries: The entry dicts to write, one per line.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If the log file cannot be written.
+    """
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    text = "".join(
+        json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n"
+        for entry in entries
+    )
+    (version_dir / "forecast_log.jsonl").write_text(
+        text, encoding="utf-8"
+    )
+
+
+def test_export_results_archive_match_with_retrospective_forecast(
+    tmp_path, monkeypatch
+):
+    # An archived match absent from the version matches table is built
+    # from the archive and gets its schema-2 retrospective forecast.
+    _write_test_archive(tmp_path, match_ids=("777",))
+    entry = _retrospective_log_entry(
+        "777",
+        cutoff="2026-09-24T00:00:00",
+        scheduled_at="2026-09-24T05:00:00",
+    )
+    _write_log_entries(tmp_path, [entry])
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ())
+    matches_df = _export_matches_df([{"match_id": "0"}])
+    records, counts = ep.export_results(
+        matches_df,
+        {"A": "Version Team A", "B": "Version Team B"},
+        output_dir=tmp_path,
+        version="v1",
+    )
+    assert counts == {
+        "results": 1,
+        "results_no_forecast": 0,
+        "results_failed": 0,
+    }
+    record = records[0]
+    assert record["match_id"] == "777"
+    assert record["forecast"]["forecast_kind"] == "retrospective"
+    assert record["forecast"]["cutoff"] == "2026-09-24T00:00:00"
+    assert record["comparison"] is not None
+    assert record["team_a"]["name"] == "Archive Team A"
+    assert record["result"]["maps"][0]["map_name"] == "Ascent"
+    contract.validate_completed_fixture(record)
+
+
+def test_export_results_archive_match_without_entry_is_no_forecast(
+    tmp_path, monkeypatch
+):
+    # An archived match with no log entry is still exported, with
+    # forecast None and reason no_logged_forecast.
+    _write_test_archive(tmp_path, match_ids=("777",))
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ())
+    matches_df = _export_matches_df([{"match_id": "0"}])
+    records, counts = ep.export_results(
+        matches_df,
+        {"A": "Version Team A", "B": "Version Team B"},
+        output_dir=tmp_path,
+        version="v1",
+    )
+    assert counts == {
+        "results": 1,
+        "results_no_forecast": 1,
+        "results_failed": 0,
+    }
+    record = records[0]
+    assert record["match_id"] == "777"
+    assert record["forecast"] is None
+    assert record["no_forecast_reason"] == "no_logged_forecast"
+
+
+def test_export_results_archive_authoritative_over_version_table(
+    tmp_path, monkeypatch
+):
+    # The same id in both the archive and matches_df is built once from
+    # the archive (its team names win) and lazily loads nothing.
+    def boom(*args, **kwargs):
+        """Fail if the lazy result table loaders are called.
+
+        Args:
+            *args: Ignored positional arguments.
+            **kwargs: Ignored keyword arguments.
+
+        Returns:
+            Nothing; never returns normally.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("result table loader must not be called")
+
+    monkeypatch.setattr(ep.evaluate, "load_maps_table", boom)
+    monkeypatch.setattr(ep.evaluate, "load_veto_actions_table", boom)
+    _write_test_archive(tmp_path, match_ids=("777",))
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ())
+    matches_df = _export_matches_df(
+        [
+            {
+                "match_id": "777",
+                "event_name": "Valorant Champions 2026",
+                "date": "2026-09-24T05:00:00",
+                "team1_id": "A",
+                "team1_name": "Version Team A",
+                "team2_id": "B",
+                "team2_name": "Version Team B",
+            }
+        ]
+    )
+    records, counts = ep.export_results(
+        matches_df,
+        {"A": "Version Team A", "B": "Version Team B"},
+        output_dir=tmp_path,
+        version="v1",
+    )
+    assert counts == {
+        "results": 1,
+        "results_no_forecast": 1,
+        "results_failed": 0,
+    }
+    assert records[0]["team_a"]["name"] == "Archive Team A"
+    assert records[0]["team_b"]["name"] == "Archive Team B"
+
+
+def test_export_results_without_archive_unchanged(tmp_path, monkeypatch):
+    # Without an archive the version-table path behaves as before, and
+    # nothing in scope still skips the lazy maps/veto loads.
+    def boom(*args, **kwargs):
+        """Fail if the lazy result table loaders are called.
+
+        Args:
+            *args: Ignored positional arguments.
+            **kwargs: Ignored keyword arguments.
+
+        Returns:
+            Nothing; never returns normally.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("result table loader must not be called")
+
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ())
+    monkeypatch.setattr(ep.evaluate, "load_maps_table", boom)
+    monkeypatch.setattr(ep.evaluate, "load_veto_actions_table", boom)
+    matches_df = _export_matches_df([{"match_id": "0"}])
+    records, counts = ep.export_results(
+        matches_df,
+        _team_names(),
+        output_dir=tmp_path,
+        version="v1",
+    )
+    assert records == []
+    assert counts == {
+        "results": 0,
+        "results_no_forecast": 0,
+        "results_failed": 0,
+    }
+
+    monkeypatch.setattr(
+        ep.results, "load_results_scope", lambda: ("Scoped Event",)
+    )
+    _patch_empty_result_tables(monkeypatch)
+    matches_df = _export_matches_df(
+        [{"match_id": "m1", "event_name": "Scoped Event"}]
+    )
+    records, counts = ep.export_results(
+        matches_df,
+        _team_names(),
+        output_dir=tmp_path,
+        version="v1",
+    )
+    assert counts == {
+        "results": 1,
+        "results_no_forecast": 1,
+        "results_failed": 0,
+    }
+    assert records[0]["no_forecast_reason"] == "no_logged_forecast"
+
+
+def test_export_results_malformed_archive_raises(tmp_path, monkeypatch):
+    # A malformed archive is fatal, like a malformed log.
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    (version_dir / "results_archive.json").write_text(
+        "{not json\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ())
+    matches_df = _export_matches_df([{"match_id": "0"}])
+    with pytest.raises(ValueError):
+        ep.export_results(
+            matches_df,
+            _team_names(),
+            output_dir=tmp_path,
+            version="v1",
+        )

@@ -296,6 +296,18 @@ never written into the artifact (§8):
   ``evaluation/``, ``presentation/`` may not, and
   ``verify_team_abbreviation_map`` is never called (it raises on
   unknown international tags).
+- **D34.** The committed results archive
+  (``<output-dir>/<version>/results_archive.json``, read-only here) is
+  authoritative for its match ids: CI never has the ``world2026``
+  tables, so those ids are always built from the archive's frozen rows,
+  abbreviation maps and team names, and are removed from the
+  version-table selection before maps/veto are lazily loaded. The
+  archive is never written by the export.
+- **D35.** Forecast selection falls back to retrospective schema-2
+  entries via :func:`presentation.forecast_log.result_forecast_for`
+  (live pre-match entry first, then the last retrospective entry whose
+  cutoff precedes the match), so retrospective Champions matches carry
+  ``forecast_kind == "retrospective"`` with no contract change.
 """
 
 from __future__ import annotations
@@ -326,6 +338,7 @@ from presentation import (
     narrative,
     reshape,
     results,
+    results_archive,
 )
 from utils import asof
 from utils.config import ConfigError
@@ -952,6 +965,111 @@ def coverage_diagnostic(
     )
 
 
+def _slice_by_match(df, match_id: str):
+    """Return one match's slice of a result table.
+
+    Args:
+        df: A maps or veto-actions DataFrame.
+        match_id: The match id to select (string form).
+
+    Returns:
+        The rows whose string ``match_id`` equals ``match_id``, or an
+        empty slice when the table is empty or lacks a ``match_id``
+        column.
+
+    Raises:
+        Nothing.
+    """
+    if len(df) > 0 and "match_id" in df.columns:
+        return df[df["match_id"].astype(str) == match_id]
+    return df.iloc[0:0]
+
+
+def _build_result_record(
+    match_id,
+    row,
+    maps_slice,
+    veto_slice,
+    entries,
+    team_names,
+    abbreviation_to_id,
+    counts,
+) -> contract.CompletedFixture | None:
+    """Build, validate and count one completed-match record (D31).
+
+    Shared by the version-table and archive paths of
+    :func:`export_results`: builds the record with
+    :func:`presentation.results.build_completed_fixture`, validates it,
+    degrades a forecast-side failure to ``forecast_invalid`` (D14),
+    logs and counts a remaining failure, and otherwise updates
+    ``counts``. The log messages and counting behaviour are unchanged
+    from the pre-P32 version-table loop.
+
+    Args:
+        match_id: The match id string being built.
+        row: The match row dict (with ``scheduled_at_iso``), or
+            ``None`` to record a missing-row failure.
+        maps_slice: That match's maps-table slice.
+        veto_slice: That match's veto-table slice.
+        entries: The parsed forecast-log entries.
+        team_names: The ``team_id -> display name`` mapping to use.
+        abbreviation_to_id: The per-match veto tag -> team id mapping.
+        counts: The mutable result counts dict updated in place.
+
+    Returns:
+        The validated completed-fixture dict, or ``None`` when the
+        record failed and was counted as ``results_failed``.
+
+    Raises:
+        Nothing; every failure is logged and counted.
+    """
+    try:
+        if row is None:
+            raise ValueError(
+                f"selected match_id {match_id!r} has no matches row"
+            )
+        try:
+            record = results.build_completed_fixture(
+                row,
+                maps_slice,
+                veto_slice,
+                entries,
+                team_names,
+                abbreviation_to_id,
+            )
+            try:
+                contract.validate_completed_fixture(record)
+            except ValidationError as exc:
+                if record["forecast"] is None:
+                    raise
+                raise results.ForecastInvalidError(str(exc)) from exc
+        except results.ForecastInvalidError as exc:
+            logger.warning(
+                "completed match %s has an invalid forecast (%s); "
+                "re-exporting with forecast_invalid",
+                match_id,
+                exc,
+            )
+            record = results.build_completed_fixture(
+                row,
+                maps_slice,
+                veto_slice,
+                entries,
+                team_names,
+                abbreviation_to_id,
+                force_no_forecast_reason="forecast_invalid",
+            )
+            contract.validate_completed_fixture(record)
+    except (ValidationError, ValueError, KeyError) as exc:
+        counts["results_failed"] += 1
+        logger.error("excluding result %s: %s", match_id, exc)
+        return None
+    counts["results"] += 1
+    if record["forecast"] is None:
+        counts["results_no_forecast"] += 1
+    return record
+
+
 def export_results(
     matches_df,
     team_names: Mapping[str, str],
@@ -963,25 +1081,19 @@ def export_results(
 
     Reads the forecast log at
     ``<output_dir>/<version>/forecast_log.jsonl`` first (a malformed log
-    raises, fatal, matching :mod:`drivers.append_forecast_log`), loads
-    the strictly validated ``results_scope`` config, selects the
-    in-scope completed match ids, and — only when at least one id is in
-    scope — lazily loads ``maps.parquet`` and ``veto_actions.parquet``
-    and parses the candidate matches' dates with
-    :func:`utils.asof.parse_date_column`. Each id is built via
-    :func:`presentation.results.build_completed_fixture` with the
-    abbreviation map passed in from
-    ``evaluation.veto_evaluation.TEAM_ABBREVIATION_TO_ID``, then
-    validated with
-    :func:`presentation.contract.validate_completed_fixture`. Per D14,
-    any forecast-side failure (selection, block build/validation,
-    comparison or the frozen-``outcome_order`` check) or a validation
-    failure while a forecast is present logs WARNING and rebuilds with
-    the forecast forced off and reason ``"forecast_invalid"``; any
-    remaining validation failure or a ``ValueError``/``KeyError``
-    building the result logs ERROR, counts ``results_failed`` and
-    excludes that record only. Returned records are sorted newest first
-    via :func:`presentation.results.sort_results`.
+    raises, fatal, matching :mod:`drivers.append_forecast_log`), then
+    reads the optional committed results archive at
+    ``<output_dir>/<version>/results_archive.json`` (a malformed file
+    raises, fatal). The archive is authoritative for its match ids
+    (D34): those ids are removed from the version-table selection, so
+    maps/parquet and veto_actions.parquet are lazily loaded only when at
+    least one non-archived id is in scope. Each in-scope id is built
+    through :func:`_build_result_record`, which applies the D14
+    ``forecast_invalid`` degradation and failure exclusion; archived
+    ids use the archive's frozen rows, team names and abbreviation map,
+    while version-table ids keep the pre-existing behaviour. Returned
+    records are sorted newest first via
+    :func:`presentation.results.sort_results`.
 
     Args:
         matches_df: The materialised matches table.
@@ -998,119 +1110,118 @@ def export_results(
         "results_failed": int}``.
 
     Raises:
-        ValueError: If the forecast log is malformed (propagated from
-            :func:`presentation.forecast_log.read_log`), or the matches
-            table lacks required columns (via
+        ValueError: If the forecast log or results archive is malformed
+            (propagated from :func:`presentation.forecast_log.read_log`
+            / :func:`presentation.results_archive.read_archive`), or the
+            matches table lacks required columns (via
             :func:`utils.asof.require_columns`).
         ConfigError: If the ``results_scope`` config section is missing
             or malformed (propagated from
             :func:`presentation.results.load_results_scope`).
-        FileNotFoundError: If maps/veto tables are needed (some id is in
-            scope) and missing (propagated from ``evaluate``).
+        FileNotFoundError: If maps/veto tables are needed (some
+            non-archived id is in scope) and missing (propagated from
+            ``evaluate``).
     """
-    records: list[contract.CompletedFixture] = []
+    version_dir = Path(output_dir) / version
     counts = {
         "results": 0,
         "results_no_forecast": 0,
         "results_failed": 0,
     }
-    log_path = Path(output_dir) / version / FORECAST_LOG_FILENAME
+    log_path = version_dir / FORECAST_LOG_FILENAME
     entries = forecast_log.read_log(log_path)
+    archive = results_archive.read_archive(
+        version_dir / results_archive.ARCHIVE_FILENAME
+    )
+    archive_ids = set(archive.match_ids) if archive is not None else set()
     event_names = results.load_results_scope()
-    match_ids = results.select_result_match_ids(
+    selected_ids = results.select_result_match_ids(
         matches_df, entries, event_names
     )
-    if not match_ids:
-        return records, counts
-
-    asof.require_columns(
-        matches_df,
-        (
-            "match_id",
-            "event_name",
-            "date",
-            "team1_id",
-            "team2_id",
-            "team1_score",
-            "team2_score",
-            "best_of",
-        ),
-        "matches_df",
-    )
-    id_set = set(match_ids)
-    candidate_mask = matches_df["match_id"].astype(str).isin(id_set)
-    candidate_df = matches_df[candidate_mask]
-    parsed_dates = asof.parse_date_column(candidate_df["date"])
-    rows_by_id: dict[str, dict] = {}
-    for (_, row), parsed in zip(candidate_df.iterrows(), parsed_dates):
-        row_dict = row.to_dict()
-        row_dict["scheduled_at_iso"] = parsed.isoformat(timespec="seconds")
-        rows_by_id.setdefault(str(row["match_id"]), row_dict)
-    maps_df = evaluate.load_maps_table(Path(output_dir), version)
-    veto_df = evaluate.load_veto_actions_table(Path(output_dir), version)
-    has_maps_id = "match_id" in maps_df.columns
-    has_veto_id = "match_id" in veto_df.columns
-    for match_id in match_ids:
-        try:
-            row = rows_by_id.get(match_id)
-            if row is None:
-                raise ValueError(
-                    f"selected match_id {match_id!r} has no matches row"
-                )
-            if len(maps_df) > 0 and has_maps_id:
-                maps_slice = maps_df[
-                    maps_df["match_id"].astype(str) == match_id
-                ]
-            else:
-                maps_slice = maps_df.iloc[0:0]
-            if len(veto_df) > 0 and has_veto_id:
-                veto_slice = veto_df[
-                    veto_df["match_id"].astype(str) == match_id
-                ]
-            else:
-                veto_slice = veto_df.iloc[0:0]
-            try:
-                record = results.build_completed_fixture(
-                    row,
-                    maps_slice,
-                    veto_slice,
-                    entries,
-                    team_names,
-                    veto_evaluation.TEAM_ABBREVIATION_TO_ID,
-                )
-                try:
-                    contract.validate_completed_fixture(record)
-                except ValidationError as exc:
-                    if record["forecast"] is None:
-                        raise
-                    raise results.ForecastInvalidError(str(exc)) from exc
-            except results.ForecastInvalidError as exc:
-                logger.warning(
-                    "completed match %s has an invalid forecast (%s); "
-                    "re-exporting with forecast_invalid",
-                    match_id,
-                    exc,
-                )
-                record = results.build_completed_fixture(
-                    row,
-                    maps_slice,
-                    veto_slice,
-                    entries,
-                    team_names,
-                    veto_evaluation.TEAM_ABBREVIATION_TO_ID,
-                    force_no_forecast_reason="forecast_invalid",
-                )
-                contract.validate_completed_fixture(record)
-        except (ValidationError, ValueError, KeyError) as exc:
-            counts["results_failed"] += 1
-            logger.error("excluding result %s: %s", match_id, exc)
-            continue
-        records.append(record)
-        counts["results"] += 1
-        if record["forecast"] is None:
-            counts["results_no_forecast"] += 1
-    return results.sort_results(records), counts
-
+    match_ids = [
+        match_id
+        for match_id in selected_ids
+        if match_id not in archive_ids
+    ]
+    version_records: list[contract.CompletedFixture] = []
+    if match_ids:
+        asof.require_columns(
+            matches_df,
+            (
+                "match_id",
+                "event_name",
+                "date",
+                "team1_id",
+                "team2_id",
+                "team1_score",
+                "team2_score",
+                "best_of",
+            ),
+            "matches_df",
+        )
+        id_set = set(match_ids)
+        candidate_mask = matches_df["match_id"].astype(str).isin(id_set)
+        candidate_df = matches_df[candidate_mask]
+        parsed_dates = asof.parse_date_column(candidate_df["date"])
+        rows_by_id: dict[str, dict] = {}
+        for (_, row), parsed in zip(
+            candidate_df.iterrows(), parsed_dates
+        ):
+            row_dict = row.to_dict()
+            row_dict["scheduled_at_iso"] = parsed.isoformat(
+                timespec="seconds"
+            )
+            rows_by_id.setdefault(str(row["match_id"]), row_dict)
+        maps_df = evaluate.load_maps_table(Path(output_dir), version)
+        veto_df = evaluate.load_veto_actions_table(
+            Path(output_dir), version
+        )
+        for match_id in match_ids:
+            record = _build_result_record(
+                match_id,
+                rows_by_id.get(match_id),
+                _slice_by_match(maps_df, match_id),
+                _slice_by_match(veto_df, match_id),
+                entries,
+                team_names,
+                veto_evaluation.TEAM_ABBREVIATION_TO_ID,
+                counts,
+            )
+            if record is not None:
+                version_records.append(record)
+    archive_records: list[contract.CompletedFixture] = []
+    if archive is not None:
+        parsed_archive_dates = asof.parse_date_column(
+            archive.matches_df["date"]
+        )
+        archive_rows_by_id: dict[str, dict] = {}
+        for (_, row), parsed in zip(
+            archive.matches_df.iterrows(), parsed_archive_dates
+        ):
+            row_dict = row.to_dict()
+            row_dict["scheduled_at_iso"] = parsed.isoformat(
+                timespec="seconds"
+            )
+            archive_rows_by_id.setdefault(
+                str(row["match_id"]), row_dict
+            )
+        archive_team_names = reshape.build_team_name_map(
+            archive.matches_df
+        )
+        for match_id in archive.match_ids:
+            record = _build_result_record(
+                match_id,
+                archive_rows_by_id.get(match_id),
+                _slice_by_match(archive.maps_df, match_id),
+                _slice_by_match(archive.veto_df, match_id),
+                entries,
+                archive_team_names,
+                archive.abbreviation_to_id.get(match_id, {}),
+                counts,
+            )
+            if record is not None:
+                archive_records.append(record)
+    return results.sort_results(version_records + archive_records), counts
 
 def export_fixtures(
     predictor,
