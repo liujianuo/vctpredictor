@@ -500,6 +500,8 @@ def predict_series_outcome_via_veto_marginalization(
     n_samples,
     rng: np.random.Generator,
     map_pool=None,
+    *,
+    series_stage: str | None = None,
 ) -> VetoMarginalizedSeriesPrediction:
     """Predict a series scoreline distribution by veto marginalisation (M31).
 
@@ -517,8 +519,8 @@ def predict_series_outcome_via_veto_marginalization(
 
     Args:
         team1_id: The queried team1's stable id ("A" in the series
-            scoreline vocabulary and the even-step veto actor; passed
-            to the sampler as ``team_a_id``).
+            scoreline vocabulary and side A of the veto actor order;
+            passed to the sampler as ``team_a_id``).
         team2_id: The queried team2's stable id ("B"; passed to the
             sampler as ``team_b_id``).
         best_of: The series length as the ``"Bo<N>"`` string (e.g.
@@ -551,6 +553,11 @@ def predict_series_outcome_via_veto_marginalization(
             ``None`` (the default) resolves the active era's pool from
             ``config.json`` on ``date``'s calendar date (passed
             through to the sampler unchanged).
+        series_stage: The raw vlr series-stage label, or ``None``
+            (keyword-only, default ``None``); forwarded to the sampler
+            as ``series_stage=series_stage`` (M47.1d: a Bo5 Grand
+            Final uses the A A A B A B advantage actor order, every
+            other format/stage alternates).
 
     Returns:
         A :class:`VetoMarginalizedSeriesPrediction` whose
@@ -565,7 +572,8 @@ def predict_series_outcome_via_veto_marginalization(
         ValueError: If ``best_of`` is malformed (from
             :func:`_parse_best_of`); if the sampler rejects any input
             (invalid ``n_samples``, missing predictor key, wrong-size
-            or duplicate pool, malformed predictor vector — all
+            or duplicate pool, non-str/``None`` ``series_stage``,
+            malformed predictor vector — all
             propagated from
             :func:`models.ancestral_veto_sampler.sample_veto_sequences`);
             if the sum of the samples' ``sequence_probability`` values
@@ -593,6 +601,7 @@ def predict_series_outcome_via_veto_marginalization(
         n_samples,
         rng,
         map_pool,
+        series_stage=series_stage,
     )
 
     total_probability = sum(
