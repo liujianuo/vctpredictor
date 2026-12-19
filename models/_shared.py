@@ -72,6 +72,18 @@ plain Elo differential otherwise (the v1 single-region fast path). Both
 builders accept a keyword-only ``region_offset_prior_sd`` (default
 :data:`features.elo.REGION_OFFSET_PRIOR_SD`); passing ``0.0`` disables
 the adjustment.
+
+**Region-strength extended feature set (M48).** After
+:func:`build_feature_matrix`, :func:`build_region_feature_matrix`
+assembles an opt-in wider matrix for a :class:`RegionFeatureSpec`:
+the 13 default columns plus ``region_strength_diff`` (the hierarchical
+as-of ``theta[r1] - theta[r2]`` from ``features.elo``) and optionally
+``cross_elo_differential`` (the row's ``elo_differential`` column when
+the pair is cross-region, else ``0.0``). This extended set is never
+part of :data:`FEATURE_NAMES`; the default builders, drivers and v1
+artifacts are untouched. Only explicit callers (the M49 harness and
+later P37/P38) opt in via :func:`region_feature_names` and
+:data:`M48_FEATURE_SPECS`.
 """
 
 from __future__ import annotations
@@ -80,6 +92,7 @@ import contextlib
 import contextvars
 import math
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -1234,3 +1247,131 @@ def build_feature_matrix(
             first_blood_diff,
         ]
     ).astype(dtype=float, copy=False)
+
+
+REGION_STRENGTH_FEATURE = "region_strength_diff"
+CROSS_ELO_FEATURE = "cross_elo_differential"
+
+
+@dataclass(frozen=True)
+class RegionFeatureSpec:
+    """Specification of one extended region-strength feature set.
+
+    Args:
+        fold_prior_sd: The region-offset prior SD passed as
+            ``region_offset_prior_sd`` into the base
+            :func:`build_feature_matrix` (the folded-in Elo column).
+        tau_all: The hierarchical all-time prior SD in Elo points.
+        tau_season: The hierarchical region-season prior SD in Elo
+            points.
+        include_cross_elo: Whether to append the
+            ``cross_elo_differential`` column.
+
+    Attributes:
+        fold_prior_sd: The base Elo region-offset prior SD.
+        tau_all: The all-time prior SD.
+        tau_season: The season prior SD.
+        include_cross_elo: Whether the cross-Elo column is included.
+
+    Returns:
+        Nothing (a frozen dataclass instance constructed by callers).
+
+    Raises:
+        Nothing (a frozen dataclass with no validation).
+    """
+
+    fold_prior_sd: float
+    tau_all: float
+    tau_season: float
+    include_cross_elo: bool = False
+
+
+M48_FEATURE_SPECS: dict[str, RegionFeatureSpec] = {
+    "m48_sep": RegionFeatureSpec(0.0, 40.0, 30.0),
+    "m48_both": RegionFeatureSpec(50.0, 40.0, 30.0),
+    "m48_sep_wide": RegionFeatureSpec(0.0, 160.0, 120.0),
+    "m48_sep_x": RegionFeatureSpec(0.0, 40.0, 30.0, True),
+}
+
+
+def region_feature_names(
+    spec: RegionFeatureSpec,
+) -> tuple[str, ...]:
+    """Return the ordered feature names for one extended spec.
+
+    Args:
+        spec: The :class:`RegionFeatureSpec` to name.
+
+    Returns:
+        :data:`FEATURE_NAMES` plus ``region_strength_diff``, and
+        ``cross_elo_differential`` when ``spec.include_cross_elo`` is
+        true.
+
+    Raises:
+        Nothing.
+    """
+    names = FEATURE_NAMES + (REGION_STRENGTH_FEATURE,)
+    if spec.include_cross_elo:
+        names = names + (CROSS_ELO_FEATURE,)
+    return names
+
+
+def build_region_feature_matrix(
+    rows_df: pd.DataFrame,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    player_map_stats_df: pd.DataFrame,
+    spec: RegionFeatureSpec,
+) -> np.ndarray:
+    """Build an extended region-strength design matrix for a row table.
+
+    Calls the default :func:`build_feature_matrix` with
+    ``region_offset_prior_sd=spec.fold_prior_sd``, computes the
+    hierarchical region-strength difference with
+    ``features.elo.batched_region_strength_diff``, and optionally adds
+    ``cross_elo_differential`` (the base ``elo_differential`` column
+    masked to cross-region pairs, else ``0.0``). Column order follows
+    :func:`region_feature_names`.
+
+    Args:
+        rows_df: The row table (one row per held-out map).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        player_map_stats_df: The materialised ``player_map_stats``
+            table.
+        spec: The :class:`RegionFeatureSpec` to build.
+
+    Returns:
+        An ``(n, p)`` float numpy array with ``p`` equal to
+        ``len(region_feature_names(spec))``.
+
+    Raises:
+        KeyError: If a table lacks a required column (propagated from
+            :func:`build_feature_matrix` /
+            ``features.elo.batched_region_strength_diff``).
+        ValueError: If any feature computation fails (null/tied
+            scores, invalid hyperparameters, an invalid prior SD/fit,
+            or an unparseable date — all propagated).
+        ConfigError: If a map name is not a string (propagated from
+            :func:`build_feature_matrix`).
+    """
+    base = build_feature_matrix(
+        rows_df,
+        matches_df,
+        maps_df,
+        player_map_stats_df,
+        region_offset_prior_sd=spec.fold_prior_sd,
+    )
+    region_diff = elo.batched_region_strength_diff(
+        rows_df,
+        matches_df,
+        maps_df,
+        tau_all=spec.tau_all,
+        tau_season=spec.tau_season,
+    )
+    columns = [base, region_diff]
+    if spec.include_cross_elo:
+        cross_mask = elo.cross_region_pair_mask(rows_df, matches_df)
+        cross_elo = np.where(cross_mask, base[:, 1], 0.0)
+        columns.append(cross_elo)
+    return np.column_stack(columns).astype(float)
