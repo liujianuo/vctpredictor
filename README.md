@@ -858,6 +858,98 @@ retrospective forecast or archive changed, and v1 is byte-identical.
   factory) with a `RegionFeatureSpec`-like spec. P37/P38 production use
   needs single-row extended support and the P31 promotion gate.
 
+### 6.9 Opponent-adjusted inputs (M48b)
+
+M48b replaces the raw outcome-based strength inputs with as-of expectation
+residuals, as an opt-in feature set extending `m48_sep_wide`; v1 and all
+default builders remain byte-identical. **Recorded milestone only:** no
+production model, `Predictor.predict()`, forecast log, Champions
+retrospective forecast, results archive or `predictions.json` changed.
+
+- **Residual definition.** For each finished past map `j`, the expected
+  side-A win probability `E_j` is the as-of Elo + region-strength
+  probability from `features.elo.batched_expected_win_probability`
+  (tau 160/120 taken from the adopted spec). Win residual is
+  `won_A - E_j` (negated for team2); margin residual is
+  `m_j - gamma_j * x_j` with `m = team1_score - team2_score` (OT rounds
+  included), `x = logit(E_j)`, and `gamma_j` the league as-of
+  through-origin slope over strictly earlier maps
+  `sum(m_i x_i) / sum(x_i^2)` (0 when the denominator <= 1e-12). Both are
+  antisymmetric. Residual sums are shrunk exactly like the raw
+  estimators: `map_win_rate_resid_diff` uses `k = 10` and an unshrunk
+  overall prior (`K_o = 0`, mirroring M13); `signed_margin_resid_diff`
+  uses `k = 5` and overall `K_o = 10` (mirroring M38.3).
+  `resid_form_diff` is the recency-weighted mean of a team's last 10 win
+  residuals strictly before the row date, weights `0.9 ** rank`
+  (rank 0 most recent), denominator `sum(w) + 1.0`. When every
+  `E_j = 0.5` the residual win-rate difference equals the audited M13
+  `batched_map_win_rate_diff`. The as-of contract is strict `<` through
+  `utils.asof`; `features/opponent_adjusted.py` has no sibling feature
+  imports, and composition with `features.elo` happens in
+  `models._shared`.
+- **Arms.** On top of `m48_sep_wide` (lambda 1.0):
+  `m48b_resid` replaces raw `map_win_rate_diff` and `signed_margin_diff`
+  in place (width 14); `m48b_resid_form` appends `resid_form_diff`
+  (width 15); `m48b_resid_both` keeps the raw columns and appends both
+  residual columns (width 16). New presets live in
+  `models._shared.M48B_FEATURE_SPECS`; names come from
+  `opponent_adjusted_feature_names`, and the matrix builder is
+  `build_opponent_adjusted_matrix`. `FEATURE_NAMES`, `build_feature_vector`,
+  `build_region_feature_matrix` and `ordinal_logit` defaults are unchanged.
+- **Adoption rule (pre-registered).** Baseline `m48_sep_wide`;
+  candidates in tie-break order `m48b_resid`, `m48b_resid_form`,
+  `m48b_resid_both`, using the second bootstrap block `bootstrap_m48b`
+  against the baseline (common random numbers). R1 passes when the
+  cross bootstrap `map_log_loss` CI high < 0, or (all CI high < 0 and
+  cross point delta <= 0); R2 cross RPS delta <= 0; R3 international
+  log-loss delta <= 0; R4 within log-loss delta <= +0.001; R5 every
+  international event with baseline cross `n_maps > 0` has cross
+  log-loss delta <= +0.002 (empty event maps are vacuous; task-112
+  review N3 fix also excludes events without baseline cross rows and
+  lists them in `r5_skipped_events`); R6 cross ECE <= baseline. Adopted
+  is the passing candidate with the lowest cross log loss (1e-12 tie to
+  the earlier candidate); none passing gives `adopted = None`,
+  `no_candidate_passed`.
+- **Command and report.**
+  `python -m drivers.evaluate_region_splits --version world2026
+  --sd-grid 0,50 --m48 --m48-arms m48_sep_wide --m48b
+  --dump-predictions <dir> --report-path
+  data/world2026/opponent_adjusted_evaluation_report.json` (untracked;
+  6 configs, 22 windows, ~11.4 min).
+- **Result.** Counts and parity match tasks 111/112 to 6 decimals:
+  22 windows, 1,080 eval maps / 424 matches, 412 series; `sd0` cross
+  0.930508 / within 1.033351, `sd50` cross 0.926640 / within 1.033335,
+  `m48_sep_wide` cross 0.920688 / within 1.033417 / international
+  0.906314 / cross ECE 0.112853, and `m48_decision` adopts
+  `m48_sep_wide` with R1 -0.001288 and `r5_skipped_events == []`. **No
+  M48b arm passes the adoption rule** (`adopted = None`,
+  `no_candidate_passed`): all three fail R1 in both branches (positive
+  cross and all CI highs), R2, R3, R5 on London cross maps and R6; all
+  pass R4 (within log loss improves by 0.00018-0.00051). `m48b_resid`
+  is closest (cross log loss 0.921844, +0.001156 vs baseline, CI
+  [-0.000860, +0.004031]; London delta +0.004338; cross ECE 0.131063).
+  `m48b_resid_form` (0.925837) and `m48b_resid_both` (0.923039) are
+  worse than baseline on cross log loss. China/Americas gaps do not
+  close (China -0.211 -> -0.214/-0.222/-0.220; Americas +0.126 ->
+  +0.128/+0.131/+0.131); within-region slope rises from 0.575 to
+  0.590/0.643/0.605 while cross slope stays compressed (3.226 ->
+  3.395/3.641/3.545). TYLOO vs G2 (match 753454) p(TYLOO) Lotus/Sunset:
+  `sd50` 0.557/0.581, `m48_sep_wide` 0.540/0.565, `m48b_resid`
+  0.545/0.571, `m48b_resid_form` 0.544/0.570, `m48b_resid_both`
+  0.531/0.564. M50a, M50b and P35b therefore build on `m48_sep_wide`.
+  Full tables and commentary are in
+  `tasks/113-opponent-adjusted-inputs/report.md`.
+- **Out of scope inputs.** `acs_form_diff`, `rating_form_diff`,
+  `attack_side_win_rate_diff` and `first_blood_diff` remain raw;
+  residualizing them needs a per-stat expected-value model. M45/M46.5
+  are not built, and arm selection is sequential on the same 2026 eval
+  weeks (2027 is the true out-of-sample test).
+- **Production note.** The M48/M48b extended sets exist only on the
+  batched path. A serving path (single-row or batched-per-match inside
+  `predict`) and `feature_names` threading in training drivers and
+  `predict`, plus the P31 gate, are required before P35b/P37 can
+  re-forecast with an extended set.
+
 ---
 
 ## 7. Stage 1, veto prediction
@@ -1531,6 +1623,10 @@ python -m drivers.diagnose_rating_graph --version world2026  # section 6.8, M47.
 python -m drivers.evaluate_region_splits --version world2026 --sd-grid 0,50 --m48 \
   --dump-predictions ~/.cache/vctpredictor/t112/preds \
   --report-path data/world2026/region_feature_evaluation_report.json  # section 6.8, M48
+python -m drivers.evaluate_region_splits --version world2026 --sd-grid 0,50 --m48 \
+  --m48-arms m48_sep_wide --m48b \
+  --dump-predictions ~/.cache/vctpredictor/t113/preds \
+  --report-path data/world2026/opponent_adjusted_evaluation_report.json  # section 6.9, M48b
 ```
 
 Every driver writes its report as JSON under the version directory it was given,
