@@ -50,11 +50,13 @@ milestones):
    sequence to replay), structurally identical to ``simulate_veto``'s
    walk: resolve the action sequence for ``best_of`` from
    :data:`ACTION_SEQUENCES`, resolve the 7-map pool (caller-supplied
-   or ``config.Config.era_as_of``), alternate turns strictly by
-   step-index parity (step 0 acts as ``team_a_id``, step 1 as
-   ``team_b_id``, ... — identical to ``simulate_veto``'s decision 2,
-   inherited unchanged, not re-litigated here), and walk the sequence
-   removing each step's chosen map from ``remaining``. The one
+   or ``config.Config.era_as_of``), follow the format's actor order
+   from :func:`utils.veto_format.actor_order` — strict step-index
+   alternation except a Bo5 Grand Final's A A A B A B advantage order
+   (step 0 acts as ``team_a_id``, step 1 as ``team_b_id``, ... in the
+   alternating case; M47.1d, identical to ``simulate_veto``'s decision
+   2, inherited unchanged, not re-litigated here), and walk the
+   sequence removing each step's chosen map from ``remaining``. The one
    structural difference: at each ``ban``/``pick`` step, instead of a
    deterministic argmin/argmax over an own-computed score dict, the
    sampler calls ``predictor_fn_by_action[action](acting_team_id,
@@ -131,7 +133,8 @@ milestones):
    module docstring places itself in, and the sampler is structurally
    its stochastic sibling (decision 2). Consequently it may depend
    only on ``utils.config`` / ``utils.asof`` (pool/date resolution,
-   identical to ``simulate_veto``'s own dependencies) plus the one
+   identical to ``simulate_veto``'s own dependencies) and
+   ``utils.veto_format`` (actor order, M47.1d) plus the one
    sanctioned lateral ``models._shared`` import
    (``_validate_positive_int``) — it needs no ``features.*`` import at
    all, since (unlike M25) it never computes a score itself, only
@@ -163,13 +166,16 @@ milestones):
    ``data/v1`` smoke test) in this task; a CLI surface (if ever needed
    for manual inspection) is deferred to whichever later milestone
    first needs one.
-8. **Non-determinism in turn order / decider forcing is an inherited
-   assumption, not new.** The strict step-index-parity turn order and
-   the "last remaining map is forced at the decider" rule are exactly
-   ``models/greedy_veto_simulator.py``'s ``simulate_veto`` decisions 2
-   and (the decider handling folded into its main walk) — this task
-   does not revisit whether that's the right model of a real veto's
-   turn order, it inherits the same assumption for the same reason
+8. **Turn order comes from :mod:`utils.veto_format`; the decider
+   forcing is an inherited assumption, not new.** Every format/stage
+   alternates strictly by step-index parity except a Bo5 Grand Final,
+   which uses the upper-bracket advantage order A A A B A B + decider
+   with ``team_a_id`` as A (M47.1d, decisions D1/D2) — exactly
+   ``models/greedy_veto_simulator.py``'s ``simulate_veto`` decision 2
+   — and the "last remaining map is forced at the decider" rule is its
+   decider handling. This task does not revisit whether alternation is
+   the right model of a real veto's turn order beyond the Bo5 Grand
+   Final change; it inherits the same assumption for the same reason
    (every real Bo3/Bo5 veto note observed to date matches strict
    alternation except one documented Bo5 outlier).
 9. **Exact enumeration is the deterministic sibling of the sampler
@@ -236,7 +242,7 @@ import numpy as np
 import pandas as pd
 
 from models._shared import _validate_positive_int
-from utils import asof, config
+from utils import asof, config, veto_format
 
 # The three supported veto formats mapped to their 7-element action
 # sequences — an intentional independent duplication of the identical
@@ -294,9 +300,10 @@ class SampledVetoAction:
     Attributes:
         step_index: 0-based position of this action in the veto
             sequence (0 for the first ban, 1 for the second, ...).
-        team: The acting team's stable ``team_id`` (``team_a_id`` on
-            even steps, ``team_b_id`` on odd steps — decision 8's
-            strict alternation), or ``None`` for a decider action — the
+        team: The acting team's stable ``team_id`` (side A or side B;
+            which steps each acts is given by the format's actor order,
+            :func:`utils.veto_format.actor_order` — decision 8), or
+            ``None`` for a decider action — the
             last remaining map is forced, not chosen, so no team is
             credited with the decision (decision 2).
         action: One of ``"ban"``, ``"pick"`` or ``"decider"``.
@@ -357,10 +364,9 @@ class SampledVetoSequence:
     arguments.
 
     Attributes:
-        team_a_id: The stable id of the team that acted on even steps
-            ("team A").
-        team_b_id: The stable id of the team that acted on odd steps
-            ("team B").
+        team_a_id: The stable id of side A (acts first; GF Bo5 order
+            A A A B A B).
+        team_b_id: The stable id of side B..
         best_of: The veto format (one of :data:`ACTION_SEQUENCES`'s
             keys).
         date: The as-of date the walk used.
@@ -494,14 +500,18 @@ def sample_veto_sequences(
     n_samples,
     rng: np.random.Generator,
     map_pool=None,
+    *,
+    series_stage: str | None = None,
 ) -> list[SampledVetoSequence]:
     """Sample ``n_samples`` full veto sequences forward (M29).
 
     Runs ``n_samples`` independent generative forward walks of the
     fixed action sequence for ``best_of`` over the resolved 7-map pool
-    (decision 2). Each walk alternates turns strictly by step-index
-    parity (even -> ``team_a_id``, odd -> ``team_b_id``; decision 8),
-    removes each chosen map from the ``remaining`` set, and at every
+    (decision 2). Each walk follows the actor order from
+    :func:`utils.veto_format.actor_order` (``series_stage``; decision
+    8): strict alternation for every format/stage except a Bo5 Grand
+    Final (A A A B A B + decider, ``team_a_id`` as A). It removes each
+    chosen map from the ``remaining`` set, and at every
     ``ban``/``pick`` step:
 
     - calls ``predictor_fn_by_action[action](acting_team_id, action,
@@ -523,10 +533,9 @@ def sample_veto_sequences(
     ``(seed, inputs)`` reproduce byte-identical output.
 
     Args:
-        team_a_id: The stable id of the team acting on even steps
-            ("team A"); whichever team the caller passes first.
-        team_b_id: The stable id of the team acting on odd steps
-            ("team B").
+        team_a_id: The stable id of side A (acts first; GF Bo5 order
+            A A A B A B); whichever team the caller passes first.
+        team_b_id: The stable id of side B.
         best_of: The veto format; must be a key of
             :data:`ACTION_SEQUENCES` (``"Bo1"``, ``"Bo3"`` or
             ``"Bo5"``).
@@ -564,7 +573,13 @@ def sample_veto_sequences(
             ``utils.config.normalize_map_name``; duplicates after
             normalization raise ``ValueError`` (they would collapse in
             the ``remaining`` set and mis-sync the walk), as would a
-            pool whose size mismatches ``len(ACTION_SEQUENCES[best_of])``.
+            pool whose size mismatches
+            ``len(ACTION_SEQUENCES[best_of])``.
+        series_stage: The raw vlr series-stage label, or ``None``
+            (keyword-only, default ``None``). A Bo5 whose stage is a
+            Grand Final (e.g. ``"Playoffs: Grand Final"``) uses the
+            A A A B A B actor order; ``None``, blank or any other stage
+            keeps strict alternation (M47.1d D1/D2).
 
     Returns:
         A list of exactly ``n_samples`` :class:`SampledVetoSequence`
@@ -580,7 +595,11 @@ def sample_veto_sequences(
             value); if ``n_samples`` is not a positive integer; if
             ``predictor_fn_by_action`` lacks a key for a non-decider
             action in ``ACTION_SEQUENCES[best_of]`` (naming the missing
-            action); if ``len(map_pool) != len(ACTION_SEQUENCES[best_of])``
+            action); if ``series_stage`` is neither a ``str`` nor
+            ``None`` (from :func:`utils.veto_format.actor_order`); if
+            the actor order is inconsistent with the action sequence
+            (an internal error); if
+            ``len(map_pool) != len(ACTION_SEQUENCES[best_of])``
             after normalization; if the normalized pool contains
             duplicates; if more or fewer than one map remains at the
             decider step (an internal pool/sequence desync); if any
@@ -614,6 +633,16 @@ def sample_veto_sequences(
         raise ValueError(
             f"best_of {best_of!r} is not a supported veto format; "
             f"expected one of {sorted(ACTION_SEQUENCES)}"
+        )
+
+    actors = veto_format.actor_order(best_of, series_stage)
+    if len(actors) != len(sequence) or any(
+        (actor is None) != (action == "decider")
+        for actor, action in zip(actors, sequence)
+    ):
+        raise ValueError(
+            f"internal error: actor order {actors!r} does not match "
+            f"the action sequence {sequence!r} for {best_of!r}"
         )
 
     n = _validate_positive_int(n_samples, "n_samples")
@@ -685,7 +714,7 @@ def sample_veto_sequences(
                     f"ACTION_SEQUENCES[{best_of!r}]"
                 )
 
-            if step_index % 2 == 0:
+            if actors[step_index] == "a":
                 acting_id = team_a_id
             else:
                 acting_id = team_b_id
@@ -746,6 +775,8 @@ def enumerate_veto_sequences(
     maps_df: pd.DataFrame,
     predictor_fn_by_action: dict[str, VetoStepPredictorFn],
     map_pool=None,
+    *,
+    series_stage: str | None = None,
 ) -> list[SampledVetoSequence]:
     """Exhaustively enumerate every possible full veto sequence (M39.2).
 
@@ -761,8 +792,9 @@ def enumerate_veto_sequences(
     distributions (the decider's ``1.0`` excluded per decision 3). Turn
     order, pool resolution, predictor validation and the forced decider
     are inherited unchanged from :func:`sample_veto_sequences` —
-    alternating strictly by step-index parity (even steps act as
-    ``team_a_id``, odd as ``team_b_id``), and the last remaining map is
+    actors come from :func:`utils.veto_format.actor_order` (strict
+    alternation except a Bo5 Grand Final's A A A B A B advantage
+    order), and the last remaining map is
     emitted deterministically as the decider without consulting any
     predictor.
 
@@ -779,10 +811,9 @@ def enumerate_veto_sequences(
     (decision 10, mirroring decision 3's raw-samples convention).
 
     Args:
-        team_a_id: The stable id of the team acting on even steps
-            ("team A"); whichever team the caller passes first.
-        team_b_id: The stable id of the team acting on odd steps
-            ("team B").
+        team_a_id: The stable id of side A (acts first; GF Bo5 order
+            A A A B A B); whichever team the caller passes first.
+        team_b_id: The stable id of side B.
         best_of: The veto format; must be a key of
             :data:`ACTION_SEQUENCES` (``"Bo1"``, ``"Bo3"`` or
             ``"Bo5"``).
@@ -812,7 +843,13 @@ def enumerate_veto_sequences(
             ``utils.config.normalize_map_name``; duplicates after
             normalization raise ``ValueError`` (they would collapse in
             the ``remaining`` set and mis-sync the walk), as would a
-            pool whose size mismatches ``len(ACTION_SEQUENCES[best_of])``.
+            pool whose size mismatches
+            ``len(ACTION_SEQUENCES[best_of])``.
+        series_stage: The raw vlr series-stage label, or ``None``
+            (keyword-only, default ``None``). A Bo5 whose stage is a
+            Grand Final (e.g. ``"Playoffs: Grand Final"``) uses the
+            A A A B A B actor order; ``None``, blank or any other stage
+            keeps strict alternation (M47.1d D1/D2).
 
     Returns:
         A list of exactly ``len(ACTION_SEQUENCES[best_of])!`` (5,040
@@ -827,7 +864,11 @@ def enumerate_veto_sequences(
     Raises:
         ValueError: If ``best_of`` is not a key of
             :data:`ACTION_SEQUENCES` (the message names the invalid
-            value); if ``predictor_fn_by_action`` lacks a key for a
+            value); if ``series_stage`` is neither a ``str`` nor
+            ``None`` (from :func:`utils.veto_format.actor_order`); if
+            the actor order is inconsistent with the action sequence
+            (an internal error); if
+            ``predictor_fn_by_action`` lacks a key for a
             non-decider action in ``ACTION_SEQUENCES[best_of]``
             (naming the missing action); if ``len(map_pool) !=
             len(ACTION_SEQUENCES[best_of])`` after normalization; if
@@ -858,6 +899,16 @@ def enumerate_veto_sequences(
         raise ValueError(
             f"best_of {best_of!r} is not a supported veto format; "
             f"expected one of {sorted(ACTION_SEQUENCES)}"
+        )
+
+    actors = veto_format.actor_order(best_of, series_stage)
+    if len(actors) != len(sequence) or any(
+        (actor is None) != (action == "decider")
+        for actor, action in zip(actors, sequence)
+    ):
+        raise ValueError(
+            f"internal error: actor order {actors!r} does not match "
+            f"the action sequence {sequence!r} for {best_of!r}"
         )
 
     if map_pool is None:
@@ -908,7 +959,9 @@ def enumerate_veto_sequences(
 
     # Decision 10's call-local memo: one validated distribution per
     # distinct (step_index, remaining-set) state — 120 states total
-    # across the whole enumeration — never a module-global.
+    # across the whole enumeration — never a module-global. The memo
+    # key stays valid because ``actors`` is fixed per call: the acting
+    # side at a step index never varies with the remaining set.
     distribution_cache: dict[tuple[int, frozenset], dict[str, float]] = {}
 
     def _distribution_for(
@@ -954,7 +1007,7 @@ def enumerate_veto_sequences(
         if cached is not None:
             return cached
         action = sequence[step_index]
-        if step_index % 2 == 0:
+        if actors[step_index] == "a":
             acting_id = team_a_id
         else:
             acting_id = team_b_id
@@ -984,7 +1037,7 @@ def enumerate_veto_sequences(
         sequence_probability = 1.0
         for step_index, chosen_map in zip(non_decider_steps, perm):
             action = sequence[step_index]
-            if step_index % 2 == 0:
+            if actors[step_index] == "a":
                 acting_id = team_a_id
             else:
                 acting_id = team_b_id
