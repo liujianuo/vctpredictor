@@ -606,3 +606,68 @@ def test_real_v1_train_and_score_end_to_end():
     assert all(
         abs(pred_matrix[i].sum() - 1.0) < 1e-9 for i in range(len(scored))
     )
+
+
+def _feature_names_fixture(n=200, p=14, seed=0):
+    """Build a small synthetic multinomial fixture with ``p`` columns.
+
+    Args:
+        n: Number of rows (default 200).
+        p: Number of feature columns (default 14).
+        seed: RNG seed (default 0).
+
+    Returns:
+        An ``(X, y, names)`` tuple: an ``(n, p)`` float matrix, an
+        ``(n,)`` int ordinal label vector, and a tuple of ``p`` unique
+        feature-name strings.
+
+    Raises:
+        Nothing.
+    """
+    rng = np.random.default_rng(seed)
+    X = rng.normal(size=(n, p))
+    y = rng.integers(0, 4, size=n)
+    names = tuple(f"feature_{k}" for k in range(p))
+    return X, y, names
+
+
+def test_fit_feature_names_extended_width():
+    # A 14-column X with 14 explicit feature_names fits, stores that
+    # tuple, and predict_proba returns a valid length-4 simplex.
+    X, y, names = _feature_names_fixture()
+    model = fit(X, y, feature_names=names)
+    assert model.feature_names == names
+    probs = predict_proba(X[0], model)
+    assert len(probs) == 4
+    assert sum(probs) == pytest.approx(1.0)
+
+
+def test_fit_feature_names_none_matches_explicit_default():
+    # The default (feature_names=None) must take the exact same numeric
+    # path as explicitly passing FEATURE_NAMES.
+    X, y, _names = _feature_names_fixture(p=len(FEATURE_NAMES))
+    default_model = fit(X, y)
+    explicit_model = fit(X, y, feature_names=FEATURE_NAMES)
+    assert np.array_equal(
+        default_model.coefficients, explicit_model.coefficients
+    )
+    assert np.array_equal(
+        default_model.intercepts, explicit_model.intercepts
+    )
+    assert to_dict(default_model) == to_dict(explicit_model)
+
+
+def test_fit_feature_names_invalid_raises():
+    # Invalid feature_names (a list, a duplicate, an empty tuple) and a
+    # 14-column X with the default names must all fail loudly.
+    X, y, names = _feature_names_fixture(p=len(FEATURE_NAMES))
+    with pytest.raises(ValueError, match="feature_names"):
+        fit(X, y, feature_names=list(names))
+    duplicate = (names[0],) + names[:-1]
+    with pytest.raises(ValueError, match="feature_names"):
+        fit(X, y, feature_names=duplicate)
+    with pytest.raises(ValueError, match="feature_names"):
+        fit(X, y, feature_names=())
+    X14, y14, _names14 = _feature_names_fixture(p=14)
+    with pytest.raises(ValueError, match="feature columns"):
+        fit(X14, y14)

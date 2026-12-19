@@ -497,3 +497,212 @@ def test_real_v1_diagnostic_end_to_end():
     )
     assert math.isfinite(report["ll_ordinal"])
     assert math.isfinite(report["ll_multinomial"])
+
+
+def _width_fixture(p, n=24, seed=13):
+    """Build a synthetic proportional-odds fixture with ``p`` columns.
+
+    Args:
+        p: Number of feature columns.
+        n: Number of rows (default 24).
+        seed: RNG seed (default 13).
+
+    Returns:
+        An ``(X, y, names, ordinal_model, multinomial_model,
+        cutpoint_models)`` 6-tuple with hand-built models matching the
+        column width ``p``.
+
+    Raises:
+        Nothing.
+    """
+    rng = np.random.default_rng(seed)
+    X = rng.normal(size=(n, p))
+    y = rng.integers(0, 4, size=n)
+    names = tuple(f"feature_{k}" for k in range(p))
+    ordinal_model = OrdinalLogitModel(
+        coefficients=rng.normal(scale=0.3, size=p),
+        thresholds=np.asarray([-1.0, 0.5, 1.5]),
+        standardizer_means=np.zeros(p),
+        standardizer_stds=np.ones(p),
+        feature_names=names,
+        converged=True,
+        n_iter=10,
+        final_loss=1.0,
+        n_train=n,
+        l2_lambda=1.0,
+    )
+    multinomial_model = MultinomialLogitModel(
+        coefficients=rng.normal(scale=0.3, size=(3, p)),
+        intercepts=np.asarray([-1.0, -2.0, 1.0]),
+        standardizer_means=np.zeros(p),
+        standardizer_stds=np.ones(p),
+        feature_names=names,
+        converged=True,
+        n_iter=10,
+        final_loss=1.0,
+        n_train=n,
+        l2_lambda=1.0,
+    )
+    cutpoint_models = {}
+    for cutpoint in (1, 2, 3):
+        cutpoint_models[cutpoint] = po.BinaryLogitModel(
+            coefficients=rng.normal(scale=0.3, size=p),
+            intercept=-0.5,
+            standardizer_means=np.zeros(p),
+            standardizer_stds=np.ones(p),
+            cutpoint=cutpoint,
+            converged=True,
+            n_iter=10,
+            final_loss=1.0,
+            n_train=n,
+        )
+    return (
+        X,
+        y,
+        names,
+        ordinal_model,
+        multinomial_model,
+        cutpoint_models,
+    )
+
+
+def _sign_bootstrap_fixture(n=600, seed=114):
+    """Build the synthetic closeness/strength data for sign bootstrap tests.
+
+    Feature 0 is a closeness ``c`` driving ``P(OT) = sigmoid(-1.5 +
+    2.5*c)``; feature 1 is a strength ``u`` driving
+    ``P(A wins | ·) = sigmoid(1.5*u)``; the remaining columns are noise.
+    The outcome ordinals are 0 = A-regulation, 1 = A-OT, 2 = B-OT,
+    3 = B-regulation.
+
+    Args:
+        n: Number of rows/matches (default 600).
+        seed: RNG seed (default 114).
+
+    Returns:
+        An ``(X, y, match_ids)`` tuple: ``X`` an ``(n, 13)`` float
+        matrix, ``y`` an ``(n,)`` int ordinal vector, and
+        ``match_ids`` an ``(n,)`` int array (one row per match).
+
+    Raises:
+        Nothing.
+    """
+    rng = np.random.default_rng(seed)
+    u = rng.normal(size=n)
+    c = rng.normal(size=n)
+    p_ot = 1.0 / (1.0 + np.exp(-(-1.5 + 2.5 * c)))
+    p_a = 1.0 / (1.0 + np.exp(-1.5 * u))
+    is_ot = rng.random(n) < p_ot
+    a_wins = rng.random(n) < p_a
+    y = np.where(
+        is_ot,
+        np.where(a_wins, 1, 2),
+        np.where(a_wins, 0, 3),
+    )
+    X = rng.normal(size=(n, 13))
+    X[:, 0] = c
+    X[:, 1] = u
+    match_ids = np.arange(n)
+    return X, y, match_ids
+
+
+def test_fit_cutpoint_models_extended_width():
+    # A 14-column matrix with 14 explicit feature_names must yield three
+    # per-cutpoint models, each with 14 coefficients.
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(80, 14))
+    y = np.arange(80) % 4
+    names = tuple(f"feature_{k}" for k in range(14))
+    models = po.fit_cutpoint_binary_models(
+        X, y, max_iter=50, feature_names=names
+    )
+    assert set(models) == {1, 2, 3}
+    for model in models.values():
+        assert model.coefficients.shape == (14,)
+
+
+def test_report_parameter_counts_scale_with_width():
+    # p = 14 gives k_ordinal == 17 and k_multinomial == 45; the p = 13
+    # default gives 16 / 42 and the verdict_rule is unchanged.
+    (
+        X14,
+        y14,
+        names14,
+        ord14,
+        mult14,
+        cp14,
+    ) = _width_fixture(14)
+    report14 = po.build_diagnostic_report(
+        ord14, mult14, cp14, X14, y14, feature_names=names14
+    )
+    assert report14["k_ordinal"] == 17
+    assert report14["k_multinomial"] == 45
+    (
+        X13,
+        y13,
+        _names13,
+        ord13,
+        mult13,
+        cp13,
+    ) = _width_fixture(13)
+    report13 = po.build_diagnostic_report(
+        ord13, mult13, cp13, X13, y13
+    )
+    assert report13["k_ordinal"] == 16
+    assert report13["k_multinomial"] == 42
+    assert report13["verdict_rule"] == po._VERDICT_RULE
+    assert report14["verdict_rule"] == po._VERDICT_RULE
+
+
+def test_sign_bootstrap_flags_material_flip():
+    # The closeness feature's cutpoint 1 interval is positive and its
+    # cutpoint 3 interval is negative, so it must be flagged material.
+    X, y, match_ids = _sign_bootstrap_fixture()
+    result = po.cutpoint_sign_bootstrap(
+        X, y, match_ids, [0], draws=50, seed=114
+    )
+    assert result["per_feature"][0]["material"] is True
+    assert result["material_count"] == 1
+    assert result["draws"] == 50
+    assert result["seed"] == 114
+    assert result["n_used"] + result["n_skipped"] == 50
+
+
+def test_sign_bootstrap_stable_feature_not_material():
+    # The strength feature has a consistent sign across all cutpoints,
+    # so it must not be flagged material.
+    X, y, match_ids = _sign_bootstrap_fixture()
+    result = po.cutpoint_sign_bootstrap(
+        X, y, match_ids, [1], draws=50, seed=114
+    )
+    assert result["per_feature"][0]["material"] is False
+    assert result["material_count"] == 0
+
+
+def test_sign_bootstrap_deterministic_seed():
+    # Two calls with the same seed must return equal dicts.
+    rng = np.random.default_rng(3)
+    X = rng.normal(size=(80, 13))
+    y = np.arange(80) % 4
+    match_ids = np.arange(80)
+    first = po.cutpoint_sign_bootstrap(
+        X, y, match_ids, [0], draws=3, seed=7
+    )
+    second = po.cutpoint_sign_bootstrap(
+        X, y, match_ids, [0], draws=3, seed=7
+    )
+    assert first == second
+
+
+def test_sign_bootstrap_invalid_inputs_raise():
+    # draws < 1, a length mismatch, and an out-of-range index all raise.
+    rng = np.random.default_rng(4)
+    X = rng.normal(size=(20, 13))
+    y = np.arange(20) % 4
+    match_ids = np.arange(20)
+    with pytest.raises(ValueError, match="draws"):
+        po.cutpoint_sign_bootstrap(X, y, match_ids, [0], draws=0)
+    with pytest.raises(ValueError, match="must match"):
+        po.cutpoint_sign_bootstrap(X, y[:-1], match_ids, [0], draws=1)
+    with pytest.raises(ValueError, match="out of range"):
+        po.cutpoint_sign_bootstrap(X, y, match_ids, [13], draws=1)
