@@ -167,18 +167,25 @@ class ModelConfig:
         name: Unique config name used as its report key and in
             bootstrap comparison labels (e.g. ``"sd50"``).
         feature_fn: Callable mapping the feature-row table to an
-            ``(n, 13)`` float design matrix. Contract (D3): it must be
+            ``(n, p)`` float design matrix. Contract (D3): it must be
             strictly as-of — row ``i`` may depend only on data dated
             before row ``i``'s own date, never on the training set.
         l2_lambda: L2 regularization strength passed to
             ``models.ordinal_logit.fit`` for every window and fold.
         meta: JSON-serializable metadata recorded in the report.
+        feature_names: Optional feature-name tuple for an extended
+            feature set; ``None`` means
+            ``models._shared.FEATURE_NAMES`` (the 13-column default).
 
     Attributes:
         name: The config name.
         feature_fn: The as-of feature builder.
         l2_lambda: The L2 strength.
         meta: The metadata mapping.
+        feature_names: The optional extended feature-name tuple.
+
+    Returns:
+        Nothing (a frozen dataclass instance constructed by callers).
 
     Raises:
         Nothing (a frozen dataclass with no validation).
@@ -188,6 +195,7 @@ class ModelConfig:
     feature_fn: Callable[[pd.DataFrame], np.ndarray]
     l2_lambda: float = 1.0
     meta: Mapping[str, object] = field(default_factory=dict)
+    feature_names: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -440,6 +448,7 @@ def fit_window(
     l2_lambda: float,
     n_folds: int = splits.DEFAULT_N_FOLDS,
     min_fold_block: int = splits.MIN_FOLD_BLOCK_MATCHES,
+    feature_names: tuple[str, ...] | None = None,
 ) -> WindowFit:
     """Fit one window's model and its out-of-fold temperature (D4).
 
@@ -455,7 +464,7 @@ def fit_window(
     ``temperature_scaling.fit_temperature``.
 
     Args:
-        X: The full ``(n, 13)`` precomputed design matrix.
+        X: The full ``(n, p)`` precomputed design matrix.
         y: The ``(n,)`` outcome ordinals (negative for unplayed rows,
             which ``train_mask`` must exclude).
         row_match_ids: The ``(n,)`` match id per row, aligned to ``X``.
@@ -468,6 +477,9 @@ def fit_window(
             ``DEFAULT_N_FOLDS``).
         min_fold_block: Minimum validation-block size in matches
             (default ``MIN_FOLD_BLOCK_MATCHES``).
+        feature_names: Optional feature-name tuple for an extended
+            feature set; passed to both ``ordinal_logit.fit`` calls
+            (``None`` keeps the 13-column default path).
 
     Returns:
         A :class:`WindowFit` holding the final model, the OOF
@@ -497,7 +509,12 @@ def fit_window(
     X_train = X_arr[mask]
     y_train = y_arr[mask]
     ids_train = ids_arr[mask]
-    model = ordinal_logit.fit(X_train, y_train, l2_lambda=l2_lambda)
+    model = ordinal_logit.fit(
+        X_train,
+        y_train,
+        l2_lambda=l2_lambda,
+        feature_names=feature_names,
+    )
     fold_predictions: list[tuple[int, pd.DataFrame]] = []
     for fold_id, fold_train_ids, fold_val_ids in (
         splits.walk_forward_folds(
@@ -512,6 +529,7 @@ def fit_window(
             X_train[fold_train_mask],
             y_train[fold_train_mask],
             l2_lambda=l2_lambda,
+            feature_names=feature_names,
         )
         X_val = X_train[fold_val_mask]
         standardized = ordinal_logit.apply_standardizer(
@@ -566,7 +584,7 @@ def predict_rows(
 
     Args:
         fit: The fitted window model and temperature.
-        X_rows: The ``(n, 13)`` raw design matrix to predict.
+        X_rows: The ``(n, p)`` raw design matrix to predict.
 
     Returns:
         A ``(ordinal_probs, temperature_probs)`` tuple of ``(n, 4)``
@@ -621,7 +639,8 @@ def run_rolling_evaluation(
     """Run the expanding-window evaluation for one model configuration.
 
     Calls ``config.feature_fn(feature_rows)`` exactly once when ``X``
-    is ``None`` (D3), validates its shape is ``(len(feature_rows), 13)``,
+    is ``None`` (D3), validates its shape is
+    ``(len(feature_rows), len(config.feature_names or FEATURE_NAMES))``,
     then for each window fits on the played rows dated strictly before
     the window start and predicts every row (played and unplayed)
     dated in ``[start, end)``.
@@ -632,7 +651,7 @@ def run_rolling_evaluation(
             ``date``) used to build each window's training-match set.
         windows: The evaluation windows from :func:`build_windows`.
         config: The model configuration to score.
-        X: Optional precomputed ``(n, 13)`` design matrix; when given
+        X: Optional precomputed ``(n, p)`` design matrix; when given
             ``config.feature_fn`` is not called.
 
     Returns:
@@ -640,11 +659,12 @@ def run_rolling_evaluation(
         :data:`PREDICTION_COLUMNS`), ``windows`` (one dict per window
         with ``index``, ``start``, ``end``, ``n_train_matches``,
         ``n_train_maps``, ``n_eval_maps``, ``temperature``,
-        ``converged`` and ``fit_seconds``) and ``feature_seconds``
-        (``0.0`` when ``X`` was supplied).
+        ``converged``, ``fit_seconds``, ``feature_names``,
+        ``coefficients`` and ``standardizer_stds``) and
+        ``feature_seconds`` (``0.0`` when ``X`` was supplied).
 
     Raises:
-        ValueError: If the feature matrix shape is not ``(n, 13)``;
+        ValueError: If the feature matrix shape is not ``(n, p)``;
             if a date cannot be parsed; or if a window fit fails
             (propagated from :func:`fit_window`).
         KeyError: If ``feature_rows`` lacks a required column
@@ -657,7 +677,10 @@ def run_rolling_evaluation(
         X = config.feature_fn(feature_rows)
         feature_seconds = time.perf_counter() - start_time
     X_arr = np.asarray(X, dtype=float)
-    expected_shape = (len(feature_rows), len(_shared.FEATURE_NAMES))
+    expected_width = len(
+        config.feature_names or _shared.FEATURE_NAMES
+    )
+    expected_shape = (len(feature_rows), expected_width)
     if X_arr.ndim != 2 or X_arr.shape != expected_shape:
         raise ValueError(
             f"feature matrix must have shape {expected_shape}, got "
@@ -691,6 +714,7 @@ def run_rolling_evaluation(
             train_mask,
             window_matches,
             config.l2_lambda,
+            feature_names=config.feature_names,
         )
         fit_seconds = time.perf_counter() - fit_start
         ordinal_probs, temperature_probs = predict_rows(
@@ -723,6 +747,21 @@ def run_rolling_evaluation(
                 "temperature": float(fit.temperature),
                 "converged": bool(fit.model.converged),
                 "fit_seconds": float(fit_seconds),
+                "feature_names": list(fit.model.feature_names),
+                "coefficients": {
+                    name: float(coefficient)
+                    for name, coefficient in zip(
+                        fit.model.feature_names,
+                        fit.model.coefficients,
+                    )
+                },
+                "standardizer_stds": {
+                    name: float(std)
+                    for name, std in zip(
+                        fit.model.feature_names,
+                        fit.model.standardizer_stds,
+                    )
+                },
             }
         )
     predictions_df = pd.DataFrame(
@@ -1445,6 +1484,273 @@ def decide_prior_sd(
             float(best_sd) if change_default else float(baseline_sd)
         ),
         "change_default": bool(change_default),
+        "checks": checks,
+        "reason": reason,
+    }
+
+
+def region_side_breakdown(
+    frame: pd.DataFrame,
+    p_a: np.ndarray,
+    a_won: np.ndarray,
+    team_regions: Mapping[str, str],
+) -> dict:
+    """Break down cross-region predictions by the league-region side (D8).
+
+    For each league region ``r`` in ``team_regions``'s values, selects
+    the ``pair_kind == "cross"`` rows where exactly one team is in
+    ``r``, orients each row to that side (``p_r = p_A`` when team 1 is
+    in ``r``, else ``1 - p_A``; ``won_r`` matches), and reports the
+    map count, mean predicted probability, observed win rate, gap
+    (``observed - mean_p``) and binary log loss. ``calibration_slope``
+    is ``None`` when ``n < 10`` (via :func:`calibration_slope`).
+
+    Args:
+        frame: The row table; needs ``team1_id``, ``team2_id`` and
+            ``pair_kind`` columns.
+        p_a: Predicted P(side A / team 1 wins) per row.
+        a_won: Whether side A / team 1 won per row.
+        team_regions: Mapping from team id to its league region.
+
+    Returns:
+        A dict mapping every region in ``sorted(set(team_regions
+        .values()))`` to ``{"n_maps", "mean_p", "observed", "gap",
+        "binary_log_loss", "calibration_slope"}``. An empty region has
+        ``n_maps == 0`` and ``None`` metrics.
+
+    Raises:
+        ValueError: If ``p_a``, ``a_won`` and ``frame`` lengths
+            disagree.
+        KeyError: If a required column is missing.
+    """
+    p = np.asarray(p_a, dtype=float)
+    a = np.asarray(a_won, dtype=bool)
+    if p.shape != a.shape:
+        raise ValueError(
+            f"p_a has {p.shape[0]} entries but a_won has {a.shape[0]}"
+        )
+    if p.shape[0] != len(frame):
+        raise ValueError(
+            f"p_a has {p.shape[0]} entries but frame has {len(frame)}"
+        )
+    pair_kind = frame["pair_kind"].to_numpy()
+    is_cross = pair_kind == "cross"
+    team1_regions = [
+        team_regions.get(team_id)
+        for team_id in frame["team1_id"].tolist()
+    ]
+    team2_regions = [
+        team_regions.get(team_id)
+        for team_id in frame["team2_id"].tolist()
+    ]
+    region1 = np.asarray(
+        [region is not None for region in team1_regions], dtype=bool
+    )
+    region2 = np.asarray(
+        [region is not None for region in team2_regions], dtype=bool
+    )
+    out: dict[str, dict] = {}
+    for region in sorted(set(team_regions.values())):
+        side1 = np.asarray(
+            [value == region for value in team1_regions], dtype=bool
+        )
+        side2 = np.asarray(
+            [value == region for value in team2_regions], dtype=bool
+        )
+        mask = is_cross & region1 & region2 & (side1 ^ side2)
+        indices = np.flatnonzero(mask)
+        n_maps = int(indices.shape[0])
+        if n_maps == 0:
+            out[region] = {
+                "n_maps": 0,
+                "mean_p": None,
+                "observed": None,
+                "gap": None,
+                "binary_log_loss": None,
+                "calibration_slope": None,
+            }
+            continue
+        is_team1 = side1[indices]
+        p_r = np.where(is_team1, p[indices], 1.0 - p[indices])
+        won_r = np.where(is_team1, a[indices], ~a[indices])
+        mean_p = float(np.mean(p_r))
+        observed = float(np.mean(won_r))
+        clipped = np.clip(
+            p_r, _BINARY_CLIP_EPS, 1.0 - _BINARY_CLIP_EPS
+        )
+        losses = np.where(
+            won_r, -np.log(clipped), -np.log(1.0 - clipped)
+        )
+        out[region] = {
+            "n_maps": n_maps,
+            "mean_p": mean_p,
+            "observed": observed,
+            "gap": float(observed - mean_p),
+            "binary_log_loss": float(np.mean(losses)),
+            "calibration_slope": calibration_slope(p_r, won_r),
+        }
+    return out
+
+
+def decide_region_feature(
+    candidates: Sequence[str],
+    baseline_name: str,
+    cross_ll: Mapping[str, float | None],
+    cross_ll_bootstrap: Mapping[str, Mapping],
+    cross_rps_delta: Mapping[str, float | None],
+    international_ll_delta: Mapping[str, float | None],
+    within_ll_delta: Mapping[str, float | None],
+    event_cross_delta: Mapping[
+        str, Mapping[str, float | None]
+    ],
+    cross_ece: Mapping[str, float | None],
+    within_tolerance: float = 0.001,
+    event_tolerance: float = 0.002,
+) -> dict:
+    """Apply the pre-registered M48 region-feature adoption rule (D7).
+
+    For every candidate ``c``, relative to ``baseline_name`` (all
+    values are temperature-kind map-level quantities on the current
+    corpus):
+
+    - R1: bootstrap ``cross_region`` ``map_log_loss`` delta
+      ``ci95_high < 0``;
+    - R2: ``cross_region`` RPS point delta ``<= 0``;
+    - R3: ``international`` log loss point delta ``<= 0``;
+    - R4: ``within_region`` log loss point delta ``<=
+      within_tolerance`` (default 0.001);
+    - R5: every international event's cross log loss point delta
+      ``<= event_tolerance`` (default 0.002);
+    - R6: ``cross_region`` ECE(c) ``<=`` ECE(baseline).
+
+    Any ``None`` value fails its check. Among candidates passing all
+    six, the adopted arm is the one with the lowest ``cross_region``
+    log loss; a tie within 1e-12 goes to the earlier candidate in
+    ``candidates`` order. If none passes, ``adopted`` is ``None``.
+
+    Args:
+        candidates: Candidate config names in tie-break order.
+        baseline_name: The baseline config name. ``cross_ece`` must
+            include its key.
+        cross_ll: Candidate -> ``cross_region`` log loss.
+        cross_ll_bootstrap: Candidate -> bootstrap ``map_log_loss``
+            delta dict (with ``ci95_high``) on ``cross_region``.
+        cross_rps_delta: Candidate -> ``cross_region`` RPS point delta.
+        international_ll_delta: Candidate -> ``international`` log
+            loss point delta.
+        within_ll_delta: Candidate -> ``within_region`` log loss point
+            delta.
+        event_cross_delta: Candidate -> event name -> cross log loss
+            point delta.
+        cross_ece: Config name -> ``cross_region`` ECE (candidates and
+            the baseline).
+        within_tolerance: R4 tolerance.
+        event_tolerance: R5 per-event tolerance.
+
+    Returns:
+        A dict with ``adopted`` (str or ``None``), ``passing`` (list
+        of names in candidate order), ``checks`` (candidate -> check
+        name -> ``{"value", "pass"}``) and ``reason``
+        (``"adopted:<name>"`` or ``"no_candidate_passed"``).
+
+    Raises:
+        ValueError: If ``candidates`` is empty, contains
+            ``baseline_name``, or ``cross_ece`` lacks the baseline key.
+    """
+    if len(candidates) == 0:
+        raise ValueError("candidates must not be empty")
+    if baseline_name in candidates:
+        raise ValueError(
+            f"candidates must not contain baseline {baseline_name!r}"
+        )
+    if baseline_name not in cross_ece:
+        raise ValueError(
+            f"cross_ece is missing baseline {baseline_name!r}"
+        )
+    baseline_ece = cross_ece[baseline_name]
+    checks: dict[str, dict] = {}
+    passing: list[str] = []
+    for candidate in candidates:
+        ci_entry = cross_ll_bootstrap.get(candidate, {})
+        ci_high = (
+            ci_entry.get("ci95_high")
+            if isinstance(ci_entry, Mapping)
+            else None
+        )
+        rps_value = cross_rps_delta.get(candidate)
+        intl_value = international_ll_delta.get(candidate)
+        within_value = within_ll_delta.get(candidate)
+        event_map = event_cross_delta.get(candidate)
+        if isinstance(event_map, Mapping):
+            event_value: dict | None = dict(event_map)
+            event_pass = all(
+                value is not None and value <= event_tolerance
+                for value in event_value.values()
+            )
+        else:
+            event_value = None
+            event_pass = False
+        ece_value = cross_ece.get(candidate)
+        candidate_checks = {
+            "R1_cross_ci95_high_lt_0": {
+                "value": ci_high,
+                "pass": bool(ci_high is not None and ci_high < 0.0),
+            },
+            "R2_cross_rps_delta_le_0": {
+                "value": rps_value,
+                "pass": bool(
+                    rps_value is not None and rps_value <= 0.0
+                ),
+            },
+            "R3_international_ll_delta_le_0": {
+                "value": intl_value,
+                "pass": bool(
+                    intl_value is not None and intl_value <= 0.0
+                ),
+            },
+            "R4_within_ll_delta_le_tol": {
+                "value": within_value,
+                "pass": bool(
+                    within_value is not None
+                    and within_value <= within_tolerance
+                ),
+            },
+            "R5_event_cross_le_tol": {
+                "value": event_value,
+                "pass": bool(event_pass),
+            },
+            "R6_cross_ece_le_baseline": {
+                "value": ece_value,
+                "pass": bool(
+                    ece_value is not None
+                    and baseline_ece is not None
+                    and ece_value <= baseline_ece
+                ),
+            },
+        }
+        checks[candidate] = candidate_checks
+        if all(
+            check["pass"] for check in candidate_checks.values()
+        ):
+            passing.append(candidate)
+    eligible = [
+        name for name in passing if cross_ll.get(name) is not None
+    ]
+    adopted: str | None = None
+    if eligible:
+        min_value = min(float(cross_ll[name]) for name in eligible)
+        for name in eligible:
+            if float(cross_ll[name]) <= min_value + _SD_TIE_TOL:
+                adopted = name
+                break
+    reason = (
+        f"adopted:{adopted}"
+        if adopted is not None
+        else "no_candidate_passed"
+    )
+    return {
+        "adopted": adopted,
+        "passing": passing,
         "checks": checks,
         "reason": reason,
     }
