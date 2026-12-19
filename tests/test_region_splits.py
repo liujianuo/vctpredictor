@@ -1,0 +1,681 @@
+"""Fast synthetic unit tests for evaluation.region_splits (M49)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from evaluation import region_splits
+from models import ordinal_logit, temperature_scaling
+from utils import asof, splits
+
+
+def _synthetic_rows(
+    n_matches: int = 80,
+    maps_per_match: int = 2,
+    seed: int = 0,
+):
+    """Build a synthetic feature-row, match-date and design-matrix fixture.
+
+    Dates are daily from 2026-01-05 (one date per match), teams are
+    drawn from 8 ids across 2 regions, outcomes come from a
+    softmax-like rule on a hidden team strength so ordinal fits
+    converge, and X is ``(n_rows, 13)`` with column 0 the hidden
+    strength difference plus noise and the other columns normal
+    noise.
+
+    Args:
+        n_matches: Number of synthetic matches to generate.
+        maps_per_match: Number of map rows per matching match.
+        seed: Seed for the fixture's random generator.
+
+    Returns:
+        A ``(feature_rows, match_dates, X)`` tuple where
+        ``feature_rows`` has the region-splits feature columns,
+        ``match_dates`` has ``match_id``/``date``, and ``X`` is the
+        ``(n_rows, 13)`` design matrix aligned to ``feature_rows``.
+
+    Raises:
+        ValueError: If ``n_matches`` or ``maps_per_match`` is below 1.
+    """
+    if n_matches < 1 or maps_per_match < 1:
+        raise ValueError("n_matches and maps_per_match must be >= 1")
+    rng = np.random.default_rng(seed)
+    strengths = rng.normal(0.0, 1.0, size=8)
+    start = pd.Timestamp("2026-01-05")
+    match_dates_rows = []
+    row_dicts = []
+    n_rows = n_matches * maps_per_match
+    X = rng.normal(0.0, 1.0, size=(n_rows, 13))
+    row_index = 0
+    for i in range(n_matches):
+        match_id = f"m{i:04d}"
+        date = (start + pd.Timedelta(days=i)).strftime("%Y-%m-%d")
+        team_a = int(rng.integers(0, 8))
+        team_b = int(rng.integers(0, 8))
+        region_a = team_a // 4
+        region_b = team_b // 4
+        pair_kind = "cross" if region_a != region_b else "same"
+        event_kind = "international" if pair_kind == "cross" else "league"
+        diff = strengths[team_a] - strengths[team_b]
+        logits = np.asarray(
+            [2.0 * diff, diff, -diff, -2.0 * diff], dtype=float
+        )
+        logits = logits - logits.max()
+        probs = np.exp(logits) / np.exp(logits).sum()
+        match_dates_rows.append({"match_id": match_id, "date": date})
+        for map_index in range(maps_per_match):
+            outcome = int(rng.choice(4, p=probs))
+            row_dicts.append(
+                {
+                    "match_id": match_id,
+                    "map_index": map_index,
+                    "date": date,
+                    "team1_id": f"t{team_a}",
+                    "team2_id": f"t{team_b}",
+                    "map_name": f"Map{map_index}",
+                    "outcome_ordinal": outcome,
+                    "is_played": True,
+                    "event_name": (
+                        "Synthetic International"
+                        if event_kind == "international"
+                        else "Synthetic League"
+                    ),
+                    "event_kind": event_kind,
+                    "pair_kind": pair_kind,
+                }
+            )
+            X[row_index, 0] = diff + rng.normal(0.0, 0.2)
+            row_index += 1
+    # Guarantee the first 8 rows (the earliest walk-forward warm-up
+    # block) cover all four categories, so every expanding fold's
+    # training set can initialise strictly ordered thresholds.
+    head = [row["outcome_ordinal"] for row in row_dicts[:8]]
+    counts = {c: head.count(c) for c in range(4)}
+    for category in range(4):
+        if counts[category] > 0:
+            continue
+        donor = max(range(8), key=lambda j: counts[head[j]])
+        counts[head[donor]] -= 1
+        head[donor] = category
+        counts[category] += 1
+        row_dicts[donor]["outcome_ordinal"] = category
+    feature_rows = pd.DataFrame(
+        row_dicts, columns=list(region_splits.FEATURE_ROW_COLUMNS)
+    )
+    match_dates = pd.DataFrame(match_dates_rows)
+    return feature_rows, match_dates, X
+
+
+def _count_subset(frame: pd.DataFrame, subset: str) -> int:
+    """Count rows selected by one subset name.
+
+    Args:
+        frame: The themed row frame.
+        subset: The subset name accepted by ``subset_mask``.
+
+    Returns:
+        The integer number of selected rows.
+
+    Raises:
+        ValueError: If ``subset`` is unknown (propagated).
+    """
+    return int(region_splits.subset_mask(frame, subset).sum())
+
+
+# tag_pair_kind tags cross only when both regions are known and differ.
+def test_tag_pair_kind_cross_same_unknown():
+    tags = region_splits.tag_pair_kind(
+        ["a", "a", "a"],
+        ["b", "a", "x"],
+        {"a": "EMEA", "b": "NA"},
+    )
+    assert tags == ["cross", "same", "same"]
+
+
+# subset_mask implements the D6 table plus event:<name> and rejects junk.
+def test_subset_mask_definitions():
+    frame = pd.DataFrame(
+        {
+            "event_kind": [
+                "league",
+                "league",
+                "international",
+                "international",
+                "international",
+                "international",
+            ],
+            "pair_kind": [
+                "same",
+                "cross",
+                "same",
+                "cross",
+                "cross",
+                "same",
+            ],
+            "event_name": [
+                "L",
+                "L",
+                "X",
+                "X",
+                "Y",
+                "Y",
+            ],
+        }
+    )
+    expected = {
+        "all": 6,
+        "within_region": 2,
+        "cross_region": 3,
+        "international": 4,
+        "international_same": 2,
+    }
+    for subset, count in expected.items():
+        assert _count_subset(frame, subset) == count
+    event_mask = region_splits.subset_mask(frame, "event:X")
+    assert frame.loc[event_mask, "event_name"].tolist() == ["X", "X"]
+    with pytest.raises(ValueError):
+        region_splits.subset_mask(frame, "bogus")
+
+
+# build_windows generates exact weekly bounds and skips empty weeks.
+def test_build_windows_weekly_skips_empty_weeks():
+    pre_dates = pd.date_range("2026-03-01", periods=30, freq="D")
+    eval_dates = [
+        pd.Timestamp("2026-04-14"),
+        pd.Timestamp("2026-04-15"),
+        pd.Timestamp("2026-04-28"),
+        pd.Timestamp("2026-04-29"),
+        pd.Timestamp("2026-04-30"),
+    ]
+    dates = list(pre_dates) + eval_dates
+    match_dates = pd.DataFrame(
+        {
+            "match_id": [f"m{i}" for i in range(len(dates))],
+            "date": [d.strftime("%Y-%m-%d") for d in dates],
+        }
+    )
+    windows = region_splits.build_windows(
+        match_dates, "2026-04-13", 7
+    )
+    assert len(windows) == 2
+    assert windows[0].index == 0
+    assert windows[0].start == pd.Timestamp("2026-04-13")
+    assert windows[0].end == pd.Timestamp("2026-04-20")
+    assert windows[0].n_train_matches == 30
+    assert windows[0].n_eval_matches == 2
+    assert windows[1].index == 1
+    assert windows[1].start == pd.Timestamp("2026-04-27")
+    assert windows[1].end == pd.Timestamp("2026-05-04")
+    assert windows[1].n_train_matches == 32
+    assert windows[1].n_eval_matches == 3
+
+
+# build_windows raises for bad refit days, late starts and tiny train.
+def test_build_windows_errors():
+    dates = pd.date_range("2026-01-01", periods=30, freq="D")
+    match_dates = pd.DataFrame(
+        {
+            "match_id": [f"m{i}" for i in range(len(dates))],
+            "date": [d.strftime("%Y-%m-%d") for d in dates],
+        }
+    )
+    with pytest.raises(ValueError):
+        region_splits.build_windows(match_dates, "2026-01-10", 0)
+    with pytest.raises(ValueError):
+        region_splits.build_windows(match_dates, "2026-03-01", 7)
+    small = match_dates.copy().iloc[:10]
+    with pytest.raises(ValueError):
+        region_splits.build_windows(small, "2026-01-11", 7)
+
+
+# eval_end is an exclusive upper bound on the windows and their rows.
+def test_build_windows_eval_end_exclusive():
+    pre_dates = pd.date_range("2026-03-01", periods=25, freq="D")
+    eval_dates = [
+        pd.Timestamp("2026-04-13"),
+        pd.Timestamp("2026-04-20"),
+        pd.Timestamp("2026-04-22"),
+    ]
+    dates = list(pre_dates) + eval_dates
+    match_dates = pd.DataFrame(
+        {
+            "match_id": [f"m{i}" for i in range(len(dates))],
+            "date": [d.strftime("%Y-%m-%d") for d in dates],
+        }
+    )
+    windows = region_splits.build_windows(
+        match_dates, "2026-04-13", 7, eval_end="2026-04-20"
+    )
+    assert len(windows) == 1
+    assert windows[0].start == pd.Timestamp("2026-04-13")
+    assert windows[0].end == pd.Timestamp("2026-04-20")
+    assert windows[0].n_eval_matches == 1
+
+
+# fit_window reproduces the hand-rolled OOF loop exactly.
+def test_fit_window_matches_manual_oof_loop():
+    feature_rows, match_dates, X = _synthetic_rows()
+    y = feature_rows["outcome_ordinal"].to_numpy(dtype=int)
+    ids = feature_rows["match_id"].to_numpy()
+    mask = np.ones(len(feature_rows), dtype=bool)
+    fit = region_splits.fit_window(
+        X,
+        y,
+        ids,
+        mask,
+        match_dates,
+        1.0,
+        n_folds=splits.DEFAULT_N_FOLDS,
+        min_fold_block=splits.MIN_FOLD_BLOCK_MATCHES,
+    )
+    manual_model = ordinal_logit.fit(X, y, l2_lambda=1.0)
+    fold_predictions = []
+    for fold_id, train_ids, val_ids in splits.walk_forward_folds(
+        match_dates,
+        n_folds=splits.DEFAULT_N_FOLDS,
+        min_fold_block=splits.MIN_FOLD_BLOCK_MATCHES,
+    ):
+        fold_train_mask = np.isin(ids, train_ids)
+        fold_val_mask = np.isin(ids, val_ids)
+        fold_model = ordinal_logit.fit(
+            X[fold_train_mask], y[fold_train_mask], l2_lambda=1.0
+        )
+        xs = ordinal_logit.apply_standardizer(
+            X[fold_val_mask],
+            fold_model.standardizer_means,
+            fold_model.standardizer_stds,
+        )
+        etas = xs @ fold_model.coefficients
+        fold_predictions.append(
+            (
+                fold_id,
+                pd.DataFrame(
+                    {
+                        "match_id": ids[fold_val_mask],
+                        "eta": etas,
+                        "theta1": float(fold_model.thresholds[0]),
+                        "theta2": float(fold_model.thresholds[1]),
+                        "theta3": float(fold_model.thresholds[2]),
+                        "outcome_ordinal": y[fold_val_mask],
+                    }
+                ),
+            )
+        )
+    assembled, _coverage = splits.assemble_out_of_fold_predictions(
+        match_dates,
+        fold_predictions,
+        n_folds=splits.DEFAULT_N_FOLDS,
+        min_fold_block=splits.MIN_FOLD_BLOCK_MATCHES,
+    )
+    manual_temp = temperature_scaling.fit_temperature(
+        assembled["eta"].to_numpy(dtype=float),
+        assembled[["theta1", "theta2", "theta3"]].to_numpy(
+            dtype=float
+        ),
+        assembled["outcome_ordinal"].to_numpy(dtype=int),
+    )
+    assert fit.temperature == manual_temp["temperature"]
+    assert np.array_equal(
+        fit.model.coefficients, manual_model.coefficients
+    )
+
+
+# fit_window never reads rows outside train_mask (NaN there is harmless).
+def test_fit_window_ignores_rows_outside_train_mask():
+    feature_rows, match_dates, X = _synthetic_rows(
+        n_matches=60, maps_per_match=2, seed=3
+    )
+    y = feature_rows["outcome_ordinal"].to_numpy(dtype=int)
+    ids = feature_rows["match_id"].to_numpy()
+    mask = np.zeros(len(feature_rows), dtype=bool)
+    mask[:80] = True
+    subset_ids = set(ids[mask])
+    train_matches = match_dates[
+        match_dates["match_id"].isin(subset_ids)
+    ].reset_index(drop=True)
+    X_nan = X.copy()
+    X_nan[~mask] = np.nan
+    fit_nan = region_splits.fit_window(
+        X_nan, y, ids, mask, train_matches, 1.0
+    )
+    ones = np.ones(int(mask.sum()), dtype=bool)
+    fit_plain = region_splits.fit_window(
+        X[mask], y[mask], ids[mask], ones, train_matches, 1.0
+    )
+    assert fit_nan.temperature == fit_plain.temperature
+    assert np.array_equal(
+        fit_nan.model.coefficients, fit_plain.model.coefficients
+    )
+
+
+# run_rolling_evaluation calls feature_fn once and covers every eval row.
+def test_run_rolling_evaluation_single_feature_call_and_coverage():
+    feature_rows, match_dates, X = _synthetic_rows()
+    windows = region_splits.build_windows(
+        match_dates, "2026-02-01", 7
+    )
+    calls = {"count": 0}
+
+    # Counting stub returning the synthetic design matrix.
+    def feature_fn(rows):
+        """Count calls and return the fixture design matrix.
+
+        Args:
+            rows: The feature-row table passed by the harness.
+
+        Returns:
+            The synthetic ``(n, 13)`` design matrix.
+
+        Raises:
+            Nothing.
+        """
+        calls["count"] += 1
+        return X
+
+    config = region_splits.ModelConfig(
+        name="stub", feature_fn=feature_fn
+    )
+    result = region_splits.run_rolling_evaluation(
+        feature_rows, match_dates, windows, config
+    )
+    assert calls["count"] == 1
+    preds = result["predictions"]
+    parsed = asof.parse_date_column(feature_rows["date"])
+    eval_start = pd.Timestamp("2026-02-01")
+    expected = feature_rows[parsed >= eval_start]
+    assert len(preds) == len(expected)
+    before = feature_rows[parsed < eval_start]
+    before_keys = set(
+        zip(before["match_id"], before["map_index"])
+    )
+    pred_keys = set(zip(preds["match_id"], preds["map_index"]))
+    assert not before_keys.intersection(pred_keys)
+    # Every row dated at or after eval_start appears once with the
+    # window index whose [start, end) contains its date.
+    row_dates = dict(
+        zip(feature_rows["match_id"], parsed)
+    )
+    for row in preds.itertuples(index=False):
+        date = row_dates[row.match_id]
+        window = windows[row.window_index]
+        assert window.start <= date < window.end
+    key = list(
+        zip(preds["match_id"], preds["map_index"], preds["window_index"])
+    )
+    assert len(key) == len(set(key))
+
+    # A wrong feature-matrix shape raises ValueError.
+    bad_config = region_splits.ModelConfig(
+        name="bad",
+        feature_fn=lambda rows: np.zeros((len(rows), 12)),
+    )
+    with pytest.raises(ValueError):
+        region_splits.run_rolling_evaluation(
+            feature_rows, match_dates, windows, bad_config
+        )
+
+
+# series_probabilities reproduces the hand-computed Bo3 vector.
+def test_series_probabilities_bo3_hand_computed():
+    probs = region_splits.series_probabilities([0.6, 0.6, 0.6], 3)
+    expected = np.asarray([0.36, 0.288, 0.192, 0.16])
+    assert np.max(np.abs(probs - expected)) <= 1e-12
+    bo5 = region_splits.series_probabilities([0.6] * 5, 5)
+    assert len(bo5) == 6
+    assert abs(float(np.sum(bo5)) - 1.0) <= 1e-12
+
+
+# build_series_predictions raises when a sequence position is missing.
+def test_build_series_predictions_missing_position_raises():
+    predictions = pd.DataFrame(
+        {
+            "match_id": ["m1", "m1"],
+            "map_index": [0, 1],
+            "ord_p0": [0.5, 0.5],
+            "ord_p1": [0.2, 0.2],
+            "ord_p2": [0.2, 0.2],
+            "ord_p3": [0.1, 0.1],
+            "tmp_p0": [0.5, 0.5],
+            "tmp_p1": [0.2, 0.2],
+            "tmp_p2": [0.2, 0.2],
+            "tmp_p3": [0.1, 0.1],
+        }
+    )
+    series_rows = pd.DataFrame(
+        [
+            {
+                "match_id": "m1",
+                "best_of": 3,
+                "true_index": 0,
+                "event_name": "X",
+                "event_kind": "international",
+                "pair_kind": "cross",
+            }
+        ]
+    )
+    with pytest.raises(ValueError):
+        region_splits.build_series_predictions(
+            predictions, series_rows, "ordinal"
+        )
+
+
+# map_metrics matches hand-computed values and returns None when empty.
+def test_map_metrics_hand_computed():
+    probs = np.asarray(
+        [
+            [0.7, 0.1, 0.1, 0.1],
+            [0.1, 0.1, 0.2, 0.6],
+        ]
+    )
+    y = np.asarray([0, 3])
+    metrics = region_splits.map_metrics(
+        probs, y, ["m1", "m2"]
+    )
+    expected_rps = (0.14 + 0.21) / 2.0
+    expected_ll = (-np.log(0.7) - np.log(0.6)) / 2.0
+    expected_binary_ll = -np.log(0.8)
+    assert abs(metrics["rps"] - expected_rps) <= 1e-12
+    assert abs(metrics["log_loss"] - expected_ll) <= 1e-12
+    assert abs(metrics["binary_log_loss"] - expected_binary_ll) <= 1e-12
+    assert metrics["binary_accuracy"] == 1.0
+    assert metrics["n_maps"] == 2
+    assert metrics["n_matches"] == 2
+    empty = region_splits.map_metrics(
+        np.zeros((0, 4)), np.asarray([], dtype=int), []
+    )
+    assert empty["n_maps"] == 0
+    assert empty["rps"] is None
+    assert empty["log_loss"] is None
+    assert empty["binary_log_loss"] is None
+    assert empty["calibration_slope"] is None
+
+
+# favourite_reliability matches the two-bin hand computation.
+def test_favourite_reliability_hand_computed():
+    p = [0.9, 0.8, 0.3, 0.6]
+    a = [1, 0, 0, 1]
+    result = region_splits.favourite_reliability(p, a, n_bins=2)
+    bins = result["bins"]
+    assert result["n_bins"] == 2
+    assert len(bins) == 2
+    assert abs(bins[0]["mean_predicted"] - 0.65) <= 1e-12
+    assert abs(bins[0]["observed"] - 1.0) <= 1e-12
+    assert abs(bins[0]["gap"] - 0.35) <= 1e-12
+    assert abs(bins[1]["mean_predicted"] - 0.85) <= 1e-12
+    assert abs(bins[1]["observed"] - 0.5) <= 1e-12
+    assert abs(bins[1]["gap"] + 0.35) <= 1e-12
+    assert abs(result["ece"] - 0.35) <= 1e-12
+
+
+# calibration_slope recovers a known slope and rejects tiny samples.
+def test_calibration_slope_recovers_known_slope():
+    rng = np.random.default_rng(0)
+    n = 20000
+    z = rng.normal(0.0, 1.5, size=n)
+    signal = 0.5 * z
+    a = rng.random(n) < 1.0 / (1.0 + np.exp(-signal))
+    p = 1.0 / (1.0 + np.exp(-z))
+    slope = region_splits.calibration_slope(p, a)
+    assert slope is not None
+    assert 0.45 <= slope <= 0.55
+    assert (
+        region_splits.calibration_slope(p[:5], a[:5]) is None
+    )
+
+
+# paired_bootstrap_delta is exact for constant shifts and identical arms.
+def test_paired_bootstrap_constant_shift_and_ratio():
+    match_ids = ["a", "b", "c", "b", "c"]
+    la = np.asarray([0.2, 0.4, 0.1, 0.3, 0.5])
+    lb = la + 0.1
+    inverse, counts, idx = region_splits.make_cluster_draws(
+        match_ids, 200, 7
+    )
+    shifted = region_splits.paired_bootstrap_delta(
+        la, lb, inverse, counts, idx
+    )
+    assert abs(shifted["point"] + 0.1) <= 1e-12
+    assert abs(shifted["mean"] + 0.1) <= 1e-12
+    assert abs(shifted["ci95_low"] + 0.1) <= 1e-12
+    assert abs(shifted["ci95_high"] + 0.1) <= 1e-12
+    same = region_splits.paired_bootstrap_delta(
+        la, la, inverse, counts, idx
+    )
+    assert same["point"] == 0.0
+    assert same["ci95_low"] == 0.0
+    assert same["ci95_high"] == 0.0
+    inverse2, counts2, idx2 = region_splits.make_cluster_draws(
+        match_ids, 200, 7
+    )
+    assert np.array_equal(idx, idx2)
+    again = region_splits.paired_bootstrap_delta(
+        la, lb, inverse2, counts2, idx2
+    )
+    assert again == shifted
+    inv3, counts3, idx3 = region_splits.make_cluster_draws(
+        ["a", "b", "b", "b"], 50, 1
+    )
+    ratio = region_splits.paired_bootstrap_delta(
+        np.asarray([1.0, 2.0, 3.0, 4.0]),
+        np.asarray([0.0, 0.0, 0.0, 0.0]),
+        inv3,
+        counts3,
+        idx3,
+    )
+    assert abs(ratio["point"] - 2.5) <= 1e-12
+
+
+# decide_prior_sd follows every branch of the D7 decision rule.
+def test_decide_prior_sd_rule_cases():
+    def inputs(
+        cross_ll,
+        ci_high=-0.01,
+        events=None,
+        within=0.0005,
+        rps=-0.01,
+    ):
+        """Assemble plausible decision-rule inputs for one test case.
+
+        Args:
+            cross_ll: Mapping SD to cross-region log loss.
+            ci_high: Bootstrap ci95_high for the best SD vs baseline.
+            events: Mapping event name to cross point delta.
+            within: Within-region log loss delta.
+            rps: Cross-region RPS delta.
+
+        Returns:
+            A kwargs dict for ``decide_prior_sd``.
+
+        Raises:
+            Nothing.
+        """
+        best = min(cross_ll, key=cross_ll.get)
+        if events is None:
+            events = {"London": -0.01, "Champions": -0.02}
+        bootstrap = {
+            sd: {"ci95_high": ci_high}
+            for sd in cross_ll
+            if sd != 50.0
+        }
+        event_map = {
+            sd: dict(events)
+            for sd in cross_ll
+            if sd != 50.0
+        }
+        return {
+            "cross_ll": cross_ll,
+            "bootstrap_vs_50": bootstrap,
+            "event_cross_delta": event_map,
+            "within_delta": {
+                sd: (within if sd == best else 0.0)
+                for sd in cross_ll
+            },
+            "cross_rps_delta": {
+                sd: (rps if sd == best else 0.0)
+                for sd in cross_ll
+            },
+            "baseline_sd": 50.0,
+        }
+
+    # (a) every check passes: the default changes to SD*.
+    passed = region_splits.decide_prior_sd(
+        **inputs({12.5: 0.4, 50.0: 0.5})
+    )
+    assert passed["change_default"] is True
+    assert passed["best_observed_sd"] == 12.5
+    assert passed["recommended_sd"] == 12.5
+    assert passed["reason"] == "change_default"
+    # (b) CI crossing 0 keeps the baseline.
+    ci_fail = region_splits.decide_prior_sd(
+        **inputs({12.5: 0.4, 50.0: 0.5}, ci_high=0.01)
+    )
+    assert ci_fail["change_default"] is False
+    assert ci_fail["recommended_sd"] == 50.0
+    # (c) one event's point delta > 0 keeps the baseline.
+    event_fail = region_splits.decide_prior_sd(
+        **inputs(
+            {12.5: 0.4, 50.0: 0.5},
+            events={"London": -0.01, "Champions": 0.001},
+        )
+    )
+    assert event_fail["change_default"] is False
+    # (d) within-region harm above tolerance keeps the baseline.
+    within_fail = region_splits.decide_prior_sd(
+        **inputs({12.5: 0.4, 50.0: 0.5}, within=0.0011)
+    )
+    assert within_fail["change_default"] is False
+    # (e) cross-region RPS delta > 0 keeps the baseline.
+    rps_fail = region_splits.decide_prior_sd(
+        **inputs({12.5: 0.4, 50.0: 0.5}, rps=0.001)
+    )
+    assert rps_fail["change_default"] is False
+    # (f) a tie within 1e-12 goes to the smaller SD.
+    tied = region_splits.decide_prior_sd(
+        **inputs({12.5: 0.5, 25.0: 0.5, 50.0: 0.6})
+    )
+    assert tied["best_observed_sd"] == 12.5
+    # (g) SD* equal to the baseline keeps it with the special reason.
+    baseline_best = region_splits.decide_prior_sd(
+        cross_ll={0.0: 0.6, 50.0: 0.4},
+        bootstrap_vs_50={},
+        event_cross_delta={0.0: {"London": -0.01}},
+        within_delta={0.0: 0.0, 50.0: 0.0},
+        cross_rps_delta={0.0: 0.0, 50.0: 0.0},
+        baseline_sd=50.0,
+    )
+    assert baseline_best["change_default"] is False
+    assert baseline_best["best_observed_sd"] == 50.0
+    assert baseline_best["recommended_sd"] == 50.0
+    assert baseline_best["reason"] == "best_is_baseline"
+    # (h) a missing baseline raises ValueError.
+    with pytest.raises(ValueError):
+        region_splits.decide_prior_sd(
+            cross_ll={0.0: 0.4, 25.0: 0.5},
+            bootstrap_vs_50={0.0: {"ci95_high": -0.01}},
+            event_cross_delta={0.0: {"London": -0.01}},
+            within_delta={0.0: 0.0},
+            cross_rps_delta={0.0: 0.0},
+            baseline_sd=50.0,
+        )

@@ -1,0 +1,1560 @@
+"""Expanding-window region-split evaluation harness (roadmap M49).
+
+Pure, I/O-free evaluation logic for scoring model configurations on a
+2026-style multi-region corpus. The driver
+``drivers/evaluate_region_splits.py`` handles table loading, row
+assembly, config presets, the CLI and writing the JSON report.
+
+Design summary (D1-D10 of the M49 plan):
+
+- **D1 placement.** This module lives in ``evaluation/`` and imports
+  only downward: ``models._shared``, ``models.ordinal_logit``,
+  ``models.temperature_scaling`` and the ``utils`` leaf modules
+  ``asof``, ``scoring``, ``series_paths`` and ``splits``. No driver,
+  no sibling ``evaluation`` module, no I/O.
+- **D2 held-out design.** Expanding weekly windows
+  ``[eval_start + k*refit_days, eval_start + (k+1)*refit_days)``. A
+  window's model is fitted on every labelled map of matches dated
+  strictly before the window start (the ``--train-before`` split).
+  Empty weeks are skipped.
+- **D3 one feature matrix per config.** ``ModelConfig.feature_fn`` is
+  called exactly once over all feature rows and every window's fit,
+  OOF folds and predictions index into that matrix.
+  **As-of contract:** ``feature_fn`` must be strictly as-of — row
+  ``i`` may depend only on data dated before row ``i``'s own date,
+  never on which rows are in the training set. Under that contract a
+  single matrix reused by every window and every OOF fold is exact.
+- **D4 map-level fit and arms.** Per window: an unweighted
+  ``ordinal_logit.fit`` on the window's training maps, then an
+  out-of-fold temperature re-implemented on the precomputed matrix
+  with the exact fold logic of
+  ``drivers.training_data.assemble_out_of_fold_eta_rows`` (the OOF
+  loop is duplicated here because ``evaluation/`` may not import
+  ``drivers/``). Two probability kinds are reported: ``ordinal`` and
+  ``temperature`` (the production arm and the decision-rule arm).
+- **D5 series level.** Known-veto series only: the valid veto
+  sequence's pick maps in step order followed by the decider; played
+  map names must be its prefix and the sequence length must equal
+  ``best_of``. Series probabilities come from
+  ``utils.series_paths.series_probabilities_in_order`` over per-map
+  ``p_A = P0 + P1``. This reduced form is deliberately optimistic
+  (the real maps are known) and is not the full production chain.
+- **D6 splits.** Every row carries ``event_kind`` (``"international"``
+  or ``"league"``) and ``pair_kind`` (``"cross"`` or ``"same"``).
+  Subsets are ``all``, ``within_region``, ``cross_region``,
+  ``international``, ``international_same`` and ``event:<name>``.
+- **D7 prior-SD decision rule.** Pre-registered rule implemented in
+  :func:`decide_prior_sd`; see that function's docstring.
+- **D8 lambda diagnostic.** Reported only; this module knows nothing
+  of lambda beyond the ``l2_lambda`` passed in ``ModelConfig``.
+- **D9 metric definitions.** RPS and four-way log loss come from
+  ``utils.scoring``; binary map-winner log loss/accuracy, favourite
+  reliability, ECE and the doubled-data calibration slope are defined
+  here. Empty subsets yield zero counts and ``None`` metrics.
+- **D10 bootstrap.** Paired, match-level percentile bootstrap with
+  common random numbers across comparisons and metrics in each
+  ``(subset, level)`` cell.
+
+Duplication notes: the OOF fold loop and the small metric/bootstrap
+helpers are local reimplementations of logic that also exists in
+``drivers/training_data.py`` (which cannot be imported here) or in
+``drivers/evaluate_cross_region.py`` (a driver, also off-limits).
+Keep their semantics in sync with those callers.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from models import _shared, ordinal_logit, temperature_scaling
+from utils import asof, scoring, series_paths, splits
+
+# Named subsets every metric table reports (D6). ``event:<name>`` is
+# accepted by ``subset_mask`` in addition to these constant names.
+SUBSETS = (
+    "all",
+    "within_region",
+    "cross_region",
+    "international",
+    "international_same",
+)
+
+# Subsets the paired bootstrap covers (D10). Their position in this
+# tuple is the RNG seed offset.
+BOOTSTRAP_SUBSETS = (
+    "all",
+    "within_region",
+    "cross_region",
+    "international",
+)
+
+# Fixed column order for the per-map feature row table.
+FEATURE_ROW_COLUMNS = (
+    "match_id",
+    "map_index",
+    "date",
+    "team1_id",
+    "team2_id",
+    "map_name",
+    "outcome_ordinal",
+    "is_played",
+    "event_name",
+    "event_kind",
+    "pair_kind",
+)
+
+# Fixed column order for the per-match known-veto series table.
+SERIES_ROW_COLUMNS = (
+    "match_id",
+    "date",
+    "best_of",
+    "true_index",
+    "event_name",
+    "event_kind",
+    "pair_kind",
+)
+
+# Default evaluation-window geometry (D2).
+DEFAULT_EVAL_START = "2026-04-13"
+DEFAULT_REFIT_DAYS = 7
+
+# The two reported probability kinds (D4).
+PROB_KINDS = ("ordinal", "temperature")
+
+# Fixed column order for the predictions table returned by
+# ``run_rolling_evaluation``.
+PREDICTION_COLUMNS = (
+    "match_id",
+    "map_index",
+    "is_played",
+    "window_index",
+    "ord_p0",
+    "ord_p1",
+    "ord_p2",
+    "ord_p3",
+    "tmp_p0",
+    "tmp_p1",
+    "tmp_p2",
+    "tmp_p3",
+)
+
+# Probability clip for the binary log loss (D9).
+_BINARY_CLIP_EPS = 1e-12
+
+# Input clip for the calibration-slope logit (D9).
+_SLOPE_CLIP_EPS = 1e-6
+
+# Newton iteration cap and step tolerance for the calibration slope.
+_SLOPE_MAX_ITER = 50
+_SLOPE_STEP_TOL = 1e-10
+_SLOPE_MAX_ABS = 100.0
+
+# Tie tolerance for the prior-SD argmin (D7).
+_SD_TIE_TOL = 1e-12
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    """One named model configuration scored by the harness.
+
+    Args:
+        name: Unique config name used as its report key and in
+            bootstrap comparison labels (e.g. ``"sd50"``).
+        feature_fn: Callable mapping the feature-row table to an
+            ``(n, 13)`` float design matrix. Contract (D3): it must be
+            strictly as-of — row ``i`` may depend only on data dated
+            before row ``i``'s own date, never on the training set.
+        l2_lambda: L2 regularization strength passed to
+            ``models.ordinal_logit.fit`` for every window and fold.
+        meta: JSON-serializable metadata recorded in the report.
+
+    Attributes:
+        name: The config name.
+        feature_fn: The as-of feature builder.
+        l2_lambda: The L2 strength.
+        meta: The metadata mapping.
+
+    Raises:
+        Nothing (a frozen dataclass with no validation).
+    """
+
+    name: str
+    feature_fn: Callable[[pd.DataFrame], np.ndarray]
+    l2_lambda: float = 1.0
+    meta: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class EvalWindow:
+    """One expanding-window evaluation week.
+
+    Args:
+        index: Sequential zero-based index among the kept windows.
+        start: Inclusive window start timestamp (window start).
+        end: Exclusive window end timestamp.
+        n_train_matches: Number of matches dated strictly before
+            ``start``.
+        n_eval_matches: Number of matches dated in ``[start, end)``.
+
+    Attributes:
+        index: Sequential zero-based window index.
+        start: Inclusive start timestamp.
+        end: Exclusive end timestamp.
+        n_train_matches: Training-match count at the window start.
+        n_eval_matches: Evaluation-match count in the window.
+
+    Raises:
+        Nothing (a frozen dataclass with no validation).
+    """
+
+    index: int
+    start: pd.Timestamp
+    end: pd.Timestamp
+    n_train_matches: int
+    n_eval_matches: int
+
+
+@dataclass(frozen=True)
+class WindowFit:
+    """The fitted map model and OOF temperature for one window.
+
+    Args:
+        model: The final ordinal-logit model fitted on all training
+            maps of the window.
+        temperature: The OOF temperature fitted on the window's
+            training matches.
+        calibration_nll_at_t1: OOF NLL at ``T = 1``.
+        calibration_nll_at_t_star: OOF NLL at the fitted ``T``.
+        oof_coverage: The coverage dict from
+            ``utils.splits.assemble_out_of_fold_predictions``.
+
+    Attributes:
+        model: The fitted ``OrdinalLogitModel``.
+        temperature: The fitted temperature scalar.
+        calibration_nll_at_t1: OOF NLL at ``T = 1``.
+        calibration_nll_at_t_star: OOF NLL at ``T = T*``.
+        oof_coverage: OOF coverage metadata.
+
+    Raises:
+        Nothing (a frozen dataclass with no validation).
+    """
+
+    model: ordinal_logit.OrdinalLogitModel
+    temperature: float
+    calibration_nll_at_t1: float
+    calibration_nll_at_t_star: float
+    oof_coverage: dict
+
+
+def tag_pair_kind(
+    team1_ids: Sequence[object],
+    team2_ids: Sequence[object],
+    team_regions: Mapping[object, str],
+) -> list[str]:
+    """Tag each team pair ``"cross"`` or ``"same"`` by league region.
+
+    A pair is ``"cross"`` only when both team ids have a known region
+    in ``team_regions`` and those regions differ (D6). A missing
+    region on either side (or an equal pair of regions) is ``"same"``.
+
+    Args:
+        team1_ids: Sequence of side-A team ids, one per row.
+        team2_ids: Sequence of side-B team ids, same length as
+            ``team1_ids``.
+        team_regions: Mapping from team id to its league region string.
+
+    Returns:
+        A list of ``"cross"``/``"same"`` strings, one per input pair,
+        in input order.
+
+    Raises:
+        ValueError: If ``team1_ids`` and ``team2_ids`` have different
+            lengths.
+    """
+    ids1 = list(team1_ids)
+    ids2 = list(team2_ids)
+    if len(ids1) != len(ids2):
+        raise ValueError(
+            f"team1_ids has {len(ids1)} entries but team2_ids has "
+            f"{len(ids2)}"
+        )
+    tags: list[str] = []
+    for team1, team2 in zip(ids1, ids2):
+        region1 = team_regions.get(team1)
+        region2 = team_regions.get(team2)
+        if (
+            region1 is not None
+            and region2 is not None
+            and region1 != region2
+        ):
+            tags.append("cross")
+        else:
+            tags.append("same")
+    return tags
+
+
+def subset_mask(frame: pd.DataFrame, subset: str) -> np.ndarray:
+    """Return the boolean row mask for one named subset (D6).
+
+    Supports the five constant names in :data:`SUBSETS` (``within``
+    region is ``event_kind == "league"``; ``cross_region`` is
+    ``pair_kind == "cross"``; ``international_same`` is international
+    and same-region) plus the ``event:<event_name>`` prefix, which
+    selects that event's rows.
+
+    Args:
+        frame: A row table carrying ``event_kind``, ``pair_kind`` and
+            (for ``event:`` subsets) ``event_name`` columns.
+        subset: One of :data:`SUBSETS` or ``"event:<name>"``.
+
+    Returns:
+        A boolean numpy array aligned to ``frame``'s rows.
+
+    Raises:
+        ValueError: If ``subset`` is not a known subset name.
+        KeyError: If a column the subset needs is missing (propagated
+            from pandas column access).
+    """
+    if subset == "all":
+        return np.ones(len(frame), dtype=bool)
+    if subset == "within_region":
+        return frame["event_kind"].to_numpy() == "league"
+    if subset == "cross_region":
+        return frame["pair_kind"].to_numpy() == "cross"
+    if subset == "international":
+        return frame["event_kind"].to_numpy() == "international"
+    if subset == "international_same":
+        return (frame["event_kind"].to_numpy() == "international") & (
+            frame["pair_kind"].to_numpy() == "same"
+        )
+    if subset.startswith("event:"):
+        event_name = subset[len("event:") :]
+        return frame["event_name"].to_numpy() == event_name
+    raise ValueError(f"unknown subset {subset!r}")
+
+
+def build_windows(
+    match_dates: pd.DataFrame,
+    eval_start: str,
+    refit_days: int,
+    eval_end: str | None = None,
+) -> list[EvalWindow]:
+    """Build the expanding weekly evaluation windows (D2).
+
+    Generates ``[eval_start + k*refit_days, eval_start +
+    (k+1)*refit_days)`` for ``k = 0, 1, ...`` while the window start
+    is not past the last match date, clamps the end to ``eval_end``
+    when given, and drops windows with zero evaluation matches. Kept
+    windows are re-indexed sequentially from zero.
+
+    Args:
+        match_dates: Table with ``match_id`` and ``date`` columns (one
+            row per match) used to count train and eval matches.
+        eval_start: Inclusive first-window start date string.
+        refit_days: Window length in days; must be at least 1.
+        eval_end: Optional exclusive upper bound date string on the
+            windows; rows dated at or after it are never evaluated.
+
+    Returns:
+        List of :class:`EvalWindow`, ascending by start date.
+
+    Raises:
+        ValueError: If ``refit_days < 1``; if ``match_dates`` has no
+            rows; if no window has any evaluation matches; if a kept
+            window has fewer than
+            ``utils.splits.MIN_TRAIN_MATCHES`` training matches; or if
+            the dates or bounds are unparseable/null (propagated from
+            ``utils.asof``).
+        KeyError: If ``match_dates`` lacks ``match_id`` or ``date``.
+    """
+    if int(refit_days) < 1:
+        raise ValueError(f"refit_days must be >= 1, got {refit_days}")
+    parsed_dates = asof.parse_date_column(match_dates["date"])
+    if len(parsed_dates) == 0:
+        raise ValueError(
+            "cannot build evaluation windows from an empty match table"
+        )
+    start_ts = asof.parse_query_date(eval_start)
+    end_bound = (
+        asof.parse_query_date(eval_end)
+        if eval_end is not None
+        else None
+    )
+    last_date = parsed_dates.max()
+    windows: list[EvalWindow] = []
+    k = 0
+    while True:
+        window_start = start_ts + pd.Timedelta(days=k * int(refit_days))
+        if end_bound is not None and window_start >= end_bound:
+            break
+        if window_start > last_date:
+            break
+        window_end = window_start + pd.Timedelta(days=int(refit_days))
+        if end_bound is not None and window_end > end_bound:
+            window_end = end_bound
+        train_count = int((parsed_dates < window_start).sum())
+        eval_count = int(
+            (
+                (parsed_dates >= window_start)
+                & (parsed_dates < window_end)
+            ).sum()
+        )
+        if eval_count > 0:
+            windows.append(
+                EvalWindow(
+                    index=len(windows),
+                    start=window_start,
+                    end=window_end,
+                    n_train_matches=train_count,
+                    n_eval_matches=eval_count,
+                )
+            )
+        k += 1
+    if not windows:
+        raise ValueError(
+            f"no evaluation windows with any matches from eval_start="
+            f"{eval_start!r} (refit_days={refit_days})"
+        )
+    for window in windows:
+        if window.n_train_matches < splits.MIN_TRAIN_MATCHES:
+            raise ValueError(
+                f"window starting {window.start} has only "
+                f"{window.n_train_matches} training matches (minimum "
+                f"{splits.MIN_TRAIN_MATCHES})"
+            )
+    return windows
+
+
+def fit_window(
+    X: np.ndarray,
+    y: np.ndarray,
+    row_match_ids: Sequence[object],
+    train_mask: np.ndarray,
+    train_matches_df: pd.DataFrame,
+    l2_lambda: float,
+    n_folds: int = splits.DEFAULT_N_FOLDS,
+    min_fold_block: int = splits.MIN_FOLD_BLOCK_MATCHES,
+) -> WindowFit:
+    """Fit one window's model and its out-of-fold temperature (D4).
+
+    Reads only the rows of ``X``/``y``/``row_match_ids`` where
+    ``train_mask`` is true (never arithmetic on rows outside the
+    mask), fits the final unweighted ``ordinal_logit.fit`` on those
+    training rows, then re-runs the walk-forward OOF loop on the same
+    precomputed matrix: ``utils.splits.walk_forward_folds`` over
+    ``train_matches_df``, a fold model per fold, per-row ``eta`` from
+    the fold model's own standardizer and coefficients (with that
+    fold model's own thresholds), the
+    ``utils.splits.assemble_out_of_fold_predictions`` leak check, and
+    ``temperature_scaling.fit_temperature``.
+
+    Args:
+        X: The full ``(n, 13)`` precomputed design matrix.
+        y: The ``(n,)`` outcome ordinals (negative for unplayed rows,
+            which ``train_mask`` must exclude).
+        row_match_ids: The ``(n,)`` match id per row, aligned to ``X``.
+        train_mask: Boolean mask selecting the window's training rows
+            (played maps of matches dated before the window start).
+        train_matches_df: The window's training-match table (needs
+            ``match_id`` and ``date``) passed to the fold generator.
+        l2_lambda: L2 regularization strength for every fit.
+        n_folds: Maximum walk-forward folds (default
+            ``DEFAULT_N_FOLDS``).
+        min_fold_block: Minimum validation-block size in matches
+            (default ``MIN_FOLD_BLOCK_MATCHES``).
+
+    Returns:
+        A :class:`WindowFit` holding the final model, the OOF
+        temperature, the two calibration NLLs and the OOF coverage
+        dict.
+
+    Raises:
+        ValueError: If ``train_mask`` length does not match ``X``; if
+            the training subset is empty; if the fold loop or final
+            fit rejects its inputs (propagated from
+            ``models.ordinal_logit.fit``); if the training region is
+            too small for a fold or a fold's predicted match-id set
+            does not match its recomputed validation set (propagated
+            from ``utils.splits``); or if a date is unparseable/null
+            (propagated from ``utils.splits``).
+        KeyError: If ``train_matches_df`` lacks ``match_id``/``date``.
+    """
+    X_arr = np.asarray(X, dtype=float)
+    y_arr = np.asarray(y, dtype=int)
+    ids_arr = np.asarray(row_match_ids)
+    mask = np.asarray(train_mask, dtype=bool)
+    if mask.shape[0] != X_arr.shape[0]:
+        raise ValueError(
+            f"train_mask has {mask.shape[0]} entries but X has "
+            f"{X_arr.shape[0]} rows"
+        )
+    X_train = X_arr[mask]
+    y_train = y_arr[mask]
+    ids_train = ids_arr[mask]
+    model = ordinal_logit.fit(X_train, y_train, l2_lambda=l2_lambda)
+    fold_predictions: list[tuple[int, pd.DataFrame]] = []
+    for fold_id, fold_train_ids, fold_val_ids in (
+        splits.walk_forward_folds(
+            train_matches_df,
+            n_folds=n_folds,
+            min_fold_block=min_fold_block,
+        )
+    ):
+        fold_train_mask = np.isin(ids_train, fold_train_ids)
+        fold_val_mask = np.isin(ids_train, fold_val_ids)
+        fold_model = ordinal_logit.fit(
+            X_train[fold_train_mask],
+            y_train[fold_train_mask],
+            l2_lambda=l2_lambda,
+        )
+        X_val = X_train[fold_val_mask]
+        standardized = ordinal_logit.apply_standardizer(
+            X_val,
+            fold_model.standardizer_means,
+            fold_model.standardizer_stds,
+        )
+        etas = np.asarray(
+            standardized @ fold_model.coefficients, dtype=float
+        )
+        predictions_df = pd.DataFrame(
+            {
+                "match_id": ids_train[fold_val_mask],
+                "eta": etas,
+                "theta1": float(fold_model.thresholds[0]),
+                "theta2": float(fold_model.thresholds[1]),
+                "theta3": float(fold_model.thresholds[2]),
+                "outcome_ordinal": y_train[fold_val_mask],
+            }
+        )
+        fold_predictions.append((fold_id, predictions_df))
+    assembled_df, coverage = splits.assemble_out_of_fold_predictions(
+        train_matches_df,
+        fold_predictions,
+        n_folds=n_folds,
+        min_fold_block=min_fold_block,
+    )
+    temperature_fit = temperature_scaling.fit_temperature(
+        assembled_df["eta"].to_numpy(dtype=float),
+        assembled_df[["theta1", "theta2", "theta3"]].to_numpy(
+            dtype=float
+        ),
+        assembled_df["outcome_ordinal"].to_numpy(dtype=int),
+    )
+    return WindowFit(
+        model=model,
+        temperature=float(temperature_fit["temperature"]),
+        calibration_nll_at_t1=float(
+            temperature_fit["calibration_nll_at_t1"]
+        ),
+        calibration_nll_at_t_star=float(
+            temperature_fit["calibration_nll_at_t_star"]
+        ),
+        oof_coverage=coverage,
+    )
+
+
+def predict_rows(
+    fit: WindowFit, X_rows: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Predict both probability kinds for a block of feature rows.
+
+    Args:
+        fit: The fitted window model and temperature.
+        X_rows: The ``(n, 13)`` raw design matrix to predict.
+
+    Returns:
+        A ``(ordinal_probs, temperature_probs)`` tuple of ``(n, 4)``
+        float arrays in ``harness.OUTCOME_LABELS`` order. The
+        ``ordinal`` arm calls ``ordinal_logit.predict_proba``; the
+        ``temperature`` arm divides each row's ``eta`` by the fitted
+        temperature before applying the final model's thresholds via
+        ``temperature_scaling.predict_proba_with_temperature``.
+
+    Raises:
+        ValueError: If the model rejects a row's feature length or the
+            temperature/thresholds are invalid (propagated from
+            ``models.ordinal_logit`` / ``models.temperature_scaling``).
+    """
+    X_arr = np.asarray(X_rows, dtype=float)
+    if X_arr.shape[0] == 0:
+        empty = np.zeros((0, 4), dtype=float)
+        return empty, empty.copy()
+    model = fit.model
+    ordinal_probs = np.asarray(
+        [
+            ordinal_logit.predict_proba(X_arr[i], model)
+            for i in range(X_arr.shape[0])
+        ],
+        dtype=float,
+    )
+    standardized = ordinal_logit.apply_standardizer(
+        X_arr,
+        model.standardizer_means,
+        model.standardizer_stds,
+    )
+    etas = np.asarray(standardized @ model.coefficients, dtype=float)
+    temperature_probs = np.asarray(
+        [
+            temperature_scaling.predict_proba_with_temperature(
+                float(eta), model.thresholds, fit.temperature
+            )
+            for eta in etas
+        ],
+        dtype=float,
+    )
+    return ordinal_probs, temperature_probs
+
+
+def run_rolling_evaluation(
+    feature_rows: pd.DataFrame,
+    train_matches_df: pd.DataFrame,
+    windows: Sequence[EvalWindow],
+    config: ModelConfig,
+    X: np.ndarray | None = None,
+) -> dict:
+    """Run the expanding-window evaluation for one model configuration.
+
+    Calls ``config.feature_fn(feature_rows)`` exactly once when ``X``
+    is ``None`` (D3), validates its shape is ``(len(feature_rows), 13)``,
+    then for each window fits on the played rows dated strictly before
+    the window start and predicts every row (played and unplayed)
+    dated in ``[start, end)``.
+
+    Args:
+        feature_rows: The full feature-row table (:data:`FEATURE_ROW_COLUMNS`).
+        train_matches_df: The match table (needs ``match_id`` and
+            ``date``) used to build each window's training-match set.
+        windows: The evaluation windows from :func:`build_windows`.
+        config: The model configuration to score.
+        X: Optional precomputed ``(n, 13)`` design matrix; when given
+            ``config.feature_fn`` is not called.
+
+    Returns:
+        A dict with ``predictions`` (a DataFrame with
+        :data:`PREDICTION_COLUMNS`), ``windows`` (one dict per window
+        with ``index``, ``start``, ``end``, ``n_train_matches``,
+        ``n_train_maps``, ``n_eval_maps``, ``temperature``,
+        ``converged`` and ``fit_seconds``) and ``feature_seconds``
+        (``0.0`` when ``X`` was supplied).
+
+    Raises:
+        ValueError: If the feature matrix shape is not ``(n, 13)``;
+            if a date cannot be parsed; or if a window fit fails
+            (propagated from :func:`fit_window`).
+        KeyError: If ``feature_rows`` lacks a required column
+            (``match_id``, ``map_index``, ``date``, ``is_played``,
+            ``outcome_ordinal``).
+    """
+    feature_seconds = 0.0
+    if X is None:
+        start_time = time.perf_counter()
+        X = config.feature_fn(feature_rows)
+        feature_seconds = time.perf_counter() - start_time
+    X_arr = np.asarray(X, dtype=float)
+    expected_shape = (len(feature_rows), len(_shared.FEATURE_NAMES))
+    if X_arr.ndim != 2 or X_arr.shape != expected_shape:
+        raise ValueError(
+            f"feature matrix must have shape {expected_shape}, got "
+            f"{X_arr.shape}"
+        )
+    parsed_dates = asof.parse_date_column(feature_rows["date"])
+    match_dates = asof.parse_date_column(train_matches_df["date"])
+    is_played = feature_rows["is_played"].to_numpy(dtype=bool)
+    y_all = feature_rows["outcome_ordinal"].to_numpy(dtype=int)
+    row_ids = feature_rows["match_id"].to_numpy()
+    map_indices = feature_rows["map_index"].to_numpy(dtype=int)
+    prediction_rows: list[dict] = []
+    window_summaries: list[dict] = []
+    for window in windows:
+        train_mask = (
+            is_played
+            & (parsed_dates < window.start).to_numpy()
+            & (y_all >= 0)
+        )
+        eval_mask = (
+            (parsed_dates >= window.start) & (parsed_dates < window.end)
+        ).to_numpy()
+        window_matches = train_matches_df.loc[
+            match_dates < window.start
+        ].reset_index(drop=True)
+        fit_start = time.perf_counter()
+        fit = fit_window(
+            X_arr,
+            y_all,
+            row_ids,
+            train_mask,
+            window_matches,
+            config.l2_lambda,
+        )
+        fit_seconds = time.perf_counter() - fit_start
+        ordinal_probs, temperature_probs = predict_rows(
+            fit, X_arr[eval_mask]
+        )
+        eval_positions = np.flatnonzero(eval_mask)
+        for local_i, row_i in enumerate(eval_positions):
+            row = {
+                "match_id": row_ids[row_i],
+                "map_index": int(map_indices[row_i]),
+                "is_played": bool(is_played[row_i]),
+                "window_index": int(window.index),
+            }
+            for j in range(4):
+                row[f"ord_p{j}"] = float(
+                    ordinal_probs[local_i, j]
+                )
+                row[f"tmp_p{j}"] = float(
+                    temperature_probs[local_i, j]
+                )
+            prediction_rows.append(row)
+        window_summaries.append(
+            {
+                "index": int(window.index),
+                "start": window.start.strftime("%Y-%m-%d"),
+                "end": window.end.strftime("%Y-%m-%d"),
+                "n_train_matches": len(window_matches),
+                "n_train_maps": int(train_mask.sum()),
+                "n_eval_maps": int(eval_mask.sum()),
+                "temperature": float(fit.temperature),
+                "converged": bool(fit.model.converged),
+                "fit_seconds": float(fit_seconds),
+            }
+        )
+    predictions_df = pd.DataFrame(
+        prediction_rows, columns=list(PREDICTION_COLUMNS)
+    )
+    return {
+        "predictions": predictions_df,
+        "windows": window_summaries,
+        "feature_seconds": float(feature_seconds),
+    }
+
+
+def series_probabilities(
+    map_p_a: Sequence[float], best_of: int
+) -> np.ndarray:
+    """Enumerate a series scoreline vector from per-map A-win odds.
+
+    Wraps ``utils.series_paths.series_probabilities_in_order`` over
+    the ``best_of`` per-map probabilities, returning them in the
+    canonical ``series_outcome_order`` order.
+
+    Args:
+        map_p_a: Exactly ``best_of`` per-map P(side A wins) values in
+            play order.
+        best_of: The series length as a positive odd integer.
+
+    Returns:
+        A ``(best_of + 1,)`` float array of scoreline probabilities
+        summing to 1 within floating-point error.
+
+    Raises:
+        ValueError: If ``best_of`` is not a positive odd integer or
+            ``map_p_a`` has the wrong length or an invalid probability
+            (propagated from ``utils.series_paths``).
+    """
+    ordered = series_paths.series_probabilities_in_order(
+        [float(value) for value in map_p_a], best_of
+    )
+    return np.asarray(ordered, dtype=float)
+
+
+def build_series_predictions(
+    predictions: pd.DataFrame,
+    series_rows: pd.DataFrame,
+    prob_kind: str,
+) -> pd.DataFrame:
+    """Build per-series scoreline predictions from map predictions.
+
+    For each row of ``series_rows`` that has map predictions, looks up
+    the sequence positions ``0..best_of-1`` in ``predictions``, forms
+    each map's ``p_A = p0 + p1`` for the requested probability kind,
+    enumerates the scoreline distribution with
+    :func:`series_probabilities`, and stores ``p_a_series`` (the sum
+    of the first ``threshold`` scoreline probabilities).
+
+    Args:
+        predictions: Map predictions with ``match_id``, ``map_index``
+            and the probability columns (``ord_p0..ord_p3`` or
+            ``tmp_p0..tmp_p3``).
+        series_rows: The known-veto series table (needs ``match_id``,
+            ``best_of``, ``true_index``).
+        prob_kind: ``"ordinal"`` or ``"temperature"``.
+
+    Returns:
+        A DataFrame with one row per series match that has predictions
+        and columns ``match_id``, ``best_of``, ``true_index``,
+        ``p_a_series`` and ``probs`` (an object column of numpy
+        arrays).
+
+    Raises:
+        ValueError: If ``prob_kind`` is unknown; if any sequence
+            position ``0..best_of-1`` is missing for a match that has
+            predictions; or if the sequence enumeration rejects a
+            probability (propagated from :func:`series_probabilities`).
+        KeyError: If a required column is missing from either input.
+    """
+    if prob_kind == "ordinal":
+        prefix = "ord"
+    elif prob_kind == "temperature":
+        prefix = "tmp"
+    else:
+        raise ValueError(f"unknown prob_kind {prob_kind!r}")
+    prob_columns = [f"{prefix}_p{i}" for i in range(4)]
+    needed = ["match_id", "map_index", *prob_columns]
+    pred_frame = predictions[needed]
+    by_match: dict[object, dict[int, np.ndarray]] = {}
+    for row in pred_frame.itertuples(index=False):
+        probs = np.asarray(
+            [getattr(row, column) for column in prob_columns],
+            dtype=float,
+        )
+        by_match.setdefault(row.match_id, {})[
+            int(row.map_index)
+        ] = probs
+    out_rows: list[dict] = []
+    for row in series_rows.itertuples(index=False):
+        match_positions = by_match.get(row.match_id)
+        if match_positions is None:
+            continue
+        best_of = int(row.best_of)
+        map_p_a: list[float] = []
+        for position in range(best_of):
+            probs = match_positions.get(position)
+            if probs is None:
+                raise ValueError(
+                    f"series match {row.match_id!r} is missing "
+                    f"sequence position {position} (best_of={best_of})"
+                )
+            map_p_a.append(float(probs[0]) + float(probs[1]))
+        series_probs = series_probabilities(map_p_a, best_of)
+        threshold = series_paths.series_win_threshold(best_of)
+        p_a_series = float(np.sum(series_probs[:threshold]))
+        out_rows.append(
+            {
+                "match_id": row.match_id,
+                "best_of": best_of,
+                "true_index": int(row.true_index),
+                "p_a_series": p_a_series,
+                "probs": series_probs,
+            }
+        )
+    return pd.DataFrame(
+        out_rows,
+        columns=[
+            "match_id",
+            "best_of",
+            "true_index",
+            "p_a_series",
+            "probs",
+        ],
+    )
+
+
+def _binary_metrics_block(
+    p_a: np.ndarray, a_won: np.ndarray, n_bins: int | None
+) -> dict:
+    """Compute binary winner metrics, reliability, ECE and slope.
+
+    Shared by :func:`map_metrics` and :func:`series_metrics` (D9):
+    clips ``p_A`` to ``[1e-12, 1 - 1e-12]`` for the binary log loss,
+    calls :func:`favourite_reliability` and :func:`calibration_slope`
+    on ``(p_A, a_won)``, and returns the binary and calibration keys.
+
+    Args:
+        p_a: The ``(n,)`` predicted side-A win probabilities.
+        a_won: The ``(n,)`` boolean side-A outcome array.
+        n_bins: Optional fixed bin count for favourite reliability.
+
+    Returns:
+        A dict with ``binary_log_loss``, ``binary_accuracy``,
+        ``mean_p_a``, ``observed_a_rate``, ``reliability``, ``ece``
+        and ``calibration_slope``.
+
+    Raises:
+        ValueError: If ``p_a`` and ``a_won`` have different lengths or
+            ``n_bins`` is invalid (propagated from
+            :func:`favourite_reliability`).
+    """
+    p = np.asarray(p_a, dtype=float)
+    a = np.asarray(a_won, dtype=bool)
+    if p.shape != a.shape:
+        raise ValueError(
+            f"p_a has {p.shape[0]} entries but a_won has {a.shape[0]}"
+        )
+    clipped = np.clip(p, _BINARY_CLIP_EPS, 1.0 - _BINARY_CLIP_EPS)
+    losses = np.where(
+        a, -np.log(clipped), -np.log(1.0 - clipped)
+    )
+    reliability = favourite_reliability(p, a, n_bins=n_bins)
+    return {
+        "binary_log_loss": float(np.mean(losses)),
+        "binary_accuracy": float(np.mean((p >= 0.5) == a)),
+        "mean_p_a": float(np.mean(p)),
+        "observed_a_rate": float(np.mean(a)),
+        "reliability": reliability,
+        "ece": reliability["ece"],
+        "calibration_slope": calibration_slope(p, a),
+    }
+
+
+def _empty_metrics(count_key: str) -> dict:
+    """Return the zero-count, ``None``-metric dict for an empty subset.
+
+    Args:
+        count_key: The count key name (``"n_maps"`` or ``"n_series"``).
+
+    Returns:
+        A dict with the count keys set to 0 and every metric set to
+        ``None``.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        count_key: 0,
+        "n_matches": 0,
+        "rps": None,
+        "log_loss": None,
+        "binary_log_loss": None,
+        "binary_accuracy": None,
+        "mean_p_a": None,
+        "observed_a_rate": None,
+        "reliability": {"n_bins": 0, "bins": [], "ece": None},
+        "ece": None,
+        "calibration_slope": None,
+    }
+
+
+def map_metrics(
+    probs: np.ndarray,
+    y: np.ndarray,
+    match_ids: Sequence[object],
+    n_bins: int | None = None,
+) -> dict:
+    """Compute the D9 map-level metric block for one subset.
+
+    Uses ``utils.scoring.rps`` / ``log_loss`` per row for mean RPS and
+    mean four-way log loss, and the shared binary/calibration block
+    over ``p_A = p0 + p1`` and ``a_won = (y < 2)``.
+
+    Args:
+        probs: An ``(n, 4)`` array of four-way probabilities in
+            ``harness.OUTCOME_LABELS`` order.
+        y: The ``(n,)`` true outcome ordinals.
+        match_ids: The ``(n,)`` match id per row (for the distinct
+            match count).
+        n_bins: Optional fixed bin count for favourite reliability.
+
+    Returns:
+        A dict with ``n_maps``, ``n_matches``, ``rps``, ``log_loss``,
+        ``binary_log_loss``, ``binary_accuracy``, ``mean_p_a``,
+        ``observed_a_rate``, ``reliability``, ``ece`` and
+        ``calibration_slope``. An empty input gives zero counts and
+        ``None`` metrics.
+
+    Raises:
+        ValueError: If the probability array is not ``(n, 4)``, the
+            row counts disagree, or a scoring/metric helper rejects a
+            row (propagated from ``utils.scoring`` /
+            :func:`calibration_slope`).
+    """
+    probs_arr = np.asarray(probs, dtype=float)
+    y_arr = np.asarray(y, dtype=int)
+    ids = list(match_ids)
+    if probs_arr.ndim != 2 or probs_arr.shape[1] != 4:
+        raise ValueError(
+            f"probs must be an (n, 4) array, got shape "
+            f"{probs_arr.shape}"
+        )
+    if (
+        probs_arr.shape[0] != y_arr.shape[0]
+        or probs_arr.shape[0] != len(ids)
+    ):
+        raise ValueError(
+            f"probs ({probs_arr.shape[0]}), y ({y_arr.shape[0]}) and "
+            f"match_ids ({len(ids)}) must have the same row count"
+        )
+    if probs_arr.shape[0] == 0:
+        return _empty_metrics("n_maps")
+    rps_values = [
+        scoring.rps(probs_arr[i].tolist(), int(y_arr[i]))
+        for i in range(y_arr.shape[0])
+    ]
+    ll_values = [
+        scoring.log_loss(probs_arr[i].tolist(), int(y_arr[i]))
+        for i in range(y_arr.shape[0])
+    ]
+    p_a = probs_arr[:, 0] + probs_arr[:, 1]
+    a_won = y_arr < 2
+    binary = _binary_metrics_block(p_a, a_won, n_bins)
+    result = {
+        "n_maps": int(probs_arr.shape[0]),
+        "n_matches": len(set(ids)),
+        "rps": float(np.mean(rps_values)),
+        "log_loss": float(np.mean(ll_values)),
+    }
+    result.update(binary)
+    return result
+
+
+def series_metrics(
+    series_df: pd.DataFrame, n_bins: int | None = None
+) -> dict:
+    """Compute the D9 series-level metric block for one subset.
+
+    Scores each row's ``(best_of + 1)``-way ``probs`` vector against
+    ``true_index`` with the generic ``utils.scoring.rps`` /
+    ``log_loss``, and applies the binary/calibration block to
+    ``p_a_series`` against ``true_index < threshold`` (the series
+    winner side).
+
+    Args:
+        series_df: The series prediction table from
+            :func:`build_series_predictions` (needs ``probs``,
+            ``true_index``, ``p_a_series``, ``best_of`` and
+            ``match_id``).
+        n_bins: Optional fixed bin count for favourite reliability.
+
+    Returns:
+        A dict with ``n_series``, ``n_matches``, ``rps``,
+        ``log_loss``, ``binary_log_loss``, ``binary_accuracy``,
+        ``mean_p_a``, ``observed_a_rate``, ``reliability``, ``ece``
+        and ``calibration_slope``. An empty frame gives zero counts
+        and ``None`` metrics.
+
+    Raises:
+        ValueError: If any row fails scoring validation (propagated
+            from ``utils.scoring`` / :func:`calibration_slope`).
+        KeyError: If a required column is missing.
+    """
+    if len(series_df) == 0:
+        return _empty_metrics("n_series")
+    true_indices = series_df["true_index"].to_numpy(dtype=int)
+    n_rows = len(series_df)
+    rps_values: list[float] = []
+    ll_values: list[float] = []
+    for i in range(n_rows):
+        probs = np.asarray(
+            series_df["probs"].iloc[i], dtype=float
+        ).tolist()
+        rps_values.append(scoring.rps(probs, int(true_indices[i])))
+        ll_values.append(
+            scoring.log_loss(probs, int(true_indices[i]))
+        )
+    p_a = series_df["p_a_series"].to_numpy(dtype=float)
+    best_of = series_df["best_of"].to_numpy(dtype=int)
+    thresholds = (best_of + 1) // 2
+    a_won = true_indices < thresholds
+    binary = _binary_metrics_block(p_a, a_won, n_bins)
+    result = {
+        "n_series": int(n_rows),
+        "n_matches": int(series_df["match_id"].nunique()),
+        "rps": float(np.mean(rps_values)),
+        "log_loss": float(np.mean(ll_values)),
+    }
+    result.update(binary)
+    return result
+
+
+def favourite_reliability(
+    p_a: Sequence[float],
+    a_won: Sequence[bool],
+    n_bins: int | None = None,
+) -> dict:
+    """Compute favourite-oriented reliability bins and ECE (D9).
+
+    ``p_fav = max(p_A, 1 - p_A)`` and ``y_fav`` is whether the
+    favourite won (``a_won`` when ``p_A >= 0.5``, else ``not a_won``).
+    Rows are stably sorted ascending by ``p_fav`` and split into
+    ``n_bins`` bins via ``numpy.array_split``. Default
+    ``n_bins = min(10, max(1, n // 20))``. Each non-empty bin reports
+    ``count``, ``mean_predicted``, ``observed`` and
+    ``gap = observed - mean_predicted``; ``ece`` is the count-weighted
+    mean absolute gap. Negative gaps mean favourites were
+    overconfident.
+
+    Args:
+        p_a: Predicted P(side A wins) per row.
+        a_won: Whether side A won per row (same length as ``p_a``).
+        n_bins: Optional explicit bin count; must be at least 1.
+
+    Returns:
+        A dict ``{"n_bins": int, "bins": [...], "ece": float | None}``.
+        An empty input returns ``n_bins = 0``, no bins and ``ece``
+        ``None``.
+
+    Raises:
+        ValueError: If ``p_a`` and ``a_won`` have different lengths or
+            ``n_bins`` is not a positive integer.
+    """
+    p = np.asarray(p_a, dtype=float)
+    a = np.asarray(a_won, dtype=bool)
+    if p.shape != a.shape:
+        raise ValueError(
+            f"p_a has {p.shape[0]} entries but a_won has {a.shape[0]}"
+        )
+    n = p.shape[0]
+    if n == 0:
+        return {"n_bins": 0, "bins": [], "ece": None}
+    if n_bins is None:
+        bins_count = min(10, max(1, n // 20))
+    else:
+        bins_count = int(n_bins)
+        if bins_count < 1:
+            raise ValueError(
+                f"n_bins must be at least 1, got {n_bins!r}"
+            )
+    p_fav = np.maximum(p, 1.0 - p)
+    y_fav = np.where(p >= 0.5, a, ~a)
+    order = np.argsort(p_fav, kind="stable")
+    bin_indices = np.array_split(order, bins_count)
+    bins: list[dict] = []
+    weighted_gap = 0.0
+    for indices in bin_indices:
+        if len(indices) == 0:
+            continue
+        count = len(indices)
+        mean_predicted = float(np.mean(p_fav[indices]))
+        observed = float(np.mean(y_fav[indices]))
+        gap = observed - mean_predicted
+        bins.append(
+            {
+                "count": count,
+                "mean_predicted": mean_predicted,
+                "observed": observed,
+                "gap": float(gap),
+            }
+        )
+        weighted_gap += count * abs(gap)
+    ece = float(weighted_gap / n)
+    return {"n_bins": int(bins_count), "bins": bins, "ece": ece}
+
+
+def calibration_slope(
+    p_a: Sequence[float], a_won: Sequence[bool]
+) -> float | None:
+    """Fit the doubled-data calibration slope of ``p_A`` (D9).
+
+    Forms ``z = logit(clip(p_A, 1e-6, 1 - 1e-6))``, doubles the data
+    symmetrically with ``(z, a_won)`` and ``(-z, 1 - a_won)``, and
+    maximises ``sum(y log sigma(b z) + (1 - y) log(1 - sigma(b z)))``
+    over the scalar ``b`` by Newton's method from ``b = 1``. Stops at
+    ``|step| < 1e-10`` with at most 50 iterations.
+
+    Args:
+        p_a: Predicted P(side A wins) per row.
+        a_won: Whether side A won per row.
+
+    Returns:
+        The fitted slope ``b`` as a float, or ``None`` if there are
+        fewer than 10 rows, all ``z`` are zero, Newton does not
+        converge, or ``|b| > 100``. ``b < 1`` means overconfident.
+
+    Raises:
+        ValueError: If ``p_a`` and ``a_won`` have different lengths.
+    """
+    p = np.asarray(p_a, dtype=float)
+    a = np.asarray(a_won, dtype=float)
+    if p.shape != a.shape:
+        raise ValueError(
+            f"p_a has {p.shape[0]} entries but a_won has {a.shape[0]}"
+        )
+    if p.shape[0] < 10:
+        return None
+    clipped = np.clip(p, _SLOPE_CLIP_EPS, 1.0 - _SLOPE_CLIP_EPS)
+    z = np.log(clipped / (1.0 - clipped))
+    if not np.any(z != 0.0):
+        return None
+    zz = np.concatenate([z, -z])
+    yy = np.concatenate([a, 1.0 - a])
+    b = 1.0
+    converged = False
+    for _ in range(_SLOPE_MAX_ITER):
+        linear = b * zz
+        sigma = np.where(
+            linear >= 0.0,
+            1.0 / (1.0 + np.exp(-linear)),
+            np.exp(linear) / (1.0 + np.exp(linear)),
+        )
+        gradient = float(np.sum((yy - sigma) * zz))
+        information = float(
+            np.sum(sigma * (1.0 - sigma) * zz * zz)
+        )
+        if information <= 0.0:
+            return None
+        step = gradient / information
+        b = b + step
+        if abs(b) > _SLOPE_MAX_ABS:
+            return None
+        if abs(step) < _SLOPE_STEP_TOL:
+            converged = True
+            break
+    if not converged:
+        return None
+    if not math.isfinite(b) or abs(b) > _SLOPE_MAX_ABS:
+        return None
+    return float(b)
+
+
+def make_cluster_draws(
+    match_ids: Sequence[object], draws: int, seed: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build match-cluster indices and bootstrap draw indices (D10).
+
+    Assigns each row to its match cluster via ``numpy.unique`` and
+    draws ``draws`` bootstrap resamples of the clusters with
+    ``numpy.random.default_rng(seed).integers(0, n_clusters, size=
+    (draws, n_clusters))``.
+
+    Args:
+        match_ids: The subset's match id per row.
+        draws: Number of bootstrap draws; must be at least 1.
+        seed: The RNG seed for this draw matrix.
+
+    Returns:
+        A ``(inverse, counts, idx)`` tuple: ``inverse`` is the ``(n,)``
+        cluster index per row, ``counts`` is the ``(n_clusters,)``
+        row count per cluster as float, and ``idx`` is the
+        ``(draws, n_clusters)`` drawn cluster-index matrix.
+
+    Raises:
+        ValueError: If ``draws < 1`` or ``match_ids`` is empty.
+    """
+    if int(draws) < 1:
+        raise ValueError(f"draws must be >= 1, got {draws}")
+    ids = np.asarray(match_ids)
+    if ids.shape[0] == 0:
+        raise ValueError("cannot draw clusters from empty match_ids")
+    unique_ids, inverse = np.unique(ids, return_inverse=True)
+    n_clusters = int(unique_ids.shape[0])
+    counts = np.bincount(
+        inverse, minlength=n_clusters
+    ).astype(float)
+    rng = np.random.default_rng(int(seed))
+    idx = rng.integers(
+        0, n_clusters, size=(int(draws), n_clusters)
+    )
+    return inverse, counts, idx
+
+
+def paired_bootstrap_delta(
+    loss_a: Sequence[float],
+    loss_b: Sequence[float],
+    inverse: np.ndarray,
+    counts: np.ndarray,
+    idx: np.ndarray,
+) -> dict:
+    """Compute a paired cluster-bootstrap delta distribution (D10).
+
+    For per-row losses ``la`` and ``lb``, aggregates per-cluster sums
+    with ``numpy.bincount`` and forms ``delta_d = (sa[idx_d].sum() -
+    sb[idx_d].sum()) / counts[idx_d].sum()`` for every draw.
+
+    Args:
+        loss_a: Per-row losses of arm A (length ``n``).
+        loss_b: Per-row losses of arm B (same length).
+        inverse: The ``(n,)`` cluster index per row.
+        counts: The ``(n_clusters,)`` row count per cluster.
+        idx: The ``(draws, n_clusters)`` draw index matrix.
+
+    Returns:
+        A dict with ``point`` (full-sample mean difference), ``mean``
+        (bootstrap mean delta), ``ci95_low`` / ``ci95_high`` (2.5th /
+        97.5th percentiles) and ``p_delta_lt_0`` (fraction of draws
+        with delta < 0).
+
+    Raises:
+        ValueError: If the two loss arrays differ in length or are
+            empty, or if ``index``/``counts`` shapes disagree with the
+            cluster indices (``numpy`` / explicit checks).
+    """
+    la = np.asarray(loss_a, dtype=float)
+    lb = np.asarray(loss_b, dtype=float)
+    if la.shape != lb.shape:
+        raise ValueError(
+            f"loss_a has {la.shape[0]} entries but loss_b has "
+            f"{lb.shape[0]}"
+        )
+    if la.shape[0] == 0:
+        raise ValueError("cannot bootstrap empty loss arrays")
+    inv = np.asarray(inverse)
+    counts_arr = np.asarray(counts, dtype=float)
+    idx_arr = np.asarray(idx)
+    if idx_arr.ndim != 2 or idx_arr.shape[1] != counts_arr.shape[0]:
+        raise ValueError(
+            f"idx shape {idx_arr.shape} does not match "
+            f"{counts_arr.shape[0]} clusters"
+        )
+    point = float(la.mean() - lb.mean())
+    n_clusters = counts_arr.shape[0]
+    sums_a = np.bincount(inv, weights=la, minlength=n_clusters)
+    sums_b = np.bincount(inv, weights=lb, minlength=n_clusters)
+    denominator = counts_arr[idx_arr].sum(axis=1)
+    delta_draws = (
+        sums_a[idx_arr].sum(axis=1) - sums_b[idx_arr].sum(axis=1)
+    ) / denominator
+    low, high = np.percentile(delta_draws, [2.5, 97.5])
+    return {
+        "point": point,
+        "mean": float(np.mean(delta_draws)),
+        "ci95_low": float(low),
+        "ci95_high": float(high),
+        "p_delta_lt_0": float(np.mean(delta_draws < 0.0)),
+    }
+
+
+def decide_prior_sd(
+    cross_ll: Mapping[float, float],
+    bootstrap_vs_50: Mapping[float, dict],
+    event_cross_delta: Mapping[float, Mapping[str, float]],
+    within_delta: Mapping[float, float],
+    cross_rps_delta: Mapping[float, float],
+    baseline_sd: float = 50.0,
+    within_tolerance: float = 0.001,
+) -> dict:
+    """Apply the pre-registered prior-SD decision rule (D7).
+
+    ``SD* = argmin_sd cross_ll[sd]`` with ties within 1e-12 resolved
+    to the smaller SD. The default changes to ``SD*`` only if all of:
+    (a) ``SD* != baseline_sd``; (b) the ``ci95_high`` of the bootstrap
+    ``map_log_loss`` delta (``SD*`` minus baseline) on
+    ``cross_region`` is ``< 0``; (c) the point ``map_log_loss`` delta
+    on every event's cross rows is ``<= 0``; (d) the point
+    ``map_log_loss`` delta on ``within_region`` is ``<=
+    within_tolerance``; (e) the point ``map_rps`` delta on
+    ``cross_region`` is ``<= 0``.
+
+    Args:
+        cross_ll: Mapping SD -> pooled cross-region temperature mean
+            map log loss.
+        bootstrap_vs_50: Mapping SD -> bootstrap delta dict (from
+            :func:`paired_bootstrap_delta`) for map log loss on
+            ``cross_region``.
+        event_cross_delta: Mapping SD -> event name -> point map log
+            loss delta on that event's cross rows.
+        within_delta: Mapping SD -> point map log loss delta on
+            ``within_region``.
+        cross_rps_delta: Mapping SD -> point map RPS delta on
+            ``cross_region``.
+        baseline_sd: The current default SD; must be a key of
+            ``cross_ll``.
+        within_tolerance: Maximum allowed within-region harm.
+
+    Returns:
+        A dict with ``best_observed_sd``, ``recommended_sd``,
+        ``change_default`` (bool), ``checks`` (name -> ``{"value",
+        "pass"}``) and ``reason`` (``"best_is_baseline"``,
+        ``"change_default"`` or ``"failed:<names>"``).
+
+    Raises:
+        ValueError: If ``baseline_sd`` is not a key of ``cross_ll``,
+            or ``cross_ll`` is empty.
+    """
+    if not cross_ll:
+        raise ValueError("cross_ll must not be empty")
+    if baseline_sd not in cross_ll:
+        raise ValueError(
+            f"baseline_sd {baseline_sd!r} is not among the cross_ll "
+            f"keys {sorted(cross_ll)}"
+        )
+    min_value = min(cross_ll.values())
+    tied = [
+        sd
+        for sd, value in cross_ll.items()
+        if value <= min_value + _SD_TIE_TOL
+    ]
+    best_sd = min(tied)
+    if best_sd == baseline_sd:
+        checks = {
+            "different_from_baseline": {
+                "value": float(best_sd),
+                "pass": False,
+            },
+            "cross_ci95_high_lt_0": {"value": None, "pass": False},
+            "event_cross_point_le_0": {"value": {}, "pass": False},
+            "within_region_delta_le_tolerance": {
+                "value": within_delta.get(baseline_sd),
+                "pass": False,
+            },
+            "cross_rps_delta_le_0": {
+                "value": cross_rps_delta.get(baseline_sd),
+                "pass": False,
+            },
+        }
+        return {
+            "best_observed_sd": float(best_sd),
+            "recommended_sd": float(baseline_sd),
+            "change_default": False,
+            "checks": checks,
+            "reason": "best_is_baseline",
+        }
+    ci95_high = bootstrap_vs_50[best_sd]["ci95_high"]
+    events_delta = event_cross_delta[best_sd]
+    within_value = within_delta[best_sd]
+    rps_value = cross_rps_delta[best_sd]
+    checks = {
+        "different_from_baseline": {
+            "value": float(best_sd),
+            "pass": bool(best_sd != baseline_sd),
+        },
+        "cross_ci95_high_lt_0": {
+            "value": ci95_high,
+            "pass": bool(ci95_high is not None and ci95_high < 0.0),
+        },
+        "event_cross_point_le_0": {
+            "value": dict(events_delta),
+            "pass": bool(
+                events_delta
+                and all(
+                    value is not None and value <= 0.0
+                    for value in events_delta.values()
+                )
+            ),
+        },
+        "within_region_delta_le_tolerance": {
+            "value": within_value,
+            "pass": bool(
+                within_value is not None
+                and within_value <= within_tolerance
+            ),
+        },
+        "cross_rps_delta_le_0": {
+            "value": rps_value,
+            "pass": bool(rps_value is not None and rps_value <= 0.0),
+        },
+    }
+    change_default = all(
+        check["pass"] for check in checks.values()
+    )
+    failed = [
+        name for name, check in checks.items() if not check["pass"]
+    ]
+    if change_default:
+        reason = "change_default"
+    else:
+        reason = "failed:" + ",".join(failed)
+    return {
+        "best_observed_sd": float(best_sd),
+        "recommended_sd": (
+            float(best_sd) if change_default else float(baseline_sd)
+        ),
+        "change_default": bool(change_default),
+        "checks": checks,
+        "reason": reason,
+    }
+
+
+def map_row_losses(
+    probs: np.ndarray, y: np.ndarray
+) -> dict[str, np.ndarray]:
+    """Compute per-row map losses for the paired bootstrap (D10).
+
+    Args:
+        probs: An ``(n, 4)`` array of four-way probabilities.
+        y: The ``(n,)`` true outcome ordinals.
+
+    Returns:
+        A dict with :class:`numpy.ndarray` values aligned to the rows:
+        ``map_rps``, ``map_log_loss`` and ``map_binary_log_loss``
+        (the binary loss with ``p_A`` clipped to ``[1e-12, 1 - 1e-12]``).
+        An empty input yields empty arrays.
+
+    Raises:
+        ValueError: If the shapes disagree or a row fails
+            ``utils.scoring`` validation (propagated).
+    """
+    probs_arr = np.asarray(probs, dtype=float)
+    y_arr = np.asarray(y, dtype=int)
+    if probs_arr.ndim != 2 or probs_arr.shape[1] != 4:
+        raise ValueError(
+            f"probs must be an (n, 4) array, got shape "
+            f"{probs_arr.shape}"
+        )
+    if probs_arr.shape[0] != y_arr.shape[0]:
+        raise ValueError(
+            f"probs has {probs_arr.shape[0]} rows but y has "
+            f"{y_arr.shape[0]}"
+        )
+    n_rows = probs_arr.shape[0]
+    if n_rows == 0:
+        empty = np.zeros(0, dtype=float)
+        return {
+            "map_rps": empty,
+            "map_log_loss": empty.copy(),
+            "map_binary_log_loss": empty.copy(),
+        }
+    rps_values = np.asarray(
+        [
+            scoring.rps(probs_arr[i].tolist(), int(y_arr[i]))
+            for i in range(n_rows)
+        ],
+        dtype=float,
+    )
+    ll_values = np.asarray(
+        [
+            scoring.log_loss(probs_arr[i].tolist(), int(y_arr[i]))
+            for i in range(n_rows)
+        ],
+        dtype=float,
+    )
+    p_a = np.clip(
+        probs_arr[:, 0] + probs_arr[:, 1],
+        _BINARY_CLIP_EPS,
+        1.0 - _BINARY_CLIP_EPS,
+    )
+    a_won = y_arr < 2
+    binary_values = np.where(
+        a_won, -np.log(p_a), -np.log(1.0 - p_a)
+    )
+    return {
+        "map_rps": rps_values,
+        "map_log_loss": ll_values,
+        "map_binary_log_loss": binary_values,
+    }
+
+
+def series_row_losses(series_df: pd.DataFrame) -> dict[str, np.ndarray]:
+    """Compute per-row series losses for the paired bootstrap (D10).
+
+    Args:
+        series_df: The series prediction table from
+            :func:`build_series_predictions`.
+
+    Returns:
+        A dict with :class:`numpy.ndarray` values aligned to
+        ``series_df``: ``series_rps`` and ``series_log_loss``. An
+        empty frame yields empty arrays.
+
+    Raises:
+        ValueError: If a row fails ``utils.scoring`` validation
+            (propagated).
+        KeyError: If ``probs`` or ``true_index`` is missing.
+    """
+    n_rows = len(series_df)
+    if n_rows == 0:
+        empty = np.zeros(0, dtype=float)
+        return {
+            "series_rps": empty,
+            "series_log_loss": empty.copy(),
+        }
+    true_indices = series_df["true_index"].to_numpy(dtype=int)
+    rps_values: list[float] = []
+    ll_values: list[float] = []
+    for i in range(n_rows):
+        probs = np.asarray(
+            series_df["probs"].iloc[i], dtype=float
+        ).tolist()
+        rps_values.append(scoring.rps(probs, int(true_indices[i])))
+        ll_values.append(
+            scoring.log_loss(probs, int(true_indices[i]))
+        )
+    return {
+        "series_rps": np.asarray(rps_values, dtype=float),
+        "series_log_loss": np.asarray(ll_values, dtype=float),
+    }
