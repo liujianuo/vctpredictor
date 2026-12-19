@@ -1345,6 +1345,7 @@ def evaluate_config(
     windows: Sequence[region_splits.EvalWindow],
     with_series: bool,
     team_regions: Mapping[str, str] | None = None,
+    X: np.ndarray | None = None,
 ) -> dict:
     """Evaluate one config over all windows, splits and levels.
 
@@ -1367,6 +1368,10 @@ def evaluate_config(
         team_regions: Optional team id -> league region mapping. When
             given, the result carries a ``region_side`` D8 breakdown
             (temperature kind, cross-region eval maps).
+        X: Optional precomputed ``(n, p)`` design matrix forwarded to
+            ``region_splits.run_rolling_evaluation``; when given
+            ``config.feature_fn`` is not called (the default ``None``
+            path calls it once, unchanged).
 
     Returns:
         A dict with ``meta``, ``l2_lambda``, ``feature_seconds``,
@@ -1376,8 +1381,8 @@ def evaluate_config(
         when ``team_regions`` was given, ``cross_temperatures`` (a
         list of per-window ``T_c``) when
         ``config.cross_temperature_prior_sd`` is not ``None``, plus the
-        in-memory-only keys ``_windows``, ``_row_losses``, ``_merged``
-        and ``_series_temp``.
+        in-memory-only keys ``_windows``, ``_row_losses``, ``_merged``,
+        ``_series_temp`` and ``_series_ordinal``.
 
     Raises:
         ValueError: If predictions cannot be aligned or any metric /
@@ -1386,7 +1391,7 @@ def evaluate_config(
         KeyError: If a required column is missing.
     """
     run = region_splits.run_rolling_evaluation(
-        feature_rows, train_matches_df, windows, config
+        feature_rows, train_matches_df, windows, config, X=X
     )
     predictions = run["predictions"]
     parsed_dates = asof.parse_date_column(feature_rows["date"])
@@ -1439,15 +1444,15 @@ def evaluate_config(
             ),
         }
     series_block: dict = {}
-    series_temp_df = pd.DataFrame(
-        columns=[
-            "match_id",
-            "best_of",
-            "true_index",
-            "p_a_series",
-            "probs",
-        ]
-    )
+    empty_series_columns = [
+        "match_id",
+        "best_of",
+        "true_index",
+        "p_a_series",
+        "probs",
+    ]
+    series_temp_df = pd.DataFrame(columns=empty_series_columns)
+    series_ord_df = pd.DataFrame(columns=empty_series_columns)
     for kind in region_splits.PROB_KINDS:
         if with_series and len(series_rows) > 0:
             series_preds = region_splits.build_series_predictions(
@@ -1466,15 +1471,11 @@ def evaluate_config(
                 )
             if kind == "temperature":
                 series_temp_df = series_preds
+            else:
+                series_ord_df = series_preds
         else:
             series_preds = pd.DataFrame(
-                columns=[
-                    "match_id",
-                    "best_of",
-                    "true_index",
-                    "p_a_series",
-                    "probs",
-                ]
+                columns=empty_series_columns
             )
             filtered_rows = series_rows.iloc[0:0].reset_index(
                 drop=True
@@ -1519,6 +1520,7 @@ def evaluate_config(
         "_row_losses": row_losses,
         "_merged": merged,
         "_series_temp": series_temp_df,
+        "_series_ordinal": series_ord_df,
     }
     if team_regions is not None:
         result["region_side"] = region_splits.region_side_breakdown(
