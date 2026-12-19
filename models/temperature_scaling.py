@@ -171,6 +171,11 @@ class TemperatureScaledModel:
             ``1.0`` point).
         calibration_nll_at_t_star: The OOF NLL at the fitted ``T*``
             (always ``<= calibration_nll_at_t1`` by construction).
+        cross_temperature: The optional fitted cross-region temperature
+            ``T_c`` (M48c / P35b), or ``None`` when no cross temperature
+            is in use (the adopted ``m48_sep_wide`` form). When set, the
+            serving path routes cross-region rows to it via
+            :func:`select_temperature`.
     """
 
     temperature: float
@@ -181,6 +186,7 @@ class TemperatureScaledModel:
     t_grid_max: float
     calibration_nll_at_t1: float
     calibration_nll_at_t_star: float
+    cross_temperature: float | None = None
 
 
 def predict_proba_with_temperature(
@@ -941,7 +947,10 @@ def to_dict(model: TemperatureScaledModel) -> dict:
     ``temperature``, ``thresholds`` (the provenance copy), 
     ``n_calibration``, ``oof_coverage``, ``t_grid_min``,
     ``t_grid_max``, ``calibration_nll_at_t1`` and
-    ``calibration_nll_at_t_star``. Every value is a plain
+    ``calibration_nll_at_t_star``. When ``model.cross_temperature`` is
+    not ``None`` a further ``cross_temperature`` key carries the fitted
+    cross-region temperature; when it is ``None`` the key is omitted so
+    every pre-P35b artifact stays byte-identical. Every value is a plain
     str/int/float/list/dict so ``json.dumps`` accepts the dict directly
     (with ``sort_keys=True`` for deterministic artifacts), mirroring
     ``models.ordinal_logit.to_dict``'s plain-type convention exactly.
@@ -957,7 +966,7 @@ def to_dict(model: TemperatureScaledModel) -> dict:
         Nothing (all fields are already plain types or numpy arrays
             converted here).
     """
-    return {
+    out = {
         "temperature": float(model.temperature),
         "thresholds": [float(t) for t in model.thresholds],
         "n_calibration": int(model.n_calibration),
@@ -969,6 +978,9 @@ def to_dict(model: TemperatureScaledModel) -> dict:
         "calibration_nll_at_t1": float(model.calibration_nll_at_t1),
         "calibration_nll_at_t_star": float(model.calibration_nll_at_t_star),
     }
+    if model.cross_temperature is not None:
+        out["cross_temperature"] = float(model.cross_temperature)
+    return out
 
 
 def from_dict(d: dict) -> TemperatureScaledModel:
@@ -979,11 +991,14 @@ def from_dict(d: dict) -> TemperatureScaledModel:
     the training driver writes). Shape/range consistency is validated:
     ``temperature`` must be a positive finite float (a non-positive
     ``T`` would make :func:`predict_proba_with_temperature` raise at
-    every call), and ``thresholds`` must have exactly 3 entries. No
+    every call), ``thresholds`` must have exactly 3 entries, and an
+    optional ``cross_temperature`` (absent in every pre-P35b artifact)
+    must, when present and not ``None``, be a positive finite float. No
     file I/O happens here.
 
     Args:
-        d: The dict to load; must carry all eight documented keys.
+        d: The dict to load; must carry the eight historical keys and
+            may carry an optional ``cross_temperature`` key.
 
     Returns:
         A :class:`TemperatureScaledModel` whose fields reproduce the
@@ -995,9 +1010,10 @@ def from_dict(d: dict) -> TemperatureScaledModel:
             indexing, matching ``ordinal_logit.from_dict``'s error
             style).
         ValueError: If ``temperature`` is not a positive finite float,
-            or if ``thresholds`` does not have exactly 3 entries (a
+            if ``thresholds`` does not have exactly 3 entries (a
             shape or range inconsistency in a hand-built or stale
-            artifact).
+            artifact), or if a present, non-``None``
+            ``cross_temperature`` is not a positive finite float.
     """
     temperature = float(d["temperature"])
     thresholds = np.asarray(d["thresholds"], dtype=float)
@@ -1010,6 +1026,18 @@ def from_dict(d: dict) -> TemperatureScaledModel:
         raise ValueError(
             f"expected 3 thresholds, got {len(thresholds)}"
         )
+    cross_raw = d.get("cross_temperature")
+    cross_temperature: float | None = None
+    if cross_raw is not None:
+        cross_temperature = float(cross_raw)
+        if (
+            not math.isfinite(cross_temperature)
+            or cross_temperature <= 0.0
+        ):
+            raise ValueError(
+                "cross_temperature must be a positive finite float, got "
+                f"{cross_raw!r}"
+            )
     return TemperatureScaledModel(
         temperature=temperature,
         thresholds=thresholds,
@@ -1019,4 +1047,5 @@ def from_dict(d: dict) -> TemperatureScaledModel:
         t_grid_max=float(d["t_grid_max"]),
         calibration_nll_at_t1=float(d["calibration_nll_at_t1"]),
         calibration_nll_at_t_star=float(d["calibration_nll_at_t_star"]),
+        cross_temperature=cross_temperature,
     )

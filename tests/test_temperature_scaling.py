@@ -369,6 +369,75 @@ def test_from_dict_rejects_malformed_dicts():
         temperature_scaling.from_dict({k: v for k, v in good.items() if k != "temperature"})
 
 
+def test_to_dict_omits_cross_temperature_when_none():
+    # A model with no cross temperature must serialize to exactly the
+    # eight historical keys (so every existing artifact round-trips
+    # byte-identically and the v1 trainer output is unchanged).
+    model = _sample_temperature_model()
+    serialized = temperature_scaling.to_dict(model)
+    assert set(serialized) == {
+        "temperature",
+        "thresholds",
+        "n_calibration",
+        "oof_coverage",
+        "t_grid_min",
+        "t_grid_max",
+        "calibration_nll_at_t1",
+        "calibration_nll_at_t_star",
+    }
+
+
+def test_cross_temperature_round_trip():
+    # A model carrying a cross temperature gains the optional
+    # ``cross_temperature`` key and round-trips through from_dict with
+    # the same value.
+    model = temperature_scaling.TemperatureScaledModel(
+        temperature=0.5,
+        thresholds=np.asarray([-0.3, -0.1, 0.2]),
+        n_calibration=100,
+        oof_coverage={},
+        t_grid_min=0.05,
+        t_grid_max=20.0,
+        calibration_nll_at_t1=90.0,
+        calibration_nll_at_t_star=88.0,
+        cross_temperature=1.25,
+    )
+    serialized = temperature_scaling.to_dict(model)
+    assert serialized["cross_temperature"] == pytest.approx(1.25)
+    restored = temperature_scaling.from_dict(serialized)
+    assert restored.cross_temperature == pytest.approx(1.25)
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("nan"), float("inf")])
+def test_from_dict_rejects_bad_cross_temperature(bad):
+    # A present but non-positive or non-finite cross temperature must
+    # raise ValueError rather than silently deserialize into a broken
+    # model (it would make predict_proba_with_temperature raise).
+    good = temperature_scaling.to_dict(_sample_temperature_model())
+    with pytest.raises(ValueError, match="cross_temperature"):
+        temperature_scaling.from_dict({**good, "cross_temperature": bad})
+
+
+def test_committed_v1_temperature_artifact_bytes_unchanged():
+    # Round-tripping the committed v1 temperature artifact through
+    # from_dict/to_dict and re-serializing with the driver's
+    # indent=2, sort_keys=True convention must reproduce the file text
+    # byte-for-byte (no new cross_temperature key appears).
+    path = Path("data/v1/temperature_scaling_model.json")
+    if not path.exists():
+        pytest.skip("data/v1/temperature_scaling_model.json is missing")
+    text = path.read_text(encoding="utf-8")
+    model = temperature_scaling.from_dict(json.loads(text))
+    assert model.cross_temperature is None
+    rebuilt = (
+        json.dumps(
+            temperature_scaling.to_dict(model), indent=2, sort_keys=True
+        )
+        + "\n"
+    )
+    assert rebuilt == text
+
+
 # --------------------------------------------------------------------------
 # plan#7: drivers/train_temperature_scaling.py
 # --------------------------------------------------------------------------
