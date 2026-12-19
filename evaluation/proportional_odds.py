@@ -21,8 +21,9 @@ restriction two complementary ways:
 - **Step 1 — three independent binary logistic fits, one per
   cutpoint.** For ``j = 1, 2, 3``, define the binary label
   ``z_i = 1`` if ``outcome_ordinal_i >= j`` else ``0`` and fit a plain
-  binary logistic regression (intercept ``alpha`` plus ``beta`` (13,),
-  **not** sharing parameters across cutpoints) on the same standardized
+  binary logistic regression (intercept ``alpha`` plus ``beta``
+  ``(p,)``, 13 by default, **not** sharing parameters across cutpoints)
+  on the same standardized
   design matrix (fit once, reused for all three cutpoints — the matrix
   is identical across cutpoints, only the binary label differs, so
   there is no reason to refit the standardizer three times). The link,
@@ -35,14 +36,15 @@ restriction two complementary ways:
   feature whose three independently-estimated coefficient *signs* are
   not all equal is direct evidence the restriction does not hold for
   that feature. ``sign_instability_count`` counts such features
-  (``0..13``); a feature where all three estimates are exactly zero is
-  trivially stable, not unstable.
+  (``0..p``, p = 13 by default); a feature where all three estimates
+  are exactly zero is trivially stable, not unstable.
 - **Step 3 — quantitative AIC/BIC comparison of the two actual
   four-class models.** ``ll`` for each arm comes from
   :func:`models.ordinal_logit.total_log_likelihood` /
   :func:`models.multinomial_logit.total_log_likelihood` on the same
-  training rows; ``k_ordinal = 16`` (13 coefficients + 3 thresholds),
-  ``k_multinomial = 42`` (39 coefficients + 3 intercepts); ``aic =
+  training rows; ``k_ordinal = p + 3`` (13 coefficients + 3 thresholds
+  at the default p = 13, i.e. 16), ``k_multinomial = 3p + 3`` (39
+  coefficients + 3 intercepts at p = 13, i.e. 42); ``aic =
   -2*ll + 2*k``, ``bic = -2*ll + k*log(n_train)``. Lower is better for
   both. **AIC/BIC are valid for comparing non-nested models** (unlike a
   likelihood-ratio chi-square, which requires nesting the ordinal model
@@ -70,6 +72,7 @@ downward on ``models.*`` / ``features.*`` / ``utils.*`` only, never on
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -88,12 +91,14 @@ from models._shared import (
     fit_standardizer,
 )
 
-# The free-parameter counts of the two four-class arms, hard-coded here
-# (recorded in the module docstring): the ordinal arm has 13 shared
-# coefficients + 3 thresholds = 16; the multinomial arm has 3 * 13
-# coefficients + 3 intercepts = 42.
-_K_ORDINAL = 16
-_K_MULTINOMIAL = 42
+# The free-parameter counts of the two four-class arms at the default
+# 13-column feature set (recorded in the module docstring): the ordinal
+# arm has 13 shared coefficients + 3 thresholds = 16; the multinomial
+# arm has 3 * 13 coefficients + 3 intercepts = 42. For an extended
+# ``p``-column feature set the counts scale generically as ``p + 3`` and
+# ``3 * p + 3`` (computed in ``build_diagnostic_report``).
+_K_ORDINAL = len(FEATURE_NAMES) + 3
+_K_MULTINOMIAL = 3 * len(FEATURE_NAMES) + 3
 
 # The exact verdict rule, embedded verbatim in the report JSON as
 # ``verdict_rule`` so the artifact is self-documenting.
@@ -108,8 +113,9 @@ class BinaryLogitModel:
     """A fitted binary logistic regression for one ordinal cutpoint.
 
     A plain sigmoid-link binary logit (intercept ``intercept`` plus
-    coefficient vector ``coefficients`` (13,)) fit on one cumulative
-    binary split ``z_i = 1 {outcome_ordinal_i >= cutpoint}``. The
+    coefficient vector ``coefficients`` ``(p,)``, 13 by default) fit on
+    one cumulative binary split
+    ``z_i = 1 {outcome_ordinal_i >= cutpoint}``. The
     ``standardizer_means``/``standardizer_stds`` describe the shared
     training standardizer and are stored on every entry for
     self-containedness (they are identical across the three cutpoints —
@@ -118,12 +124,14 @@ class BinaryLogitModel:
     split this model governs).
 
     Attributes:
-        coefficients: The 13-vector of fitted coefficients.
+        coefficients: The ``p``-vector of fitted coefficients (13 by
+            default).
         intercept: The fitted scalar intercept.
         standardizer_means: Per-feature training-column means (length
-            13).
-        standardizer_stds: Per-feature training-column stds (length 13;
-            a zero-variance column's std is ``1.0`` per the guard).
+            ``p``, 13 by default).
+        standardizer_stds: Per-feature training-column stds (length
+            ``p``; a zero-variance column's std is ``1.0`` per the
+            guard).
         cutpoint: The cutpoint this model was fit for (1, 2 or 3).
         converged: Whether gradient descent converged.
         n_iter: Number of gradient-descent iterations executed.
@@ -163,8 +171,8 @@ def _binary_loss_and_gradient(
     convention of both four-class arms).
 
     Args:
-        Xs: The (already-standardized) design matrix, ``(n, 13)``
-            floats.
+        Xs: The (already-standardized) design matrix, ``(n, p)``
+            floats (13 columns by default).
         z: The binary labels, ``(n,)`` ints in ``{0, 1}``.
         alpha: The current scalar intercept.
         beta: The current coefficient vector, length ``p``.
@@ -325,6 +333,7 @@ def fit_binary_logit(
     loss_tol: float = 1e-10,
     standardizer_means: np.ndarray | None = None,
     standardizer_stds: np.ndarray | None = None,
+    feature_names: tuple[str, ...] | None = None,
 ) -> BinaryLogitModel:
     """Fit one per-cutpoint binary logistic regression.
 
@@ -346,9 +355,10 @@ def fit_binary_logit(
     fallback for callers who only have the standardized matrix.
 
     Args:
-        Xs: The already-standardized design matrix, ``(n, 13)`` floats
+        Xs: The already-standardized design matrix, ``(n, p)`` floats
             (standardized once by the caller with
-            :func:`models._shared.apply_standardizer`).
+            :func:`models._shared.apply_standardizer`; p = 13 by
+            default).
         z: The binary labels, ``(n,)`` ints in ``{0, 1}`` (``1`` iff
             the row's ordinal is ``>= cutpoint``).
         cutpoint: The cutpoint this split corresponds to; must be one
@@ -362,13 +372,17 @@ def fit_binary_logit(
         loss_tol: Loss-improvement convergence tolerance (default
             1e-10).
         standardizer_means: The per-feature training-column means of
-            the *raw* training matrix (length 13), shared across all
-            three cutpoints; if ``None``, derived from ``Xs``'s own
-            column means (the documented fallback).
+            the *raw* training matrix (length ``p``, 13 by default),
+            shared across all three cutpoints; if ``None``, derived
+            from ``Xs``'s own column means (the documented fallback).
         standardizer_stds: The per-feature training-column stds of the
-            *raw* training matrix (length 13), shared across all three
-            cutpoints; if ``None``, derived from ``Xs``'s own column
-            stds (the documented fallback).
+            *raw* training matrix (length ``p``, 13 by default),
+            shared across all three cutpoints; if ``None``, derived
+            from ``Xs``'s own column stds (the documented fallback).
+        feature_names: Optional feature vocabulary for an extended
+            feature set (default ``None`` keeps the 13-column
+            :data:`FEATURE_NAMES` width check and message). When given,
+            the width check uses ``len(feature_names)``.
 
     Returns:
         A frozen :class:`BinaryLogitModel` with the fitted
@@ -377,13 +391,14 @@ def fit_binary_logit(
         and the fit diagnostics.
 
     Raises:
-        ValueError: If ``Xs`` is not a 2-D matrix with exactly
-            ``len(FEATURE_NAMES)`` columns, if ``z`` is not 1-D with
-            matching row count, if ``z`` is empty or contains a value
-            outside ``{0, 1}``, if ``cutpoint`` is not in ``{1, 2, 3}``,
-            if a passed standardizer length does not match the column
-            count, or if any hyperparameter is invalid (see the
-            validate helpers).
+        ValueError: If ``Xs`` is not a 2-D matrix with exactly the
+            expected number of columns (``len(FEATURE_NAMES)`` when
+            ``feature_names`` is ``None``, else ``len(feature_names)``),
+            if ``z`` is not 1-D with matching row count, if ``z`` is
+            empty or contains a value outside ``{0, 1}``, if
+            ``cutpoint`` is not in ``{1, 2, 3}``, if a passed
+            standardizer length does not match the column count, or if
+            any hyperparameter is invalid (see the validate helpers).
     """
     Xs_arr = np.asarray(Xs, dtype=float)
     z_arr = np.asarray(z, dtype=int)
@@ -400,10 +415,16 @@ def fit_binary_logit(
             f"Xs has {Xs_arr.shape[0]} rows but z has {z_arr.shape[0]} "
             "entries; they must match"
         )
-    if Xs_arr.shape[1] != len(FEATURE_NAMES):
+    if Xs_arr.shape[1] != len(feature_names or FEATURE_NAMES):
+        if feature_names is None:
+            raise ValueError(
+                f"Xs must have exactly {len(FEATURE_NAMES)} feature "
+                f"columns (one per {FEATURE_NAMES} entry), got "
+                f"{Xs_arr.shape[1]}"
+            )
         raise ValueError(
-            f"Xs must have exactly {len(FEATURE_NAMES)} feature columns "
-            f"(one per {FEATURE_NAMES} entry), got {Xs_arr.shape[1]}"
+            f"Xs must have exactly {len(feature_names)} feature columns "
+            f"(one per feature_names entry), got {Xs_arr.shape[1]}"
         )
     if z_arr.size == 0:
         raise ValueError("cannot fit a binary logit on an empty label vector")
@@ -453,6 +474,7 @@ def fit_cutpoint_binary_models(
     max_iter: int = 2000,
     grad_tol: float = 1e-6,
     loss_tol: float = 1e-10,
+    feature_names: tuple[str, ...] | None = None,
 ) -> dict[int, BinaryLogitModel]:
     """Fit the three per-cutpoint binary models on a raw training matrix.
 
@@ -468,7 +490,8 @@ def fit_cutpoint_binary_models(
 
     Args:
         X_train: The raw (unstandardized) training design matrix,
-            ``(n, 13)`` floats in :data:`FEATURE_NAMES` order.
+            ``(n, p)`` floats in feature-name order (``p = 13`` by
+            default, matching :data:`FEATURE_NAMES`).
         y_train: The true outcome ordinals, ``(n,)`` ints in
             ``{0, 1, 2, 3}``.
         l2_lambda: L2 regularization strength on the coefficient vector
@@ -477,6 +500,10 @@ def fit_cutpoint_binary_models(
         grad_tol: Gradient-norm convergence tolerance (default 1e-6).
         loss_tol: Loss-improvement convergence tolerance (default
             1e-10).
+        feature_names: Optional feature vocabulary for an extended
+            feature set, passed through to each
+            :func:`fit_binary_logit` call (default ``None`` keeps the
+            13-column :data:`FEATURE_NAMES` width check).
 
     Returns:
         A dict ``{1: model_1, 2: model_2, 3: model_3}`` mapping each
@@ -518,8 +545,177 @@ def fit_cutpoint_binary_models(
             loss_tol=loss_tol,
             standardizer_means=means,
             standardizer_stds=stds,
+            feature_names=feature_names,
         )
     return models_by_cutpoint
+
+
+def cutpoint_sign_bootstrap(
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    match_ids: Sequence[object],
+    feature_indices: Sequence[int],
+    draws: int = 200,
+    seed: int = 114,
+    feature_names: tuple[str, ...] | None = None,
+) -> dict:
+    """Match-clustered bootstrap of per-cutpoint coefficient intervals.
+
+    Pre-registered materiality check for the M21 re-run at scale: draws
+    ``draws`` match-cluster bootstrap resamples of the rows (clusters
+    are the unique ``match_ids``; each draw takes the rows of the drawn
+    clusters, with repeats), refits the three per-cutpoint binary
+    models with :func:`fit_cutpoint_binary_models` on every usable
+    draw, and records the 5th/95th percentile of each cutpoint
+    coefficient for every requested feature. A feature is **material**
+    iff there exist cutpoints ``j != j'`` with ``p05(b_jk) > 0`` and
+    ``p95(b_j'k) < 0`` (their 90% intervals lie on opposite sides of
+    zero). A draw that lacks a class needed by any cutpoint (all-0 or
+    all-1 ``z``) is skipped and counted in ``n_skipped``.
+
+    This function is deliberately self-contained (it re-implements the
+    cluster-index draw locally rather than importing a sibling
+    ``evaluation/`` module, per the module DAG).
+
+    Args:
+        X_train: The raw (unstandardized) training design matrix,
+            ``(n, p)`` floats.
+        y_train: The true outcome ordinals, ``(n,)`` ints in
+            ``{0, 1, 2, 3}``.
+        match_ids: The match id per row (length ``n``); rows sharing an
+            id are one cluster.
+        feature_indices: The feature column indices to report, in
+            output order.
+        draws: Number of bootstrap resamples; must be at least 1
+            (default 200).
+        seed: The RNG seed for the draw index matrix (default 114).
+        feature_names: Optional feature vocabulary used to label the
+            reported features (default ``None`` uses
+            :data:`FEATURE_NAMES`).
+
+    Returns:
+        A dict with ``draws``, ``seed``, ``n_used``, ``n_skipped``,
+        ``per_feature`` (a list, in ``feature_indices`` order, of dicts
+        with ``feature``, ``cutpoint_1_p05``, ``cutpoint_1_p95``,
+        ``cutpoint_2_p05``, ``cutpoint_2_p95``, ``cutpoint_3_p05``,
+        ``cutpoint_3_p95``, and ``material``), and ``material_count``.
+
+    Raises:
+        ValueError: If ``draws < 1``; if the input is empty; if
+            ``X_train``, ``y_train`` and ``match_ids`` lengths differ;
+            if any feature index is out of range; if ``X_train`` is not
+            2-D; or if ``n_used == 0`` (no draw had all required
+            classes).
+        ValueError: If a resampled draw fails the cutpoint-model
+            validation (propagated from
+            :func:`fit_cutpoint_binary_models`).
+        KeyError: If ``feature_names`` is supplied with fewer entries
+            than a requested index (propagated from list indexing).
+    """
+    if int(draws) < 1:
+        raise ValueError(f"draws must be >= 1, got {draws}")
+    X_arr = np.asarray(X_train, dtype=float)
+    y_arr = np.asarray(y_train, dtype=int)
+    ids = np.asarray(match_ids)
+    if X_arr.ndim != 2:
+        raise ValueError(
+            f"X_train must be a 2-D design matrix, got {X_arr.ndim} "
+            "dimension(s)"
+        )
+    if X_arr.shape[0] == 0:
+        raise ValueError(
+            "cannot bootstrap cutpoint models from empty input"
+        )
+    if (
+        X_arr.shape[0] != y_arr.shape[0]
+        or X_arr.shape[0] != ids.shape[0]
+    ):
+        raise ValueError(
+            f"X_train has {X_arr.shape[0]} rows, y_train has "
+            f"{y_arr.shape[0]} entries, match_ids has {ids.shape[0]}; "
+            "they must match"
+        )
+    n_features = int(X_arr.shape[1])
+    indices = [int(k) for k in feature_indices]
+    for k in indices:
+        if k < 0 or k >= n_features:
+            raise ValueError(
+                f"feature index {k} is out of range for {n_features} "
+                "columns"
+            )
+    names = FEATURE_NAMES if feature_names is None else feature_names
+    unique_ids, inverse = np.unique(ids, return_inverse=True)
+    n_clusters = int(unique_ids.shape[0])
+    members = [
+        np.flatnonzero(inverse == cluster)
+        for cluster in range(n_clusters)
+    ]
+    rng = np.random.default_rng(int(seed))
+    draw_clusters = rng.integers(
+        0, n_clusters, size=(int(draws), n_clusters)
+    )
+    coefficient_draws: dict[int, dict[int, list[float]]] = {
+        k: {1: [], 2: [], 3: []} for k in indices
+    }
+    n_used = 0
+    n_skipped = 0
+    for draw_index in range(int(draws)):
+        row_idx = np.concatenate(
+            [members[c] for c in draw_clusters[draw_index]]
+        )
+        y_boot = y_arr[row_idx]
+        if any(
+            len(np.unique((y_boot >= cutpoint).astype(int))) < 2
+            for cutpoint in (1, 2, 3)
+        ):
+            n_skipped += 1
+            continue
+        models = fit_cutpoint_binary_models(
+            X_arr[row_idx], y_boot, feature_names=feature_names
+        )
+        for k in indices:
+            for cutpoint in (1, 2, 3):
+                coefficient_draws[k][cutpoint].append(
+                    float(models[cutpoint].coefficients[k])
+                )
+        n_used += 1
+    if n_used == 0:
+        raise ValueError(
+            "all bootstrap draws lacked a class needed by a cutpoint"
+        )
+    per_feature: list[dict] = []
+    material_count = 0
+    for k in indices:
+        entry: dict = {"feature": str(names[k])}
+        lows: dict[int, float] = {}
+        highs: dict[int, float] = {}
+        for cutpoint in (1, 2, 3):
+            values = np.asarray(
+                coefficient_draws[k][cutpoint], dtype=float
+            )
+            low, high = np.percentile(values, [5.0, 95.0])
+            lows[cutpoint] = float(low)
+            highs[cutpoint] = float(high)
+            entry[f"cutpoint_{cutpoint}_p05"] = float(low)
+            entry[f"cutpoint_{cutpoint}_p95"] = float(high)
+        material = any(
+            lows[j] > 0.0 and highs[j_other] < 0.0
+            for j in (1, 2, 3)
+            for j_other in (1, 2, 3)
+            if j != j_other
+        )
+        entry["material"] = bool(material)
+        if material:
+            material_count += 1
+        per_feature.append(entry)
+    return {
+        "draws": int(draws),
+        "seed": int(seed),
+        "n_used": int(n_used),
+        "n_skipped": int(n_skipped),
+        "per_feature": per_feature,
+        "material_count": int(material_count),
+    }
 
 
 def _sign(value: float) -> int:
@@ -633,8 +829,9 @@ def _aic_bic(
     Args:
         log_likelihood: The model's total training log-likelihood
             (``<= 0``).
-        n_parameters: The model's free-parameter count (16 for the
-            ordinal arm, 42 for the multinomial arm).
+        n_parameters: The model's free-parameter count (``p + 3`` for
+            the ordinal arm and ``3p + 3`` for the multinomial arm; 16
+            and 42 at the default p = 13).
         n_train: The number of training rows.
 
     Returns:
@@ -667,8 +864,10 @@ def build_diagnostic_report(
     :func:`models.ordinal_logit.total_log_likelihood` /
     :func:`models.multinomial_logit.total_log_likelihood` on the raw
     ``X_train`` — each model applies its own stored standardizer
-    internally), the AIC/BIC pairs (:data:`_K_ORDINAL` /
-    :data:`_K_MULTINOMIAL` parameters), the sign-instability assessment
+    internally), the AIC/BIC pairs (``k_ordinal = p + 3`` and
+    ``k_multinomial = 3p + 3`` parameters, where ``p`` is
+    ``len(feature_names)``; 16 / 42 at the default p = 13), the
+    sign-instability assessment
     (:func:`_feature_sign_instability`), and the verdict
     (:data:`_VERDICT_RULE`). Every value is a plain str/int/float/
     bool/list/dict so the whole dict is directly ``json.dumps``-
@@ -682,8 +881,9 @@ def build_diagnostic_report(
         cutpoint_models: The ``{1: model_1, 2: model_2, 3: model_3}``
             dict from :func:`fit_cutpoint_binary_models`.
         X_train: The raw (unstandardized) training design matrix,
-            ``(n, 13)`` floats in :data:`FEATURE_NAMES` order — the same
-            matrix both models were fit on.
+            ``(n, p)`` floats in feature-name order (``p = 13`` by
+            default, matching :data:`FEATURE_NAMES`) — the same matrix
+            both models were fit on.
         y_train: The true outcome ordinals, ``(n,)`` ints in
             ``{0, 1, 2, 3}``.
         feature_names: The feature vocabulary; defaults to
@@ -724,16 +924,18 @@ def build_diagnostic_report(
             "feature name"
         )
     n_train = len(y_arr)
+    k_ordinal = len(feature_names) + 3
+    k_multinomial = 3 * len(feature_names) + 3
 
     ll_ordinal = ordinal_logit.total_log_likelihood(
         X_arr, y_arr, ordinal_model
     )
-    aic_ordinal, bic_ordinal = _aic_bic(ll_ordinal, _K_ORDINAL, n_train)
+    aic_ordinal, bic_ordinal = _aic_bic(ll_ordinal, k_ordinal, n_train)
     ll_multinomial = multinomial_logit.total_log_likelihood(
         X_arr, y_arr, multinomial_model
     )
     aic_multinomial, bic_multinomial = _aic_bic(
-        ll_multinomial, _K_MULTINOMIAL, n_train
+        ll_multinomial, k_multinomial, n_train
     )
 
     sign_instability_count, per_feature = _feature_sign_instability(
@@ -754,11 +956,11 @@ def build_diagnostic_report(
         "ll_ordinal": ll_ordinal,
         "aic_ordinal": aic_ordinal,
         "bic_ordinal": bic_ordinal,
-        "k_ordinal": _K_ORDINAL,
+        "k_ordinal": k_ordinal,
         "ll_multinomial": ll_multinomial,
         "aic_multinomial": aic_multinomial,
         "bic_multinomial": bic_multinomial,
-        "k_multinomial": _K_MULTINOMIAL,
+        "k_multinomial": k_multinomial,
         "bic_favors_multinomial": bic_favors_multinomial,
         "sign_instability_count": sign_instability_count,
         "per_feature": per_feature,
