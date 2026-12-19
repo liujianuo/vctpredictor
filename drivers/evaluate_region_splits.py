@@ -109,6 +109,16 @@ _CAVEATS = (
         "Season = calendar year; world2026 has one season, so "
         "region-season equals region-all-time here."
     ),
+    (
+        "M48b residual inputs score each past map against the as-of "
+        "Elo + region-strength expectation (tau 160/120); ACS/rating "
+        "form, attack-side and first-blood inputs remain raw."
+    ),
+    (
+        "M48b arms are selected on the same 2026 eval weeks already "
+        "used to select M48 (sequential selection); 2027 events are "
+        "the true out-of-sample test."
+    ),
 )
 
 
@@ -130,7 +140,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ``no_series`` (bool), ``max_windows`` (int or ``None``),
         ``bootstrap_draws`` (int, default 2000), ``seed`` (int,
         default 0), ``report_path`` (str or ``None``), ``m48`` (bool),
-        ``m48_arms`` (str, default the four M48 arms) and
+        ``m48_arms`` (str, default the four M48 arms), ``m48b`` (bool),
+        ``m48b_arms`` (str, default the three M48b arms) and
         ``dump_predictions`` (str or ``None``).
 
     Raises:
@@ -138,7 +149,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             non-numeric ``--sd-grid``/``--baseline-sd``, a baseline SD
             absent from the SD grid, non-integer numeric flags,
             ``--report-path`` ending in ``_model.json``, or an unknown
-            ``--m48-arms`` arm).
+            ``--m48-arms``/``--m48b-arms`` arm).
     """
     parser = argparse.ArgumentParser(
         description=(
@@ -237,6 +248,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--m48b",
+        action="store_true",
+        help=(
+            "also run the M48b opponent-adjusted feature arms "
+            "(auto-adds m48_sep_wide as baseline if absent)"
+        ),
+    )
+    parser.add_argument(
+        "--m48b-arms",
+        default="m48b_resid,m48b_resid_form,m48b_resid_both",
+        help=(
+            "comma-separated M48b arms to append when --m48b is set "
+            "(default: m48b_resid,m48b_resid_form,m48b_resid_both)"
+        ),
+    )
+    parser.add_argument(
         "--dump-predictions",
         default=None,
         help=(
@@ -268,6 +295,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         )
     try:
         _parse_m48_arms(args.m48_arms)
+    except ValueError as exc:
+        parser.error(str(exc))
+    try:
+        _parse_m48b_arms(args.m48b_arms)
     except ValueError as exc:
         parser.error(str(exc))
     return args
@@ -333,6 +364,39 @@ def _parse_m48_arms(text: str) -> tuple[str, ...]:
     if unknown:
         raise ValueError(
             "unknown --m48-arms item(s): " + ", ".join(unknown)
+        )
+    return tuple(parts)
+
+
+def _parse_m48b_arms(text: str) -> tuple[str, ...]:
+    """Parse and validate a comma-separated M48b arm list.
+
+    Args:
+        text: The raw comma-separated arm names (for example
+            ``"m48b_resid,m48b_resid_form"``).
+
+    Returns:
+        A tuple of arm names in the given order, each a key of
+        ``models._shared.M48B_FEATURE_SPECS``.
+
+    Raises:
+        ValueError: If the string is empty, has an empty item, or names
+            an arm not present in
+            ``models._shared.M48B_FEATURE_SPECS``.
+    """
+    parts = [part.strip() for part in text.split(",")]
+    if not parts or any(part == "" for part in parts):
+        raise ValueError(
+            "--m48b-arms must be a comma-separated arm list"
+        )
+    unknown = [
+        part
+        for part in parts
+        if part not in _shared.M48B_FEATURE_SPECS
+    ]
+    if unknown:
+        raise ValueError(
+            "unknown --m48b-arms item(s): " + ", ".join(unknown)
         )
     return tuple(parts)
 
@@ -806,14 +870,83 @@ def make_region_feature_config(
     )
 
 
+def make_opponent_adjusted_config(
+    name: str,
+    spec: _shared.OpponentAdjustedSpec,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    pms_df: pd.DataFrame,
+) -> region_splits.ModelConfig:
+    """Build one M48b opponent-adjusted feature config preset.
+
+    Args:
+        name: The config name (an arm name from
+            ``_shared.M48B_FEATURE_SPECS``).
+        spec: The :class:`models._shared.OpponentAdjustedSpec`
+            describing the base region spec, composition mode and
+            whether the residual-form column is included.
+        matches_df: The materialised matches table.
+        maps_df: The materialised maps table.
+        pms_df: The materialised player_map_stats table.
+
+    Returns:
+        A :class:`evaluation.region_splits.ModelConfig` whose
+        ``feature_fn`` calls
+        ``models._shared.build_opponent_adjusted_matrix`` and whose
+        ``feature_names`` is
+        ``models._shared.opponent_adjusted_feature_names(spec)``.
+
+    Raises:
+        Nothing directly; feature_fn propagates
+        ``build_opponent_adjusted_matrix``'s errors when called.
+    """
+    feature_names = _shared.opponent_adjusted_feature_names(spec)
+
+    def feature_fn(rows: pd.DataFrame) -> np.ndarray:
+        """Build the M48b design matrix for ``rows``.
+
+        Args:
+            rows: The feature-row table.
+
+        Returns:
+            The raw ``(n, p)`` float design matrix.
+
+        Raises:
+            KeyError / ValueError / ConfigError: Propagated from
+                ``models._shared.build_opponent_adjusted_matrix``.
+        """
+        return _shared.build_opponent_adjusted_matrix(
+            rows, matches_df, maps_df, pms_df, spec
+        )
+
+    return region_splits.ModelConfig(
+        name=name,
+        feature_fn=feature_fn,
+        l2_lambda=1.0,
+        meta={
+            "feature_set": name,
+            "base_feature_set": "m48_sep_wide",
+            "mode": spec.mode,
+            "include_resid_form": bool(spec.include_resid_form),
+            "fold_prior_sd": float(spec.region.fold_prior_sd),
+            "tau_all": float(spec.region.tau_all),
+            "tau_season": float(spec.region.tau_season),
+            "l2_lambda": 1.0,
+        },
+        feature_names=feature_names,
+    )
+
+
 def build_configs(
     args: argparse.Namespace, tables: tuple
 ) -> list[region_splits.ModelConfig]:
-    """Build the SD-grid configs plus optional lambda diagnostics.
+    """Build the SD-grid configs plus optional lambda/M48/M48b arms.
 
     Args:
-        args: The parsed CLI namespace (uses ``sd_grid`` and
-            ``lambda_diagnostic``).
+        args: The parsed CLI namespace (uses ``sd_grid``,
+            ``lambda_diagnostic`` and, via ``getattr`` so
+            namespace-based tests keep working, ``m48``, ``m48_arms``,
+            ``m48b`` and ``m48b_arms``).
         tables: The 5-tuple from :func:`load_tables`.
 
     Returns:
@@ -821,12 +954,15 @@ def build_configs(
         presets: one per SD-grid entry at ``l2_lambda = 1.0``, plus
         the D8 diagnostic configs (SD in ``{0, 50, 200}`` times
         ``l2_lambda`` in ``{0.3, 0.1}``) when
-        ``--lambda-diagnostic`` is set.
+        ``--lambda-diagnostic`` is set, plus the requested M48 arms
+        when ``--m48`` is set and the requested M48b arms when
+        ``--m48b`` is set (adding ``m48_sep_wide`` once if absent).
 
     Raises:
         ValueError: If ``--sd-grid`` is malformed (propagated from
-            :func:`_parse_sd_grid`) or an M48 arm name is unknown
-            (propagated from :func:`_parse_m48_arms`).
+            :func:`_parse_sd_grid`) or an M48/M48b arm name is unknown
+            (propagated from :func:`_parse_m48_arms` /
+            :func:`_parse_m48b_arms`).
     """
     matches_df, maps_df, _labels_df, pms_df, _veto_df = tables
     grid = _parse_sd_grid(args.sd_grid)
@@ -854,6 +990,33 @@ def build_configs(
             spec = _shared.M48_FEATURE_SPECS[arm]
             configs.append(
                 make_region_feature_config(
+                    arm, spec, matches_df, maps_df, pms_df
+                )
+            )
+    if getattr(args, "m48b", False):
+        m48b_arms = _parse_m48b_arms(
+            getattr(
+                args,
+                "m48b_arms",
+                "m48b_resid,m48b_resid_form,m48b_resid_both",
+            )
+        )
+        if not any(
+            config.name == "m48_sep_wide" for config in configs
+        ):
+            configs.append(
+                make_region_feature_config(
+                    "m48_sep_wide",
+                    _shared.M48_FEATURE_SPECS["m48_sep_wide"],
+                    matches_df,
+                    maps_df,
+                    pms_df,
+                )
+            )
+        for arm in m48b_arms:
+            spec = _shared.M48B_FEATURE_SPECS[arm]
+            configs.append(
+                make_opponent_adjusted_config(
                     arm, spec, matches_df, maps_df, pms_df
                 )
             )
@@ -1446,28 +1609,38 @@ def m48_decision_block(
     bootstrap: Mapping[str, dict],
     baseline_name: str,
     arms: Sequence[str],
+    r1_cross_or_all: bool = False,
 ) -> dict:
-    """Assemble the pre-registered M48 adoption decision block (D7).
+    """Assemble the pre-registered M48/M48b adoption decision block.
 
     Builds the temperature-kind map-level inputs for
     ``evaluation.region_splits.decide_region_feature`` from the
     evaluated results and bootstrap labels ``<arm>_minus_<baseline>``,
     then adds the final-window coefficient summary (D9) and the D8
     region-side breakdown for ``sd0``, the baseline and every arm.
+    International events whose baseline per-event cross block has
+    ``n_maps == 0`` or ``log_loss is None`` are excluded from the R5
+    event deltas and listed in ``r5_skipped_events`` (task-112 review
+    N3 fix).
 
     Args:
         results: Mapping config name -> :func:`evaluate_config`
             result.
         bootstrap: The block from :func:`bootstrap_block`.
-        baseline_name: The baseline config name (``"sd50"``).
-        arms: The M48 arm names in candidate tie-break order.
+        baseline_name: The baseline config name.
+        arms: The candidate arm names in tie-break order.
+        r1_cross_or_all: When true, pass the M48b cross-or-all R1
+            inputs (``all_ll_bootstrap`` and ``cross_ll_delta``) to
+            ``decide_region_feature``; when false the legacy
+            cross-only R1 inputs are passed unchanged.
 
     Returns:
         The decision dict from ``decide_region_feature`` plus
-        ``coefficients_last_window`` and ``region_side``. The
-        coefficient entry per arm holds ``region_strength_diff``,
-        ``elo_differential``, ``cross_elo_differential`` (when the
-        arm's feature set has it) and ``per_elo_point_ratio``.
+        ``coefficients_last_window``, ``region_side`` and
+        ``r5_skipped_events``. The coefficient entry per arm holds
+        ``region_strength_diff``, ``elo_differential``,
+        ``cross_elo_differential`` (when the arm's feature set has it)
+        and ``per_elo_point_ratio``.
 
     Raises:
         ValueError: If the candidate list is invalid or the baseline
@@ -1477,7 +1650,16 @@ def m48_decision_block(
     """
     baseline = results[baseline_name]
     baseline_map = baseline["map"]["temperature"]
-    events = sorted(baseline["per_event"].keys())
+    all_events = sorted(baseline["per_event"].keys())
+    events: list[str] = []
+    r5_skipped_events: list[str] = []
+    for event in all_events:
+        cross_block = baseline["per_event"][event].get("cross", {})
+        n_maps = cross_block.get("n_maps", 0)
+        if n_maps > 0 and cross_block.get("log_loss") is not None:
+            events.append(event)
+        else:
+            r5_skipped_events.append(event)
     cross_ll: dict[str, float | None] = {}
     cross_ece: dict[str, float | None] = {
         baseline_name: baseline_map["cross_region"]["ece"]
@@ -1487,6 +1669,8 @@ def m48_decision_block(
     within_ll_delta: dict[str, float | None] = {}
     event_cross_delta: dict[str, dict[str, float | None]] = {}
     cross_ll_bootstrap: dict[str, Mapping] = {}
+    all_ll_bootstrap: dict[str, Mapping] = {}
+    cross_ll_delta: dict[str, float | None] = {}
     for arm in arms:
         res = results[arm]
         map_temp = res["map"]["temperature"]
@@ -1518,17 +1702,43 @@ def m48_decision_block(
             .get("cross_region", {})
             .get("map_log_loss", {})
         )
-    decision = region_splits.decide_region_feature(
-        arms,
-        baseline_name,
-        cross_ll,
-        cross_ll_bootstrap,
-        cross_rps_delta,
-        international_ll_delta,
-        within_ll_delta,
-        event_cross_delta,
-        cross_ece,
-    )
+        if r1_cross_or_all:
+            all_ll_bootstrap[arm] = (
+                bootstrap.get(label, {})
+                .get("map", {})
+                .get("all", {})
+                .get("map_log_loss", {})
+            )
+            cross_ll_delta[arm] = _delta(
+                map_temp["cross_region"]["log_loss"],
+                baseline_map["cross_region"]["log_loss"],
+            )
+    if r1_cross_or_all:
+        decision = region_splits.decide_region_feature(
+            arms,
+            baseline_name,
+            cross_ll,
+            cross_ll_bootstrap,
+            cross_rps_delta,
+            international_ll_delta,
+            within_ll_delta,
+            event_cross_delta,
+            cross_ece,
+            all_ll_bootstrap=all_ll_bootstrap,
+            cross_ll_delta=cross_ll_delta,
+        )
+    else:
+        decision = region_splits.decide_region_feature(
+            arms,
+            baseline_name,
+            cross_ll,
+            cross_ll_bootstrap,
+            cross_rps_delta,
+            international_ll_delta,
+            within_ll_delta,
+            event_cross_delta,
+            cross_ece,
+        )
     coefficients_last_window: dict[str, dict] = {}
     for arm in arms:
         windows = results[arm].get("_windows", [])
@@ -1577,6 +1787,90 @@ def m48_decision_block(
             region_side[name] = results[name].get("region_side")
     decision["coefficients_last_window"] = coefficients_last_window
     decision["region_side"] = region_side
+    decision["r5_skipped_events"] = sorted(r5_skipped_events)
+    return decision
+
+
+def m48b_decision_block(
+    results: Mapping[str, dict],
+    bootstrap_m48b: Mapping[str, dict],
+    arms: Sequence[str],
+) -> dict:
+    """Assemble the M48b adoption decision block against m48_sep_wide.
+
+    Applies :func:`m48_decision_block` with baseline
+    ``"m48_sep_wide"`` and ``r1_cross_or_all=True``, then adds the
+    baseline name, the full last-window coefficient dictionaries for
+    the baseline and every arm, the ``sd50`` region-side entry when
+    present, and the China/Americas gap table.
+
+    Args:
+        results: Mapping config name -> :func:`evaluate_config`
+            result (must include ``m48_sep_wide`` and every arm).
+        bootstrap_m48b: The second bootstrap block built with
+            baseline ``"m48_sep_wide"`` over the baseline plus arms.
+        arms: The M48b arm names in candidate tie-break order.
+
+    Returns:
+        The decision dict from :func:`m48_decision_block` plus
+        ``baseline``, ``coefficients_last_window_full``,
+        ``region_side`` (including ``sd0``, ``sd50``, the baseline and
+        arms when present) and ``china_americas_gaps`` (config ->
+        ``{"china": gap, "americas": gap}``, values ``None`` when
+        absent).
+
+    Raises:
+        ValueError: If the candidate list is invalid or a bootstrap
+            input is malformed (propagated from
+            ``decide_region_feature``).
+        KeyError: If a required result key is missing.
+    """
+    baseline_name = "m48_sep_wide"
+    decision = m48_decision_block(
+        results,
+        bootstrap_m48b,
+        baseline_name,
+        arms,
+        r1_cross_or_all=True,
+    )
+    decision["baseline"] = baseline_name
+    coefficients_last_window_full: dict[str, dict | None] = {}
+    for name in (baseline_name, *arms):
+        windows = results[name].get("_windows", [])
+        if not windows:
+            coefficients_last_window_full[name] = None
+        else:
+            coefficients_last_window_full[name] = windows[-1].get(
+                "coefficients"
+            )
+    decision["coefficients_last_window_full"] = (
+        coefficients_last_window_full
+    )
+    region_side: dict[str, object] = {}
+    for name in ("sd0", "sd50", baseline_name, *arms):
+        if name in results and name not in region_side:
+            region_side[name] = results[name].get("region_side")
+    decision["region_side"] = region_side
+    gaps: dict[str, dict[str, float | None]] = {}
+    for name, side in region_side.items():
+        if isinstance(side, Mapping):
+            china_block = side.get("china")
+            americas_block = side.get("americas")
+            china_gap = (
+                china_block.get("gap")
+                if isinstance(china_block, Mapping)
+                else None
+            )
+            americas_gap = (
+                americas_block.get("gap")
+                if isinstance(americas_block, Mapping)
+                else None
+            )
+        else:
+            china_gap = None
+            americas_gap = None
+        gaps[name] = {"china": china_gap, "americas": americas_gap}
+    decision["china_americas_gaps"] = gaps
     return decision
 
 
@@ -1847,8 +2141,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     Raises:
         ValueError: If ``--bootstrap-draws`` is not positive, the
             report path is invalid, a dump directory resolves inside
-            ``data/v1``, an M48 arm is unknown, a league row is tagged
-            cross, or any feature/model/metric step fails (propagated).
+            ``data/v1``, an M48/M48b arm is unknown, a league row is
+            tagged cross, or any feature/model/metric step fails
+            (propagated).
         KeyError: If a required table column is missing (propagated).
         FileNotFoundError: If an input table is missing (propagated).
         OSError: If the report cannot be written.
@@ -1873,6 +2168,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     m48_arms = (
         _parse_m48_arms(args.m48_arms) if args.m48 else ()
+    )
+    m48b_arms = (
+        _parse_m48b_arms(args.m48b_arms) if args.m48b else ()
     )
     tables = load_tables(output_dir, args.version)
     matches_df = tables[0]
@@ -1950,7 +2248,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
         if "region_side" in result:
             config_entry["region_side"] = result["region_side"]
-        if name in m48_arms:
+        if (
+            name in m48_arms
+            or name in m48b_arms
+            or (args.m48b and name == "m48_sep_wide")
+        ):
             config_entry["windows"] = result["_windows"]
         configs_report[name] = config_entry
         runtime_configs[name] = {
@@ -2004,6 +2306,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.m48:
         report["m48_decision"] = m48_decision_block(
             results, bootstrap, baseline_name, m48_arms
+        )
+    if args.m48b:
+        bootstrap_m48b = bootstrap_block(
+            {
+                name: results[name]
+                for name in ("m48_sep_wide", *m48b_arms)
+            },
+            feature_eval_rows,
+            series_eval_rows,
+            "m48_sep_wide",
+            args.bootstrap_draws,
+            args.seed,
+        )
+        report["bootstrap_m48b"] = bootstrap_m48b
+        report["m48b_decision"] = m48b_decision_block(
+            results, bootstrap_m48b, m48b_arms
         )
     if args.lambda_diagnostic:
         report["lambda_diagnostic"] = _lambda_diagnostic_block(
