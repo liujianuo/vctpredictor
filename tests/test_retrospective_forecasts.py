@@ -1,0 +1,816 @@
+"""Offline tests for the P32 retrospective forecast driver.
+
+No real training and no network: ``run_step`` is replaced by a fake that
+writes synthetic splits and four converged model JSONs, and
+``predict.Predictor`` is replaced by the shared stub predictor.
+"""
+
+import ast
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from drivers import retrospective_forecasts as rf
+from tests._presentation_fixture_builders import (
+    _make_result,
+    _StubPredictor,
+)
+
+EVENT = "Valorant Champions 2026"
+
+_MODEL_BY_MODULE = {
+    "drivers.train_ordinal_logit": "ordinal_logit_model.json",
+    "drivers.train_temperature_scaling":
+        "temperature_scaling_model.json",
+    "drivers.train_conditional_logit_ban":
+        "conditional_logit_ban_model.json",
+    "drivers.train_conditional_logit_pick":
+        "conditional_logit_pick_model.json",
+}
+
+
+def _matches_rows():
+    """Build synthetic source matches rows (historical + event).
+
+    Returns:
+        A list of match row dicts with every archive match column.
+
+    Raises:
+        Nothing.
+    """
+    rows = [
+        {
+            "match_id": "h1",
+            "event_name": "Other Event",
+            "date": "2026-01-01T12:00:00",
+            "team1_id": "A",
+            "team1_name": "Team A",
+            "team2_id": "B",
+            "team2_name": "Team B",
+            "team1_score": 2,
+            "team2_score": 0,
+            "best_of": "Bo3",
+            "status": "completed",
+        },
+        {
+            "match_id": "h2",
+            "event_name": "Other Event",
+            "date": "2026-01-02T12:00:00",
+            "team1_id": "C",
+            "team1_name": "Team C",
+            "team2_id": "D",
+            "team2_name": "Team D",
+            "team1_score": 1,
+            "team2_score": 2,
+            "best_of": "Bo3",
+            "status": "completed",
+        },
+    ]
+    rows.extend(_event_rows())
+    return rows
+
+
+def _event_rows():
+    """Build the three synthetic Champions match rows over two days.
+
+    Returns:
+        A list of three event match row dicts.
+
+    Raises:
+        Nothing.
+    """
+    return [
+        {
+            "match_id": "m1",
+            "event_name": EVENT,
+            "date": "2026-09-24T05:00:00",
+            "team1_id": "A",
+            "team1_name": "Team A",
+            "team2_id": "B",
+            "team2_name": "Team B",
+            "team1_score": 2,
+            "team2_score": 0,
+            "best_of": "Bo3",
+            "status": "completed",
+        },
+        {
+            "match_id": "m2",
+            "event_name": EVENT,
+            "date": "2026-09-24T08:00:00",
+            "team1_id": "C",
+            "team1_name": "Team C",
+            "team2_id": "D",
+            "team2_name": "Team D",
+            "team1_score": 2,
+            "team2_score": 1,
+            "best_of": "Bo3",
+            "status": "completed",
+        },
+        {
+            "match_id": "m3",
+            "event_name": EVENT,
+            "date": "2026-09-25T05:00:00",
+            "team1_id": "A",
+            "team1_name": "Team A",
+            "team2_id": "C",
+            "team2_name": "Team C",
+            "team1_score": 1,
+            "team2_score": 2,
+            "best_of": "Bo3",
+            "status": "completed",
+        },
+    ]
+
+
+def _maps_rows():
+    """Build one synthetic map row per event match.
+
+    Returns:
+        A list of three maps row dicts.
+
+    Raises:
+        Nothing.
+    """
+    return [
+        {
+            "match_id": mid,
+            "map_index": 0,
+            "map_name": "Ascent",
+            "team1_score": 13,
+            "team2_score": 5,
+        }
+        for mid in ("m1", "m2", "m3")
+    ]
+
+
+def _veto_rows():
+    """Return an empty veto-actions table with the right columns.
+
+    Returns:
+        An empty list (paired with explicit columns in the test
+        writer).
+
+    Raises:
+        Nothing.
+    """
+    return []
+
+
+def _write_source(tmp_path, matches_rows=None):
+    """Write a tiny synthetic source version directory under tmp_path.
+
+    Args:
+        tmp_path: The pytest tmp dir.
+        matches_rows: Optional override matches rows.
+
+    Returns:
+        The parent ``src`` directory containing ``world2026/``.
+
+    Raises:
+        OSError: If parquet files cannot be written.
+    """
+    source_parent = tmp_path / "src"
+    version_dir = source_parent / "world2026"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        _matches_rows() if matches_rows is None else matches_rows
+    ).to_parquet(version_dir / "matches.parquet", index=False)
+    pd.DataFrame(_maps_rows()).to_parquet(
+        version_dir / "maps.parquet", index=False
+    )
+    pd.DataFrame(
+        _veto_rows(),
+        columns=[
+            "match_id",
+            "step_index",
+            "team",
+            "action",
+            "map_name",
+        ],
+    ).to_parquet(version_dir / "veto_actions.parquet", index=False)
+    pd.DataFrame(columns=["match_id", "map_index"]).to_parquet(
+        version_dir / "player_map_stats.parquet", index=False
+    )
+    return source_parent
+
+
+class _FakeTrainer:
+    """A fake ``run_step`` writing synthetic splits and model JSONs.
+
+    Attributes:
+        matches_df: The source matches DataFrame.
+        calls: A list of the module names invoked.
+        leaky_day: Optional day whose train split includes a same-day
+            match (to trigger the leakage guard).
+        nonconverged_day: Optional day whose named model reports
+            ``converged: False``.
+        nonconverged_model: The model key to mark non-converged.
+    """
+
+    def __init__(
+        self,
+        matches_df,
+        *,
+        leaky_day=None,
+        nonconverged_day=None,
+        nonconverged_model=None,
+    ):
+        """Initialize the fake trainer.
+
+        Args:
+            matches_df: The source matches DataFrame.
+            leaky_day: Optional day for the leakage-guard scenario.
+            nonconverged_day: Optional day for the convergence scenario.
+            nonconverged_model: Optional model key reporting false.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            Nothing.
+        """
+        self.matches_df = matches_df
+        self.calls = []
+        self.leaky_day = leaky_day
+        self.nonconverged_day = nonconverged_day
+        self.nonconverged_model = nonconverged_model
+
+    def _arg(self, argv, flag, default=None):
+        """Return the value following a CLI flag in argv.
+
+        Args:
+            argv: The command list.
+            flag: The flag name to find.
+            default: Value returned when the flag is absent.
+
+        Returns:
+            The following argument string, or ``default``.
+
+        Raises:
+            IndexError: Never raised; guarded by the membership test.
+        """
+        if flag not in argv:
+            return default
+        return argv[argv.index(flag) + 1]
+
+    def __call__(self, argv, log_file, cwd):
+        """Emit synthetic splits/models for one pipeline step.
+
+        Args:
+            argv: The command list.
+            log_file: The per-step log path.
+            cwd: The working directory (ignored).
+
+        Returns:
+            A fixed small duration in seconds.
+
+        Raises:
+            Nothing.
+        """
+        module = str(argv[2])
+        self.calls.append(module)
+        output_dir = Path(self._arg(argv, "--output-dir"))
+        version = self._arg(argv, "--version")
+        version_dir = output_dir / version
+        version_dir.mkdir(parents=True, exist_ok=True)
+        day = self._arg(argv, "--train-before", output_dir.name)
+        Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(log_file).write_text(f"{module}\n", encoding="utf-8")
+        if module == "drivers.splits":
+            historical = self.matches_df[
+                self.matches_df["event_name"] != EVENT
+            ]
+            rows = [
+                {
+                    "match_id": str(row.match_id),
+                    "date": str(row.date),
+                    "split": "train",
+                }
+                for row in historical.itertuples(index=False)
+            ]
+            if self.leaky_day == day:
+                same_day = self.matches_df[
+                    self.matches_df["date"].astype(str).str.startswith(
+                        day
+                    )
+                ]
+                for row in same_day.itertuples(index=False):
+                    rows.append(
+                        {
+                            "match_id": str(row.match_id),
+                            "date": str(row.date),
+                            "split": "train",
+                        }
+                    )
+            pd.DataFrame(
+                rows, columns=["match_id", "date", "split"]
+            ).to_parquet(version_dir / "splits.parquet", index=False)
+            return 0.01
+        filename = _MODEL_BY_MODULE[module]
+        model_key = filename.removesuffix("_model.json")
+        converged = not (
+            self.nonconverged_day == day
+            and self.nonconverged_model == model_key
+        )
+        (version_dir / filename).write_text(
+            json.dumps({"converged": converged, "model": model_key}),
+            encoding="utf-8",
+        )
+        return 0.02
+
+
+class _FailingTeamPredictor(_StubPredictor):
+    """A stub predictor that raises for one team_a id.
+
+    Attributes:
+        failing_team: The team_a id that triggers a ValueError.
+    """
+
+    def __init__(self, results=(), failing_team=None):
+        """Initialize the selective-failure stub.
+
+        Args:
+            results: Canned results for non-failing calls.
+            failing_team: team_a id whose calls raise ValueError.
+
+        Returns:
+            Nothing.
+
+        Raises:
+            Nothing.
+        """
+        super().__init__(results=results)
+        self.failing_team = failing_team
+
+    def predict(self, team_a, team_b, best_of, map_pool, as_of_date, *,
+                top_n, event_name=None):
+        """Record the call and fail selectively for one team.
+
+        Args:
+            team_a: The queried team A id.
+            team_b: The queried team B id.
+            best_of: The series format string.
+            map_pool: The map pool (always None here).
+            as_of_date: The as-of cutoff string.
+            top_n: The ranking knob.
+            event_name: The event name.
+
+        Returns:
+            The next canned result for non-failing calls.
+
+        Raises:
+            ValueError: If ``team_a`` equals ``self.failing_team``.
+        """
+        if team_a == self.failing_team:
+            self.calls.append(
+                (team_a, team_b, best_of, map_pool, as_of_date, top_n,
+                 event_name)
+            )
+            raise ValueError("simulated predict failure")
+        return super().predict(
+            team_a, team_b, best_of, map_pool, as_of_date,
+            top_n=top_n, event_name=event_name,
+        )
+
+
+def _setup_run(tmp_path, monkeypatch, *, trainer_kwargs=None,
+               stub=None, clean=True, dirty=False):
+    """Wire one synthetic offline driver run and return its pieces.
+
+    Args:
+        tmp_path: The pytest tmp dir.
+        monkeypatch: The pytest monkeypatch fixture.
+        trainer_kwargs: Optional overrides for the fake trainer.
+        stub: Optional predictor stub instance.
+        clean: When True, monkeypatch ``git_state`` to return a clean
+            tree; otherwise use ``dirty`` to set the dirty flag.
+        dirty: The dirty flag when ``clean`` is False.
+
+    Returns:
+        A tuple ``(argv, trainer, stub, target_parent)``.
+
+    Raises:
+        Nothing.
+    """
+    source_parent = _write_source(tmp_path)
+    matches_df = pd.read_parquet(
+        source_parent / "world2026" / "matches.parquet"
+    )
+    trainer = _FakeTrainer(
+        matches_df, **(trainer_kwargs or {})
+    )
+    if stub is None:
+        stub = _StubPredictor(results=[_make_result()])
+    monkeypatch.setattr(rf, "run_step", trainer)
+    monkeypatch.setattr(rf.predict, "Predictor", stub)
+    if clean:
+        monkeypatch.setattr(
+            rf,
+            "git_state",
+            lambda repo_root, ignore_paths: ("abc123", False),
+        )
+    else:
+        monkeypatch.setattr(
+            rf,
+            "git_state",
+            lambda repo_root, ignore_paths: ("abc123", dirty),
+        )
+    target_parent = tmp_path / "target"
+    argv = [
+        "--source-dir", str(source_parent),
+        "--source-version", "world2026",
+        "--target-dir", str(target_parent),
+        "--target-version", "v1",
+        "--work-dir", str(tmp_path / "work"),
+    ]
+    return argv, trainer, stub, target_parent
+
+
+def test_match_days_groups_and_orders():
+    # Three matches over two days group ascending; within a day matches
+    # sort by (parsed date, match_id), even when a later-time match is
+    # listed first in the frame.
+    rows = _matches_rows()
+    reordered = pd.DataFrame(
+        [rows[3], rows[2], rows[4], rows[0], rows[1]]
+    )
+    days = rf.match_days(reordered, EVENT)
+    assert [day for day, _ in days] == ["2026-09-24", "2026-09-25"]
+    assert [m["match_id"] for m in days[0][1]] == ["m1", "m2"]
+    assert [m["match_id"] for m in days[1][1]] == ["m3"]
+    m1 = days[0][1][0]
+    assert m1["scheduled_at"] == "2026-09-24T05:00:00"
+    assert m1["event_name"] == EVENT
+    assert m1["best_of"] == "Bo3"
+
+
+def test_match_days_no_rows_raises():
+    # An event with zero completed rows raises ValueError.
+    df = pd.DataFrame(_matches_rows())
+    with pytest.raises(ValueError, match="zero completed"):
+        rf.match_days(df, "No Such Event")
+
+
+def test_link_source_tables_excludes_models_and_splits(tmp_path):
+    # Only source parquet/json data files are linked; generated artifacts
+    # and splits are excluded, and the returned hashes cover links.
+    source = tmp_path / "world2026"
+    source.mkdir()
+    for name in (
+        "matches.parquet",
+        "maps.parquet",
+        "veto_actions.parquet",
+        "player_map_stats.parquet",
+        "labels.parquet",
+        "team_identities.parquet",
+        "config.json",
+    ):
+        (source / name).write_bytes(name.encode("utf-8"))
+    for name in (
+        "splits.parquet",
+        "ordinal_logit_model.json",
+        "temperature_scaling_model.json",
+        "conditional_logit_ban_model.json",
+        "conditional_logit_pick_model.json",
+        "some_report.json",
+        "ordinal_bootstrap_replicates.json",
+        "model_provenance.json",
+        "predictions.json",
+        "training_set.json",
+    ):
+        (source / name).write_bytes(b"generated")
+    dest = tmp_path / "day" / "world2026"
+    hashes = rf.link_source_tables(source, dest)
+    assert set(hashes) == {
+        "matches.parquet",
+        "maps.parquet",
+        "veto_actions.parquet",
+        "player_map_stats.parquet",
+        "labels.parquet",
+        "team_identities.parquet",
+        "config.json",
+    }
+    for name in hashes:
+        link = dest / name
+        assert link.is_symlink()
+        assert link.resolve() == (source / name).resolve()
+    assert not (dest / "splits.parquet").exists()
+    assert not (dest / "ordinal_logit_model.json").exists()
+    # A stale non-symlink file of a linked name raises.
+    dest2 = tmp_path / "day2" / "world2026"
+    dest2.mkdir(parents=True)
+    (dest2 / "matches.parquet").write_bytes(b"stale")
+    with pytest.raises(ValueError, match="stale non-symlink"):
+        rf.link_source_tables(source, dest2)
+
+
+def test_link_source_tables_missing_required_raises(tmp_path):
+    # A missing required table is a FileNotFoundError.
+    source = tmp_path / "world2026"
+    source.mkdir()
+    (source / "matches.parquet").write_bytes(b"x")
+    with pytest.raises(FileNotFoundError, match="required source"):
+        rf.link_source_tables(source, tmp_path / "dest")
+
+
+def test_work_dir_inside_repo_rejected(tmp_path):
+    # A work-dir inside the repository exits 64 before any training.
+    inside = rf.REPO_ROOT / "tmp-t107-workdir"
+    rc = rf.main([
+        "--source-dir", str(tmp_path / "src"),
+        "--target-dir", str(tmp_path / "target"),
+        "--work-dir", str(inside),
+    ])
+    assert rc == 64
+    assert not inside.exists()
+
+
+def test_dirty_tree_rejected_without_allow_dirty(tmp_path, monkeypatch):
+    # A dirty tree without --allow-dirty exits 64 and writes nothing.
+    argv, _, _, target_parent = _setup_run(
+        tmp_path, monkeypatch, clean=False, dirty=True
+    )
+    assert rf.main(argv) == 64
+    assert not (target_parent / "v1" / "forecast_log.jsonl").exists()
+
+
+def test_unknown_day_rejected(tmp_path, monkeypatch):
+    # A --days value that is not an event match day exits 64.
+    argv, trainer, stub, target_parent = _setup_run(tmp_path, monkeypatch)
+    assert rf.main(argv + ["--days", "2026-01-01"]) == 64
+    assert trainer.calls == []
+    assert stub.calls == []
+    assert not (target_parent / "v1").exists()
+
+
+def test_run_logs_schema2_entries_with_provenance(
+    tmp_path, monkeypatch, caplog
+):
+    # A clean run logs one schema-2 entry per match with the exact
+    # provenance key set and the 00:00 cutoff/event_name predict calls.
+    argv, _trainer, stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    caplog.set_level("INFO")
+    assert rf.main(argv) == 0
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3
+    entries = [json.loads(line) for line in lines]
+    assert {e["match_id"] for e in entries} == {"m1", "m2", "m3"}
+    expected_provenance_keys = {
+        "generator",
+        "train_before",
+        "features_as_of",
+        "source_version",
+        "source_tables_sha256",
+        "code_commit",
+        "code_dirty",
+        "model_sha256",
+        "n_train_matches",
+        "train_max_date",
+        "bootstrap_intervals",
+        "predict_knobs",
+    }
+    day_by_match = {
+        "m1": "2026-09-24",
+        "m2": "2026-09-24",
+        "m3": "2026-09-25",
+    }
+    for entry in entries:
+        assert entry["log_schema"] == 2
+        assert entry["forecast_kind"] == "retrospective"
+        day = day_by_match[entry["match_id"]]
+        assert entry["cutoff"] == f"{day}T00:00:00"
+        assert entry["model_version"].startswith("retro-world2026-")
+        assert entry["dataset_version"] == "world2026"
+        provenance = entry["provenance"]
+        assert set(provenance) == expected_provenance_keys
+        assert provenance["train_before"] == day
+        assert provenance["features_as_of"] == f"{day}T00:00:00"
+        assert provenance["source_version"] == "world2026"
+        assert provenance["code_commit"] == "abc123"
+        assert provenance["code_dirty"] is False
+        assert provenance["bootstrap_intervals"] is False
+        assert provenance["predict_knobs"]["top_n"] == 10
+        assert "matches.parquet" in provenance["source_tables_sha256"]
+    assert len(stub.calls) == 3
+    for call in stub.calls:
+        _, _, _, _, as_of_date, _, event_name = call
+        assert as_of_date.endswith("T00:00:00")
+        assert event_name == EVENT
+    assert (
+        "retrospective forecasts: days=2 skipped=0 trained=2" in caplog.text
+    )
+
+
+def test_resume_skips_logged_days_and_is_byte_stable(
+    tmp_path, monkeypatch
+):
+    # A second main skips every logged day: no training, and the log and
+    # archive bytes are identical.
+    argv, trainer, stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv) == 0
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    archive_path = target_parent / "v1" / "results_archive.json"
+    log_before = log_path.read_bytes()
+    archive_before = archive_path.read_bytes()
+    trainer.calls.clear()
+    stub.calls.clear()
+    assert rf.main(argv) == 0
+    assert trainer.calls == []
+    assert stub.calls == []
+    assert log_path.read_bytes() == log_before
+    assert archive_path.read_bytes() == archive_before
+
+
+def test_train_done_marker_reused(tmp_path, monkeypatch):
+    # Deleting only the log reuses the train_done marker: no retrain and
+    # the same entries come back (hash/model/cutoff identical).
+    argv, trainer, _stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv) == 0
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    first = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    log_path.unlink()
+    trainer.calls.clear()
+    assert rf.main(argv) == 0
+    assert trainer.calls == []
+    second = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [e["match_id"] for e in second] == [
+        e["match_id"] for e in first
+    ]
+    assert [e["content_hash"] for e in second] == [
+        e["content_hash"] for e in first
+    ]
+    assert [e["model_version"] for e in second] == [
+        e["model_version"] for e in first
+    ]
+    assert [e["cutoff"] for e in second] == [
+        e["cutoff"] for e in first
+    ]
+
+
+def test_leakage_guard_fails_day(tmp_path, monkeypatch):
+    # A train row dated on the day fails that day's training; the other
+    # day is still logged, the archive carries the failure note, exit 1.
+    argv, _trainer, _stub, target_parent = _setup_run(
+        tmp_path,
+        monkeypatch,
+        trainer_kwargs={"leaky_day": "2026-09-25"},
+    )
+    assert rf.main(argv) == 1
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    entries = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert {e["match_id"] for e in entries} == {"m1", "m2"}
+    archive = json.loads(
+        (target_parent / "v1" / "results_archive.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert set(archive["no_forecast_notes"]) == {"m3"}
+    note = archive["no_forecast_notes"]["m3"]
+    assert note.startswith("training failed for 2026-09-25:")
+    assert "leakage guard" in note
+
+
+def test_nonconverged_model_fails_day(tmp_path, monkeypatch):
+    # A model reporting converged=False fails its day and names the
+    # model in the no-forecast note.
+    argv, _trainer, _stub, target_parent = _setup_run(
+        tmp_path,
+        monkeypatch,
+        trainer_kwargs={
+            "nonconverged_day": "2026-09-25",
+            "nonconverged_model": "ordinal_logit",
+        },
+    )
+    assert rf.main(argv) == 1
+    archive = json.loads(
+        (target_parent / "v1" / "results_archive.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert set(archive["no_forecast_notes"]) == {"m3"}
+    note = archive["no_forecast_notes"]["m3"]
+    assert "ordinal_logit" in note
+    assert "did not converge" in note
+
+
+def test_predict_failure_recorded_in_archive_notes(
+    tmp_path, monkeypatch
+):
+    # A per-match predict failure is recorded in archive notes, the
+    # other matches still log, and main exits 1.
+    stub = _FailingTeamPredictor(
+        results=[_make_result()], failing_team="C"
+    )
+    argv, _trainer, stub, target_parent = _setup_run(
+        tmp_path, monkeypatch, stub=stub
+    )
+    assert rf.main(argv) == 1
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    entries = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert {e["match_id"] for e in entries} == {"m1", "m3"}
+    archive = json.loads(
+        (target_parent / "v1" / "results_archive.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert set(archive["no_forecast_notes"]) == {"m2"}
+    note = archive["no_forecast_notes"]["m2"]
+    assert note.startswith("predict failed: ValueError:")
+    assert len(note) <= 300
+    failures = json.loads(
+        (tmp_path / "work" / "failures.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert "m2" in failures
+
+
+def test_archive_written_for_all_event_matches_with_days_subset(
+    tmp_path, monkeypatch
+):
+    # A --days subset logs only that day but archives every event match
+    # and notes the unrun match as "not yet run".
+    argv, _trainer, _stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv + ["--days", "2026-09-24"]) == 1
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    entries = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert {e["match_id"] for e in entries} == {"m1", "m2"}
+    archive = json.loads(
+        (target_parent / "v1" / "results_archive.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert [row["match_id"] for row in archive["matches"]] == [
+        "m1", "m2", "m3"
+    ]
+    assert len(archive["maps"]) == 3
+    assert archive["no_forecast_notes"] == {"m3": "not yet run"}
+    assert archive["abbreviation_to_id"] == {}
+    assert archive["source"]["version"] == "world2026"
+    assert set(archive["source"]["tables_sha256"]) == {
+        "matches.parquet",
+        "maps.parquet",
+        "veto_actions.parquet",
+    }
+
+
+def test_dry_run_trains_nothing(tmp_path, monkeypatch, capsys):
+    # --dry-run prints the day plan and performs no training or writes.
+    argv, trainer, stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv + ["--dry-run"]) == 0
+    assert trainer.calls == []
+    assert stub.calls == []
+    assert not (target_parent / "v1").exists()
+    out = capsys.readouterr().out
+    assert "2026-09-24\tpending\tm1,m2" in out
+    assert "2026-09-25\tpending\tm3" in out
+
+
+def test_driver_imports_no_network_modules():
+    # The driver's own import statements never reference scraper or
+    # requests.
+    path = Path(rf.__file__)
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imported: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.append(node.module)
+    assert not any(
+        name == "scraper"
+        or name.startswith("scraper.")
+        for name in imported
+    )
+    assert not any(
+        name == "requests" or name.startswith("requests.")
+        for name in imported
+    )
