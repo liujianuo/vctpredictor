@@ -54,6 +54,14 @@ Design summary (D1-D10 of the M49 plan):
 - **D10 bootstrap.** Paired, match-level percentile bootstrap with
   common random numbers across comparisons and metrics in each
   ``(subset, level)`` cell.
+- **D11 M48c additions.** Additive, opt-in knobs: per-feature L2
+  penalty weights threaded into ``ordinal_logit.fit``
+  (``ModelConfig.l2_penalty_weights``), and a shrunk cross-region
+  temperature ``T_c`` fitted on the OOF cross rows
+  (``ModelConfig.cross_temperature_prior_sd``) that
+  :func:`predict_rows` applies to cross rows via
+  ``temperature_scaling.select_temperature``. With both left at their
+  defaults the code path is exactly the pre-M48c one.
 
 Duplication notes: the OOF fold loop and the small metric/bootstrap
 helpers are local reimplementations of logic that also exists in
@@ -176,6 +184,13 @@ class ModelConfig:
         feature_names: Optional feature-name tuple for an extended
             feature set; ``None`` means
             ``models._shared.FEATURE_NAMES`` (the 13-column default).
+        l2_penalty_weights: Optional per-feature L2 penalty weights
+            (M48c), a tuple of one weight per feature column passed as
+            ``penalty_weights`` to every window/fold fit; ``None``
+            keeps the uniform penalty.
+        cross_temperature_prior_sd: Optional prior SD (M48c) for the
+            shrunk cross-region temperature ``T_c``; ``None`` disables
+            the cross temperature entirely (the pre-M48c path).
 
     Attributes:
         name: The config name.
@@ -183,6 +198,9 @@ class ModelConfig:
         l2_lambda: The L2 strength.
         meta: The metadata mapping.
         feature_names: The optional extended feature-name tuple.
+        l2_penalty_weights: The optional per-feature L2 weights.
+        cross_temperature_prior_sd: The optional cross-temperature
+            prior SD.
 
     Returns:
         Nothing (a frozen dataclass instance constructed by callers).
@@ -196,6 +214,8 @@ class ModelConfig:
     l2_lambda: float = 1.0
     meta: Mapping[str, object] = field(default_factory=dict)
     feature_names: tuple[str, ...] | None = None
+    l2_penalty_weights: tuple[float, ...] | None = None
+    cross_temperature_prior_sd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -241,6 +261,11 @@ class WindowFit:
         calibration_nll_at_t_star: OOF NLL at the fitted ``T``.
         oof_coverage: The coverage dict from
             ``utils.splits.assemble_out_of_fold_predictions``.
+        cross_temperature: The fitted cross-region temperature
+            ``T_c`` (M48c), or ``None`` when no cross temperature was
+            fitted.
+        cross_fit: The ``fit_cross_temperature`` result dict plus a
+            ``"by_prior_sd"`` sensitivity mapping (M48c), or ``None``.
 
     Attributes:
         model: The fitted ``OrdinalLogitModel``.
@@ -248,6 +273,8 @@ class WindowFit:
         calibration_nll_at_t1: OOF NLL at ``T = 1``.
         calibration_nll_at_t_star: OOF NLL at ``T = T*``.
         oof_coverage: OOF coverage metadata.
+        cross_temperature: The fitted cross temperature or ``None``.
+        cross_fit: The cross-temperature fit metadata or ``None``.
 
     Raises:
         Nothing (a frozen dataclass with no validation).
@@ -258,6 +285,8 @@ class WindowFit:
     calibration_nll_at_t1: float
     calibration_nll_at_t_star: float
     oof_coverage: dict
+    cross_temperature: float | None = None
+    cross_fit: Mapping[str, object] | None = None
 
 
 def tag_pair_kind(
@@ -449,6 +478,9 @@ def fit_window(
     n_folds: int = splits.DEFAULT_N_FOLDS,
     min_fold_block: int = splits.MIN_FOLD_BLOCK_MATCHES,
     feature_names: tuple[str, ...] | None = None,
+    penalty_weights: np.ndarray | None = None,
+    row_is_cross: np.ndarray | None = None,
+    cross_temperature_prior_sd: float | None = None,
 ) -> WindowFit:
     """Fit one window's model and its out-of-fold temperature (D4).
 
@@ -480,21 +512,37 @@ def fit_window(
         feature_names: Optional feature-name tuple for an extended
             feature set; passed to both ``ordinal_logit.fit`` calls
             (``None`` keeps the 13-column default path).
+        penalty_weights: Optional per-feature L2 penalty weights
+            (M48c), passed to both ``ordinal_logit.fit`` calls (final
+            and every fold); ``None`` keeps the uniform penalty.
+        row_is_cross: Optional per-row cross-region flags aligned to
+            ``X`` (length ``X.shape[0]``). Required when
+            ``cross_temperature_prior_sd`` is not ``None``; ignored
+            (and never read) otherwise.
+        cross_temperature_prior_sd: Optional prior SD (M48c) for the
+            shrunk cross-region temperature. When not ``None``, each
+            fold's prediction table gains an ``is_cross`` column and,
+            after the unchanged ``fit_temperature`` call, the cross
+            temperature and its prior-SD sensitivity are fitted on the
+            assembled OOF cross rows.
 
     Returns:
         A :class:`WindowFit` holding the final model, the OOF
-        temperature, the two calibration NLLs and the OOF coverage
-        dict.
+        temperature, the two calibration NLLs, the OOF coverage dict
+        and (cross configs only) ``cross_temperature`` and
+        ``cross_fit`` (the fit dict plus ``"by_prior_sd"``).
 
     Raises:
         ValueError: If ``train_mask`` length does not match ``X``; if
-            the training subset is empty; if the fold loop or final
-            fit rejects its inputs (propagated from
-            ``models.ordinal_logit.fit``); if the training region is
-            too small for a fold or a fold's predicted match-id set
-            does not match its recomputed validation set (propagated
-            from ``utils.splits``); or if a date is unparseable/null
-            (propagated from ``utils.splits``).
+            the training subset is empty; if ``cross_temperature_prior_sd``
+            is not ``None`` and ``row_is_cross`` is missing or has the
+            wrong length, or the cross-temperature fit rejects its
+            inputs; if the fold loop or final fit rejects its inputs
+            (propagated from ``models.ordinal_logit.fit``); if the
+            training region is too small for a fold or a fold's
+            predicted match-id set does not match its recomputed
+            validation set (propagated from ``utils.splits``); or if a
+            date is unparseable/null (propagated from ``utils.splits``).
         KeyError: If ``train_matches_df`` lacks ``match_id``/``date``.
     """
     X_arr = np.asarray(X, dtype=float)
@@ -509,11 +557,26 @@ def fit_window(
     X_train = X_arr[mask]
     y_train = y_arr[mask]
     ids_train = ids_arr[mask]
+    cross_train: np.ndarray | None = None
+    if cross_temperature_prior_sd is not None:
+        if row_is_cross is None:
+            raise ValueError(
+                "row_is_cross is required when "
+                "cross_temperature_prior_sd is not None"
+            )
+        cross_all = np.asarray(row_is_cross, dtype=bool)
+        if cross_all.shape[0] != X_arr.shape[0]:
+            raise ValueError(
+                f"row_is_cross has {cross_all.shape[0]} entries but X "
+                f"has {X_arr.shape[0]} rows"
+            )
+        cross_train = cross_all[mask]
     model = ordinal_logit.fit(
         X_train,
         y_train,
         l2_lambda=l2_lambda,
         feature_names=feature_names,
+        penalty_weights=penalty_weights,
     )
     fold_predictions: list[tuple[int, pd.DataFrame]] = []
     for fold_id, fold_train_ids, fold_val_ids in (
@@ -530,6 +593,7 @@ def fit_window(
             y_train[fold_train_mask],
             l2_lambda=l2_lambda,
             feature_names=feature_names,
+            penalty_weights=penalty_weights,
         )
         X_val = X_train[fold_val_mask]
         standardized = ordinal_logit.apply_standardizer(
@@ -540,16 +604,17 @@ def fit_window(
         etas = np.asarray(
             standardized @ fold_model.coefficients, dtype=float
         )
-        predictions_df = pd.DataFrame(
-            {
-                "match_id": ids_train[fold_val_mask],
-                "eta": etas,
-                "theta1": float(fold_model.thresholds[0]),
-                "theta2": float(fold_model.thresholds[1]),
-                "theta3": float(fold_model.thresholds[2]),
-                "outcome_ordinal": y_train[fold_val_mask],
-            }
-        )
+        predictions_dict: dict[str, object] = {
+            "match_id": ids_train[fold_val_mask],
+            "eta": etas,
+            "theta1": float(fold_model.thresholds[0]),
+            "theta2": float(fold_model.thresholds[1]),
+            "theta3": float(fold_model.thresholds[2]),
+            "outcome_ordinal": y_train[fold_val_mask],
+        }
+        if cross_train is not None:
+            predictions_dict["is_cross"] = cross_train[fold_val_mask]
+        predictions_df = pd.DataFrame(predictions_dict)
         fold_predictions.append((fold_id, predictions_df))
     assembled_df, coverage = splits.assemble_out_of_fold_predictions(
         train_matches_df,
@@ -564,6 +629,32 @@ def fit_window(
         ),
         assembled_df["outcome_ordinal"].to_numpy(dtype=int),
     )
+    cross_temperature: float | None = None
+    cross_fit: dict[str, object] | None = None
+    if cross_temperature_prior_sd is not None:
+        etas_oof = assembled_df["eta"].to_numpy(dtype=float)
+        thresholds_oof = assembled_df[
+            ["theta1", "theta2", "theta3"]
+        ].to_numpy(dtype=float)
+        y_oof = assembled_df["outcome_ordinal"].to_numpy(dtype=int)
+        is_cross_oof = assembled_df["is_cross"].to_numpy(dtype=bool)
+        fit_dict = temperature_scaling.fit_cross_temperature(
+            etas_oof,
+            thresholds_oof,
+            y_oof,
+            is_cross_oof,
+            float(temperature_fit["temperature"]),
+            float(cross_temperature_prior_sd),
+        )
+        sensitivity = temperature_scaling.cross_temperature_sensitivity(
+            etas_oof,
+            thresholds_oof,
+            y_oof,
+            is_cross_oof,
+            float(temperature_fit["temperature"]),
+        )
+        cross_temperature = float(fit_dict["cross_temperature"])
+        cross_fit = {**fit_dict, "by_prior_sd": sensitivity}
     return WindowFit(
         model=model,
         temperature=float(temperature_fit["temperature"]),
@@ -574,32 +665,61 @@ def fit_window(
             temperature_fit["calibration_nll_at_t_star"]
         ),
         oof_coverage=coverage,
+        cross_temperature=cross_temperature,
+        cross_fit=cross_fit,
     )
 
 
 def predict_rows(
-    fit: WindowFit, X_rows: np.ndarray
+    fit: WindowFit,
+    X_rows: np.ndarray,
+    row_is_cross: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Predict both probability kinds for a block of feature rows.
 
     Args:
         fit: The fitted window model and temperature.
         X_rows: The ``(n, p)`` raw design matrix to predict.
+        row_is_cross: Optional per-row cross-region flags, ``(n,)``
+            bool-coercible. Ignored when ``fit.cross_temperature`` is
+            ``None`` (the pre-M48c path); required when it is not
+            ``None``, in which case each row's temperature is
+            ``temperature_scaling.select_temperature(row_is_cross[i],
+            fit.temperature, fit.cross_temperature)`` (so non-cross
+            rows keep the within temperature exactly).
 
     Returns:
         A ``(ordinal_probs, temperature_probs)`` tuple of ``(n, 4)``
         float arrays in ``harness.OUTCOME_LABELS`` order. The
         ``ordinal`` arm calls ``ordinal_logit.predict_proba``; the
-        ``temperature`` arm divides each row's ``eta`` by the fitted
+        ``temperature`` arm divides each row's ``eta`` by its selected
         temperature before applying the final model's thresholds via
-        ``temperature_scaling.predict_proba_with_temperature``.
+        ``temperature_scaling.predict_proba_with_temperature``. The
+        ordinal probabilities never depend on the cross flags.
 
     Raises:
-        ValueError: If the model rejects a row's feature length or the
-            temperature/thresholds are invalid (propagated from
-            ``models.ordinal_logit`` / ``models.temperature_scaling``).
+        ValueError: If ``fit.cross_temperature`` is not ``None`` and
+            ``row_is_cross`` is missing, not 1-D, or its length does
+            not match ``X_rows``; if the model rejects a row's feature
+            length; or if the temperature/thresholds are invalid
+            (propagated from ``models.ordinal_logit`` /
+            ``models.temperature_scaling``).
     """
     X_arr = np.asarray(X_rows, dtype=float)
+    cross_arr: np.ndarray | None = None
+    if fit.cross_temperature is not None:
+        if row_is_cross is None:
+            raise ValueError(
+                "row_is_cross is required when the fit carries a "
+                "cross_temperature"
+            )
+        cross_arr = np.asarray(row_is_cross, dtype=bool)
+        if cross_arr.ndim != 1 or cross_arr.shape[0] != X_arr.shape[0]:
+            raise ValueError(
+                f"row_is_cross must be a 1-D vector of "
+                f"{X_arr.shape[0]} entries, got shape "
+                f"{cross_arr.shape}"
+            )
     if X_arr.shape[0] == 0:
         empty = np.zeros((0, 4), dtype=float)
         return empty, empty.copy()
@@ -620,9 +740,15 @@ def predict_rows(
     temperature_probs = np.asarray(
         [
             temperature_scaling.predict_proba_with_temperature(
-                float(eta), model.thresholds, fit.temperature
+                float(eta),
+                model.thresholds,
+                temperature_scaling.select_temperature(
+                    False if cross_arr is None else cross_arr[i],
+                    fit.temperature,
+                    fit.cross_temperature,
+                ),
             )
-            for eta in etas
+            for i, eta in enumerate(etas)
         ],
         dtype=float,
     )
@@ -660,13 +786,21 @@ def run_rolling_evaluation(
         with ``index``, ``start``, ``end``, ``n_train_matches``,
         ``n_train_maps``, ``n_eval_maps``, ``temperature``,
         ``converged``, ``fit_seconds``, ``feature_names``,
-        ``coefficients`` and ``standardizer_stds``) and
+        ``coefficients`` and ``standardizer_stds``; cross-temperature
+        configs also record ``cross_temperature``, ``n_cross_oof``,
+        ``cross_log_offset`` and ``cross_log_offset_by_prior_sd``) and
         ``feature_seconds`` (``0.0`` when ``X`` was supplied).
 
     Raises:
-        ValueError: If the feature matrix shape is not ``(n, p)``;
-            if a date cannot be parsed; or if a window fit fails
-            (propagated from :func:`fit_window`).
+        ValueError: If the feature matrix shape is not ``(n, p)``; if
+            ``config.l2_penalty_weights`` is not ``None`` and its length
+            differs from the feature width; if a cross-temperature
+            config cannot build its ``pair_kind`` flags (missing
+            ``pair_kind`` column or failed fit); if a date cannot be
+            parsed; or if a window fit fails (propagated from
+            :func:`fit_window`).
+        KeyError: If ``feature_rows`` lacks ``pair_kind`` on a
+            cross-temperature config.
         KeyError: If ``feature_rows`` lacks a required column
             (``match_id``, ``map_index``, ``date``, ``is_played``,
             ``outcome_ordinal``).
@@ -685,6 +819,22 @@ def run_rolling_evaluation(
         raise ValueError(
             f"feature matrix must have shape {expected_shape}, got "
             f"{X_arr.shape}"
+        )
+    penalty_weights: np.ndarray | None = None
+    if config.l2_penalty_weights is not None:
+        if len(config.l2_penalty_weights) != expected_width:
+            raise ValueError(
+                f"l2_penalty_weights has "
+                f"{len(config.l2_penalty_weights)} entries but the "
+                f"feature width is {expected_width}"
+            )
+        penalty_weights = np.asarray(
+            config.l2_penalty_weights, dtype=float
+        )
+    row_is_cross: np.ndarray | None = None
+    if config.cross_temperature_prior_sd is not None:
+        row_is_cross = (
+            feature_rows["pair_kind"].to_numpy() == "cross"
         )
     parsed_dates = asof.parse_date_column(feature_rows["date"])
     match_dates = asof.parse_date_column(train_matches_df["date"])
@@ -715,10 +865,17 @@ def run_rolling_evaluation(
             window_matches,
             config.l2_lambda,
             feature_names=config.feature_names,
+            penalty_weights=penalty_weights,
+            row_is_cross=row_is_cross,
+            cross_temperature_prior_sd=(
+                config.cross_temperature_prior_sd
+            ),
         )
         fit_seconds = time.perf_counter() - fit_start
         ordinal_probs, temperature_probs = predict_rows(
-            fit, X_arr[eval_mask]
+            fit,
+            X_arr[eval_mask],
+            None if row_is_cross is None else row_is_cross[eval_mask],
         )
         eval_positions = np.flatnonzero(eval_mask)
         for local_i, row_i in enumerate(eval_positions):
@@ -736,34 +893,44 @@ def run_rolling_evaluation(
                     temperature_probs[local_i, j]
                 )
             prediction_rows.append(row)
-        window_summaries.append(
-            {
-                "index": int(window.index),
-                "start": window.start.strftime("%Y-%m-%d"),
-                "end": window.end.strftime("%Y-%m-%d"),
-                "n_train_matches": len(window_matches),
-                "n_train_maps": int(train_mask.sum()),
-                "n_eval_maps": int(eval_mask.sum()),
-                "temperature": float(fit.temperature),
-                "converged": bool(fit.model.converged),
-                "fit_seconds": float(fit_seconds),
-                "feature_names": list(fit.model.feature_names),
-                "coefficients": {
-                    name: float(coefficient)
-                    for name, coefficient in zip(
-                        fit.model.feature_names,
-                        fit.model.coefficients,
-                    )
-                },
-                "standardizer_stds": {
-                    name: float(std)
-                    for name, std in zip(
-                        fit.model.feature_names,
-                        fit.model.standardizer_stds,
-                    )
-                },
-            }
-        )
+        summary: dict[str, object] = {
+            "index": int(window.index),
+            "start": window.start.strftime("%Y-%m-%d"),
+            "end": window.end.strftime("%Y-%m-%d"),
+            "n_train_matches": len(window_matches),
+            "n_train_maps": int(train_mask.sum()),
+            "n_eval_maps": int(eval_mask.sum()),
+            "temperature": float(fit.temperature),
+            "converged": bool(fit.model.converged),
+            "fit_seconds": float(fit_seconds),
+            "feature_names": list(fit.model.feature_names),
+            "coefficients": {
+                name: float(coefficient)
+                for name, coefficient in zip(
+                    fit.model.feature_names,
+                    fit.model.coefficients,
+                )
+            },
+            "standardizer_stds": {
+                name: float(std)
+                for name, std in zip(
+                    fit.model.feature_names,
+                    fit.model.standardizer_stds,
+                )
+            },
+        }
+        if fit.cross_temperature is not None and fit.cross_fit is not None:
+            summary["cross_temperature"] = float(
+                fit.cross_temperature
+            )
+            summary["n_cross_oof"] = int(fit.cross_fit["n_cross"])
+            summary["cross_log_offset"] = float(
+                fit.cross_fit["log_offset"]
+            )
+            summary["cross_log_offset_by_prior_sd"] = dict(
+                fit.cross_fit["by_prior_sd"]
+            )
+        window_summaries.append(summary)
     predictions_df = pd.DataFrame(
         prediction_rows, columns=list(PREDICTION_COLUMNS)
     )
