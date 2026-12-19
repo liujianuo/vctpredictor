@@ -26,6 +26,7 @@ _MODEL_BY_MODULE = {
     "drivers.train_ordinal_logit": "ordinal_logit_model.json",
     "drivers.train_temperature_scaling":
         "temperature_scaling_model.json",
+    "drivers.train_model_form": "ordinal_logit_model.json",
     "drivers.train_conditional_logit_ban":
         "conditional_logit_ban_model.json",
     "drivers.train_conditional_logit_pick":
@@ -204,6 +205,7 @@ class _FakeTrainer:
     Attributes:
         matches_df: The source matches DataFrame.
         calls: A list of the module names invoked.
+        argvs: A list of the full argv lists invoked.
         leaky_day: Optional day whose train split includes a same-day
             match (to trigger the leakage guard).
         nonconverged_day: Optional day whose named model reports
@@ -235,6 +237,7 @@ class _FakeTrainer:
         """
         self.matches_df = matches_df
         self.calls = []
+        self.argvs = []
         self.leaky_day = leaky_day
         self.nonconverged_day = nonconverged_day
         self.nonconverged_model = nonconverged_model
@@ -273,6 +276,7 @@ class _FakeTrainer:
         """
         module = str(argv[2])
         self.calls.append(module)
+        self.argvs.append([str(part) for part in argv])
         output_dir = Path(self._arg(argv, "--output-dir"))
         version = self._arg(argv, "--version")
         version_dir = output_dir / version
@@ -320,6 +324,19 @@ class _FakeTrainer:
             json.dumps({"converged": converged, "model": model_key}),
             encoding="utf-8",
         )
+        if module == "drivers.train_model_form":
+            (
+                version_dir / "temperature_scaling_model.json"
+            ).write_text(
+                json.dumps(
+                    {"model": "temperature_scaling", "temperature": 0.5}
+                ),
+                encoding="utf-8",
+            )
+            (version_dir / "model_form.json").write_text(
+                json.dumps({"artifact": "model_form"}),
+                encoding="utf-8",
+            )
         return 0.02
 
 
@@ -962,3 +979,169 @@ def test_driver_imports_no_network_modules():
         name == "requests" or name.startswith("requests.")
         for name in imported
     )
+
+
+_DEFAULT_PROVENANCE_KEYS = {
+    "generator",
+    "train_before",
+    "features_as_of",
+    "source_version",
+    "source_tables_sha256",
+    "code_commit",
+    "code_dirty",
+    "model_sha256",
+    "n_train_matches",
+    "train_max_date",
+    "bootstrap_intervals",
+    "predict_knobs",
+}
+
+
+# model-form mode runs splits -> train_model_form --model-form <name> ->
+# ban/pick --multi-region and never the historical two-step trainers.
+def test_model_form_mode_trains_with_model_form_steps(tmp_path, monkeypatch):
+    argv, trainer, _stub, _target = _setup_run(tmp_path, monkeypatch)
+    assert rf.main(argv + ["--model-form", "adopted"]) == 0
+    modules = [str(a[2]) for a in trainer.argvs]
+    assert modules[:4] == [
+        "drivers.splits",
+        "drivers.train_model_form",
+        "drivers.train_conditional_logit_ban",
+        "drivers.train_conditional_logit_pick",
+    ]
+    assert "drivers.train_ordinal_logit" not in modules
+    assert "drivers.train_temperature_scaling" not in modules
+    for day_argv in trainer.argvs:
+        module = day_argv[2]
+        if module == "drivers.train_model_form":
+            index = day_argv.index("--model-form")
+            assert day_argv[index + 1] == "m48_sep_wide"
+        if module in (
+            "drivers.train_conditional_logit_ban",
+            "drivers.train_conditional_logit_pick",
+        ):
+            assert "--multi-region" in day_argv
+
+
+# form-mode entries carry the retro-<form>- prefix, the 13-key provenance
+# with model_form, and a 5-key model_sha256.
+def test_model_form_mode_entries_version_and_provenance(
+    tmp_path, monkeypatch
+):
+    from models import _shared
+
+    argv, _trainer, _stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv + ["--model-form", "adopted"]) == 0
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    entries = [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(entries) == 3
+    for entry in entries:
+        assert entry["model_version"].startswith(
+            "retro-m48_sep_wide-world2026-"
+        )
+        provenance = entry["provenance"]
+        assert set(provenance) == _DEFAULT_PROVENANCE_KEYS | {
+            "model_form"
+        }
+        assert provenance["model_form"] == _shared.model_form_to_dict(
+            "m48_sep_wide"
+        )
+        assert len(provenance["model_sha256"]) == 5
+
+
+# the form run ignores the old default-mode entries and appends its own;
+# the first N lines stay byte-identical and the form entry wins.
+def test_model_form_mode_ignores_old_entries_and_appends(
+    tmp_path, monkeypatch
+):
+    argv, _trainer, _stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv) == 0
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    old_lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert len(old_lines) == 3
+    assert rf.main(argv + ["--model-form", "adopted"]) == 0
+    new_lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert len(new_lines) == 6
+    assert new_lines[:3] == old_lines
+    latest = {}
+    for line in new_lines:
+        entry = json.loads(line)
+        if entry["forecast_kind"] == "retrospective":
+            latest[entry["match_id"]] = entry
+    for entry in latest.values():
+        assert entry["model_version"].startswith(
+            "retro-m48_sep_wide-world2026-"
+        )
+
+
+# a second identical form-mode run trains nothing and leaves the log and
+# archive bytes unchanged.
+def test_model_form_mode_resume_is_byte_stable(tmp_path, monkeypatch):
+    argv, trainer, _stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv + ["--model-form", "adopted"]) == 0
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    archive_path = target_parent / "v1" / "results_archive.json"
+    log_bytes = log_path.read_bytes()
+    archive_bytes = archive_path.read_bytes()
+    calls_before = len(trainer.calls)
+    assert rf.main(argv + ["--model-form", "adopted"]) == 0
+    assert len(trainer.calls) == calls_before
+    assert log_path.read_bytes() == log_bytes
+    assert archive_path.read_bytes() == archive_bytes
+
+
+# a partial form-mode run (one day) keeps the archive byte-identical and
+# exits 1 while matches lack form entries.
+def test_model_form_mode_archive_unchanged_on_partial_run(
+    tmp_path, monkeypatch
+):
+    argv, _trainer, _stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv) == 0
+    archive_path = target_parent / "v1" / "results_archive.json"
+    archive_before = archive_path.read_bytes()
+    assert (
+        rf.main(argv + ["--model-form", "adopted", "--days", "2026-09-24"])
+        == 1
+    )
+    assert archive_path.read_bytes() == archive_before
+
+
+# a day marker written in default mode is not reused in form mode.
+def test_model_form_marker_mismatch_retrains(tmp_path, monkeypatch):
+    argv, trainer, _stub, _target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv + ["--days", "2026-09-24"]) == 1
+    calls_after_default = len(trainer.calls)
+    assert rf.main(
+        argv + ["--model-form", "adopted", "--days", "2026-09-24"]
+    ) == 1
+    assert len(trainer.calls) > calls_after_default
+    marker = json.loads(
+        (tmp_path / "work" / "2026-09-24" / "train_done.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert marker["model_form"] == "m48_sep_wide"
+
+
+# an unknown --model-form name exits 64 before training anything.
+def test_unknown_model_form_rejected(tmp_path, monkeypatch):
+    argv, trainer, stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv + ["--model-form", "nope"]) == 64
+    assert trainer.calls == []
+    assert stub.calls == []
+    assert not (target_parent / "v1").exists()
