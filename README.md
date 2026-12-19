@@ -706,6 +706,62 @@ retrain**: no new feature column, no vector-order change, and no edit to
   offset trajectory and runtime; see section 14.3 for other evaluation
   commands.
 
+### 6.7 Region-split evaluation harness (M49)
+
+The reusable M49 harness scores named model configurations in an expanding
+weekly as-of evaluation across 2026 on the multi-region corpus, reports
+within-region / cross-region / international splits with paired match-level
+bootstrap CIs, and settled the region-offset prior-SD question before M48.
+
+- **Purpose.** One harness for M48 and M48b: add a `ModelConfig` preset (a
+  name plus a strictly as-of `feature_fn`) and the same driver reports its
+effect by split with `<name>_minus_sd50` bootstrap deltas. No harness
+  changes are needed; changing the feature vector (e.g. a 14th column) is
+  that milestone's job, not the harness's.
+- **Design.** Windows are `[eval_start + k*refit_days, eval_start +
+  (k+1)*refit_days)` (default start `2026-04-13`, weekly). Each window fits
+  on every labelled map of matches dated strictly before the window start
+  (`--train-before` semantics). Features are as-of each row's own date, so
+  each config builds **one feature matrix** reused by every window and OOF
+  fold. Per window the production map recipe is fitted (unweighted
+  `ordinal_logit.fit` plus the walk-forward OOF temperature) and both the
+  `ordinal` and `temperature` arms are reported. Known-veto series use the
+  valid veto sequence's picks in step order then the decider; unplayed
+  sequence positions become `is_played=False` feature rows. This reduced
+  series form is deliberately optimistic (the real maps are known) and the
+  full veto chain is deferred.
+- **Splits.** `all`, `within_region` (`event_kind == league`),
+  `cross_region` (`pair_kind == cross`, both teams with known different
+  league regions), `international`, `international_same`, plus each
+  international event's `all` and `cross` rows. A league row tagged `cross`
+  raises.
+- **Command.** `python -m drivers.evaluate_region_splits --version world2026
+  --lambda-diagnostic` runs the 7-point SD grid `{0, 12.5, 25, 50, 100, 200,
+  400}` at `l2_lambda = 1.0` plus the 6 diagnostic SD x lambda configs, and
+  writes `data/world2026/region_split_evaluation_report.json` (untracked; no
+  model artifacts). `--no-series`, `--max-windows`, `--sd-grid`,
+  `--baseline-sd` and `--refit-days` are available for smoke runs.
+- **Full 2026 result.** 22 windows, 1,080 eval maps / 424 matches (within
+  929 / 366, cross 119 / 46, international 151 / 58, international same 32 /
+  12; London 65 / 24, Champions 86 / 34) and 412 known-veto series. The
+  pre-registered D7 rule **keeps the default `REGION_OFFSET_PRIOR_SD = 50.0`**:
+  the best observed SD was 200 (cross log loss 0.923937 vs 0.926640 at
+  SD 50), but its cross-region bootstrap log-loss CI crosses 0 (`ci95_high`
+  +0.000262) and the London cross point delta is positive (+0.001149), so
+  checks (b) and (c) fail. Leave-one-event-out argmins: London 25,
+  Champions 200. Sanity anchor `sd50 - sd0` on cross-region map log loss:
+  point -0.003868 [-0.007326, -0.000614] and map RPS -0.004975
+  [-0.009607, -0.000611], replicating task 104's finding that the offset
+  helps. The lambda diagnostic (`l2_lambda` 0.3/0.1) is reported only and
+  never adopted: every cross-region Δ point vs `sd50` is positive (+0.0034
+  to +0.0155), so lambda stays 1.0. No code default changed and v1 is
+  byte-identical.
+- **Caveats.** No Kickoff event is in the corpus, so Masters Santiago cannot
+  be evaluated; M45/M43.5/M46/M46.5 were not built; known-veto series scores
+  are optimistic; once the SD is selected on 2026 there is no untouched 2026
+  holdout (2027 events are the true out-of-sample test); `team_league_regions`
+  uses static 2026 league membership from the whole table.
+
 ---
 
 ## 7. Stage 1, veto prediction
@@ -1373,6 +1429,8 @@ python -m drivers.evaluate_compounding_diagnostics --version v1   # section 8.4
 python -m drivers.evaluate_bootstrap_intervals       --version v1  # section 9, epistemic
 python -m drivers.evaluate_veto_conditional_variance --version v1  # section 9, structural
 python -m drivers.evaluate_reliability_diagrams      --version v1  # section 10
+
+python -m drivers.evaluate_region_splits --version world2026 --lambda-diagnostic  # section 6.7, M49
 ```
 
 Every driver writes its report as JSON under the version directory it was given,
