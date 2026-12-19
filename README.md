@@ -1477,9 +1477,18 @@ metrics), mapped from the five raw evaluation reports by
 `metrics: {}` and logs a WARNING; when it is present but malformed the export
 aborts. Regenerating it is a manual step (see the runbook in §14.7).
 
-**Results block (P33).** The artifact carries `contract_version: 3` and a
+**Results block (P33).** The artifact carries `contract_version: 4` and a
 top-level `results` array alongside `fixtures` (every upcoming fixture now
-carries `status: "upcoming"`). Contract v3 adds the per-map comparison's
+carries `status: "upcoming"`). Contract v4 adds
+`Comparison.veto_aligned_actions` and `Comparison.veto_step_swapped` and
+makes the veto comparison stage-aligned (P35): a veto is compared in stages
+of two consecutive steps (the decider stands alone, and a stage where one
+team acts twice is never swapped), the two predicted steps of a stage are
+swapped when their acting teams are the reverse of the actual stage's so
+each row lines up with the team that actually acted, and
+`veto_step_matches`, `veto_steps_matched` and `actual_veto_rank` count
+matches on those aligned rows and entries while `forecast.top_vetos` keeps
+its original order. Contract v3 had added the per-map comparison's
 `probabilities`, `p_a_wins_map` and `n_games_backing` fields plus
 `Comparison.predicted_score_index`. A completed match is in scope when its
 `match_id` has at least one forecast-log entry OR its `event_name` appears in
@@ -1594,6 +1603,14 @@ python -m drivers.retrospective_forecasts \
   the log are skipped, and a finished day's models are reused after their
   recorded sha256 is re-verified. The log is append-only; the archive is
   rewritten only when its bytes change.
+- **Re-forecast (P35).** `--reforecast --days D` re-predicts every match
+  of the selected days with the saved day models (re-verified by sha256, so
+  no retraining), appends the new schema-2 entries to the log (the latest
+  retrospective entry wins), and skips appending an entry whose
+  `content_hash` matches the latest retrospective entry for that match (an
+  unchanged reforecast is a no-op on the log). Example: the 2026-10-18
+  Champions Grand Final (754737) was re-forecast for the M47.1d advantage
+  veto format with `--reforecast --days 2026-10-18`.
 - **Log schema 2.** Retrospective entries carry `log_schema: 2` plus
   `forecast_kind: "retrospective"`, `cutoff` and `provenance` (generator,
   train cutoff, source table hashes, code commit/dirty flag, model hashes,
@@ -1613,9 +1630,9 @@ python -m drivers.retrospective_forecasts \
   driver exits `1` while any event match lacks a retrospective entry.
 
 Exit codes: `0` when every event match has a retrospective entry (or for
-`--dry-run`), `1` when at least one match lacks one, `64` for usage errors, a
-dirty tree without `--allow-dirty`, a work dir inside the repo, or a bad
-`--days` value.
+`--dry-run`), `1` when at least one match lacks one, `64` for usage errors
+(including `--reforecast` without `--days`), a dirty tree without
+`--allow-dirty`, a work dir inside the repo, or a bad `--days` value.
 
 ### 14.6 Tests
 
