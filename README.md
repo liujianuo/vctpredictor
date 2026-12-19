@@ -1171,6 +1171,16 @@ that look like bugs but aren't. It renders the held-out evaluation numbers only
 from `artifact.metrics` (the committed `metrics_summary.json`, P21a), and shows
 an empty state until that file is committed.
 
+**Results view (P34).** The home page pairs the fixture list with a Results
+section grouped by event (newest first), each row linking to the same
+`/match/<id>/` route fixtures use. A result page shows the actual score, the
+frozen forecast beside it, the predicted-vs-actual veto step by step, the
+series-score distribution with the actual score highlighted, and the per-map
+four-way prediction against each map result. Forecasts carry a `Live` or
+`Retrospective` badge with a one-line explanation, and the methodology page
+adds "How past forecasts were made" (stating the midnight-UTC day-before
+cutoff) and "The model retrains daily".
+
 Every screen also carries a client-side stale-data banner: when the artifact's
 `generated_at` is more than 14 days old against the viewer's clock, the page
 warns that the automatic update may have stopped. The cutoff is judged in the
@@ -1453,9 +1463,11 @@ metrics), mapped from the five raw evaluation reports by
 `metrics: {}` and logs a WARNING; when it is present but malformed the export
 aborts. Regenerating it is a manual step (see the runbook in §14.7).
 
-**Results block (P33).** The artifact carries `contract_version: 2` and a
+**Results block (P33).** The artifact carries `contract_version: 3` and a
 top-level `results` array alongside `fixtures` (every upcoming fixture now
-carries `status: "upcoming"`). A completed match is in scope when its
+carries `status: "upcoming"`). Contract v3 adds the per-map comparison's
+`probabilities`, `p_a_wins_map` and `n_games_backing` fields plus
+`Comparison.predicted_score_index`. A completed match is in scope when its
 `match_id` has at least one forecast-log entry OR its `event_name` appears in
 the config key `results_scope.event_names` (default
 `["Valorant Champions 2026"]`; the exact Champions Shanghai 2026 event string
