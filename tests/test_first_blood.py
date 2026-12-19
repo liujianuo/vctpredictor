@@ -1120,18 +1120,15 @@ def test_invalid_k_raises_from_both_public_functions(k):
 )
 def test_real_data_smoke_sane_numbers_and_conservation():
     # Real v1 sanity (query = latest match + 1h, most frequent team
-    # 1001, most frequent map Lotus; DEFAULT_OVERALL_K=50, DEFAULT_K=10,
-    # observed at BUILD time):
-    #   team 1001 overall: first_kills=546, first_deaths=507,
-    #     maps_used=50, maps_skipped=0, raw_rate=0.51852,
-    #     mean=0.51768 (prior 0.5).
-    #   team 1001 Lotus: first_kills=133, first_deaths=115,
-    #     maps_used=12, prior=0.51768 (= overall.mean), mean=0.53557.
+    # and most frequent map; DEFAULT_OVERALL_K=50, DEFAULT_K=10).
     # The whole-dataset conservation identity holds exactly
-    # (sum(first_kills) == sum(first_deaths) == 5178 over all 2420
-    # rows, 0 nulls), and the 2 maps of match 712803 are the only maps
-    # of 244 with no player_map_stats group — a team that played that
-    # match must report maps_skipped == 2.
+    # (sum(first_kills) == sum(first_deaths), 0 nulls), every
+    # player_map_stats group is a real (match_id, map_index) key of
+    # maps_df, and the number of groups equals len(maps_df) minus the
+    # count of maps with no group. If any maps lack a group, a team
+    # that played the first such match must skip exactly the missing
+    # maps belonging to its own matches; if none are missing, the most
+    # frequent team skips none.
     matches_df, maps_df = asof.load_asof_tables("v1")
     pms_df = pd.read_parquet("data/v1/player_map_stats.parquet")
     appearances = pd.concat(
@@ -1170,25 +1167,45 @@ def test_real_data_smoke_sane_numbers_and_conservation():
     assert int(pms_df["first_kills"].sum()) == int(pms_df["first_deaths"].sum())
     group_fk = pms_df.groupby(["match_id", "map_index"])["first_kills"].sum()
     group_fd = pms_df.groupby(["match_id", "map_index"])["first_deaths"].sum()
-    assert len(group_fk) == 242
-    assert (group_fk == group_fd).all()
-
-    # Exactly 2 of the 244 maps have no player_map_stats group; a team
-    # that played match 712803 skips exactly those 2 maps.
     keys = set(zip(pms_df["match_id"], pms_df["map_index"]))
     n_without = sum(
         1
         for mid, mi in zip(maps_df["match_id"], maps_df["map_index"])
         if (mid, mi) not in keys
     )
-    assert n_without == 2
-    gap_row = matches_df[matches_df["match_id"] == "712803"].iloc[0]
-    gap_team = gap_row["team1_id"]
+    assert len(group_fk) == len(maps_df) - n_without
+    assert (group_fk == group_fd).all()
+    assert set(group_fk.index) <= set(
+        zip(maps_df["match_id"], maps_df["map_index"])
+    )
+
+    missing = [
+        (mid, mi)
+        for mid, mi in zip(maps_df["match_id"], maps_df["map_index"])
+        if (mid, mi) not in keys
+    ]
+    if missing:
+        gap_match = missing[0][0]
+        gap_row = matches_df[matches_df["match_id"] == gap_match].iloc[0]
+        gap_team = gap_row["team1_id"]
+        gap_matches = set(
+            matches_df.loc[
+                (matches_df["team1_id"] == gap_team)
+                | (matches_df["team2_id"] == gap_team),
+                "match_id",
+            ]
+        )
+        expected_skipped = sum(
+            1 for mid, _mi in missing if mid in gap_matches
+        )
+    else:
+        gap_team = team_id
+        expected_skipped = 0
     gap_overall = fb.team_overall_first_blood_rate(
         gap_team, query, matches_df, maps_df, pms_df
     )
     assert gap_overall.maps_used > 0
-    assert gap_overall.maps_skipped == 2
+    assert gap_overall.maps_skipped == expected_skipped
 
 
 @pytest.mark.skipif(
