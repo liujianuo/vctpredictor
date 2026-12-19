@@ -1,11 +1,13 @@
 /*
  * app/match/[matchId]/page.tsx — the P15b match detail route.
  *
- * Statically generates one page per artifact fixture (decision P15b):
- * `generateStaticParams` lists the artifact's `match_id`s in artifact order,
- * `dynamicParams = false` forbids any id not in that list, and the page
- * itself looks the id up in the same artifact and calls `notFound()` when it
- * is missing (the off-season placeholder, below).
+ * Statically generates one page per artifact fixture (decision P15b) and,
+ * from P34 on, one page per completed result as well: `generateStaticParams`
+ * lists the fixture `match_id`s then the result `match_id`s, both in
+ * artifact order, `dynamicParams = false` forbids any id not in that list,
+ * and the page looks the id up in `fixtures` first and then in `results`,
+ * calling `notFound()` when it is in neither (the off-season placeholder,
+ * below).
  *
  * ## The page owns the heading hierarchy (decision 9)
  *
@@ -42,10 +44,10 @@
  * must be generated.
  * ```
  *
- * When the artifact schedules no fixtures, `generateStaticParams` therefore
- * returns one placeholder param `{ matchId: PLACEHOLDER_MATCH_ID }` instead
- * of an empty list, and the page calls `notFound()` for that (and any) id
- * that is not in the artifact. The placeholder string is never a valid
+ * When the artifact has neither fixtures nor results, `generateStaticParams`
+ * therefore returns one placeholder param `{ matchId: PLACEHOLDER_MATCH_ID }`
+ * instead of an empty list, and the page calls `notFound()` for that (and
+ * any) id that is not in the artifact. The placeholder string is never a valid
  * `match_id` (real ids are numeric, so a leading underscore cannot
  * collide), and `notFound()` during prerender is tolerated by the static
  * export (verified in the task-075 BUILD note). No runtime fetch is
@@ -59,9 +61,14 @@ import type { JSX } from "react";
 
 import { ArtifactStateNotices } from "@/components/artifact-state";
 import { FixtureTimestamp } from "@/components/fixtures";
-import { MatchDetailView } from "@/components/match-detail";
+import { Bo5Caveat, MatchDetailView } from "@/components/match-detail";
+import { ResultDetailView } from "@/components/results";
 import { getArtifact } from "@/data/loadArtifact";
-import type { Artifact, Fixture } from "@/data/loadArtifact";
+import type {
+  Artifact,
+  CompletedFixture,
+  Fixture,
+} from "@/data/loadArtifact";
 import { METHODOLOGY_HREF } from "@/routes";
 
 /**
@@ -95,11 +102,27 @@ export function findFixture(
 }
 
 /**
+ * Finds one completed result by its `match_id`.
+ *
+ * @param artifact - The validated artifact to search.
+ * @param matchId - The `match_id` to look up.
+ * @returns The matching completed result, or `undefined` when not present.
+ * @throws Nothing.
+ */
+export function findResult(
+  artifact: Artifact,
+  matchId: string,
+): CompletedFixture | undefined {
+  return artifact.results.find((result) => result.match_id === matchId);
+}
+
+/**
  * Lists the static params for the match detail route, in artifact order.
  *
- * @returns The artifact's `match_id`s as `{ matchId }` objects in fixture
- *   order, or a single `{ matchId: PLACEHOLDER_MATCH_ID }` when the artifact
- *   schedules none (the decision-7 off-season workaround).
+ * @returns The artifact's fixture `match_id`s followed by its result
+ *   `match_id`s as `{ matchId }` objects, or a single
+ *   `{ matchId: PLACEHOLDER_MATCH_ID }` when both arrays are empty (the
+ *   decision-7 off-season workaround).
  * @throws ArtifactLoadError / ArtifactValidationError / ArtifactSourceError
  *   — propagated uncaught from `getArtifact()` so a bad artifact fails the
  *   static-export build (see `@/data/loadArtifact`).
@@ -108,18 +131,23 @@ export async function generateStaticParams(): Promise<
   Array<{ matchId: string }>
 > {
   const artifact = await getArtifact();
-  if (artifact.fixtures.length === 0) {
+  const ids = [
+    ...artifact.fixtures.map((fixture) => fixture.match_id),
+    ...artifact.results.map((result) => result.match_id),
+  ];
+  if (ids.length === 0) {
     return [{ matchId: PLACEHOLDER_MATCH_ID }];
   }
-  return artifact.fixtures.map((fixture) => ({ matchId: fixture.match_id }));
+  return ids.map((matchId) => ({ matchId }));
 }
 
 /**
- * Builds the page `<title>` from the matched fixture.
+ * Builds the page `<title>` from the matched fixture or result.
  *
  * @param params.params - The awaited route params (`matchId`).
- * @returns A title "{team_a} vs {team_b} — {event}", or a generic title when
- *   the id is unknown (the off-season placeholder).
+ * @returns For a fixture, "{team_a} vs {team_b} — {event}"; for a result,
+ *   "{team_a} vs {team_b} — {event} (result)"; a generic title when the id
+ *   is unknown (the off-season placeholder).
  * @throws ArtifactLoadError / ArtifactValidationError / ArtifactSourceError
  *   — propagated uncaught from `getArtifact()`.
  */
@@ -131,12 +159,18 @@ export async function generateMetadata({
   const { matchId } = await params;
   const artifact = await getArtifact();
   const fixture = findFixture(artifact, matchId);
-  if (fixture === undefined) {
-    return { title: "Match not found — VCT Predictor" };
+  if (fixture !== undefined) {
+    return {
+      title: `${fixture.team_a.name} vs ${fixture.team_b.name} — ${fixture.event}`,
+    };
   }
-  return {
-    title: `${fixture.team_a.name} vs ${fixture.team_b.name} — ${fixture.event}`,
-  };
+  const result = findResult(artifact, matchId);
+  if (result !== undefined) {
+    return {
+      title: `${result.team_a.name} vs ${result.team_b.name} — ${result.event} (result)`,
+    };
+  }
+  return { title: "Match not found — VCT Predictor" };
 }
 
 /** Props of the synchronous page body (see `MatchPageBody`). */
@@ -207,17 +241,72 @@ export function MatchPageBody({
   );
 }
 
+/** Props of the synchronous result page body (see `ResultPageBody`). */
+export interface ResultPageBodyProps {
+  /** The matched completed result to display. */
+  result: CompletedFixture;
+  /** `artifact.generated_at` for the stale-artifact banner. */
+  generatedAt: string;
+}
+
 /**
- * Renders one match's detail page.
+ * The synchronous body of a completed-match result page: back link,
+ * `<h1>`, metadata line, Bo5 caveat, the `headings`-on
+ * `ResultDetailView`, and the methodology link.
+ *
+ * @param props.result - The matched completed result to display.
+ * @param props.generatedAt - `artifact.generated_at`, forwarded to the
+ *   stale-artifact banner rendered as the first child of `<main>`.
+ * @returns The page `<main>` with the same container classes as
+ *   `MatchPageBody`.
+ * @throws Error — propagated from `ResultDetailView` when the record is
+ *   malformed (a bad record must fail the build, never render partially
+ *   wrong).
+ */
+export function ResultPageBody({
+  result,
+  generatedAt,
+}: ResultPageBodyProps): JSX.Element {
+  return (
+    <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 p-8 font-sans">
+      <ArtifactStateNotices generatedAt={generatedAt} />
+      <Link href="/" className="text-sm text-muted hover:underline">
+        ← All matches
+      </Link>
+      <h1 className="flex flex-wrap items-baseline gap-x-2 text-2xl font-semibold">
+        <span className="vct-side-a">{result.team_a.name}</span>
+        <span className="text-muted">vs</span>
+        <span className="vct-side-b">{result.team_b.name}</span>
+      </h1>
+      <p className="text-sm text-muted">
+        {result.event} · {result.best_of} ·{" "}
+        <FixtureTimestamp scheduledAt={result.scheduled_at} />
+      </p>
+      <Bo5Caveat
+        unvalidated={result.forecast?.bo5_unvalidated ?? false}
+      />
+      <ResultDetailView result={result} headings />
+      <p className="text-sm text-muted">
+        <Link href={METHODOLOGY_HREF} className="hover:underline">
+          How the predictions work
+        </Link>
+      </p>
+    </main>
+  );
+}
+
+/**
+ * Renders one match's detail page (a fixture or a completed result).
  *
  * @param params.params - The awaited route params (`matchId`).
- * @returns The `MatchPageBody` for the matched fixture, or `notFound()` when
- *   the id is not in the artifact.
+ * @returns The `MatchPageBody` for a matched fixture, the
+ *   `ResultPageBody` for a matched result, or `notFound()` when the id is
+ *   in neither array.
  * @throws ArtifactLoadError / ArtifactValidationError / ArtifactSourceError
  *   — propagated uncaught from `getArtifact()`.
- * @throws Error — propagated from `MatchDetailView` when the fixture's
- *   vectors are malformed (a bad fixture must fail the build, never render
- *   partially wrong).
+ * @throws Error — propagated from `MatchDetailView` / `ResultDetailView`
+ *   when the record is malformed (a bad record must fail the build, never
+ *   render partially wrong).
  */
 export default async function MatchPage({
   params,
@@ -227,16 +316,21 @@ export default async function MatchPage({
   const { matchId } = await params;
   const artifact = await getArtifact();
   const fixture = findFixture(artifact, matchId);
-  if (fixture === undefined) {
+  if (fixture !== undefined) {
+    return (
+      <MatchPageBody
+        fixture={fixture}
+        intervalsPresent={artifact.intervals_present}
+        sampleCount={artifact.knobs.n_samples}
+        generatedAt={artifact.generated_at}
+      />
+    );
+  }
+  const result = findResult(artifact, matchId);
+  if (result === undefined) {
     notFound();
   }
-
   return (
-    <MatchPageBody
-      fixture={fixture}
-      intervalsPresent={artifact.intervals_present}
-      sampleCount={artifact.knobs.n_samples}
-      generatedAt={artifact.generated_at}
-    />
+    <ResultPageBody result={result} generatedAt={artifact.generated_at} />
   );
 }

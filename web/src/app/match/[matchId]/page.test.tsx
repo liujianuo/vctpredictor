@@ -20,11 +20,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FixtureList } from "@/components/fixtures";
 import { INTERVALS_ABSENT_NOTE } from "@/components/match-detail/EpistemicMapUncertainty";
+import { ResultsList } from "@/components/results";
 import type { Artifact } from "@/data/loadArtifact";
 import { matchHref } from "@/routes";
 
 import MatchPage, {
   findFixture,
+  findResult,
   generateMetadata,
   generateStaticParams,
   PLACEHOLDER_MATCH_ID,
@@ -105,12 +107,23 @@ describe("findFixture", () => {
   });
 });
 
+describe("findResult", () => {
+  it("returns the result with the matching match_id", () => {
+    expect(findResult(DEV, "9201")).toBe(DEV.results[0]);
+  });
+
+  it("returns undefined for an unknown id", () => {
+    expect(findResult(DEV, "999999")).toBeUndefined();
+  });
+});
+
 describe("generateStaticParams", () => {
-  it("lists the dev artifact's match_ids in artifact order", async () => {
+  it("lists the dev artifact's fixtures then results in artifact order", async () => {
     const params = await generateStaticParams();
-    expect(params).toEqual(
-      DEV.fixtures.map((fixture) => ({ matchId: fixture.match_id })),
-    );
+    expect(params).toEqual([
+      ...DEV.fixtures.map((fixture) => ({ matchId: fixture.match_id })),
+      ...DEV.results.map((result) => ({ matchId: result.match_id })),
+    ]);
   });
 
   it("returns the single placeholder for the off-season artifact", async () => {
@@ -129,6 +142,15 @@ describe("generateMetadata", () => {
     });
     expect(metadata.title).toContain(fixture.team_a.name);
     expect(metadata.title).toContain(fixture.team_b.name);
+  });
+
+  it("returns a result title for a completed match id", async () => {
+    const metadata = await generateMetadata({
+      params: Promise.resolve({ matchId: "9201" }),
+    });
+    expect(metadata.title).toBe(
+      "Team Alpha vs Team Bravo — VCT 2026 EMEA — Stage 3 (result)",
+    );
   });
 
   it("returns a generic title for an unknown id", async () => {
@@ -263,6 +285,50 @@ describe("MatchPage — narrative in the server markup (P20)", () => {
   });
 });
 
+describe("MatchPage — result pages (P34)", () => {
+  it("renders 9201 with one h1, the ← All matches link and five h2s", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/dev_artifact.json";
+    const { container } = render(
+      await MatchPage({ params: Promise.resolve({ matchId: "9201" }) }),
+    );
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+    const backLink = container.querySelector('a[href="/"]');
+    expect(backLink?.textContent).toContain("← All matches");
+    const headings = Array.from(container.querySelectorAll("h2")).map(
+      (h) => h.textContent,
+    );
+    expect(headings).toEqual([
+      "Result",
+      "Prediction vs result",
+      "Series score",
+      "Veto",
+      "Maps",
+    ]);
+  });
+
+  it("renders the Forecast h2 for 9202", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/dev_artifact.json";
+    const { container } = render(
+      await MatchPage({ params: Promise.resolve({ matchId: "9202" }) }),
+    );
+    const headings = Array.from(container.querySelectorAll("h2")).map(
+      (h) => h.textContent,
+    );
+    expect(headings).toEqual(["Result", "Forecast"]);
+  });
+
+  it("renders data-actual-score in the server markup of 9201", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/dev_artifact.json";
+    const markup = renderToStaticMarkup(
+      await MatchPage({ params: Promise.resolve({ matchId: "9201" }) }),
+    );
+    expect(markup).toContain("data-actual-score");
+  });
+});
+
 describe("fixture-list link drift guard", () => {
   // The links the fixture list renders must target exactly the ids this
   // route generates, so a list row and its detail page can never drift.
@@ -278,6 +344,27 @@ describe("fixture-list link drift guard", () => {
     );
 
     expect(renderedHrefs).toHaveLength(DEV.fixtures.length);
+    for (const href of renderedHrefs) {
+      expect(paramHrefs.has(href)).toBe(true);
+    }
+  });
+});
+
+describe("results-list link drift guard", () => {
+  // The links the results list renders must target exactly the ids this
+  // route generates, so a result row and its detail page can never drift.
+  it("renders every ResultsList href as matchHref of a generated param", async () => {
+    const params = await generateStaticParams();
+    const paramHrefs = new Set(
+      params.map((param) => normalizeHref(matchHref(param.matchId))),
+    );
+
+    const { container } = render(<ResultsList results={DEV.results} />);
+    const renderedHrefs = Array.from(container.querySelectorAll("a")).map(
+      (link) => normalizeHref(link.getAttribute("href")),
+    );
+
+    expect(renderedHrefs).toHaveLength(DEV.results.length);
     for (const href of renderedHrefs) {
       expect(paramHrefs.has(href)).toBe(true);
     }

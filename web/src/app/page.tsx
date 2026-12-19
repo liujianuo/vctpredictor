@@ -1,17 +1,22 @@
 import { ArtifactStateNotices } from "@/components/artifact-state";
 import { FixtureList } from "@/components/fixtures";
+import {
+  ForecastKindBadge,
+  ResultsList,
+} from "@/components/results";
 import { getArtifact } from "@/data/loadArtifact";
 import Link from "next/link";
-import { METHODOLOGY_HREF } from "@/routes";
+import { METHODOLOGY_HREF, PAST_FORECASTS_HREF } from "@/routes";
 
 /**
- * Home page — the P11 fixture list screen (roadmap P11;
- * presentation_layer.md §7.1).
+ * Home page — the P11 fixture list screen plus the P34 Results section
+ * (roadmap P11/P34; presentation_layer.md §7.1, §7.4).
  *
- * Renders the artifact's upcoming fixtures as a list of rows (team names,
- * event, best-of, favourite with its win probability, scheduled time in the
- * viewer's timezone, and a compact veto-sensitivity indicator), or the
- * designed off-season empty state when the artifact schedules none.
+ * The `<h1>` is "VCT Predictor". Below it are two fixed-order sections:
+ * "Upcoming fixtures" (the existing `FixtureList`, or the designed
+ * off-season `EmptyState` when the artifact schedules none) and "Results"
+ * (the intro copy, the Live/Retrospective legend, a link to the
+ * past-forecasts methodology anchor, and the event-grouped `ResultsList`).
  *
  * `getArtifact()` is still called from this Server Component's top-level
  * render, which `next build --output export` evaluates during static
@@ -43,13 +48,39 @@ export default async function Home() {
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 p-8 font-sans">
       <ArtifactStateNotices generatedAt={artifact.generated_at} />
-      <h1 className="text-2xl font-semibold">Upcoming fixtures</h1>
+      <h1 className="text-2xl font-semibold">VCT Predictor</h1>
       <p className="text-sm text-muted">
         <Link href={METHODOLOGY_HREF} className="hover:underline">
           How the predictions work
         </Link>
       </p>
-      <FixtureList fixtures={artifact.fixtures} />
+      <section aria-labelledby="home-upcoming" className="flex flex-col gap-3">
+        <h2 id="home-upcoming" className="text-lg font-semibold">
+          Upcoming fixtures
+        </h2>
+        <FixtureList fixtures={artifact.fixtures} />
+      </section>
+      <section aria-labelledby="home-results" className="flex flex-col gap-3">
+        <h2 id="home-results" className="text-lg font-semibold">
+          Results
+        </h2>
+        <p className="text-sm text-muted">
+          Finished matches, each shown with the forecast the model made
+          before it was played.
+        </p>
+        <p>
+          <ForecastKindBadge kind="live" showExplanation />
+        </p>
+        <p>
+          <ForecastKindBadge kind="retrospective" showExplanation />
+        </p>
+        <p className="text-sm text-muted">
+          <Link href={PAST_FORECASTS_HREF} className="hover:underline">
+            How past forecasts were made
+          </Link>
+        </p>
+        <ResultsList results={artifact.results} />
+      </section>
     </main>
   );
 }

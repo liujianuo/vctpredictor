@@ -30,6 +30,7 @@ import NotFound from "./not-found";
 function readArtifact(fileName: string): {
   generated_at: string;
   fixtures: Array<{ match_id: string }>;
+  results: Array<{ match_id: string }>;
 } {
   const fixturePath = path.join(
     process.cwd(),
@@ -101,6 +102,20 @@ describe("axe-core audit", () => {
       const { container } = render(
         await MatchPage({
           params: Promise.resolve({ matchId: fixture.match_id }),
+        }),
+      );
+      await expectNoViolations(container);
+    }
+  });
+
+  it("every result page (dev_artifact.json) has no violations", async () => {
+    setArtifact("dev_artifact.json");
+    const artifact = readArtifact("dev_artifact.json");
+    for (const result of artifact.results) {
+      cleanup();
+      const { container } = render(
+        await MatchPage({
+          params: Promise.resolve({ matchId: result.match_id }),
         }),
       );
       await expectNoViolations(container);
