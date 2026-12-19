@@ -740,6 +740,10 @@ class Match:
             upcoming matches).
         status: One of ``"completed"``, ``"live"``, ``"upcoming"``.
             Defaults to ``"upcoming"``.
+        series_stage: The whitespace-normalised vlr match-header series
+            label (e.g. ``"Playoffs: Grand Final"``), or ``None`` when
+            the header element is absent or empty. Added for M47.1d;
+            rows cached before that deserialize with ``None``.
     """
 
     match_id: str
@@ -754,6 +758,7 @@ class Match:
     maps: list[MapResult] = field(default_factory=list)
     veto_actions: list[VetoAction] = field(default_factory=list)
     status: str = "upcoming"
+    series_stage: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this match to a JSON-compatible dict.
@@ -769,8 +774,9 @@ class Match:
             A dict with keys ``"match_id"``, ``"url"``,
             ``"event_name"``, ``"date"``, ``"team1"``, ``"team2"``,
             ``"team1_score"``, ``"team2_score"``, ``"best_of"``,
-            ``"maps"``, ``"veto_actions"`` and ``"status"``,
-            suitable for round-tripping via :meth:`from_dict`.
+            ``"maps"``, ``"veto_actions"``, ``"status"`` and
+            ``"series_stage"``, suitable for round-tripping via
+            :meth:`from_dict`.
         """
         return {
             "match_id": self.match_id,
@@ -785,6 +791,7 @@ class Match:
             "maps": [m.to_dict() for m in self.maps],
             "veto_actions": [v.to_dict() for v in self.veto_actions],
             "status": self.status,
+            "series_stage": self.series_stage,
         }
 
     @classmethod
@@ -799,8 +806,9 @@ class Match:
                 ``None``), ``"team1_score"``, ``"team2_score"``,
                 ``"best_of"``, ``"maps"`` (a list of
                 :meth:`MapResult.to_dict` dicts), ``"veto_actions"`` (a
-                list of :meth:`VetoAction.to_dict` dicts) and
-                ``"status"`` keys.
+                list of :meth:`VetoAction.to_dict` dicts), ``"status"``
+                and ``"series_stage"`` keys (older cached rows without
+                ``"series_stage"`` load as ``None``).
 
         Returns:
             The reconstructed ``Match``, with nested ``team1``/
@@ -835,4 +843,5 @@ class Match:
                 VetoAction.from_dict(v) for v in data.get("veto_actions", [])
             ],
             status=data.get("status", "upcoming"),
+            series_stage=data.get("series_stage"),
         )
