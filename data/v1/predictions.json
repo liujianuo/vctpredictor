@@ -1,8 +1,8 @@
 {
-  "contract_version": 2,
+  "contract_version": 3,
   "dataset_version": "v1",
   "fixtures": [],
-  "generated_at": "2026-12-19T05:06:55",
+  "generated_at": "2026-12-19T05:29:50",
   "intervals_present": false,
   "knobs": {
     "ci_level": 0.9,
@@ -26,38 +26,71 @@
             "map_index": 0,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 5,
+            "p_a_wins_map": 0.5300534089238064,
             "p_actual_map_winner": 0.5300534089238064,
-            "p_actual_outcome": 0.48424652274753904
+            "p_actual_outcome": 0.48424652274753904,
+            "probabilities": [
+              0.48424652274753904,
+              0.045806886176267325,
+              0.05852727193342666,
+              0.41141931914276697
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Lotus",
             "map_winner_correct": false,
+            "n_games_backing": 10,
+            "p_a_wins_map": 0.5090241389118453,
             "p_actual_map_winner": 0.4909758610881547,
-            "p_actual_outcome": 0.43196392960752006
+            "p_actual_outcome": 0.43196392960752006,
+            "probabilities": [
+              0.46324317559890715,
+              0.04578096331293813,
+              0.05901193148063466,
+              0.43196392960752006
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 2,
             "map_name": "Sunset",
             "map_winner_correct": true,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.5226153543521116,
             "p_actual_map_winner": 0.5226153543521116,
-            "p_actual_outcome": 0.4767990953335549
+            "p_actual_outcome": 0.4767990953335549,
+            "probabilities": [
+              0.4767990953335549,
+              0.04581625901855668,
+              0.0587219416777881,
+              0.4186627039701003
+            ]
           },
           {
             "forecast_source": "top_veto",
             "map_index": 3,
             "map_name": "Haven",
             "map_winner_correct": true,
+            "n_games_backing": 10,
+            "p_a_wins_map": 0.5025525325127339,
             "p_actual_map_winner": 0.5025525325127339,
-            "p_actual_outcome": 0.4568120700892009
+            "p_actual_outcome": 0.4568120700892009,
+            "probabilities": [
+              0.4568120700892009,
+              0.045740462423533024,
+              0.059119963414077104,
+              0.438327504073189
+            ]
           }
         ],
         "n_map_winners_correct": 3,
         "n_maps_compared": 4,
         "p_actual_series_score": 0.19820415477974287,
         "p_actual_winner": 0.5276455953222285,
+        "predicted_score_index": 1,
         "predicted_series_score": [
           3,
           1
@@ -1843,38 +1876,71 @@
             "map_index": 0,
             "map_name": "Split",
             "map_winner_correct": true,
+            "n_games_backing": 7,
+            "p_a_wins_map": 0.41799872381956976,
             "p_actual_map_winner": 0.5820012761804303,
-            "p_actual_outcome": 0.523101336091889
+            "p_actual_outcome": 0.523101336091889,
+            "probabilities": [
+              0.3740101586347725,
+              0.04398856518479727,
+              0.058899940088541214,
+              0.523101336091889
+            ]
           },
           {
             "forecast_source": "top_veto",
             "map_index": 1,
             "map_name": "Lotus",
             "map_winner_correct": false,
+            "n_games_backing": 5,
+            "p_a_wins_map": 0.43960813363121537,
             "p_actual_map_winner": 0.43960813363121537,
-            "p_actual_outcome": 0.39488845063143013
+            "p_actual_outcome": 0.39488845063143013,
+            "probabilities": [
+              0.39488845063143013,
+              0.04471968299978524,
+              0.0593344940627103,
+              0.5010573723060743
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 2,
             "map_name": "Ascent",
             "map_winner_correct": false,
+            "n_games_backing": 7,
+            "p_a_wins_map": 0.4125893470721994,
             "p_actual_map_winner": 0.4125893470721994,
-            "p_actual_outcome": 0.3688093072926723
+            "p_actual_outcome": 0.3688093072926723,
+            "probabilities": [
+              0.3688093072926723,
+              0.0437800397795271,
+              0.058755015611280825,
+              0.5286556373165198
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 3,
             "map_name": "Summit",
             "map_winner_correct": false,
+            "n_games_backing": 4,
+            "p_a_wins_map": 0.42306026340285824,
             "p_actual_map_winner": 0.42306026340285824,
-            "p_actual_outcome": 0.37888580371467256
+            "p_actual_outcome": 0.37888580371467256,
+            "probabilities": [
+              0.37888580371467256,
+              0.044174459688185674,
+              0.05902238621575007,
+              0.5179173503813916
+            ]
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 4,
         "p_actual_series_score": 0.1299458729255646,
         "p_actual_winner": 0.35803893021411354,
+        "predicted_score_index": 4,
         "predicted_series_score": [
           1,
           3
@@ -3678,30 +3744,55 @@
             "map_index": 0,
             "map_name": "Lotus",
             "map_winner_correct": false,
+            "n_games_backing": 4,
+            "p_a_wins_map": 0.5528893490171705,
             "p_actual_map_winner": 0.44711065098282954,
-            "p_actual_outcome": 0.38890218227946205
+            "p_actual_outcome": 0.38890218227946205,
+            "probabilities": [
+              0.5068774252892913,
+              0.04601192372787921,
+              0.05820846870336749,
+              0.38890218227946205
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Ascent",
             "map_winner_correct": true,
+            "n_games_backing": 6,
+            "p_a_wins_map": 0.5914681883364454,
             "p_actual_map_winner": 0.5914681883364454,
-            "p_actual_outcome": 0.5461675617922489
+            "p_actual_outcome": 0.5461675617922489,
+            "probabilities": [
+              0.5461675617922489,
+              0.04530062654419653,
+              0.05638490351523229,
+              0.3521469081483223
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 2,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.577591229271181,
             "p_actual_map_winner": 0.577591229271181,
-            "p_actual_outcome": 0.5319694667905351
+            "p_actual_outcome": 0.5319694667905351,
+            "probabilities": [
+              0.5319694667905351,
+              0.04562176248064587,
+              0.05711730257735703,
+              0.36529146815146196
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 3,
         "p_actual_series_score": 0.277088907557259,
         "p_actual_winner": 0.6001114972312688,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -5145,30 +5236,50 @@
             "map_index": 0,
             "map_name": "Lotus",
             "map_winner_correct": false,
+            "n_games_backing": 9,
+            "p_a_wins_map": 0.47522439778248493,
             "p_actual_map_winner": 0.47522439778248493,
-            "p_actual_outcome": 0.4294675196876233
+            "p_actual_outcome": 0.4294675196876233,
+            "probabilities": [
+              0.4294675196876233,
+              0.04575687809486162,
+              0.059816506804114766,
+              0.4649590954134003
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 3,
+            "p_a_wins_map": 0.47384213097440275,
             "p_actual_map_winner": 0.5261578690255972,
-            "p_actual_outcome": 0.46633841613172466
+            "p_actual_outcome": 0.46633841613172466,
+            "probabilities": [
+              0.4281097688393121,
+              0.04573236213509063,
+              0.05981945289387258,
+              0.46633841613172466
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 2,
             "map_name": "Haven",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.26132210460456634,
         "p_actual_winner": 0.5342438473569413,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -6585,30 +6696,50 @@
             "map_index": 0,
             "map_name": "Lotus",
             "map_winner_correct": true,
+            "n_games_backing": 13,
+            "p_a_wins_map": 0.5097004736608013,
             "p_actual_map_winner": 0.5097004736608013,
-            "p_actual_outcome": 0.4633603564770716
+            "p_actual_outcome": 0.4633603564770716,
+            "probabilities": [
+              0.4633603564770716,
+              0.04634011718372971,
+              0.058902873119828336,
+              0.4313966532193704
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Abyss",
             "map_winner_correct": false,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.5282065014040438,
             "p_actual_map_winner": 0.4717934985959562,
-            "p_actual_outcome": 0.4133110639950057
+            "p_actual_outcome": 0.4133110639950057,
+            "probabilities": [
+              0.48183734559031094,
+              0.046369155813732854,
+              0.058482434600950484,
+              0.4133110639950057
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 2,
             "map_name": "Ascent",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.2599854822579116,
         "p_actual_winner": 0.5254032900900893,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -8016,22 +8147,34 @@
             "map_index": 0,
             "map_name": "Sunset",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Haven",
             "map_winner_correct": true,
+            "n_games_backing": 7,
+            "p_a_wins_map": 0.41802679597688974,
             "p_actual_map_winner": 0.5819732040231103,
-            "p_actual_outcome": 0.5233656001933646
+            "p_actual_outcome": 0.5233656001933646,
+            "probabilities": [
+              0.3736692849281673,
+              0.04435751104872243,
+              0.058607603829745614,
+              0.5233656001933646
+            ]
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 1,
         "p_actual_series_score": 0.3549695866566025,
         "p_actual_winner": 0.6417178668200689,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -9410,22 +9553,34 @@
             "map_index": 0,
             "map_name": "Abyss",
             "map_winner_correct": false,
+            "n_games_backing": 4,
+            "p_a_wins_map": 0.532468453025004,
             "p_actual_map_winner": 0.467531546974996,
-            "p_actual_outcome": 0.40891714414139
+            "p_actual_outcome": 0.40891714414139,
+            "probabilities": [
+              0.4859380142585299,
+              0.046530438766474114,
+              0.05861440283360597,
+              0.40891714414139
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Split",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 1,
         "p_actual_series_score": 0.24137237240476,
         "p_actual_winner": 0.4866303559562277,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -10832,30 +10987,50 @@
             "map_index": 0,
             "map_name": "Haven",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": "top_veto",
             "map_index": 1,
             "map_name": "Sunset",
             "map_winner_correct": false,
+            "n_games_backing": 4,
+            "p_a_wins_map": 0.45672014100371733,
             "p_actual_map_winner": 0.45672014100371733,
-            "p_actual_outcome": 0.4109902205965347
+            "p_actual_outcome": 0.4109902205965347,
+            "probabilities": [
+              0.4109902205965347,
+              0.0457299204071826,
+              0.059482449674095716,
+              0.48379740932218696
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 2,
             "map_name": "Summit",
             "map_winner_correct": false,
+            "n_games_backing": 6,
+            "p_a_wins_map": 0.5074898265677619,
             "p_actual_map_winner": 0.49251017343223813,
-            "p_actual_outcome": 0.4333126123861354
+            "p_actual_outcome": 0.4333126123861354,
+            "probabilities": [
+              0.46098992899984226,
+              0.04649989756791961,
+              0.05919756104610274,
+              0.4333126123861354
+            ]
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.25162197041760853,
         "p_actual_winner": 0.5023308211913329,
+        "predicted_score_index": 2,
         "predicted_series_score": [
           1,
           2
@@ -12263,30 +12438,55 @@
             "map_index": 0,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 4,
+            "p_a_wins_map": 0.5397202305204649,
             "p_actual_map_winner": 0.5397202305204649,
-            "p_actual_outcome": 0.492982414789908
+            "p_actual_outcome": 0.492982414789908,
+            "probabilities": [
+              0.492982414789908,
+              0.04673781573055691,
+              0.05866742844252015,
+              0.40161234103701493
+            ]
           },
           {
             "forecast_source": "top_veto",
             "map_index": 1,
             "map_name": "Sunset",
             "map_winner_correct": false,
+            "n_games_backing": 4,
+            "p_a_wins_map": 0.5356922219144676,
             "p_actual_map_winner": 0.46430777808553236,
-            "p_actual_outcome": 0.4055126840712129
+            "p_actual_outcome": 0.4055126840712129,
+            "probabilities": [
+              0.4889326923181852,
+              0.046759529596282434,
+              0.05879509401431948,
+              0.4055126840712129
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 2,
             "map_name": "Ascent",
             "map_winner_correct": true,
+            "n_games_backing": 5,
+            "p_a_wins_map": 0.5584782830168754,
             "p_actual_map_winner": 0.5584782830168754,
-            "p_actual_outcome": 0.5119227211026196
+            "p_actual_outcome": 0.5119227211026196,
+            "probabilities": [
+              0.5119227211026196,
+              0.046555561914255805,
+              0.05797559230506988,
+              0.3835461246780547
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 3,
         "p_actual_series_score": 0.27024002054664936,
         "p_actual_winner": 0.5700073107811121,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -13712,30 +13912,55 @@
             "map_index": 0,
             "map_name": "Lotus",
             "map_winner_correct": false,
+            "n_games_backing": 11,
+            "p_a_wins_map": 0.43505542325727725,
             "p_actual_map_winner": 0.43505542325727725,
-            "p_actual_outcome": 0.3897072846710574
+            "p_actual_outcome": 0.3897072846710574,
+            "probabilities": [
+              0.3897072846710574,
+              0.04534813858621983,
+              0.059515013081506585,
+              0.5054295636612162
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Ascent",
             "map_winner_correct": true,
+            "n_games_backing": 9,
+            "p_a_wins_map": 0.3986422858954376,
             "p_actual_map_winner": 0.6013577141045624,
-            "p_actual_outcome": 0.5427926493709119
+            "p_actual_outcome": 0.5427926493709119,
+            "probabilities": [
+              0.3547066141887432,
+              0.04393567170669438,
+              0.05856506473365053,
+              0.5427926493709119
+            ]
           },
           {
             "forecast_source": "top_veto",
             "map_index": 2,
             "map_name": "Summit",
             "map_winner_correct": false,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.40195724614672135,
             "p_actual_map_winner": 0.40195724614672135,
-            "p_actual_outcome": 0.3578736466077963
+            "p_actual_outcome": 0.3578736466077963,
+            "probabilities": [
+              0.3578736466077963,
+              0.044083599538925045,
+              0.058679026973308235,
+              0.5393637268799705
+            ]
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 3,
         "p_actual_series_score": 0.2102670056312497,
         "p_actual_winner": 0.3921275808241589,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -15161,30 +15386,45 @@
             "map_index": 0,
             "map_name": "Split",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Abyss",
             "map_winner_correct": false,
+            "n_games_backing": 3,
+            "p_a_wins_map": 0.5010606410680043,
             "p_actual_map_winner": 0.4989393589319957,
-            "p_actual_outcome": 0.4390972721597701
+            "p_actual_outcome": 0.4390972721597701,
+            "probabilities": [
+              0.45499669511497726,
+              0.04606394595302704,
+              0.05984208677222558,
+              0.4390972721597701
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 2,
             "map_name": "Haven",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 1,
         "p_actual_series_score": 0.25700533110082935,
         "p_actual_winner": 0.5223792579129354,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -16573,22 +16813,34 @@
             "map_index": 0,
             "map_name": "Abyss",
             "map_winner_correct": false,
+            "n_games_backing": 1,
+            "p_a_wins_map": 0.5341339259000941,
             "p_actual_map_winner": 0.4658660740999059,
-            "p_actual_outcome": 0.4067704575489889
+            "p_actual_outcome": 0.4067704575489889,
+            "probabilities": [
+              0.4880033361364636,
+              0.04613058976363055,
+              0.059095616550916996,
+              0.4067704575489889
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Ascent",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 1,
         "p_actual_series_score": 0.21632408449984397,
         "p_actual_winner": 0.4505254020148318,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -18004,22 +18256,39 @@
             "map_index": 0,
             "map_name": "Split",
             "map_winner_correct": false,
+            "n_games_backing": 5,
+            "p_a_wins_map": 0.5194881677152093,
             "p_actual_map_winner": 0.48051183228479066,
-            "p_actual_outcome": 0.4216405314137488
+            "p_actual_outcome": 0.4216405314137488,
+            "probabilities": [
+              0.47318368535263605,
+              0.046304482362573285,
+              0.058871300871041865,
+              0.4216405314137488
+            ]
           },
           {
             "forecast_source": "top_veto",
             "map_index": 1,
             "map_name": "Sunset",
             "map_winner_correct": true,
+            "n_games_backing": 3,
+            "p_a_wins_map": 0.4636363489503656,
             "p_actual_map_winner": 0.5363636510496343,
-            "p_actual_outcome": 0.05943186578197607
+            "p_actual_outcome": 0.05943186578197607,
+            "probabilities": [
+              0.4179797302697776,
+              0.04565661868058801,
+              0.05943186578197607,
+              0.47693178526765834
+            ]
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.25305507119755655,
         "p_actual_winner": 0.5059026479988746,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -19435,22 +19704,39 @@
             "map_index": 0,
             "map_name": "Lotus",
             "map_winner_correct": true,
+            "n_games_backing": 11,
+            "p_a_wins_map": 0.5255766468228747,
             "p_actual_map_winner": 0.5255766468228747,
-            "p_actual_outcome": 0.47927076278245073
+            "p_actual_outcome": 0.47927076278245073,
+            "probabilities": [
+              0.47927076278245073,
+              0.04630588404042402,
+              0.058722270075822314,
+              0.41570108310130294
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 1,
+            "p_a_wins_map": 0.5548001760047496,
             "p_actual_map_winner": 0.5548001760047496,
-            "p_actual_outcome": 0.5086802068639622
+            "p_actual_outcome": 0.5086802068639622,
+            "probabilities": [
+              0.5086802068639622,
+              0.04611996914078742,
+              0.05777149240678214,
+              0.38742833158846823
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.28161544069197253,
         "p_actual_winner": 0.5453034384001214,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -20857,22 +21143,34 @@
             "map_index": 0,
             "map_name": "Sunset",
             "map_winner_correct": false,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.5008018820785832,
             "p_actual_map_winner": 0.4991981179214168,
-            "p_actual_outcome": 0.4397733995069557
+            "p_actual_outcome": 0.4397733995069557,
+            "probabilities": [
+              0.45442789922538784,
+              0.046373982853195383,
+              0.059424718414461064,
+              0.4397733995069557
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Ascent",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 1,
         "p_actual_series_score": 0.2624538300998208,
         "p_actual_winner": 0.5137283696968036,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -22288,22 +22586,34 @@
             "map_index": 0,
             "map_name": "Split",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Sunset",
             "map_winner_correct": false,
+            "n_games_backing": 5,
+            "p_a_wins_map": 0.4936161022289176,
             "p_actual_map_winner": 0.4936161022289176,
-            "p_actual_outcome": 0.4473112812266743
+            "p_actual_outcome": 0.4473112812266743,
+            "probabilities": [
+              0.4473112812266743,
+              0.04630482100224331,
+              0.05951684212752273,
+              0.44686705564355966
+            ]
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 1,
         "p_actual_series_score": 0.22612029907766767,
         "p_actual_winner": 0.46353929712020114,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -23719,30 +24029,50 @@
             "map_index": 0,
             "map_name": "Sunset",
             "map_winner_correct": true,
+            "n_games_backing": 4,
+            "p_a_wins_map": 0.54044171388141,
             "p_actual_map_winner": 0.54044171388141,
-            "p_actual_outcome": 0.4938300652482407
+            "p_actual_outcome": 0.4938300652482407,
+            "probabilities": [
+              0.4938300652482407,
+              0.046611648633169356,
+              0.058723029032897944,
+              0.400835257085692
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Summit",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": "top_veto",
             "map_index": 2,
             "map_name": "Haven",
             "map_winner_correct": false,
+            "n_games_backing": 9,
+            "p_a_wins_map": 0.5220279511168439,
             "p_actual_map_winner": 0.47797204888315614,
-            "p_actual_outcome": 0.41871907228921745
+            "p_actual_outcome": 0.41871907228921745,
+            "probabilities": [
+              0.4753616892160937,
+              0.04666626190075018,
+              0.05925297659393869,
+              0.41871907228921745
+            ]
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.2338309207004366,
         "p_actual_winner": 0.44988258663173997,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -25150,22 +25480,39 @@
             "map_index": 0,
             "map_name": "Split",
             "map_winner_correct": false,
+            "n_games_backing": 9,
+            "p_a_wins_map": 0.46431984724393777,
             "p_actual_map_winner": 0.46431984724393777,
-            "p_actual_outcome": 0.4182976531491474
+            "p_actual_outcome": 0.4182976531491474,
+            "probabilities": [
+              0.4182976531491474,
+              0.04602219409479036,
+              0.05988657739497333,
+              0.4757935753610889
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Abyss",
             "map_winner_correct": true,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.5231145593714437,
             "p_actual_map_winner": 0.5231145593714437,
-            "p_actual_outcome": 0.47644798774149644
+            "p_actual_outcome": 0.47644798774149644,
+            "probabilities": [
+              0.47644798774149644,
+              0.04666657162994725,
+              0.05922604533915954,
+              0.4176593952893968
+            ]
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.25077668989960733,
         "p_actual_winner": 0.5056156412397648,
+        "predicted_score_index": 1,
         "predicted_series_score": [
           2,
           1
@@ -26563,30 +26910,55 @@
             "map_index": 0,
             "map_name": "Lotus",
             "map_winner_correct": true,
+            "n_games_backing": 8,
+            "p_a_wins_map": 0.585335277840426,
             "p_actual_map_winner": 0.585335277840426,
-            "p_actual_outcome": 0.5392045069332084
+            "p_actual_outcome": 0.5392045069332084,
+            "probabilities": [
+              0.5392045069332084,
+              0.04613077090721762,
+              0.05698607183123727,
+              0.3576786503283367
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Abyss",
             "map_winner_correct": false,
+            "n_games_backing": 0,
+            "p_a_wins_map": 0.5856873840143809,
             "p_actual_map_winner": 0.4143126159856191,
-            "p_actual_outcome": 0.35734539175863733
+            "p_actual_outcome": 0.35734539175863733,
+            "probabilities": [
+              0.5395649715594836,
+              0.046122412454897344,
+              0.05696722422698175,
+              0.35734539175863733
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 2,
             "map_name": "Haven",
             "map_winner_correct": true,
+            "n_games_backing": 8,
+            "p_a_wins_map": 0.588700019446053,
             "p_actual_map_winner": 0.588700019446053,
-            "p_actual_outcome": 0.5426510958423588
+            "p_actual_outcome": 0.5426510958423588,
+            "probabilities": [
+              0.5426510958423588,
+              0.04604892360369417,
+              0.056803712557628394,
+              0.3544962679963186
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 3,
         "p_actual_series_score": 0.28158529414860123,
         "p_actual_winner": 0.6191762625644748,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -27994,22 +28366,29 @@
             "map_index": 0,
             "map_name": "Summit",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Sunset",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 0,
         "p_actual_series_score": 0.31641676991934753,
         "p_actual_winner": 0.5915506068096363,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -29416,22 +29795,39 @@
             "map_index": 0,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.44229888726445377,
             "p_actual_map_winner": 0.5577011127355462,
-            "p_actual_outcome": 0.4975192734993552
+            "p_actual_outcome": 0.4975192734993552,
+            "probabilities": [
+              0.39648780110171516,
+              0.0458110861627386,
+              0.060181839236191026,
+              0.4975192734993552
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Sunset",
             "map_winner_correct": true,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.4188171785661709,
             "p_actual_map_winner": 0.581182821433829,
-            "p_actual_outcome": 0.5214544634203424
+            "p_actual_outcome": 0.5214544634203424,
+            "probabilities": [
+              0.37380804424093556,
+              0.045009134325235345,
+              0.05972835801348664,
+              0.5214544634203424
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.31905001880125233,
         "p_actual_winner": 0.6005362521789807,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -30838,30 +31234,50 @@
             "map_index": 0,
             "map_name": "Split",
             "map_winner_correct": false,
+            "n_games_backing": 8,
+            "p_a_wins_map": 0.5003512729397921,
             "p_actual_map_winner": 0.4996487270602079,
-            "p_actual_outcome": 0.4395064384526868
+            "p_actual_outcome": 0.4395064384526868,
+            "probabilities": [
+              0.45341585045562083,
+              0.04693542248417126,
+              0.06014228860752113,
+              0.4395064384526868
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 4,
+            "p_a_wins_map": 0.5378332628192884,
             "p_actual_map_winner": 0.5378332628192884,
-            "p_actual_outcome": 0.4908358245074449
+            "p_actual_outcome": 0.4908358245074449,
+            "probabilities": [
+              0.4908358245074449,
+              0.046997438311843553,
+              0.05926359732372988,
+              0.4029031398569817
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 2,
             "map_name": "Lotus",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.23509284938529443,
         "p_actual_winner": 0.4663708046223787,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -32278,22 +32694,29 @@
             "map_index": 0,
             "map_name": "Split",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Lotus",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 0,
         "p_actual_series_score": 0.2941378622053868,
         "p_actual_winner": 0.5652782016252567,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -33700,22 +34123,34 @@
             "map_index": 0,
             "map_name": "Ascent",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Summit",
             "map_winner_correct": false,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.4821444799621493,
             "p_actual_map_winner": 0.4821444799621493,
-            "p_actual_outcome": 0.046030999265999684
+            "p_actual_outcome": 0.046030999265999684,
+            "probabilities": [
+              0.43611348069614964,
+              0.046030999265999684,
+              0.0604903085035568,
+              0.4573652115342939
+            ]
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 1,
         "p_actual_series_score": 0.2364676259162797,
         "p_actual_winner": 0.47885286185522347,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -35113,30 +35548,55 @@
             "map_index": 0,
             "map_name": "Ascent",
             "map_winner_correct": true,
+            "n_games_backing": 3,
+            "p_a_wins_map": 0.5504406999320799,
             "p_actual_map_winner": 0.5504406999320799,
-            "p_actual_outcome": 0.5039967762023018
+            "p_actual_outcome": 0.5039967762023018,
+            "probabilities": [
+              0.5039967762023018,
+              0.046443923729778125,
+              0.059288247871751465,
+              0.39027105219616864
+            ]
           },
           {
             "forecast_source": "top_veto",
             "map_index": 1,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 3,
+            "p_a_wins_map": 0.49905304480689544,
             "p_actual_map_winner": 0.5009469551931045,
-            "p_actual_outcome": 0.4403026840572417
+            "p_actual_outcome": 0.4403026840572417,
+            "probabilities": [
+              0.45257998735676314,
+              0.046473057450132305,
+              0.06064427113586285,
+              0.4403026840572417
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 2,
             "map_name": "Haven",
             "map_winner_correct": false,
+            "n_games_backing": 8,
+            "p_a_wins_map": 0.5107416683279669,
             "p_actual_map_winner": 0.48925833167203314,
-            "p_actual_outcome": 0.4288132187067125
+            "p_actual_outcome": 0.4288132187067125,
+            "probabilities": [
+              0.46418874145169037,
+              0.04655292687627649,
+              0.060445112965320624,
+              0.4288132187067125
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 3,
         "p_actual_series_score": 0.23423551658156733,
         "p_actual_winner": 0.46653243771502084,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -36553,30 +37013,50 @@
             "map_index": 0,
             "map_name": "Split",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": "top_veto",
             "map_index": 1,
             "map_name": "Haven",
             "map_winner_correct": true,
+            "n_games_backing": 6,
+            "p_a_wins_map": 0.4975744256109302,
             "p_actual_map_winner": 0.5024255743890698,
-            "p_actual_outcome": 0.44176075363013023
+            "p_actual_outcome": 0.44176075363013023,
+            "probabilities": [
+              0.4511150651935391,
+              0.04645936041739107,
+              0.060664820758939586,
+              0.44176075363013023
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 2,
             "map_name": "Lotus",
             "map_winner_correct": true,
+            "n_games_backing": 10,
+            "p_a_wins_map": 0.4879561435624049,
             "p_actual_map_winner": 0.5120438564375951,
-            "p_actual_outcome": 0.45127096245318765
+            "p_actual_outcome": 0.45127096245318765,
+            "probabilities": [
+              0.44160549775447544,
+              0.04635064580792947,
+              0.06077289398440744,
+              0.45127096245318765
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.2591030863749448,
         "p_actual_winner": 0.529095260225635,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -37993,22 +38473,39 @@
             "map_index": 0,
             "map_name": "Ascent",
             "map_winner_correct": true,
+            "n_games_backing": 4,
+            "p_a_wins_map": 0.45778003034518,
             "p_actual_map_winner": 0.54221996965482,
-            "p_actual_outcome": 0.4812051113599235
+            "p_actual_outcome": 0.4812051113599235,
+            "probabilities": [
+              0.4118438462316271,
+              0.04593618411355288,
+              0.0610148582948965,
+              0.4812051113599235
+            ]
           },
           {
             "forecast_source": "top_veto",
             "map_index": 1,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.45646282936022364,
             "p_actual_map_winner": 0.5435371706397764,
-            "p_actual_outcome": 0.48253032609312163
+            "p_actual_outcome": 0.48253032609312163,
+            "probabilities": [
+              0.41055873988735525,
+              0.04590408947286839,
+              0.061006844546654726,
+              0.48253032609312163
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.2968902532989645,
         "p_actual_winner": 0.5650695484693739,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -39424,22 +39921,39 @@
             "map_index": 0,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 0,
+            "p_a_wins_map": 0.5025544189387317,
             "p_actual_map_winner": 0.5025544189387317,
-            "p_actual_outcome": 0.45590300039729487
+            "p_actual_outcome": 0.45590300039729487,
+            "probabilities": [
+              0.45590300039729487,
+              0.046651418541436784,
+              0.060782443942807296,
+              0.43666313711846105
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Ascent",
             "map_winner_correct": true,
+            "n_games_backing": 3,
+            "p_a_wins_map": 0.533527493540525,
             "p_actual_map_winner": 0.533527493540525,
-            "p_actual_outcome": 0.4868146291353474
+            "p_actual_outcome": 0.4868146291353474,
+            "probabilities": [
+              0.4868146291353474,
+              0.04671286440517758,
+              0.060058442345908514,
+              0.4064140641135665
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.2569933811185906,
         "p_actual_winner": 0.5116008030745001,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -40855,22 +41369,34 @@
             "map_index": 0,
             "map_name": "Lotus",
             "map_winner_correct": true,
+            "n_games_backing": 8,
+            "p_a_wins_map": 0.523727234667613,
             "p_actual_map_winner": 0.523727234667613,
-            "p_actual_outcome": 0.4768019351568219
+            "p_actual_outcome": 0.4768019351568219,
+            "probabilities": [
+              0.4768019351568219,
+              0.04692529951079105,
+              0.0605735819188129,
+              0.41569918341357415
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Summit",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 1,
         "p_actual_series_score": 0.27039366358080424,
         "p_actual_winner": 0.5312402787598844,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -42277,30 +42803,50 @@
             "map_index": 0,
             "map_name": "Abyss",
             "map_winner_correct": true,
+            "n_games_backing": 2,
+            "p_a_wins_map": 0.48825677796695816,
             "p_actual_map_winner": 0.5117432220330418,
-            "p_actual_outcome": 0.4505392214135552
+            "p_actual_outcome": 0.4505392214135552,
+            "probabilities": [
+              0.4415630917360727,
+              0.046693686230885434,
+              0.061204000619486665,
+              0.4505392214135552
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Ascent",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": "greedy",
             "map_index": 2,
             "map_name": "Summit",
             "map_winner_correct": true,
+            "n_games_backing": 1,
+            "p_a_wins_map": 0.4924801165417704,
             "p_actual_map_winner": 0.5075198834582296,
-            "p_actual_outcome": 0.44635922633843905
+            "p_actual_outcome": 0.44635922633843905,
+            "probabilities": [
+              0.4457343329044029,
+              0.04674578363736748,
+              0.061160657119790574,
+              0.44635922633843905
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.25761567694126747,
         "p_actual_winner": 0.5234083654886651,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -43708,22 +44254,34 @@
             "map_index": 0,
             "map_name": "Sunset",
             "map_winner_correct": true,
+            "n_games_backing": 1,
+            "p_a_wins_map": 0.5665048764827596,
             "p_actual_map_winner": 0.5665048764827596,
-            "p_actual_outcome": 0.5197734665237274
+            "p_actual_outcome": 0.5197734665237274,
+            "probabilities": [
+              0.5197734665237274,
+              0.046731409959032244,
+              0.059212092158184904,
+              0.3742830313590555
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Abyss",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 1,
         "n_maps_compared": 1,
         "p_actual_series_score": 0.3116916643574042,
         "p_actual_winner": 0.5865993827527904,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -45121,22 +45679,29 @@
             "map_index": 0,
             "map_name": "Lotus",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Split",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 0,
         "p_actual_series_score": 0.25919202549031095,
         "p_actual_winner": 0.5095264577852743,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
@@ -46552,22 +47117,39 @@
             "map_index": 0,
             "map_name": "Lotus",
             "map_winner_correct": false,
+            "n_games_backing": 4,
+            "p_a_wins_map": 0.5566399755475324,
             "p_actual_map_winner": 0.4433600244524676,
-            "p_actual_outcome": 0.38346099076136964
+            "p_actual_outcome": 0.38346099076136964,
+            "probabilities": [
+              0.5095975605605008,
+              0.047042414987031655,
+              0.05989903369109795,
+              0.38346099076136964
+            ]
           },
           {
             "forecast_source": "greedy",
             "map_index": 1,
             "map_name": "Sunset",
             "map_winner_correct": false,
+            "n_games_backing": 5,
+            "p_a_wins_map": 0.5813907328545732,
             "p_actual_map_winner": 0.4186092671454268,
-            "p_actual_outcome": 0.35989215138545794
+            "p_actual_outcome": 0.35989215138545794,
+            "probabilities": [
+              0.5347796248553355,
+              0.04661110799923773,
+              0.05871711575996885,
+              0.35989215138545794
+            ]
           }
         ],
         "n_map_winners_correct": 0,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.1837924023825154,
         "p_actual_winner": 0.39254238701082256,
+        "predicted_score_index": 0,
         "predicted_series_score": [
           2,
           0
@@ -47974,30 +48556,50 @@
             "map_index": 0,
             "map_name": "Ascent",
             "map_winner_correct": true,
+            "n_games_backing": 6,
+            "p_a_wins_map": 0.46942373043994473,
             "p_actual_map_winner": 0.5305762695600553,
-            "p_actual_outcome": 0.4688181968481494
+            "p_actual_outcome": 0.4688181968481494,
+            "probabilities": [
+              0.42272437865273543,
+              0.0466993517872093,
+              0.061758072711905865,
+              0.4688181968481494
+            ]
           },
           {
             "forecast_source": null,
             "map_index": 1,
             "map_name": "Haven",
             "map_winner_correct": null,
+            "n_games_backing": null,
+            "p_a_wins_map": null,
             "p_actual_map_winner": null,
-            "p_actual_outcome": null
+            "p_actual_outcome": null,
+            "probabilities": null
           },
           {
             "forecast_source": "top_veto",
             "map_index": 2,
             "map_name": "Lotus",
             "map_winner_correct": true,
+            "n_games_backing": 9,
+            "p_a_wins_map": 0.46543360846765963,
             "p_actual_map_winner": 0.5345663915323404,
-            "p_actual_outcome": 0.47281167081110975
+            "p_actual_outcome": 0.47281167081110975,
+            "probabilities": [
+              0.4188178678587536,
+              0.04661574060890605,
+              0.061754720721230616,
+              0.47281167081110975
+            ]
           }
         ],
         "n_map_winners_correct": 2,
         "n_maps_compared": 2,
         "p_actual_series_score": 0.26283035623899903,
         "p_actual_winner": 0.5427822084330776,
+        "predicted_score_index": 3,
         "predicted_series_score": [
           0,
           2
