@@ -1717,7 +1717,9 @@ MODEL_FORM_SPECS: dict[str, ModelFormSpec] = {
     "m48c_lam03": ModelFormSpec("m48_sep_wide", l2_lambda=0.3),
 }
 
-# The adopted model form (task 115 decision pending; see report.md).
+# The adopted model form. task 115 decision: no_candidate_passed (all
+# four M48c arms failed the pre-registered rule, so the baseline stays;
+# see tasks/115-cross-region-scale-correction/report.md).
 ADOPTED_MODEL_FORM = "m48_sep_wide"
 
 
