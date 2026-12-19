@@ -709,6 +709,7 @@ def fit(
     grad_tol: float = 1e-6,
     loss_tol: float = 1e-10,
     sample_weight: np.ndarray | None = None,
+    feature_names: tuple[str, ...] | None = None,
 ) -> OrdinalLogitModel:
     """Fit the ordinal logistic regression by Armijo gradient descent.
 
@@ -750,22 +751,32 @@ def fit(
             mean-1-normalized weights. ``sample_weight=None`` takes the
             exact historical unweighted code path, so a no-weight fit
             is bit-identical to a pre-change fit.
+        feature_names: Optional tuple of feature names for an extended
+            feature set (default ``None`` keeps the exact current
+            13-column path and stores :data:`FEATURE_NAMES`). When
+            given it must be a non-empty tuple of unique strings; the
+            column-width check becomes
+            ``X.shape[1] == len(feature_names)`` and the model stores
+            this tuple.
 
     Returns:
         A frozen :class:`OrdinalLogitModel` with the fitted
         ``coefficients``/``thresholds``, the training standardizer, the
         diagnostics (``converged``/``n_iter``/``final_loss``/
-        ``n_train``/``l2_lambda``/``loss_trace``), and
-        ``feature_names = FEATURE_NAMES``.
+        ``n_train``/``l2_lambda``/``loss_trace``), and ``feature_names``
+        equal to :data:`FEATURE_NAMES` when the argument is ``None`` or
+        the supplied tuple otherwise.
 
     Raises:
         ValueError: If ``X`` is not a 2-D array, ``y`` is not 1-D, their
-            row counts differ, ``X`` does not have exactly
-            ``len(FEATURE_NAMES)`` columns, ``y`` is empty or contains a
-            value outside ``{0, 1, 2, 3}``, ``sample_weight`` is not a
-            1-D ``(n,)`` vector of finite non-negative floats with
-            positive sum, or any hyperparameter is invalid (see the
-            validate helpers).
+            row counts differ, ``X`` does not have the expected number
+            of columns (``len(FEATURE_NAMES)`` when ``feature_names`` is
+            ``None``, else ``len(feature_names)``), ``y`` is empty or
+            contains a value outside ``{0, 1, 2, 3}``, ``sample_weight``
+            is not a 1-D ``(n,)`` vector of finite non-negative floats
+            with positive sum, ``feature_names`` is not a non-empty
+            tuple of unique strings, or any hyperparameter is invalid
+            (see the validate helpers).
     """
     X_arr = np.asarray(X, dtype=float)
     y_arr = np.asarray(y, dtype=int)
@@ -782,10 +793,31 @@ def fit(
             f"X has {X_arr.shape[0]} rows but y has {y_arr.shape[0]} "
             "entries; they must match"
         )
-    if X_arr.shape[1] != len(FEATURE_NAMES):
+    if feature_names is None:
+        names = FEATURE_NAMES
+    else:
+        if (
+            not isinstance(feature_names, tuple)
+            or len(feature_names) == 0
+            or not all(
+                isinstance(name, str) for name in feature_names
+            )
+            or len(set(feature_names)) != len(feature_names)
+        ):
+            raise ValueError(
+                "feature_names must be a non-empty tuple of unique str"
+            )
+        names = feature_names
+    if X_arr.shape[1] != len(names):
+        if feature_names is None:
+            raise ValueError(
+                f"X must have exactly {len(FEATURE_NAMES)} feature "
+                f"columns (one per {FEATURE_NAMES} entry), got "
+                f"{X_arr.shape[1]}"
+            )
         raise ValueError(
-            f"X must have exactly {len(FEATURE_NAMES)} feature columns "
-            f"(one per {FEATURE_NAMES} entry), got {X_arr.shape[1]}"
+            f"X must have exactly {len(names)} feature columns "
+            f"(one per feature_names entry), got {X_arr.shape[1]}"
         )
     if y_arr.size == 0:
         raise ValueError("cannot fit an ordinal model on an empty label vector")
@@ -834,7 +866,7 @@ def fit(
         thresholds=thresholds,
         standardizer_means=means,
         standardizer_stds=stds,
-        feature_names=FEATURE_NAMES,
+        feature_names=names,
         converged=converged,
         n_iter=n_iter,
         final_loss=trace[-1],
