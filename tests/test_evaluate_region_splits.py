@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from pathlib import Path
@@ -1538,3 +1539,447 @@ def test_main_end_to_end_m48b_stub(tmp_path, monkeypatch):
         assert (dump_dir / f"{name}_series.csv").exists()
     assert len(list(dump_dir.glob("*_maps.csv"))) == 6
     assert len(list(dump_dir.glob("*_series.csv"))) == 6
+
+
+# parse_args exposes the M48c flags and rejects bad M48c arms.
+def test_parse_args_m48c_flags():
+    args = driver.parse_args([])
+    assert args.m48c is False
+    assert args.m48c_arms == (
+        "m48c_xtemp,m48c_rsw,m48c_rsw_xtemp,m48c_lam03"
+    )
+    assert args.watch_matches == "753454"
+    parsed = driver.parse_args(
+        ["--m48c", "--m48c-arms", "m48c_xtemp"]
+    )
+    assert parsed.m48c is True
+    assert parsed.m48c_arms == "m48c_xtemp"
+    with pytest.raises(SystemExit):
+        driver.parse_args(["--m48c-arms", "bogus"])
+    with pytest.raises(SystemExit):
+        driver.parse_args(["--m48c-arms", "m48_sep_wide"])
+
+
+# build_configs appends the M48c arms after the m48_sep_wide baseline.
+def test_build_configs_m48c(monkeypatch):
+    def stub_sd_config(sd, l2_lambda, matches_df, maps_df, pms_df):
+        """Build a stub SD config with a 13-column feature function.
+
+        Args:
+            sd: The region-offset prior SD.
+            l2_lambda: The L2 regularization strength.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            pms_df: Unused player-map-stats table.
+
+        Returns:
+            A deterministic stub ModelConfig.
+
+        Raises:
+            Nothing.
+        """
+        return region_splits.ModelConfig(
+            name=driver.config_name(sd, l2_lambda),
+            feature_fn=lambda rows: np.zeros((len(rows), 13)),
+            l2_lambda=float(l2_lambda),
+        )
+
+    def stub_region_config(name, spec, matches_df, maps_df, pms_df):
+        """Build a stub M48 config using the spec's name width.
+
+        Args:
+            name: The M48 arm name.
+            spec: The region feature spec.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            pms_df: Unused player-map-stats table.
+
+        Returns:
+            A deterministic stub ModelConfig.
+
+        Raises:
+            Nothing.
+        """
+        names = _shared.region_feature_names(spec)
+        return region_splits.ModelConfig(
+            name=name,
+            feature_fn=lambda rows: np.zeros(
+                (len(rows), len(names))
+            ),
+        )
+
+    def stub_opponent_config(name, spec, matches_df, maps_df, pms_df):
+        """Build a stub M48b config using the adjusted names width.
+
+        Args:
+            name: The M48b arm name.
+            spec: The opponent-adjusted spec.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            pms_df: Unused player-map-stats table.
+
+        Returns:
+            A deterministic stub ModelConfig.
+
+        Raises:
+            Nothing.
+        """
+        names = _shared.opponent_adjusted_feature_names(spec)
+        return region_splits.ModelConfig(
+            name=name,
+            feature_fn=lambda rows: np.zeros(
+                (len(rows), len(names))
+            ),
+        )
+
+    monkeypatch.setattr(driver, "make_sd_config", stub_sd_config)
+    monkeypatch.setattr(
+        driver, "make_region_feature_config", stub_region_config
+    )
+    monkeypatch.setattr(
+        driver, "make_opponent_adjusted_config", stub_opponent_config
+    )
+    tables = (None, None, None, None, None)
+    args = driver.parse_args(["--sd-grid", "0,50", "--m48c"])
+    configs = driver.build_configs(args, tables)
+    names = [config.name for config in configs]
+    assert names == [
+        "sd0",
+        "sd50",
+        "m48_sep_wide",
+        "m48c_xtemp",
+        "m48c_rsw",
+        "m48c_rsw_xtemp",
+        "m48c_lam03",
+    ]
+    args2 = driver.parse_args(
+        [
+            "--sd-grid",
+            "0,50",
+            "--m48b",
+            "--m48b-arms",
+            "m48b_resid",
+            "--m48c",
+        ]
+    )
+    names2 = [config.name for config in driver.build_configs(args2, tables)]
+    assert names2.count("m48_sep_wide") == 1
+    by_name = {config.name: config for config in configs}
+    wide_names = _shared.region_feature_names(
+        _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    )
+    rsw = by_name["m48c_rsw"]
+    assert rsw.l2_penalty_weights is not None
+    assert len(rsw.l2_penalty_weights) == 14
+    assert rsw.l2_penalty_weights[13] == 0.1
+    assert by_name["m48c_lam03"].l2_lambda == 0.3
+    assert by_name["m48c_xtemp"].cross_temperature_prior_sd == 0.5
+    for name in ("m48c_xtemp", "m48c_rsw", "m48c_rsw_xtemp", "m48c_lam03"):
+        config = by_name[name]
+        assert config.feature_names == wide_names
+        assert config.meta["name"] == name
+
+
+# watch_match_block reports p_team1 and matches int/str match ids.
+def test_watch_match_block_values():
+    merged = pd.DataFrame(
+        [
+            {
+                "match_id": "123",
+                "map_index": 0,
+                "map_name": "Lotus",
+                "team1_id": 731,
+                "team2_id": 11058,
+                "outcome_ordinal": 3,
+                "tmp_p0": 0.2,
+                "tmp_p1": 0.3,
+                "tmp_p2": 0.1,
+                "tmp_p3": 0.4,
+            },
+            {
+                "match_id": 456,
+                "map_index": 1,
+                "map_name": "Sunset",
+                "team1_id": 731,
+                "team2_id": 11058,
+                "outcome_ordinal": 2,
+                "tmp_p0": 0.1,
+                "tmp_p1": 0.4,
+                "tmp_p2": 0.2,
+                "tmp_p3": 0.3,
+            },
+        ]
+    )
+    results = {"cfg": {"_merged": merged}}
+    watch = driver.watch_match_block(
+        results, ["123", "456", "999"]
+    )
+    assert watch["cfg"]["123"][0]["p_team1"] == 0.2 + 0.3
+    assert len(watch["cfg"]["456"]) == 1
+    assert watch["cfg"]["456"][0]["p_team1"] == 0.1 + 0.4
+    assert watch["cfg"]["999"] == []
+
+
+# main runs end to end with M48c stubs and writes all decision blocks.
+def test_main_end_to_end_m48c_stub(tmp_path, monkeypatch):
+    tables = _e2e_tables()
+    monkeypatch.setattr(
+        driver,
+        "load_tables",
+        lambda output_dir, version: tables,
+    )
+
+    def stub_make_sd_config(
+        sd, l2_lambda, matches_df, maps_df, pms_df
+    ):
+        """Build a stub SD config with deterministic 13-column features.
+
+        Args:
+            sd: The region-offset prior SD.
+            l2_lambda: The L2 regularization strength.
+            matches_df: Unused synthetic matches table.
+            maps_df: Unused synthetic maps table.
+            pms_df: Unused synthetic player-map-stats table.
+
+        Returns:
+            A ``region_splits.ModelConfig`` with a deterministic
+            ``(n, 13)`` feature function.
+
+        Raises:
+            Nothing.
+        """
+
+        def feature_fn(rows):
+            """Return a deterministic SD-dependent 13-column matrix.
+
+            Args:
+                rows: The feature-row table.
+
+            Returns:
+                An ``(n, 13)`` float design matrix.
+
+            Raises:
+                Nothing.
+            """
+            n_rows = len(rows)
+            matrix = np.zeros((n_rows, 13), dtype=float)
+            outcomes = rows["outcome_ordinal"].to_numpy(dtype=float)
+            matrix[:, 0] = (
+                np.clip(outcomes, 0.0, None) - 1.5
+            ) + 0.01 * float(sd)
+            base = np.arange(n_rows, dtype=float)
+            for column in range(1, 13):
+                matrix[:, column] = 0.05 * np.sin(
+                    base + column + float(sd)
+                )
+            return matrix
+
+        return region_splits.ModelConfig(
+            name=driver.config_name(sd, l2_lambda),
+            feature_fn=feature_fn,
+            l2_lambda=float(l2_lambda),
+            meta={
+                "region_offset_prior_sd": float(sd),
+                "l2_lambda": float(l2_lambda),
+            },
+        )
+
+    def stub_make_region_feature_config(
+        name, spec, matches_df, maps_df, pms_df
+    ):
+        """Build a stub M48 config with deterministic wide features.
+
+        Args:
+            name: The M48 arm name.
+            spec: The region feature spec.
+            matches_df: Unused synthetic matches table.
+            maps_df: Unused synthetic maps table.
+            pms_df: Unused synthetic player-map-stats table.
+
+        Returns:
+            A ``region_splits.ModelConfig`` with a deterministic wide
+            feature function.
+
+        Raises:
+            Nothing.
+        """
+        feature_names = _shared.region_feature_names(spec)
+
+        def feature_fn(rows):
+            """Return a deterministic wide design matrix.
+
+            Args:
+                rows: The feature-row table.
+
+            Returns:
+                An ``(n, p)`` float design matrix.
+
+            Raises:
+                Nothing.
+            """
+            n_rows = len(rows)
+            width = len(feature_names)
+            matrix = np.zeros((n_rows, width), dtype=float)
+            outcomes = rows["outcome_ordinal"].to_numpy(dtype=float)
+            offset = sum(ord(ch) for ch in name) % 11
+            matrix[:, 0] = (
+                np.clip(outcomes, 0.0, None) - 1.5
+            ) + 0.01 * float(offset)
+            base = np.arange(n_rows, dtype=float)
+            for column in range(1, width):
+                matrix[:, column] = 0.05 * np.sin(
+                    base + column + float(offset)
+                )
+            return matrix
+
+        return region_splits.ModelConfig(
+            name=name,
+            feature_fn=feature_fn,
+            l2_lambda=1.0,
+            meta={
+                "feature_set": name,
+                "fold_prior_sd": float(spec.fold_prior_sd),
+                "tau_all": float(spec.tau_all),
+                "tau_season": float(spec.tau_season),
+                "include_cross_elo": bool(spec.include_cross_elo),
+                "l2_lambda": 1.0,
+            },
+            feature_names=feature_names,
+        )
+
+    real_make_model_form = driver.make_model_form_config
+
+    def stub_make_model_form_config(
+        name, form, matches_df, maps_df, pms_df
+    ):
+        """Wrap the real M48c factory with deterministic features.
+
+        Args:
+            name: The M48c arm name.
+            form: The model form spec.
+            matches_df: Unused synthetic matches table.
+            maps_df: Unused synthetic maps table.
+            pms_df: Unused synthetic player-map-stats table.
+
+        Returns:
+            The real ``ModelConfig`` with a deterministic width-14
+            ``feature_fn`` substituted.
+
+        Raises:
+            Nothing (the real factory's ``ValueError`` propagates).
+        """
+        config = real_make_model_form(
+            name, form, matches_df, maps_df, pms_df
+        )
+
+        def feature_fn(rows):
+            """Return a deterministic 14-column design matrix.
+
+            Args:
+                rows: The feature-row table.
+
+            Returns:
+                An ``(n, 14)`` float design matrix.
+
+            Raises:
+                Nothing.
+            """
+            n_rows = len(rows)
+            matrix = np.zeros((n_rows, 14), dtype=float)
+            outcomes = rows["outcome_ordinal"].to_numpy(dtype=float)
+            offset = sum(ord(ch) for ch in name) % 7
+            matrix[:, 0] = (
+                np.clip(outcomes, 0.0, None) - 1.5
+            ) + 0.01 * float(offset)
+            base = np.arange(n_rows, dtype=float)
+            for column in range(1, 14):
+                matrix[:, column] = 0.05 * np.sin(
+                    base + column + float(offset)
+                )
+            return matrix
+
+        return dataclasses.replace(config, feature_fn=feature_fn)
+
+    monkeypatch.setattr(
+        driver, "make_sd_config", stub_make_sd_config
+    )
+    monkeypatch.setattr(
+        driver,
+        "make_region_feature_config",
+        stub_make_region_feature_config,
+    )
+    monkeypatch.setattr(
+        driver,
+        "make_model_form_config",
+        stub_make_model_form_config,
+    )
+    report_path = tmp_path / "r.json"
+    dump_dir = tmp_path / "d"
+    exit_code = driver.main(
+        [
+            "--version",
+            "world2026",
+            "--output-dir",
+            str(tmp_path),
+            "--sd-grid",
+            "0,50",
+            "--m48c",
+            "--max-windows",
+            "3",
+            "--bootstrap-draws",
+            "50",
+            "--dump-predictions",
+            str(dump_dir),
+            "--report-path",
+            str(report_path),
+        ]
+    )
+    assert exit_code == 0
+    report = json.loads(report_path.read_text())
+    _assert_finite_or_none(report)
+    arms = (
+        "m48c_xtemp",
+        "m48c_rsw",
+        "m48c_rsw_xtemp",
+        "m48c_lam03",
+    )
+    assert set(report["bootstrap_m48c"].keys()) == {
+        f"{arm}_minus_m48_sep_wide" for arm in arms
+    }
+    decision = report["m48c_decision"]
+    for key in (
+        "adopted",
+        "passing",
+        "checks",
+        "reason",
+        "baseline",
+        "region_side",
+        "china_americas_gaps",
+        "r5_skipped_events",
+        "coefficients_last_window_full",
+        "calibration",
+        "cross_temperatures",
+        "watch_matches",
+        "adopted_model_form",
+    ):
+        assert key in decision
+    assert decision["baseline"] == "m48_sep_wide"
+    assert set(decision["cross_temperatures"].keys()) == {
+        "m48c_xtemp",
+        "m48c_rsw_xtemp",
+    }
+    assert decision["adopted_model_form"] in _shared.MODEL_FORM_SPECS
+    for arm in arms:
+        assert arm in decision["checks"]
+        assert "R1_cross_or_all_ci95_high_lt_0" in decision[
+            "checks"
+        ][arm]
+        assert "R1_cross_ci95_high_lt_0" not in decision[
+            "checks"
+        ][arm]
+    all_names = ("sd0", "sd50", "m48_sep_wide", *arms)
+    for name in all_names:
+        assert (dump_dir / f"{name}_maps.csv").exists()
+        assert (dump_dir / f"{name}_series.csv").exists()
+    assert len(list(dump_dir.glob("*_maps.csv"))) == 7
+    assert len(list(dump_dir.glob("*_series.csv"))) == 7
