@@ -49,6 +49,7 @@ import pandas as pd
 
 from drivers import identity_keys
 from evaluation import harness
+from features import elo
 from models import _shared, multinomial_logit, ordinal_logit, temperature_scaling
 from utils.table_io import DEFAULT_OUTPUT_DIR, write_parquet
 
@@ -177,6 +178,216 @@ def _multinomial_logit_factory(output_dir: Path, version: str) -> harness.ModelF
     return multinomial_logit.make_model_fn(model, player_map_stats_df)
 
 
+def load_model_form_artifact(
+    output_dir: Path, version: str
+) -> dict | None:
+    """Load and validate the optional ``model_form.json`` sidecar (P35b).
+
+    The sidecar, written only by ``drivers/train_model_form.py``,
+    records the model form and its extended feature set. When the file
+    does not exist this returns ``None`` (the historical 13-feature
+    serving path, e.g. every v1 artifact). When it exists, the parsed
+    JSON is validated: it must be a dict with ``artifact ==
+    "model_form"``, ``schema == 1`` (a non-bool int), ``feature_names``
+    a list of strings, ``region_spec`` a dict and ``model_form`` a dict
+    carrying a string ``name``.
+
+    Args:
+        output_dir: The parent directory the version subdirectory
+            lives under (e.g. ``Path("data")``).
+        version: The dataset version subdirectory name (e.g. ``"v1"``).
+
+    Returns:
+        ``None`` when ``<output_dir>/<version>/model_form.json`` does
+        not exist, else the validated artifact dict.
+
+    Raises:
+        OSError: On a file-access failure other than the missing file
+            (propagated from the file read).
+        ValueError: If the file exists but is not valid JSON, or fails
+            any of the schema-1 validation checks above.
+    """
+    path = Path(output_dir) / version / MODEL_FORM_FILENAME
+    if not path.exists():
+        return None
+    with open(path, encoding="utf-8") as handle:
+        artifact = json.load(handle)
+    if not isinstance(artifact, dict):
+        raise ValueError(  # noqa: TRY004 — D2: ValueError contract
+            f"{path} must contain a JSON object, got "
+            f"{type(artifact).__name__}"
+        )
+    if artifact.get("artifact") != "model_form":
+        raise ValueError(
+            f"{path}: 'artifact' must be 'model_form', got "
+            f"{artifact.get('artifact')!r}"
+        )
+    schema = artifact.get("schema")
+    if isinstance(schema, bool) or schema != 1:
+        raise ValueError(
+            f"{path}: 'schema' must be 1, got {schema!r}"
+        )
+    feature_names = artifact.get("feature_names")
+    if not isinstance(feature_names, list) or not all(
+        isinstance(name, str) for name in feature_names
+    ):
+        raise ValueError(
+            f"{path}: 'feature_names' must be a list of strings"
+        )
+    if not isinstance(artifact.get("region_spec"), dict):
+        raise ValueError(  # noqa: TRY004 — D2: ValueError contract
+            f"{path}: 'region_spec' must be a JSON object"
+        )
+    model_form = artifact.get("model_form")
+    if not isinstance(model_form, dict) or not isinstance(
+        model_form.get("name"), str
+    ):
+        raise ValueError(  # noqa: TRY004 — D2: ValueError contract
+            f"{path}: 'model_form' must be a JSON object with a string "
+            "'name'"
+        )
+    return artifact
+
+
+def _model_form_model_fn(
+    base_model: ordinal_logit.OrdinalLogitModel,
+    temp_model: temperature_scaling.TemperatureScaledModel,
+    player_map_stats_df: pd.DataFrame,
+    form_artifact: dict,
+) -> harness.ModelFn:
+    """Build the model function for an artifact carrying ``model_form.json``.
+
+    The P35b serving branch of
+    :func:`_ordinal_logit_temperature_factory`. Rebuilds the
+    :class:`models._shared.RegionFeatureSpec` from the artifact's own
+    stored ``region_spec`` (so an artifact keeps serving as it was
+    trained even if a preset changes later), verifies that the stored
+    feature names match both the spec and the base model, and returns a
+    closure that computes the extended vector with
+    :func:`models._shared.build_region_feature_vector`, standardizes it
+    with the base model's means/stds, computes ``eta = dot(xs,
+    coefficients)`` and applies the temperature selected by
+    :func:`models.temperature_scaling.select_temperature`: the
+    cross-region temperature for cross-region pairs when the artifact
+    carries one, else the within temperature ``T_w``.
+
+    Args:
+        base_model: The loaded base ordinal model (14 or more
+            features, matching the artifact).
+        temp_model: The loaded temperature artifact (its thresholds
+            already staleness-checked against ``base_model``).
+        player_map_stats_df: The loaded ``player_map_stats`` table the
+            extended feature builder needs.
+        form_artifact: The validated ``model_form.json`` dict from
+            :func:`load_model_form_artifact`.
+
+    Returns:
+        A 6-argument model function predicting the four temperature-
+        scaled category probabilities in
+        :data:`models._shared.OUTCOME_LABELS` order.
+
+    Raises:
+        ValueError: If the artifact's stored ``feature_names`` do not
+            match ``region_feature_names(region)`` or
+            ``base_model.feature_names``, or if
+            :func:`models._shared.region_spec_from_dict` rejects the
+            region spec (propagated).
+        KeyError: If ``form_artifact`` lacks ``region_spec`` or
+            ``feature_names``, or if the region spec lacks a required
+            key (propagated).
+    """
+    region = _shared.region_spec_from_dict(form_artifact["region_spec"])
+    names = tuple(form_artifact["feature_names"])
+    expected = tuple(_shared.region_feature_names(region))
+    if names != expected or names != tuple(base_model.feature_names):
+        raise ValueError(
+            "model_form.json feature_names do not match the region spec "
+            f"or the base ordinal model: artifact={names!r}, "
+            f"spec={expected!r}, model={tuple(base_model.feature_names)!r}"
+        )
+
+    def model_fn(
+        team1_id: str,
+        team2_id: str,
+        map_name: str,
+        date: str,
+        matches_df: pd.DataFrame,
+        maps_df: pd.DataFrame,
+    ) -> tuple[float, float, float, float]:
+        """Predict the four temperature-scaled category probabilities.
+
+        Computes the extended region feature vector via
+        :func:`models._shared.build_region_feature_vector`, standardizes
+        it with the base model's stored training statistics, computes
+        ``eta = dot(xs, base_model.coefficients)``, selects the cross or
+        within temperature (checking the cross-region mask only when the
+        artifact carries a cross temperature) and returns
+        :func:`models.temperature_scaling.predict_proba_with_temperature`.
+
+        Args:
+            team1_id: The queried team1's stable id ("A").
+            team2_id: The queried team2's stable id ("B").
+            map_name: The map to predict for.
+            date: The as-of cutoff (the map's own match date).
+            matches_df: The full materialised ``matches`` table.
+            maps_df: The full materialised ``maps`` table.
+
+        Returns:
+            The 4-tuple of probabilities in
+            :data:`models._shared.OUTCOME_LABELS` order, summing to
+            approximately 1 (each clipped into ``[eps, 1-eps]``).
+
+        Raises:
+            ValueError: If the feature vector length mismatches the
+                base model, the temperature is not positive, or any
+                feature computation fails (propagated from
+                :func:`models._shared.build_region_feature_vector` /
+                :func:`models.ordinal_logit.apply_standardizer` /
+                :func:`models.temperature_scaling`
+                ``.predict_proba_with_temperature``).
+            KeyError: If any table lacks a required column (propagated
+                from :func:`models._shared.build_region_feature_vector`
+                / ``features.elo.cross_region_pair_mask``).
+        """
+        x = _shared.build_region_feature_vector(
+            team1_id,
+            team2_id,
+            map_name,
+            date,
+            matches_df,
+            maps_df,
+            player_map_stats_df,
+            region,
+        )
+        xs = ordinal_logit.apply_standardizer(
+            x.reshape(1, -1),
+            base_model.standardizer_means,
+            base_model.standardizer_stds,
+        )[0]
+        eta = float(np.dot(xs, base_model.coefficients))
+        is_cross = False
+        if temp_model.cross_temperature is not None:
+            pair_row = pd.DataFrame(
+                {
+                    "team1_id": [team1_id],
+                    "team2_id": [team2_id],
+                }
+            )
+            is_cross = bool(
+                elo.cross_region_pair_mask(pair_row, matches_df)[0]
+            )
+        selected = temperature_scaling.select_temperature(
+            is_cross,
+            temp_model.temperature,
+            temp_model.cross_temperature,
+        )
+        return temperature_scaling.predict_proba_with_temperature(
+            eta, base_model.thresholds, selected
+        )
+
+    return model_fn
+
+
 def _ordinal_logit_temperature_factory(output_dir: Path, version: str) -> harness.ModelFn:
     """Load the calibrated (temperature-scaled) M20 artifact pair and wrap them.
 
@@ -198,6 +409,16 @@ def _ordinal_logit_temperature_factory(output_dir: Path, version: str) -> harnes
     single fitted ``T`` (decision E: ``eta``/``thresholds`` always come
     from the one fixed, fully-trained M20 artifact, never from any fold
     model).
+
+    **P35b model-form branch.** When ``<output_dir>/<version>/
+    model_form.json`` exists (loaded and validated by
+    :func:`load_model_form_artifact`), the factory returns
+    :func:`_model_form_model_fn` instead: that closure serves the
+    extended region feature set recorded in the sidecar and routes
+    cross-region rows to ``temp_model.cross_temperature`` when the
+    temperature artifact carries one. When the sidecar is absent (every
+    v1 artifact) the historical 13-feature closure below is returned
+    unchanged.
 
     **Staleness guard (decision E, enforced here — do not weaken).**
     The calibration artifact's ``thresholds`` field is a *provenance
@@ -227,9 +448,13 @@ def _ordinal_logit_temperature_factory(output_dir: Path, version: str) -> harnes
             from ``json.load``/``pandas.read_parquet``.
         ValueError: If the calibration artifact's stored thresholds do
             not match the loaded base model's thresholds (the staleness
-            guard), or if either artifact dict is malformed/
+            guard), if either artifact dict is malformed/
             shape-inconsistent (propagated from the two ``from_dict``
-            functions).
+            functions), if ``model_form.json`` exists but fails
+            validation (propagated from
+            :func:`load_model_form_artifact`), or if the model-form
+            feature names do not match the region spec or the base
+            model (propagated from :func:`_model_form_model_fn`).
         KeyError: If either artifact dict lacks a required key
             (propagated from the two ``from_dict`` functions).
     """
@@ -248,6 +473,11 @@ def _ordinal_logit_temperature_factory(output_dir: Path, version: str) -> harnes
             "train_temperature_scaling.py"
         )
     player_map_stats_df = load_player_map_stats_table(output_dir, version)
+    form_artifact = load_model_form_artifact(output_dir, version)
+    if form_artifact is not None:
+        return _model_form_model_fn(
+            base_model, temp_model, player_map_stats_df, form_artifact
+        )
 
     def model_fn(
         team1_id: str,

@@ -1,0 +1,327 @@
+"""Tests for the P35b model-form serving path (task 117).
+
+Builds tiny hand-made version directories (ordinal + temperature +
+optional ``model_form.json``) and checks that
+:func:`drivers.evaluate._ordinal_logit_temperature_factory` keeps the
+13-feature path when the sidecar is absent, serves the extended region
+feature vector when it is present, routes the optional cross
+temperature, and rejects mismatched feature names.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from drivers import evaluate, train_model_form
+from models import _shared, ordinal_logit, temperature_scaling
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+_MEANS_14 = np.linspace(-1.0, 1.0, 14)
+_STDS_14 = np.linspace(1.0, 2.0, 14)
+_COEFS_14 = np.linspace(-0.3, 0.4, 14)
+_THRESHOLDS = np.asarray([-0.5, 0.0, 0.6])
+_X14 = np.linspace(-2.0, 3.0, 14)
+_X13 = np.linspace(-1.5, 2.5, 13)
+
+
+def _write_model(
+    version_dir: Path,
+    n_features: int,
+    cross_temperature: float | None = None,
+    write_model_form: bool = True,
+) -> None:
+    """Write a tiny ordinal/temperature (and optional form) artifact set.
+
+    Args:
+        version_dir: The version directory to create/write into.
+        n_features: ``13`` for the historical path or ``14`` for the
+            model-form path.
+        cross_temperature: Optional cross temperature to write into the
+            temperature artifact.
+        write_model_form: Whether to write ``model_form.json``.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        Nothing (the known inputs are well-formed).
+    """
+    version_dir.mkdir(parents=True, exist_ok=True)
+    if n_features == 14:
+        names = _shared.region_feature_names(
+            _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+        )
+        means = _MEANS_14
+        stds = _STDS_14
+        coefs = _COEFS_14
+    else:
+        names = _shared.FEATURE_NAMES
+        means = np.linspace(-1.0, 1.0, 13)
+        stds = np.linspace(1.0, 2.0, 13)
+        coefs = np.linspace(-0.3, 0.4, 13)
+    model = ordinal_logit.OrdinalLogitModel(
+        coefficients=coefs,
+        thresholds=_THRESHOLDS,
+        standardizer_means=means,
+        standardizer_stds=stds,
+        feature_names=names,
+        converged=True,
+        n_iter=1,
+        final_loss=1.0,
+        n_train=10,
+        l2_lambda=1.0,
+    )
+    (version_dir / "ordinal_logit_model.json").write_text(
+        json.dumps(ordinal_logit.to_dict(model), indent=2, sort_keys=True)
+        + "\n",
+        encoding="utf-8",
+    )
+    temp_model = temperature_scaling.TemperatureScaledModel(
+        temperature=0.5,
+        thresholds=_THRESHOLDS,
+        n_calibration=2,
+        oof_coverage={},
+        t_grid_min=0.05,
+        t_grid_max=20.0,
+        calibration_nll_at_t1=1.0,
+        calibration_nll_at_t_star=0.9,
+        cross_temperature=cross_temperature,
+    )
+    (version_dir / "temperature_scaling_model.json").write_text(
+        json.dumps(
+            temperature_scaling.to_dict(temp_model),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    if write_model_form:
+        (version_dir / "model_form.json").write_text(
+            json.dumps(
+                train_model_form.model_form_artifact("m48_sep_wide"),
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+
+def _expected_proba(x: np.ndarray, temperature: float):
+    """Return the hand-computed temperature-scaled probabilities.
+
+    Args:
+        x: The raw feature vector.
+        temperature: The scalar temperature to divide ``eta`` by.
+
+    Returns:
+        The 4-tuple of probabilities.
+
+    Raises:
+        Nothing.
+    """
+    if x.shape[0] == 14:
+        means, stds, coefs = _MEANS_14, _STDS_14, _COEFS_14
+    else:
+        means = np.linspace(-1.0, 1.0, 13)
+        stds = np.linspace(1.0, 2.0, 13)
+        coefs = np.linspace(-0.3, 0.4, 13)
+    xs = (x - means) / stds
+    eta = float(np.dot(xs, coefs))
+    return temperature_scaling.predict_proba_with_temperature(
+        eta, _THRESHOLDS, temperature
+    )
+
+
+def _stub_pms(monkeypatch) -> None:
+    """Replace the player_map_stats loader with an empty frame.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        Nothing.
+    """
+    import pandas as pd
+
+    monkeypatch.setattr(
+        evaluate,
+        "load_player_map_stats_table",
+        lambda output_dir, version: pd.DataFrame(),
+    )
+
+
+# without model_form.json the factory keeps the 13-feature path.
+def test_factory_without_model_form_uses_13_feature_path(
+    tmp_path, monkeypatch
+):
+    _stub_pms(monkeypatch)
+    _write_model(tmp_path / "vtest", 13, write_model_form=False)
+    calls = []
+
+    def fake_build(
+        team1_id, team2_id, map_name, date,
+        matches_df, maps_df, pms_df, **kwargs,
+    ):
+        """Return the known 13-vector and count calls.
+
+        Args:
+            team1_id: Unused team1 id.
+            team2_id: Unused team2 id.
+            map_name: Unused map name.
+            date: Unused date.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            pms_df: Unused player-map-stats table.
+            **kwargs: Unused keyword arguments.
+
+        Returns:
+            A copy of the known 13-vector.
+
+        Raises:
+            Nothing.
+        """
+        calls.append(1)
+        return _X13.copy()
+
+    def fail_region_vector(*args, **kwargs):
+        """Fail loudly if the extended builder is called.
+
+        Args:
+            *args: Unused positional arguments.
+            **kwargs: Unused keyword arguments.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("build_region_feature_vector must not run")
+
+    monkeypatch.setattr(_shared, "build_feature_vector", fake_build)
+    monkeypatch.setattr(
+        _shared, "build_region_feature_vector", fail_region_vector
+    )
+    model_fn = evaluate.MODEL_REGISTRY["ordinal_logit_temperature"](
+        tmp_path, "vtest"
+    )
+    result = model_fn(
+        "a", "b", "Ascent", "2026-09-24T00:00:00", None, None
+    )
+    assert len(calls) == 1
+    assert result == _expected_proba(_X13, 0.5)
+
+
+# with model_form.json the factory serves the 14-feature vector at T=0.5.
+def test_factory_model_form_path_hand_computed(tmp_path, monkeypatch):
+    _stub_pms(monkeypatch)
+    _write_model(tmp_path / "wtest", 14)
+    monkeypatch.setattr(
+        _shared,
+        "build_region_feature_vector",
+        lambda *args, **kwargs: _X14.copy(),
+    )
+    model_fn = evaluate.MODEL_REGISTRY["ordinal_logit_temperature"](
+        tmp_path, "wtest"
+    )
+    result = model_fn(
+        "a", "b", "Ascent", "2026-09-24T00:00:00", None, None
+    )
+    assert result == _expected_proba(_X14, 0.5)
+
+
+# the cross temperature routes cross-region rows to T_c and never
+# queries the mask when the artifact carries no cross temperature.
+def test_factory_model_form_cross_temperature_routing(tmp_path, monkeypatch):
+    _stub_pms(monkeypatch)
+    _write_model(tmp_path / "xtest", 14, cross_temperature=2.0)
+    monkeypatch.setattr(
+        _shared,
+        "build_region_feature_vector",
+        lambda *args, **kwargs: _X14.copy(),
+    )
+    flag = {"value": True}
+    mask_calls = []
+
+    def fake_mask(rows_df, matches_df):
+        """Return the configured cross-region mask.
+
+        Args:
+            rows_df: Unused one-row pair table.
+            matches_df: Unused matches table.
+
+        Returns:
+            A one-element boolean array holding the configured value.
+
+        Raises:
+            Nothing.
+        """
+        mask_calls.append(rows_df)
+        return np.asarray([flag["value"]], dtype=bool)
+
+    monkeypatch.setattr(evaluate.elo, "cross_region_pair_mask", fake_mask)
+    model_fn = evaluate.MODEL_REGISTRY["ordinal_logit_temperature"](
+        tmp_path, "xtest"
+    )
+    assert model_fn(
+        "a", "b", "Ascent", "2026-09-24T00:00:00", None, None
+    ) == _expected_proba(_X14, 2.0)
+    assert len(mask_calls) == 1
+    flag["value"] = False
+    assert model_fn(
+        "a", "b", "Ascent", "2026-09-24T00:00:00", None, None
+    ) == _expected_proba(_X14, 0.5)
+
+    _write_model(tmp_path / "notemp", 14, cross_temperature=None)
+    mask_calls.clear()
+    model_fn2 = evaluate.MODEL_REGISTRY["ordinal_logit_temperature"](
+        tmp_path, "notemp"
+    )
+    assert model_fn2(
+        "a", "b", "Ascent", "2026-09-24T00:00:00", None, None
+    ) == _expected_proba(_X14, 0.5)
+    assert mask_calls == []
+
+
+# a 13-feature base model with a 14-feature model_form.json raises.
+def test_factory_model_form_feature_name_mismatch_raises(
+    tmp_path, monkeypatch
+):
+    _stub_pms(monkeypatch)
+    _write_model(tmp_path / "bad", 13, write_model_form=True)
+    with pytest.raises(ValueError, match="feature_names"):
+        evaluate.MODEL_REGISTRY["ordinal_logit_temperature"](
+            tmp_path, "bad"
+        )
+
+
+# load_model_form_artifact returns None when missing and rejects
+# malformed sidecars.
+def test_load_model_form_artifact_validation(tmp_path):
+    assert evaluate.load_model_form_artifact(tmp_path, "vtest") is None
+    version_dir = tmp_path / "vtest"
+    version_dir.mkdir()
+    good = train_model_form.model_form_artifact("m48_sep_wide")
+    path = version_dir / "model_form.json"
+    path.write_text(json.dumps(good), encoding="utf-8")
+    assert evaluate.load_model_form_artifact(tmp_path, "vtest") == good
+    path.write_text(
+        json.dumps({**good, "artifact": "other"}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="artifact"):
+        evaluate.load_model_form_artifact(tmp_path, "vtest")
+    path.write_text(json.dumps({**good, "schema": 2}), encoding="utf-8")
+    with pytest.raises(ValueError, match="schema"):
+        evaluate.load_model_form_artifact(tmp_path, "vtest")
+
+
+# v1 carries no model_form.json sidecar.
+def test_v1_has_no_model_form_artifact():
+    assert not (_REPO_ROOT / "data" / "v1" / "model_form.json").exists()
