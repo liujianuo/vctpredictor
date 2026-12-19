@@ -44,6 +44,7 @@ well-formed output. No real fitted artifacts are required by the
 non-smoke tests.
 """
 
+import contextlib
 import inspect
 import io
 import json
@@ -1444,6 +1445,79 @@ def test_make_predictor_defaults_match_documented(tmp_path, stub_predictor_wirin
     # persisted replicates artifact; () is the no-interval escape
     # hatch).
     assert signature.parameters["bootstrap_models"].default is None
+
+
+def _install_cache_scope_recorder(monkeypatch):
+    """Replace the shared cache scope with an enter/exit recorder.
+
+    Args:
+        monkeypatch: pytest's built-in monkeypatch fixture.
+
+    Returns:
+        The events list appended with ``"enter"`` and ``"exit"`` around
+        each patched scope invocation.
+
+    Raises:
+        Nothing.
+    """
+    events = []
+
+    @contextlib.contextmanager
+    def recording_scope():
+        """Record scope entry/exit around one yield."""
+        events.append("enter")
+        try:
+            yield
+        finally:
+            events.append("exit")
+
+    monkeypatch.setattr(
+        pred._shared, "feature_vector_cache_scope", recording_scope
+    )
+    return events
+
+
+def test_predict_runs_inside_one_feature_cache_scope(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    # Task-106 (plan#5): every predict() call opens exactly one cache
+    # scope around its whole body; two calls record two enter/exit
+    # pairs in order.
+    events = _install_cache_scope_recorder(monkeypatch)
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, bootstrap_models=()
+    )
+    predictor("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00")
+    predictor("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00")
+    assert events == ["enter", "exit", "enter", "exit"]
+
+
+def test_predict_scope_exits_when_predict_raises(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    # Task-106 (plan#5): when predict raises (top_n=0 fails fast), the
+    # recording scope still exits exactly once.
+    events = _install_cache_scope_recorder(monkeypatch)
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, bootstrap_models=()
+    )
+    with pytest.raises(ValueError, match="top_n"):
+        predictor(
+            "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=0
+        )
+    assert events == ["enter", "exit"]
+
+
+def test_top_vetos_runs_inside_one_feature_cache_scope(
+    tmp_path, stub_top_vetos_wiring, monkeypatch
+):
+    # Task-106 (plan#5): every top_vetos() call opens exactly one cache
+    # scope around its whole body (one enter/exit pair per call).
+    events = _install_cache_scope_recorder(monkeypatch)
+    top_vetos = pred.make_top_vetos_fn("data", "v1")
+    top_vetos("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", n=2)
+    top_vetos("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", n=2)
+    assert events == ["enter", "exit", "enter", "exit"]
 
 
 def test_make_predictor_rejects_bad_knobs(tmp_path, stub_predictor_wiring):
@@ -3070,6 +3144,41 @@ def test_real_v1_predict_smoke():
 
     # The full result round-trips through json.dumps.
     json.dumps(result.to_dict())
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not _real_v1_available(),
+    reason="real v1 tables/artifacts not present",
+)
+def test_real_v1_predict_feature_cache_bit_identical(monkeypatch):
+    # Task-106 (plan#5): with the default bootstrap_models auto-load
+    # (replicates included) the cached predict() result is bit-identical
+    # to the uncached run (scope replaced by contextlib.nullcontext) for
+    # the same real-v1 query and top_n=3.
+    matches_df = pred.evaluate.load_matches_table(Path("data"), "v1")
+    row = matches_df[
+        (matches_df["best_of"] == "Bo3")
+        & (matches_df["date"] >= "2026-07-01")
+    ].iloc[0]
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=4, seed=2026
+    )
+    query = (
+        str(row["team1_id"]),
+        str(row["team2_id"]),
+        "Bo3",
+        None,
+        row["date"],
+    )
+    cached = predictor(*query, top_n=3)
+    monkeypatch.setattr(
+        pred._shared,
+        "feature_vector_cache_scope",
+        contextlib.nullcontext,
+    )
+    uncached = predictor(*query, top_n=3)
+    assert repr(cached.to_dict()) == repr(uncached.to_dict())
 
 
 # --------------------------------------------------------------------------
