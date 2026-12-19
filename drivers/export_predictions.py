@@ -42,11 +42,14 @@ is a running OR inside the loop).
 
 **``map_pool``, ``event_name`` and ``bootstrap_models`` (D10/P17b).**
 Every call is ``predictor.predict(team_a, team_b, best_of, None,
-as_of_iso, top_n=args.top_n, event_name=spec.event)`` —
+as_of_iso, top_n=args.top_n, event_name=spec.event,
+series_stage=spec.series_stage)`` —
 ``map_pool=None`` resolves the era pool from ``config.json`` for the
 as-of date, ``event_name`` is each fixture's own ``event`` (so a
 future fixture resolves its ``event_stage`` and veto opponent through
-``drivers.predict``'s pending-placeholder path, P17b), and
+``drivers.predict``'s pending-placeholder path, P17b),
+``series_stage`` is the fixture's optional vlr stage label (M47.1d:
+a Bo5 Grand Final uses the A A A B A B actor order), and
 ``bootstrap_models`` is never passed, so
 :class:`drivers.predict.Predictor`'s ``None`` default triggers the D10
 auto-load of ``ordinal_bootstrap_replicates.json``.
@@ -468,6 +471,8 @@ class FixtureSpec:
         best_of_int: The parsed map count (``1``/``3``/``5``).
         team_a_id: Team A's stable ``team_id`` string.
         team_b_id: Team B's stable ``team_id`` string.
+        series_stage: The fixture's whitespace-normalised vlr
+            series-stage label, or ``None`` when absent (M47.1d).
     """
 
     match_id: str
@@ -477,6 +482,7 @@ class FixtureSpec:
     best_of_int: int
     team_a_id: str
     team_b_id: str
+    series_stage: str | None = None
 
 
 @dataclass(frozen=True)
@@ -514,7 +520,10 @@ def parse_fixture_record(record) -> FixtureSpec:
     (an unknown value raises naming the three legal values); and
     ``scheduled_at`` must parse via ``datetime.fromisoformat`` and be
     timezone-naive (``utils.asof`` rejects tz-aware values downstream,
-    so catching it here gives the better message). Unknown extra keys
+    so catching it here gives the better message). The optional
+    ``series_stage`` key is read when present: absent or ``null`` means
+    ``None``, a string is whitespace-normalised (blank becomes
+    ``None``), and any other type fails (M47.1d). Unknown extra keys
     are ignored (D2 — P17's scraper may carry its own fields through).
     Every violation raises :class:`InvalidFixtureError` with the
     offending ``match_id`` in the message when it is readable.
@@ -523,14 +532,16 @@ def parse_fixture_record(record) -> FixtureSpec:
         record: One element of the ``"fixtures"`` list (a JSON object).
 
     Returns:
-        A :class:`FixtureSpec` with the six stripped string fields and
-        the derived ``best_of_int``.
+        A :class:`FixtureSpec` with the six stripped string fields,
+        the derived ``best_of_int`` and the optional normalised
+        ``series_stage``.
 
     Raises:
         InvalidFixtureError: For a non-object record, a missing
             required key, a blank/non-string value, an unknown
-            ``best_of``, an unparseable ``scheduled_at``, or a
-            timezone-aware ``scheduled_at``.
+            ``best_of``, an unparseable ``scheduled_at``, a
+            timezone-aware ``scheduled_at``, or a ``series_stage`` that
+            is neither a string nor ``null``.
     """
     if not isinstance(record, dict):
         raise InvalidFixtureError(
@@ -611,6 +622,17 @@ def parse_fixture_record(record) -> FixtureSpec:
             "scheduled_at must be a naive datetime"
         )
 
+    raw_stage = record.get("series_stage")
+    if raw_stage is None:
+        series_stage = None
+    elif isinstance(raw_stage, str):
+        series_stage = " ".join(raw_stage.split()) or None
+    else:
+        raise _fail(
+            f"key 'series_stage' must be a string or null, "
+            f"got {raw_stage!r}"
+        )
+
     return FixtureSpec(
         match_id=values["match_id"],
         event=values["event"],
@@ -619,6 +641,7 @@ def parse_fixture_record(record) -> FixtureSpec:
         best_of_int=best_of_int,
         team_a_id=values["team_a_id"],
         team_b_id=values["team_b_id"],
+        series_stage=series_stage,
     )
 
 
@@ -1240,11 +1263,13 @@ def export_fixtures(
     — both ids must be in ``team_names`` before the ~45s ``predict``
     call, else the fixture is excluded with a logged reason), calls
     ``predictor.predict(spec.team_a_id, spec.team_b_id, spec.best_of,
-    None, as_of_iso, top_n=top_n, event_name=spec.event)`` exactly once
+    None, as_of_iso, top_n=top_n, event_name=spec.event,
+    series_stage=spec.series_stage)`` exactly once
     (D10 — ``map_pool=None`` and no ``bootstrap_models``; P17b passes
     each fixture's ``event`` so a genuinely future fixture resolves its
     ``event_stage`` and veto opponent through the pending-placeholder
-    path), assembles the fixture via
+    path; M47.1d passes the optional ``series_stage`` so a Bo5 Grand
+    Final uses the A A A B A B actor order), assembles the fixture via
     :func:`build_fixture`, and ORs the fixture's overall ``per_map``
     intervals into the running ``intervals_present`` bool (D12). One
     ``try/except PER_FIXTURE_ERRORS`` wraps each iteration, logging at
@@ -1331,6 +1356,7 @@ def export_fixtures(
                 as_of_iso,
                 top_n=top_n,
                 event_name=spec.event,
+                series_stage=spec.series_stage,
             )
             predict_elapsed = time.perf_counter() - predict_started
             assemble_started = time.perf_counter()
