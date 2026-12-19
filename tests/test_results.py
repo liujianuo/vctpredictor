@@ -1467,3 +1467,24 @@ def test_real_754741_reversed_stages_are_swapped():
         aligned[1]["action"],
         aligned[1]["map_name"],
     ) == ("11058", "ban", "Haven")
+
+# 754737 (Grand Final) has a same-team stage and is never swapped.
+def test_real_754737_grand_final_stage_not_swapped():
+    record = _committed_record("754737")
+    comparison = record["comparison"]
+    assert comparison["veto_step_swapped"] == [False] * 7
+    forecast = record["forecast"]
+    aligned = comparison["veto_aligned_actions"]
+    assert aligned == forecast["top_vetos"][0]["actions"]
+    assert [step["team"] for step in aligned[:6]] == [
+        "6961",
+        "6961",
+        "6961",
+        "2059",
+        "6961",
+        "2059",
+    ]
+    assert aligned[6]["team"] is None
+    actual_veto = record["result"]["veto"]
+    for i in range(6):
+        assert aligned[i]["team"] == actual_veto[i]["team"]
