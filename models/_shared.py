@@ -97,6 +97,24 @@ from ``features.elo.batched_expected_win_probability`` (tau taken from
 the spec's base region spec). These names are never part of
 :data:`FEATURE_NAMES`; default builders, drivers and v1 artifacts stay
 byte-identical. Presets live in :data:`M48B_FEATURE_SPECS`.
+
+**Model form presets (M48c).** "The adopted model form" is a named
+:class:`ModelFormSpec` in :data:`MODEL_FORM_SPECS`, selected by
+:data:`ADOPTED_MODEL_FORM` (updated mechanically by task 115 from the
+pre-registered M48c decision rule). A spec names the M48 feature set
+(key of :data:`M48_FEATURE_SPECS`, built with
+:func:`build_region_feature_matrix` and named by
+:func:`region_feature_names`), the global L2 strength, optional
+feature-specific L2 weights (:func:`model_form_penalty_vector`, passed
+as ``penalty_weights`` to ``models.ordinal_logit.fit``) and an optional
+cross-region temperature prior SD (``sigma`` of
+``models.temperature_scaling.fit_cross_temperature``). One invariant:
+**the temperature parameters are not frozen numbers** — they are refit
+at every retrain by the same out-of-fold procedure (``fit_temperature``
+for the within temperature ``T_w``, then ``fit_cross_temperature`` for
+``T_c`` when the prior SD is not ``None``). The serving path that
+applies ``select_temperature(is_cross, T_w, T_c)`` at predict time
+belongs to P35b; this module only records the form.
 """
 
 from __future__ import annotations
@@ -1639,3 +1657,163 @@ def build_opponent_adjusted_matrix(
             f"{len(names)} feature names for mode {mode!r}"
         )
     return out
+
+
+@dataclass(frozen=True)
+class ModelFormSpec:
+    """Specification of one named model form (M48c).
+
+    Bundles the four knobs the M50b / P35b model form decision fixes:
+    which M48 feature set to build, the global L2 strength, optional
+    feature-specific L2 penalty weights, and whether a shrunk
+    cross-region temperature is fitted.
+
+    Args:
+        feature_set: Key of :data:`M48_FEATURE_SPECS`.
+        l2_lambda: Global L2 strength passed to
+            ``models.ordinal_logit.fit``.
+        penalty_weights: Tuple of ``(feature_name, weight)`` pairs
+            multiplying the L2 term featurewise; empty for the uniform
+            penalty.
+        cross_temperature_prior_sd: Prior SD of the cross log-offset
+            ``delta`` (``fit_cross_temperature``), or ``None`` for no
+            cross temperature.
+
+    Attributes:
+        feature_set: Key of :data:`M48_FEATURE_SPECS`.
+        l2_lambda: Global L2 strength.
+        penalty_weights: Per-feature L2 weight pairs.
+        cross_temperature_prior_sd: Cross-temperature prior SD or
+            ``None``.
+
+    Returns:
+        Nothing (a frozen dataclass constructed by callers).
+
+    Raises:
+        Nothing (a frozen dataclass with no validation; the helpers
+        validate names and weights).
+    """
+
+    feature_set: str
+    l2_lambda: float = 1.0
+    penalty_weights: tuple[tuple[str, float], ...] = ()
+    cross_temperature_prior_sd: float | None = None
+
+
+MODEL_FORM_SPECS: dict[str, ModelFormSpec] = {
+    "m48_sep_wide": ModelFormSpec("m48_sep_wide"),
+    "m48c_xtemp": ModelFormSpec(
+        "m48_sep_wide", cross_temperature_prior_sd=0.5
+    ),
+    "m48c_rsw": ModelFormSpec(
+        "m48_sep_wide",
+        penalty_weights=((REGION_STRENGTH_FEATURE, 0.1),),
+    ),
+    "m48c_rsw_xtemp": ModelFormSpec(
+        "m48_sep_wide",
+        penalty_weights=((REGION_STRENGTH_FEATURE, 0.1),),
+        cross_temperature_prior_sd=0.5,
+    ),
+    "m48c_lam03": ModelFormSpec("m48_sep_wide", l2_lambda=0.3),
+}
+
+# The adopted model form (task 115 decision pending; see report.md).
+ADOPTED_MODEL_FORM = "m48_sep_wide"
+
+
+def model_form_penalty_vector(
+    spec: ModelFormSpec,
+    feature_names: tuple[str, ...],
+) -> np.ndarray | None:
+    """Build the per-feature L2 penalty vector for one model form.
+
+    Returns ``None`` when ``spec.penalty_weights`` is empty (the exact
+    historical uniform L2 path). Otherwise starts from an all-ones
+    vector of length ``len(feature_names)`` and sets each named
+    feature's weight.
+
+    Args:
+        spec: The :class:`ModelFormSpec` to expand.
+        feature_names: The ordered feature names of the design matrix
+            (e.g. from :func:`region_feature_names`).
+
+    Returns:
+        Either ``None`` (uniform penalty) or a float ``ndarray`` of
+        shape ``(len(feature_names),)``. Returns a new array every
+        call.
+
+    Raises:
+        ValueError: If a named feature is not in ``feature_names``, if
+            a name appears more than once in ``spec.penalty_weights``,
+            or if a weight is not a finite non-negative real number
+            (booleans included).
+    """
+    if len(spec.penalty_weights) == 0:
+        return None
+    seen: set[str] = set()
+    vector = np.ones(len(feature_names), dtype=float)
+    for pair in spec.penalty_weights:
+        name, weight = pair
+        if name in seen:
+            raise ValueError(
+                f"duplicate penalty weight for feature {name!r}"
+            )
+        seen.add(name)
+        if name not in feature_names:
+            raise ValueError(
+                f"unknown feature {name!r} in penalty_weights; known "
+                f"features are {tuple(feature_names)}"
+            )
+        if isinstance(weight, bool):
+            raise ValueError(  # noqa: TRY004 — D2: ValueError contract
+                f"penalty weight for {name!r} must be a finite "
+                f"non-negative float, got {weight!r}"
+            )
+        try:
+            w = float(weight)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"penalty weight for {name!r} must be a finite "
+                f"non-negative float, got {weight!r}"
+            ) from exc
+        if not math.isfinite(w) or w < 0.0:
+            raise ValueError(
+                f"penalty weight for {name!r} must be a finite "
+                f"non-negative float, got {weight!r}"
+            )
+        vector[feature_names.index(name)] = w
+    return vector
+
+
+def model_form_to_dict(name: str) -> dict:
+    """Return a JSON-serializable description of one model form.
+
+    Used in the M48c report meta and in P35b's ``model_version`` notes
+    so each artifact records the exact form it was trained with.
+
+    Args:
+        name: Key of :data:`MODEL_FORM_SPECS`.
+
+    Returns:
+        A plain dict with keys ``name``, ``feature_set``, ``l2_lambda``,
+        ``penalty_weights`` (a ``{feature: weight}`` dict) and
+        ``cross_temperature_prior_sd`` (float or ``None``).
+
+    Raises:
+        KeyError: If ``name`` is not a key of :data:`MODEL_FORM_SPECS`.
+    """
+    spec = MODEL_FORM_SPECS[name]
+    return {
+        "name": name,
+        "feature_set": spec.feature_set,
+        "l2_lambda": float(spec.l2_lambda),
+        "penalty_weights": {
+            feature: float(weight)
+            for feature, weight in spec.penalty_weights
+        },
+        "cross_temperature_prior_sd": (
+            None
+            if spec.cross_temperature_prior_sd is None
+            else float(spec.cross_temperature_prior_sd)
+        ),
+    }
