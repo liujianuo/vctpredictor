@@ -959,6 +959,107 @@ retrospective forecast, results archive or `predictions.json` changed.
   `predict`, plus the P31 gate, are required before P35b/P37 can
   re-forecast with an extended set.
 
+### 6.10 Cross-region scale correction (M48c)
+
+M48c is an opt-in M49-harness experiment against `m48_sep_wide` (task 112,
+kept by task 113) that targets the compressed cross-region scale.
+**Recorded milestone only:** no production model, `Predictor.predict()`,
+forecast log, Champions retrospective forecast, results archive or
+`predictions.json` changed; the serving path is P35b's job.
+
+- **Problem.** Baseline `m48_sep_wide` (raw Elo + separate hierarchical
+  `region_strength_diff`, tau 160/120, 14 columns, `ordinal_logit` at
+  lambda 1.0, one OOF temperature per window) has cross-region calibration
+  slope 3.226 (predictions compressed toward 50%) while within-region slope
+  is 0.575 (overconfident). China's side on cross maps: predicted 0.442,
+  won 0.231 (39 maps); Americas: predicted 0.527, won 0.653 (75 maps).
+  TYLOO v G2 (match 753454, TYLOO lost 0-2): p(TYLOO) 0.540 (Lotus) and
+  0.565 (Sunset). Four arms against `m48_sep_wide` (temperature kind, map
+  level; plus `sd0`/`sd50` reference): `m48c_xtemp` (separate shrunk OOF
+  cross temperature, sigma 0.5 on the log ratio), `m48c_rsw` (L2 weight
+  0.1 on `region_strength_diff`, others 1.0), `m48c_rsw_xtemp` (both),
+  `m48c_lam03` (global lambda 0.3, single temperature).
+- **Cross temperature (arm a).** `T_w` stays `fit_temperature` over all
+  OOF rows, so same-region predictions stay bit-identical to the baseline.
+  The cross OOF rows are those with `pair_kind == "cross"`; `T_c =
+  T_w * exp(delta)` is fit by MAP, `J(delta) = sum_{i in C} -log
+  P_{y_i}(eta_i, theta_i, T_w * exp(delta)) + delta^2 / (2 * sigma^2)`,
+  on the grid `np.arange(-600, 601) * 0.005` restricted to
+  `[0.05, 20.0]` (contains 0.0 exactly; ties to the first index), with the
+  NLL summed over rows so data outweigh the prior as `|C|` grows. The
+  pre-registered prior is sigma 0.5 (sensitivity for sigma in
+  {0.25, 0.5, 1, inf} is reported only). With no cross rows `delta* = 0`
+  and `T_c = T_w` exactly. OOF cross rows per window: 27, 7, 0, 0, 0, 0,
+  0, 9, 28, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 64, 93, 108 (Santiago
+  is in the warm-up block from window 2, so London relies mostly on the
+  prior and Champions on London plus earlier Champions rows).
+  `temperature_scaling.select_temperature(is_cross, T_w, T_c)` routes
+  prediction rows.
+- **Feature-specific L2 (arm b).** `region_strength_diff = theta[r1] -
+  theta[r2]` is exactly 0 on every same-region row, so
+  `region_strength_diff x is_cross` is identical to the existing column;
+  arm (b) therefore applies a weaker, feature-specific L2 on
+  `region_strength_diff` via the additive `penalty_weights` kwarg of
+  `ordinal_logit.fit` (`None` and all-ones are bit-identical to the old
+  path) rather than adding a duplicate column. Wider tau was dropped
+  because z-scoring every column makes theta's overall scale irrelevant to
+  the fit (task 112 already showed narrower tau moved cross more but
+  failed R5 on London).
+- **Adoption rule (pre-registered).** Reuses task 113's D5 exactly via
+  `m48b_decision_block` with the dedicated `bootstrap_m48c` block:
+  baseline `m48_sep_wide`, candidates `m48c_xtemp`, `m48c_rsw`,
+  `m48c_rsw_xtemp`, `m48c_lam03`; R1 cross bootstrap `map_log_loss` CI
+  high < 0, or all CI high < 0 and cross point delta <= 0; R2 cross RPS
+  delta <= 0; R3 international LL delta <= 0; R4 within LL delta <=
+  +0.001; R5 every international event with baseline cross `n_maps > 0`
+  and non-None LL has cross LL delta <= +0.002 (skipped events listed in
+  `r5_skipped_events`, vacuous if none remain); R6 cross ECE <= baseline.
+  Adopted is the passing candidate with the lowest cross LL (1e-12 tie to
+  the earlier candidate); none passing gives `adopted = None`,
+  `no_candidate_passed`.
+- **Model form preset.** `models._shared.ModelFormSpec`,
+  `MODEL_FORM_SPECS`, `ADOPTED_MODEL_FORM`, `model_form_penalty_vector`
+  and `model_form_to_dict` record the model form M50b/P35b consume.
+  Temperatures are not frozen numbers: `T_w` (and `T_c` when a prior SD is
+  set) are refit at every retrain by the same OOF procedure; P35b applies
+  `select_temperature(is_cross, T_w, T_c)` at predict time.
+- **Command and report.** `python -m drivers.evaluate_region_splits
+  --version world2026 --sd-grid 0,50 --m48c --dump-predictions <dir>
+  --report-path data/world2026/cross_scale_evaluation_report.json`
+  (untracked; 7 configs, 22 windows, ~14.2 min).
+- **Result.** Counts and parity match tasks 111-113 exactly: 22 windows,
+  1,080 eval maps / 424 matches (within 929, cross 119, international 151,
+  international_same 32; London 65/46 cross, Champions 86/73 cross), 412
+  series; `sd0` cross 0.930508 / within 1.033351, `sd50` cross 0.926640 /
+  within 1.033335, `m48_sep_wide` cross 0.920688 / within 1.033417 /
+  international 0.906314 / cross ECE 0.112853. `m48c_xtemp` leaves every
+  non-cross row and every zero-cross-OOF window's predictions bitwise
+  identical (invariance checked from the dumps). **No M48c arm passes the
+  pre-registered rule** (`adopted = None`, `no_candidate_passed`), so
+  `ADOPTED_MODEL_FORM` stays `m48_sep_wide` (task 115 decision:
+  `no_candidate_passed`). `m48c_xtemp` fails only R1 (cross LL 0.913815,
+  -0.006872 vs baseline, CI [-0.021019, +0.008754]; all CI high +0.000947;
+  cross slope 3.226 -> 1.866, cross ECE 0.1129 -> 0.0902; within LL
+  unchanged; series cross delta -0.0267, CI [-0.0523, -0.0043]).
+  `m48c_rsw` (cross LL 0.906270, slope 1.700) and `m48c_rsw_xtemp` (cross
+  LL 0.903508, slope 1.050) fail R1 (cross CI high +0.004269 / +0.020681)
+  and R5 on London (+0.011629 / +0.013543). `m48c_lam03` fails R1-R5 (cross
+  LL 0.925541, +0.004854). `r5_skipped_events == []`. China/Americas gaps
+  move toward zero for `m48c_xtemp` (-0.211 -> -0.192 / +0.126 -> +0.108),
+  `m48c_rsw` (-0.137 / +0.100) and `m48c_rsw_xtemp` (-0.106 / +0.073), and
+  away from zero for `m48c_lam03` (-0.217 / +0.131). TYLOO vs G2 p(TYLOO)
+  Lotus/Sunset: `sd50` 0.557/0.581, `m48_sep_wide` 0.540/0.565,
+  `m48c_xtemp` 0.572/0.611, `m48c_rsw` 0.473/0.498, `m48c_rsw_xtemp`
+  0.469/0.502, `m48c_lam03` 0.536/0.553. M50b and P35b therefore build on
+  `m48_sep_wide`; full tables, per-window `T_w`/`T_c`, sensitivity and
+  checks are in `tasks/115-cross-region-scale-correction/report.md`.
+- **P35b serving needs.** Single-row or per-match-batched `m48_sep_wide`
+  features, `feature_names` and `penalty_weights` threading in training,
+  OOF `T_w`/`T_c` per retrain, `select_temperature(is_cross, T_w, T_c)`
+  at predict time (`is_cross` from `features.elo.team_league_regions` via
+  `region_splits.tag_pair_kind`), additive `Predictor.predict()` changes
+  only, and the P31 gate.
+
 ---
 
 ## 7. Stage 1, veto prediction
@@ -1636,6 +1737,9 @@ python -m drivers.evaluate_region_splits --version world2026 --sd-grid 0,50 --m4
   --m48-arms m48_sep_wide --m48b \
   --dump-predictions ~/.cache/vctpredictor/t113/preds \
   --report-path data/world2026/opponent_adjusted_evaluation_report.json  # section 6.9, M48b
+python -m drivers.evaluate_region_splits --version world2026 --sd-grid 0,50 --m48c \
+  --dump-predictions ~/.cache/vctpredictor/t115/preds \
+  --report-path data/world2026/cross_scale_evaluation_report.json  # section 6.10, M48c
 ```
 
 Every driver writes its report as JSON under the version directory it was given,
