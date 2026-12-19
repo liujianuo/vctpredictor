@@ -602,6 +602,15 @@ specification rested on.
 
 Regenerate with `python -m drivers.ablate_granularity`.
 
+**M50a scale gate.** Re-runs the M21 proportional-odds diagnostic and the M22
+granularity ablation at scale on `world2026` (1,268 played maps; M22 uses the
+22 M49 expanding weekly windows pooled) for the adopted `m48_sep_wide` feature
+set and the 13-column v1 set, plus v1 reference parity blocks. The gate verdict
+follows `m48_sep_wide`. Regenerate with
+`python -m drivers.diagnose_scale_gate`; the report is written to
+`data/world2026/scale_gate_report.json` (the driver refuses paths inside
+`data/v1/`).
+
 ### 6.5 Temperature calibration
 
 A one-parameter Platt-style rescaling of the latent score before the thresholds
