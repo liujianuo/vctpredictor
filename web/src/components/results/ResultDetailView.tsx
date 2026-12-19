@@ -645,8 +645,8 @@ function PricedMapDetail({
       teamB,
     )}) had ${formatPercent(pActualOutcome)}.`;
   const topVetoNote =
-    "This map was not in the model's most likely veto; its forecast " +
-    "comes from the highest-ranked veto that included it.";
+    "This map was not in the model's step-by-step most likely veto; " +
+    "its forecast comes from the highest-ranked veto that included it.";
   return (
     <>
       <p className="text-sm text-muted">{forecastSentence}</p>

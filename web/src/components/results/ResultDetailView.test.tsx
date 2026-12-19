@@ -171,6 +171,11 @@ describe("ResultDetailView — malformed or edge-case clones", () => {
       <ResultDetailView result={clone} headings />,
     );
     expect(container.textContent).toContain("highest-ranked veto");
+    expect(container.textContent).toContain(
+      "This map was not in the model's step-by-step most likely veto; " +
+        "its forecast comes from the highest-ranked veto that included " +
+        "it.",
+    );
   });
 
   it("says the veto was not recorded when result.veto is null", () => {
