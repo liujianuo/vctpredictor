@@ -1076,6 +1076,32 @@ def assert_allowed(url: str, rp: Optional[RobotFileParser] = None) -> None:
 # --------------------------------------------------------------------------
 
 
+def _parse_series_stage(header) -> str | None:
+    """Extract the whitespace-normalised series-stage label.
+
+    Reads the match header's ``.match-header-event-series`` element
+    (e.g. ``"Playoffs: Grand Final"``), used by the veto models for
+    the M47.1d Bo5 Grand Final actor order. Kept free of ``utils/``
+    imports: only the labelled text is stored.
+
+    Args:
+        header: The ``div.match-header`` BeautifulSoup ``Tag`` of a
+            match page.
+
+    Returns:
+        The element's text with internal whitespace runs collapsed to
+        single spaces and the ends stripped, or ``None`` when the
+        element is missing or its normalised text is empty.
+
+    Raises:
+        Nothing; missing elements are treated as soft-missing.
+    """
+    el = header.select_one(".match-header-event-series")
+    if el is None:
+        return None
+    return " ".join(el.get_text().split()) or None
+
+
 def parse_match(html: str, url: str) -> Match:
     """Parse a vlr.gg match page HTML string into a :class:`Match`.
 
@@ -1091,10 +1117,12 @@ def parse_match(html: str, url: str) -> Match:
     blocks, and its attack/defense half-split round counts
     (``MapResult.team{1,2}_{first,second}_half_rounds`` and
     ``MapResult.team{1,2}_{atk,def}_rounds``) parsed from the
-    header's per-team ``mod-t``/``mod-ct``/``mod-ot`` spans — and the
+    header's per-team ``mod-t``/``mod-ct``/``mod-ot`` spans — the
     ordered ban/pick/decider veto sequence parsed
     from the page's ``.match-header-note`` element (see
-    :func:`_parse_veto_note`).
+    :func:`_parse_veto_note`), and the normalised series-stage label
+    from the ``.match-header-event-series`` element (see
+    :func:`_parse_series_stage`; ``None`` when absent).
 
     Args:
         html: The full HTML of a vlr.gg match page.
@@ -1106,7 +1134,9 @@ def parse_match(html: str, url: str) -> Match:
         The parsed :class:`scraper.models.Match`, including a
         ``veto_actions`` list (empty when the page has no
         ``.match-header-note`` element, e.g. upcoming matches, or
-        when the note's phrasing is unrecognized — see Raises).
+        when the note's phrasing is unrecognized — see Raises) and a
+        ``series_stage`` label (``None`` when the
+        ``.match-header-event-series`` element is absent or empty).
 
     Raises:
         VlrParseError: If ``url`` is not a parseable match URL, or if
@@ -1236,6 +1266,7 @@ def parse_match(html: str, url: str) -> Match:
         maps=maps,
         veto_actions=veto_actions,
         status=status,
+        series_stage=_parse_series_stage(header),
     )
 
 
