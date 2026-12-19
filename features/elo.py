@@ -150,6 +150,59 @@ are:
   hit (pinning the frames, the same accepted pattern as
   ``utils.asof.cached_parsed_date_column``). The cache is capped at
   4,096 entries and cleared when full.
+- **Region strength (M48) and rating-graph connectivity (M47.5).**
+  A hierarchical, as-of region-strength estimator extends the M47.1b
+  offset without changing it. It fits a ridge Bradley-Terry model on
+  the same cross-region map table (maps dated strictly before the
+  query, conditioned on the as-of Elo differential ``d``): a region
+  all-time offset ``a_r ~ N(0, tau_all^2)`` plus a region-season
+  deviation ``b_{r,y} ~ N(0, tau_season^2)`` for each season ``y``
+  that appears among the cutoff's cross maps, with the effective
+  offset ``theta_r = a_r + b_{r,y*}`` for the query season ``y*``
+  (``b = 0`` when the query season has no cross maps yet). Shrinkage
+  therefore runs region-season -> region all-time -> 0. Season is the
+  calendar year of the map date and of the query date. Defaults are
+  ``REGION_STRENGTH_TAU_ALL = 40.0`` and
+  ``REGION_STRENGTH_TAU_SEASON = 30.0``; the combined prior SD is
+  ``sqrt(40^2 + 30^2) = 50``, matching the production offset prior SD.
+  With one season, ``theta = a + b`` has marginal prior
+  ``N(0, tau_all^2 + tau_season^2)``, so the MAP ``theta`` equals the
+  existing ridge fit at ``SD = sqrt(tau_all^2 + tau_season^2)`` (the
+  single-season identity). The estimator is exposed as
+  ``region_strength_as_of`` returning a ``RegionStrength`` with
+  posterior SDs, shrinkage, effective map counts and the region-graph
+  connectivity diagnostics (M47.5), and as
+  ``batched_region_strength_diff``. A connectivity gate uses the
+  largest region-graph component as the main component (ties broken
+  by cross-map count; a remaining tie gates every region); regions
+  outside it are gated to ``theta = 0`` so an unanchored cluster
+  cannot carry a confident wrong number. The gate applies only to
+  this estimator, never to ``region_offsets_as_of`` or the ``sd*``
+  configs.
+  **Selection effect (named assumption).** Teams at international
+  events are their region's best, so ``theta`` estimates the
+  top-team (qualified) gap. The BT fit conditions on as-of Elo, so
+  ``theta`` is the residual gap after each team's within-region
+  standing, not a raw region win rate; cross-region pairs in this
+  corpus exist only at international events between qualified teams,
+  the same population ``theta`` was fitted on, so the map model does
+  not extrapolate to mid-table teams; the hierarchical prior is the
+  shrinkage (tau 40 / 30 Elo, equal a priori to the audited production
+  SD); and as a separate feature the column's coefficient is learned,
+  so a mis-scaled ``theta`` is rescaled by the data rather than forced
+  through the Elo slope. No extra conservative multiplier is applied
+  because cross-region predictions are under-confident. Applying
+  ``theta`` to a non-qualified team (for example inside M48b's
+  expected probabilities for a cross map) is an extrapolation; in the
+  current corpus that case cannot arise because league maps are
+  same-region and ``theta`` cancels.
+  **M48b hook.** ``batched_expected_win_probability`` returns
+  ``sigma(s * (raw_elo_diff + region_strength_diff))`` per row as of
+  each row's own date (strict ``<``); M48b calls it on its past-map
+  rows to score results against expectation. Because feature modules
+  may not import sibling feature modules, M48b must either put its
+  residual builders in this module or compose them in
+  ``models._shared``.
 """
 
 from __future__ import annotations
@@ -195,6 +248,8 @@ _MAPS_REQUIRED = (
 REGION_COL = "region"
 INTERNATIONAL_REGION = "international"
 REGION_OFFSET_PRIOR_SD = 50.0
+REGION_STRENGTH_TAU_ALL = 40.0
+REGION_STRENGTH_TAU_SEASON = 30.0
 _ELO_SCALE = math.log(10) / 400.0
 _OFFSET_MAX_ITER = 100
 _OFFSET_TOL = 1e-10
@@ -279,6 +334,110 @@ class RegionOffsets:
     pair_maps: dict[str, int]
     pair_matches: dict[str, int]
     components: tuple[tuple[str, ...], ...]
+    is_connected: bool
+    n_iter: int
+
+
+@dataclass(frozen=True)
+class RegionStrength:
+    """As-of hierarchical region strength plus connectivity diagnostics.
+
+    The M48 estimator result: effective query-season region offsets,
+    their posterior uncertainty and shrinkage, effective map counts,
+    and the M47.5 region-graph connectivity block.
+
+    Args:
+        date: The as-of cutoff string.
+        season: Query calendar year.
+        tau_all: All-time region prior SD in Elo points.
+        tau_season: Region-season deviation prior SD in Elo points.
+        offsets: Effective query-season offsets per region.
+        all_time: Fitted all-time offsets per region.
+        season_deviation: Fitted query-season deviations per region.
+        posterior_sd: Posterior SD of theta per region.
+        prior_sd_combined: Combined prior SD per region.
+        shrinkage: Shrinkage per region.
+        n_eff: Effective map counts over all seasons per region.
+        n_eff_season: Effective map counts over the query season.
+        n_cross_maps: Cross-region map count before the cutoff.
+        n_cross_matches: Cross-region match count before the cutoff.
+        maps_by_region: Cross map appearances per region.
+        pair_maps_by_season: Cross map counts by season and pair.
+        pair_matches_by_season: Cross match counts by season and pair.
+        components: Region-graph connected components.
+        main_component: The main component tuple or None.
+        gated_regions: Sorted gated regions tuple.
+        is_connected: Whether the region graph is connected.
+        n_iter: Newton iteration count.
+
+    Returns:
+        Nothing (a frozen dataclass instance constructed by the
+            estimator callers).
+
+    Raises:
+        Nothing (a frozen dataclass with no validation).
+
+    Attributes:
+        date: The as-of cutoff, exactly as passed in (original string).
+        season: The query season (calendar year of the cutoff).
+        tau_all: The all-time region prior SD in Elo points.
+        tau_season: The region-season deviation prior SD in Elo points.
+        offsets: Query-season effective offsets ``theta_r`` in Elo
+            points; gated regions are exactly ``0.0``.
+        all_time: Fitted all-time offsets ``a_r`` (``0.0`` when
+            ``tau_all == 0``).
+        season_deviation: Fitted query-season deviations
+            ``b_{r, season}`` (``0.0`` when the parameter is absent).
+        posterior_sd: Posterior SD of ``theta_r`` in Elo points, or
+            ``None`` for gated or no-parameter regions.
+        prior_sd_combined: Combined prior SD per region
+            (``sqrt(tau_all^2 + tau_season^2)`` when a query-season
+            deviation parameter exists, else ``tau_all``).
+        shrinkage: ``1 - posterior_sd^2 / prior_sd_combined^2`` per
+            region, or ``None`` when ``posterior_sd`` is ``None``.
+        n_eff: ``4 * sum p_i(1 - p_i)`` over all seasons for each
+            region, with ``p`` at the MAP.
+        n_eff_season: The same sum over query-season maps only.
+        n_cross_maps: Number of cross-region maps dated strictly
+            before the cutoff.
+        n_cross_matches: Number of distinct matches among those maps.
+        maps_by_region: Cross-region map appearances per known league
+            region.
+        pair_maps_by_season: Season string -> unordered region pair
+            ``"a|b"`` -> map count.
+        pair_matches_by_season: Season string -> unordered region pair
+            ``"a|b"`` -> match count.
+        components: Connected components of the region graph.
+        main_component: The selected main component (sorted tuple) or
+            ``None`` when tied/empty.
+        gated_regions: Sorted regions outside the main component
+            (all regions when there is no main component).
+        is_connected: Whether the region graph has at most one
+            connected component.
+        n_iter: Newton iterations used by the fit (``0`` when nothing
+            was fitted).
+    """
+
+    date: str
+    season: int
+    tau_all: float
+    tau_season: float
+    offsets: dict[str, float]
+    all_time: dict[str, float]
+    season_deviation: dict[str, float]
+    posterior_sd: dict[str, float | None]
+    prior_sd_combined: dict[str, float]
+    shrinkage: dict[str, float | None]
+    n_eff: dict[str, float]
+    n_eff_season: dict[str, float]
+    n_cross_maps: int
+    n_cross_matches: int
+    maps_by_region: dict[str, int]
+    pair_maps_by_season: dict[str, dict[str, int]]
+    pair_matches_by_season: dict[str, dict[str, int]]
+    components: tuple[tuple[str, ...], ...]
+    main_component: tuple[str, ...] | None
+    gated_regions: tuple[str, ...]
     is_connected: bool
     n_iter: int
 
@@ -1649,3 +1808,855 @@ def batched_region_offset_adjustment(
         offsets = fits[row_date]
         out[i] = offsets[r1] - offsets[r2]
     return out
+
+
+def _validate_tau(value, name: str) -> float:
+    """Validate a hierarchical region-strength prior SD (tau).
+
+    The prior SDs are Gaussian standard deviations in Elo points. Each
+    must be a finite real ``>= 0`` (``0.0`` drops the corresponding
+    parameter block). Bools and non-real values are rejected.
+
+    Args:
+        value: The proposed prior SD. Any real number is coerced to
+            ``float``, except bools (rejected).
+        name: The parameter name inserted into the error message.
+
+    Returns:
+        ``value`` as a non-negative finite ``float``.
+
+    Raises:
+        ValueError: If ``value`` is a bool, cannot be coerced to a
+            float, or is NaN, infinite, or negative.
+    """
+    if type(value) is bool or isinstance(value, np.bool_):
+        raise ValueError(
+            f"{name} must be a non-negative finite real, got {value!r}"
+        )
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"{name} must be a non-negative finite real, got {value!r}"
+        ) from exc
+    if not math.isfinite(result) or result < 0.0:
+        raise ValueError(
+            f"{name} must be a non-negative finite real, got {value!r}"
+        )
+    return result
+
+
+def _season_of(timestamps: np.ndarray | pd.Series) -> np.ndarray:
+    """Return the calendar year of each timestamp as an int array.
+
+    Season is the calendar year of a map's date (or of the query date),
+    not the ``season`` column: rows passed to the batched path do not
+    carry ``season`` and VCT seasons run Jan-Oct inside one calendar
+    year.
+
+    Args:
+        timestamps: Parsed datetime values (a numpy datetime64 array or
+            a pandas Series of timestamps).
+
+    Returns:
+        An integer numpy array of calendar years aligned to
+        ``timestamps``.
+
+    Raises:
+        ValueError: If a timestamp cannot be converted to a datetime
+            (propagated from ``pandas.DatetimeIndex``).
+    """
+    return pd.DatetimeIndex(timestamps).year.to_numpy(dtype=int)
+
+
+def _fit_hierarchical_offsets(
+    sub: pd.DataFrame,
+    region_list: list[str],
+    seasons: np.ndarray,
+    query_season: int,
+    tau_all: float,
+    tau_season: float,
+) -> dict:
+    """Fit the hierarchical ridge Bradley-Terry region offsets.
+
+    Minimises the penalised NLL over an all-time region offset
+    ``a_r ~ N(0, tau_all^2)`` and a region-season deviation
+    ``b_{r,y} ~ N(0, tau_season^2)`` on the cross-region rows ``sub``:
+
+    ``sum_i NLL(y_i, sigma(s * (d_i + a[r1] + b[r1, y_i] - a[r2]
+    - b[r2, y_i]))) + sum_r a_r^2/(2 tau_all^2) + sum_{r,y}
+    b_{r,y}^2/(2 tau_season^2)`` with ``s = ln(10)/400``. Newton's
+    method starts from all zeros and stops at ``max|step| < 1e-10``
+    within 100 iterations. The returned ``theta`` is the ungated
+    effective offset ``a_r + b_{r, query_season}`` (with ``b = 0`` when
+    the query-season parameter is absent). The posterior Hessian at the
+    MAP gives ``posterior_sd[r] = sqrt(m_r^T H^-1 m_r)`` where ``m_r``
+    selects ``a_r + b_{r, query_season}``.
+
+    Args:
+        sub: Cross-region map rows with columns ``r1``, ``r2``, ``y``
+            and ``d`` (a date-filtered slice of the cross-region
+            table).
+        region_list: The sorted known league regions defining the
+            vector order.
+        seasons: Integer calendar-year array aligned to ``sub``.
+        query_season: The query (cutoff) calendar year.
+        tau_all: Validated all-time prior SD (``0.0`` drops ``a``).
+        tau_season: Validated season-deviation prior SD (``0.0`` drops
+            ``b``).
+
+    Returns:
+        A dict with keys ``theta`` (``np.ndarray`` of length
+        ``len(region_list)``), ``a``, ``b_query``, ``posterior_sd``
+        (list of ``float`` or ``None``), ``n_eff``,
+        ``n_eff_season`` and ``n_iter``. With no parameters, no rows
+        or an empty region list, the arrays are zeros,
+        ``posterior_sd`` entries are ``None`` and ``n_iter`` is ``0``.
+
+    Raises:
+        ValueError: If Newton's method does not converge within 100
+            iterations; if ``sub`` names a region absent from
+            ``region_list``; or if ``seasons`` is not aligned to
+            ``sub``.
+    """
+    n_regions = len(region_list)
+    zeros = np.zeros(n_regions, dtype=float)
+    no_sd: list[float | None] = [None for _ in region_list]
+    zero_n = np.zeros(n_regions, dtype=float)
+    seasons_arr = np.asarray(seasons, dtype=int)
+    if seasons_arr.shape[0] != len(sub):
+        raise ValueError(
+            "seasons must be aligned to the cross-region rows"
+        )
+    if (
+        n_regions == 0
+        or len(sub) == 0
+        or (tau_all == 0.0 and tau_season == 0.0)
+    ):
+        return {
+            "theta": zeros,
+            "a": zeros.copy(),
+            "b_query": zeros.copy(),
+            "posterior_sd": no_sd,
+            "n_eff": zero_n,
+            "n_eff_season": zero_n.copy(),
+            "n_iter": 0,
+        }
+    index = {region: i for i, region in enumerate(region_list)}
+    try:
+        r1_idx = sub["r1"].map(index).to_numpy(dtype=int)
+        r2_idx = sub["r2"].map(index).to_numpy(dtype=int)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "cross-region map names a region absent from region_list"
+        ) from exc
+    n_rows = len(sub)
+    unique_seasons = sorted({int(value) for value in seasons_arr})
+    params: list[tuple[str, object]] = []
+    a_index: dict[str, int] = {}
+    if tau_all > 0.0:
+        for region in region_list:
+            a_index[region] = len(params)
+            params.append(("a", region))
+    b_index: dict[tuple[str, int], int] = {}
+    if tau_season > 0.0:
+        for year in unique_seasons:
+            for region in region_list:
+                b_index[(region, year)] = len(params)
+                params.append(("b", (region, year)))
+    n_params = len(params)
+    design = np.zeros((n_rows, n_params), dtype=float)
+    if tau_all > 0.0:
+        positions = np.arange(n_rows)
+        design[positions, r1_idx] += 1.0
+        design[positions, r2_idx] -= 1.0
+    if tau_season > 0.0:
+        for i in range(n_rows):
+            year = int(seasons_arr[i])
+            design[i, b_index[(region_list[r1_idx[i]], year)]] += 1.0
+            design[i, b_index[(region_list[r2_idx[i]], year)]] -= 1.0
+    prior_precision = np.zeros(n_params, dtype=float)
+    for position, (kind, _key) in enumerate(params):
+        if kind == "a":
+            prior_precision[position] = 1.0 / (tau_all * tau_all)
+        else:
+            prior_precision[position] = 1.0 / (
+                tau_season * tau_season
+            )
+    diffs = sub["d"].to_numpy(dtype=float)
+    outcomes = sub["y"].to_numpy(dtype=float)
+    values = np.zeros(n_params, dtype=float)
+    n_iter = 0
+    converged = False
+    for iteration in range(1, _OFFSET_MAX_ITER + 1):
+        logits = _ELO_SCALE * (diffs + design @ values)
+        probs = _sigmoid_array(logits)
+        grad = _ELO_SCALE * (design.T @ (probs - outcomes))
+        grad = grad + prior_precision * values
+        weights = probs * (1.0 - probs)
+        hess = (_ELO_SCALE ** 2) * (
+            design.T @ (design * weights[:, None])
+        )
+        hess = hess + np.diag(prior_precision)
+        step = np.linalg.solve(hess, grad)
+        values = values - step
+        n_iter = iteration
+        if float(np.max(np.abs(step))) < _OFFSET_TOL:
+            converged = True
+            break
+    if not converged:
+        raise ValueError(
+            "region strength Newton fit did not converge within "
+            f"{_OFFSET_MAX_ITER} iterations"
+        )
+    logits = _ELO_SCALE * (diffs + design @ values)
+    probs = _sigmoid_array(logits)
+    weights = probs * (1.0 - probs)
+    hess = (_ELO_SCALE ** 2) * (
+        design.T @ (design * weights[:, None])
+    )
+    hess = hess + np.diag(prior_precision)
+    inv_hess = np.linalg.inv(hess)
+    a_values = np.zeros(n_regions, dtype=float)
+    b_values = np.zeros(n_regions, dtype=float)
+    posterior_sd: list[float | None] = []
+    for i, region in enumerate(region_list):
+        selector = np.zeros(n_params, dtype=float)
+        has_param = False
+        if region in a_index:
+            a_values[i] = float(values[a_index[region]])
+            selector[a_index[region]] = 1.0
+            has_param = True
+        key = (region, int(query_season))
+        if key in b_index:
+            b_values[i] = float(values[b_index[key]])
+            selector[b_index[key]] = 1.0
+            has_param = True
+        if not has_param:
+            posterior_sd.append(None)
+            continue
+        variance = float(selector @ inv_hess @ selector)
+        variance = max(variance, 0.0)
+        posterior_sd.append(math.sqrt(variance))
+    theta = a_values + b_values
+    contribution = 4.0 * probs * (1.0 - probs)
+    n_eff = np.zeros(n_regions, dtype=float)
+    n_eff_season = np.zeros(n_regions, dtype=float)
+    query_rows = seasons_arr == int(query_season)
+    for i in range(n_rows):
+        value = float(contribution[i])
+        n_eff[r1_idx[i]] += value
+        n_eff[r2_idx[i]] += value
+        if query_rows[i]:
+            n_eff_season[r1_idx[i]] += value
+            n_eff_season[r2_idx[i]] += value
+    return {
+        "theta": theta,
+        "a": a_values,
+        "b_query": b_values,
+        "posterior_sd": posterior_sd,
+        "n_eff": n_eff,
+        "n_eff_season": n_eff_season,
+        "n_iter": n_iter,
+    }
+
+
+def _main_component(
+    components: tuple[tuple[str, ...], ...], sub: pd.DataFrame
+) -> tuple[str, ...] | None:
+    """Select the main region-graph component under the D3 tie rules.
+
+    The main component is the one with the most regions; a tie goes to
+    the component with the most cross-region maps touching its regions
+    (each map counted once); a remaining tie yields ``None``.
+
+    Args:
+        components: Connected components of the region graph (sorted
+            tuples of sorted region names).
+        sub: The cutoff's cross-region map rows (needs ``r1``/``r2``).
+
+    Returns:
+        The sorted main-component tuple, or ``None`` when there is no
+        component or the top candidates tie on both regions and cross
+        maps.
+
+    Raises:
+        KeyError: If ``sub`` is non-empty and lacks ``r1``/``r2``.
+    """
+    if not components:
+        return None
+    best_size = max(len(component) for component in components)
+    candidates = [
+        component
+        for component in components
+        if len(component) == best_size
+    ]
+    if len(candidates) == 1:
+        return tuple(candidates[0])
+    if sub is None or len(sub) == 0:
+        map_counts = [0 for _ in candidates]
+    else:
+        r1 = sub["r1"]
+        r2 = sub["r2"]
+        map_counts = []
+        for component in candidates:
+            members = set(component)
+            touching = (
+                r1.isin(members) | r2.isin(members)
+            )
+            map_counts.append(int(touching.sum()))
+    best_maps = max(map_counts)
+    winners = [
+        component
+        for component, count in zip(candidates, map_counts)
+        if count == best_maps
+    ]
+    if len(winners) == 1:
+        return tuple(winners[0])
+    return None
+
+
+def _region_strength_from_cross(
+    date: str,
+    query: pd.Timestamp,
+    cross: pd.DataFrame,
+    cross_dates: np.ndarray | None,
+    region_list: list[str],
+    tau_all: float,
+    tau_season: float,
+) -> RegionStrength:
+    """Build an as-of ``RegionStrength`` from the cross-region table.
+
+    The shared core of the single-row and batched paths: filters the
+    cross-region table to maps dated strictly before ``query``, fits
+    the hierarchical offsets, applies the main-component connectivity
+    gate, and assembles the diagnostics and connectivity block.
+
+    Args:
+        date: The original cutoff string stored on the result.
+        query: The parsed cutoff timestamp (strict ``<`` filter).
+        cross: The all-dates cross-region map table from
+            :func:`_cross_region_maps`.
+        cross_dates: Parsed dates aligned to ``cross`` (or ``None``
+            when ``cross`` is empty).
+        region_list: The sorted known league regions.
+        tau_all: Validated all-time prior SD.
+        tau_season: Validated season-deviation prior SD.
+
+    Returns:
+        A :class:`RegionStrength` for the cutoff.
+
+    Raises:
+        ValueError: If a cross-region row names an unknown region, the
+            seasons are misaligned, or the Newton fit does not
+            converge (propagated from
+            :func:`_fit_hierarchical_offsets`).
+        KeyError: If ``cross`` lacks ``r1``/``r2``/``y``/``d`` or the
+            match id column.
+    """
+    season = int(query.year)
+    if cross.empty or cross_dates is None:
+        sub = cross.iloc[0:0].reset_index(drop=True)
+        sub_seasons = np.zeros(0, dtype=int)
+    else:
+        mask = cross_dates < query.to_datetime64()
+        sub = cross.loc[mask].reset_index(drop=True)
+        sub_seasons = _season_of(cross_dates[mask])
+    fit = _fit_hierarchical_offsets(
+        sub,
+        region_list,
+        sub_seasons,
+        season,
+        tau_all,
+        tau_season,
+    )
+    maps_by_region = {region: 0 for region in region_list}
+    raw_pair_maps: dict[int, dict[str, int]] = {}
+    raw_pair_matches: dict[int, dict[str, set]] = {}
+    pairs: set[tuple[str, str]] = set()
+    for i, row in enumerate(sub.itertuples(index=False)):
+        r1 = row.r1
+        r2 = row.r2
+        maps_by_region[r1] = maps_by_region.get(r1, 0) + 1
+        maps_by_region[r2] = maps_by_region.get(r2, 0) + 1
+        a, b = (r1, r2) if r1 < r2 else (r2, r1)
+        key = f"{a}|{b}"
+        year = int(sub_seasons[i])
+        season_maps = raw_pair_maps.setdefault(year, {})
+        season_maps[key] = season_maps.get(key, 0) + 1
+        season_matches = raw_pair_matches.setdefault(year, {})
+        season_matches.setdefault(key, set()).add(row.match_id)
+        pairs.add((a, b))
+    pair_maps_by_season = {
+        str(year): dict(sorted(counts.items()))
+        for year, counts in sorted(raw_pair_maps.items())
+    }
+    pair_matches_by_season = {
+        str(year): {key: len(ids) for key, ids in sorted(ids_map.items())}
+        for year, ids_map in sorted(raw_pair_matches.items())
+    }
+    components = (
+        _region_components(region_list, pairs) if region_list else ()
+    )
+    main_component = _main_component(components, sub)
+    if not region_list:
+        gated_regions: tuple[str, ...] = ()
+    elif main_component is None:
+        gated_regions = tuple(sorted(region_list))
+    else:
+        main_set = set(main_component)
+        gated_regions = tuple(
+            sorted(r for r in region_list if r not in main_set)
+        )
+    gated_set = set(gated_regions)
+    offsets: dict[str, float] = {}
+    all_time: dict[str, float] = {}
+    season_deviation: dict[str, float] = {}
+    posterior_sd: dict[str, float | None] = {}
+    prior_combined: dict[str, float] = {}
+    shrinkage: dict[str, float | None] = {}
+    n_eff: dict[str, float] = {}
+    n_eff_season: dict[str, float] = {}
+    has_query_b = tau_season > 0.0 and int(season) in {
+        int(value) for value in sub_seasons
+    }
+    combined_sd = (
+        math.sqrt(tau_all * tau_all + tau_season * tau_season)
+        if has_query_b
+        else tau_all
+    )
+    for i, region in enumerate(region_list):
+        offsets[region] = (
+            0.0
+            if region in gated_set
+            else float(fit["theta"][i])
+        )
+        all_time[region] = float(fit["a"][i])
+        season_deviation[region] = float(fit["b_query"][i])
+        prior_combined[region] = float(combined_sd)
+        if region in gated_set:
+            posterior_sd[region] = None
+            shrinkage[region] = None
+        else:
+            sd_value = fit["posterior_sd"][i]
+            posterior_sd[region] = sd_value
+            if sd_value is None or combined_sd <= 0.0:
+                shrinkage[region] = None
+            else:
+                shrinkage[region] = float(
+                    1.0 - (sd_value * sd_value)
+                    / (combined_sd * combined_sd)
+                )
+        n_eff[region] = float(fit["n_eff"][i])
+        n_eff_season[region] = float(fit["n_eff_season"][i])
+    return RegionStrength(
+        date=date,
+        season=season,
+        tau_all=float(tau_all),
+        tau_season=float(tau_season),
+        offsets=offsets,
+        all_time=all_time,
+        season_deviation=season_deviation,
+        posterior_sd=posterior_sd,
+        prior_sd_combined=prior_combined,
+        shrinkage=shrinkage,
+        n_eff=n_eff,
+        n_eff_season=n_eff_season,
+        n_cross_maps=len(sub),
+        n_cross_matches=int(
+            sub[asof.MATCH_ID_COL].nunique() if not sub.empty else 0
+        ),
+        maps_by_region=dict(sorted(maps_by_region.items())),
+        pair_maps_by_season=pair_maps_by_season,
+        pair_matches_by_season=pair_matches_by_season,
+        components=components,
+        main_component=main_component,
+        gated_regions=gated_regions,
+        is_connected=len(components) <= 1,
+        n_iter=int(fit["n_iter"]),
+    )
+
+
+def region_strength_as_of(
+    date: str,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    *,
+    tau_all: float = REGION_STRENGTH_TAU_ALL,
+    tau_season: float = REGION_STRENGTH_TAU_SEASON,
+    k: float = DEFAULT_K,
+    initial_rating: float = INITIAL_RATING,
+) -> RegionStrength:
+    """Return the as-of hierarchical region strength for one cutoff.
+
+    Validates the inputs, builds the static team league regions and the
+    all-dates cross-region map table, then delegates to
+    :func:`_region_strength_from_cross` (no memo cache). With no
+    ``region`` column or fewer than two league regions it returns an
+    empty :class:`RegionStrength` (empty dicts, zero counts,
+    ``components=()``, ``main_component=None``, ``is_connected=True``,
+    ``n_iter=0``).
+
+    Args:
+        date: The as-of cutoff; cross-region maps dated equal to or
+            after this are excluded (strict ``<``).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        tau_all: All-time region prior SD in Elo points (validated).
+        tau_season: Region-season deviation prior SD in Elo points
+            (validated).
+        k: The K-factor for the as-of Elo differentials (validated).
+        initial_rating: The starting rating (validated).
+
+    Returns:
+        A :class:`RegionStrength` for the cutoff.
+
+    Raises:
+        ValueError: If ``tau_all``/``tau_season``/``k``/
+            ``initial_rating`` is invalid; if the cutoff or a
+            cross-region date is null/unparseable/timezone-aware; if a
+            team spans multiple league regions; if completed matches
+            contain duplicate ids; if a league map has a null/tied
+            score; or if the Newton fit does not converge.
+        KeyError: If a table lacks a required column (propagated).
+        TypeError: If the query date is list-like (propagated).
+    """
+    tau_all_value = _validate_tau(tau_all, "tau_all")
+    tau_season_value = _validate_tau(tau_season, "tau_season")
+    k_value = _validate_k(k)
+    initial = _validate_initial_rating(initial_rating)
+    query = asof.parse_query_date(date)
+    season = int(query.year)
+    empty = RegionStrength(
+        date=date,
+        season=season,
+        tau_all=tau_all_value,
+        tau_season=tau_season_value,
+        offsets={},
+        all_time={},
+        season_deviation={},
+        posterior_sd={},
+        prior_sd_combined={},
+        shrinkage={},
+        n_eff={},
+        n_eff_season={},
+        n_cross_maps=0,
+        n_cross_matches=0,
+        maps_by_region={},
+        pair_maps_by_season={},
+        pair_matches_by_season={},
+        components=(),
+        main_component=None,
+        gated_regions=(),
+        is_connected=True,
+        n_iter=0,
+    )
+    if not _spans_multiple_league_regions(matches_df):
+        return empty
+    regions = team_league_regions(matches_df)
+    region_list = sorted(set(regions.values()))
+    if len(region_list) < 2:
+        return empty
+    cross = _cross_region_maps(
+        matches_df, maps_df, regions, k_value, initial
+    )
+    cross_dates = (
+        None
+        if cross.empty
+        else asof.parse_date_column(cross[asof.DATE_COL]).to_numpy()
+    )
+    return _region_strength_from_cross(
+        date,
+        query,
+        cross,
+        cross_dates,
+        region_list,
+        tau_all_value,
+        tau_season_value,
+    )
+
+
+def batched_region_strength_diff(
+    rows_df: pd.DataFrame,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    *,
+    tau_all: float = REGION_STRENGTH_TAU_ALL,
+    tau_season: float = REGION_STRENGTH_TAU_SEASON,
+    k: float = DEFAULT_K,
+    initial_rating: float = INITIAL_RATING,
+) -> np.ndarray:
+    """Return per-row hierarchical region-strength differences.
+
+    The batched sibling of the M48 ``region_strength_as_of`` estimator:
+    fast-paths to zeros when there are no rows, both taus are zero, or
+    the table is single-region (v1). Otherwise it builds the
+    cross-region table once, computes the shared core once per distinct
+    row date among the cross-region pairs (cached inside the call), and
+    writes ``theta[r1] - theta[r2]`` per row. Same-region, unknown and
+    gated rows are exactly ``0.0``.
+
+    Args:
+        rows_df: The row table; needs ``team1_id``, ``team2_id`` and
+            ``date`` columns. Row order is preserved in the output.
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        tau_all: All-time region prior SD in Elo points (validated).
+        tau_season: Region-season deviation prior SD in Elo points
+            (validated).
+        k: The K-factor for the as-of Elo differentials (validated).
+        initial_rating: The starting rating (validated).
+
+    Returns:
+        A ``(n,)`` numpy array of ``float`` differences in Elo points.
+
+    Raises:
+        KeyError: If a table lacks a required column (propagated).
+        ValueError: If ``tau_all``/``tau_season``/``k``/
+            ``initial_rating`` is invalid; if any cross-pair row date
+            is null/unparseable/timezone-aware; or any fit error
+            propagated from the shared core.
+        TypeError: If a cross-pair row date is list-like (propagated).
+    """
+    tau_all_value = _validate_tau(tau_all, "tau_all")
+    tau_season_value = _validate_tau(tau_season, "tau_season")
+    k_value = _validate_k(k)
+    initial = _validate_initial_rating(initial_rating)
+    asof.require_columns(
+        rows_df,
+        (asof.TEAM1_ID_COL, asof.TEAM2_ID_COL, asof.DATE_COL),
+        "rows_df",
+    )
+    n_rows = len(rows_df)
+    out = np.zeros(n_rows, dtype=float)
+    if n_rows == 0:
+        return out
+    if tau_all_value == 0.0 and tau_season_value == 0.0:
+        return out
+    if not _spans_multiple_league_regions(matches_df):
+        return out
+    regions = team_league_regions(matches_df)
+    region_list = sorted(set(regions.values()))
+    if len(region_list) < 2:
+        return out
+    cross = _cross_region_maps(
+        matches_df, maps_df, regions, k_value, initial
+    )
+    cross_dates = (
+        None
+        if cross.empty
+        else asof.parse_date_column(cross[asof.DATE_COL]).to_numpy()
+    )
+    fits: dict = {}
+    team1_values = rows_df[asof.TEAM1_ID_COL].tolist()
+    team2_values = rows_df[asof.TEAM2_ID_COL].tolist()
+    date_values = rows_df[asof.DATE_COL].tolist()
+    for i in range(n_rows):
+        r1 = regions.get(team1_values[i])
+        r2 = regions.get(team2_values[i])
+        if r1 is None or r2 is None or r1 == r2:
+            continue
+        row_date = date_values[i]
+        if row_date not in fits:
+            query = asof.parse_query_date(row_date)
+            fits[row_date] = _region_strength_from_cross(
+                row_date,
+                query,
+                cross,
+                cross_dates,
+                region_list,
+                tau_all_value,
+                tau_season_value,
+            )
+        strength = fits[row_date]
+        gated = strength.gated_regions
+        if r1 in gated or r2 in gated:
+            continue
+        offsets = strength.offsets
+        out[i] = offsets[r1] - offsets[r2]
+    return out
+
+
+def cross_region_pair_mask(
+    rows_df: pd.DataFrame, matches_df: pd.DataFrame
+) -> np.ndarray:
+    """Return a boolean mask of cross-region team pairs per row.
+
+    A row is true only when both teams have a known league region and
+    those regions differ. Every entry is false when the matches table
+    has no ``region`` column or fewer than two league regions.
+
+    Args:
+        rows_df: The row table; needs ``team1_id`` and ``team2_id``.
+        matches_df: The materialised ``matches`` table.
+
+    Returns:
+        A ``(n,)`` boolean numpy array aligned to ``rows_df``.
+
+    Raises:
+        KeyError: If ``rows_df`` lacks ``team1_id``/``team2_id``, or
+            ``matches_df`` lacks a required column.
+        ValueError: If a team spans multiple league regions.
+    """
+    asof.require_columns(
+        rows_df,
+        (asof.TEAM1_ID_COL, asof.TEAM2_ID_COL),
+        "rows_df",
+    )
+    n_rows = len(rows_df)
+    mask = np.zeros(n_rows, dtype=bool)
+    if n_rows == 0 or not _spans_multiple_league_regions(matches_df):
+        return mask
+    regions = team_league_regions(matches_df)
+    team1_values = rows_df[asof.TEAM1_ID_COL].tolist()
+    team2_values = rows_df[asof.TEAM2_ID_COL].tolist()
+    for i in range(n_rows):
+        r1 = regions.get(team1_values[i])
+        r2 = regions.get(team2_values[i])
+        if r1 is not None and r2 is not None and r1 != r2:
+            mask[i] = True
+    return mask
+
+
+def batched_expected_win_probability(
+    rows_df: pd.DataFrame,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    *,
+    tau_all: float = REGION_STRENGTH_TAU_ALL,
+    tau_season: float = REGION_STRENGTH_TAU_SEASON,
+    k: float = DEFAULT_K,
+    initial_rating: float = INITIAL_RATING,
+) -> np.ndarray:
+    """Return per-row expected side-A win probabilities (M48b hook).
+
+    Computes ``sigma(s * (raw_elo_diff + region_strength_diff))`` per
+    row, with each term as of the row's own date (strict ``<``), where
+    ``s = ln(10)/400``. M48b calls this on its past-map rows to score
+    results against expectation.
+
+    Args:
+        rows_df: The row table; needs ``team1_id``, ``team2_id`` and
+            ``date``.
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        tau_all: All-time region prior SD in Elo points (validated).
+        tau_season: Region-season deviation prior SD in Elo points
+            (validated).
+        k: The K-factor for the as-of Elo differentials (validated).
+        initial_rating: The starting rating (validated).
+
+    Returns:
+        A ``(n,)`` numpy array of probabilities in ``(0, 1)``.
+
+    Raises:
+        KeyError: If a table lacks a required column (propagated).
+        ValueError: If any hyperparameter is invalid, a date is
+            unparseable, a league map has a null/tied score, or a fit
+            fails (propagated from :func:`batched_elo_differential` /
+            :func:`batched_region_strength_diff`).
+        TypeError: If a row date is list-like (propagated).
+    """
+    elo_diff = batched_elo_differential(
+        rows_df,
+        matches_df,
+        maps_df,
+        k=k,
+        initial_rating=initial_rating,
+    )
+    region_diff = batched_region_strength_diff(
+        rows_df,
+        matches_df,
+        maps_df,
+        tau_all=tau_all,
+        tau_season=tau_season,
+        k=k,
+        initial_rating=initial_rating,
+    )
+    return _sigmoid_array(_ELO_SCALE * (elo_diff + region_diff))
+
+
+def team_graph_summary(
+    date: str, matches_df: pd.DataFrame, maps_df: pd.DataFrame
+) -> dict:
+    """Summarise the as-of team-match graph connectivity (M47.5).
+
+    Nodes are teams in completed matches dated strictly before
+    ``date`` that have at least one finished map; edges are those
+    matches. Components come from :func:`_region_components` (generic
+    over strings). Region labels come from :func:`team_league_regions`;
+    teams with no league match count under ``"unknown"``.
+
+    Args:
+        date: The as-of cutoff (strict ``<``).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+
+    Returns:
+        A dict with ``n_teams``, ``n_edges_matches``, ``n_components``,
+        ``largest_component_size``, ``largest_component_regions``
+        (region -> team count) and ``n_isolated_components``.
+
+    Raises:
+        KeyError: If a table lacks a required column (propagated).
+        ValueError: If ``date`` or a match date is null/unparseable/
+            timezone-aware, or a team spans multiple league regions.
+        TypeError: If ``date`` is list-like (propagated).
+    """
+    asof.require_columns(matches_df, _MATCHES_REQUIRED, "matches_df")
+    asof.require_columns(maps_df, _MAPS_REQUIRED, "maps_df")
+    query = asof.parse_query_date(date)
+    completed = matches_df[
+        matches_df[asof.STATUS_COL] == asof.COMPLETED_STATUS
+    ]
+    if completed.empty:
+        selected = completed
+    else:
+        parsed = asof.parse_date_column(completed[asof.DATE_COL])
+        before = completed.loc[(parsed < query).to_numpy()]
+        finished_ids = set(
+            maps_df.loc[
+                maps_df[asof.WINNER_COL].notna(), asof.MATCH_ID_COL
+            ].tolist()
+        )
+        selected = before[
+            before[asof.MATCH_ID_COL].isin(finished_ids)
+        ]
+    team1_ids = selected[asof.TEAM1_ID_COL].dropna().tolist()
+    team2_ids = selected[asof.TEAM2_ID_COL].dropna().tolist()
+    teams = sorted(set(team1_ids) | set(team2_ids))
+    pairs: set[tuple[str, str]] = set()
+    for row in selected.itertuples(index=False):
+        team1 = getattr(row, asof.TEAM1_ID_COL)
+        team2 = getattr(row, asof.TEAM2_ID_COL)
+        if pd.isna(team1) or pd.isna(team2) or team1 == team2:
+            continue
+        a, b = (team1, team2) if team1 < team2 else (team2, team1)
+        pairs.add((a, b))
+    components = (
+        _region_components(teams, pairs) if teams else ()
+    )
+    largest: tuple[str, ...] | None = None
+    for component in components:
+        if largest is None or len(component) > len(largest):
+            largest = component
+    region_map = team_league_regions(matches_df)
+    largest_regions: dict[str, int] = {}
+    if largest is not None:
+        for team in largest:
+            region = region_map.get(team, "unknown")
+            largest_regions[region] = largest_regions.get(region, 0) + 1
+    return {
+        "n_teams": len(teams),
+        "n_edges_matches": len(selected),
+        "n_components": len(components),
+        "largest_component_size": (
+            len(largest) if largest is not None else 0
+        ),
+        "largest_component_regions": dict(
+            sorted(largest_regions.items())
+        ),
+        "n_isolated_components": int(
+            sum(1 for component in components if len(component) == 1)
+        ),
+    }
