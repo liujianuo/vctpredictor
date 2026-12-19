@@ -332,6 +332,20 @@ def test_build_matches_table_columns_and_values():
     }
 
 
+# series_stage is the last matches column, with a stage or None.
+def test_build_matches_table_series_stage():
+    m1 = _make_match("1", scores=[(13, 11)])
+    m1.series_stage = "Playoffs: Grand Final"
+    m2 = _make_match("2", scores=[(13, 11)])
+    df, _ = materialize.build_matches_table(
+        [m1, m2], region="emea"
+    )
+    assert list(df.columns)[-1] == "series_stage"
+    by_id = df.set_index("match_id")
+    assert by_id.loc["1", "series_stage"] == "Playoffs: Grand Final"
+    assert pd.isna(by_id.loc["2", "series_stage"])
+
+
 def test_build_matches_table_region_argument():
     # The region argument is written on every row; omitting it writes a
     # null region column.

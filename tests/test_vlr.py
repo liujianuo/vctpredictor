@@ -220,6 +220,35 @@ def test_parse_match_upcoming():
     assert m.event_name == "VCT 2026: EMEA Stage 2"
 
 
+# match_page_bo5.html carries a Grand Final series label.
+def test_parse_match_series_stage_bo5_grand_final():
+    m = vlr.parse_match(
+        (FIXTURES / "match_page_bo5.html").read_text(encoding="utf-8"),
+        "https://www.vlr.gg/742478/x",
+    )
+    assert m.series_stage == "Playoffs: Grand Final"
+
+
+# match_page.html carries a Group Stage series label.
+def test_parse_match_series_stage_group():
+    m = vlr.parse_match(MATCH_HTML, MATCH_URL)
+    assert m.series_stage == "Group Stage: Week 1"
+
+
+# match_page_upcoming.html carries an Upper Final series label.
+def test_parse_match_series_stage_upcoming():
+    m = vlr.parse_match(UPCOMING_HTML, UPCOMING_URL)
+    assert m.series_stage == "Playoffs: Upper Final"
+
+
+# A missing series element yields series_stage=None.
+def test_parse_match_series_stage_missing_is_none():
+    soup = BeautifulSoup(MATCH_HTML, "lxml")
+    soup.select_one(".match-header-event-series").decompose()
+    m = vlr.parse_match(str(soup), MATCH_URL)
+    assert m.series_stage is None
+
+
 def test_parse_match_rejects_non_match_page():
     with pytest.raises(vlr.VlrParseError):
         vlr.parse_match("<html><body>no match header here</body></html>", "https://www.vlr.gg/1/x")

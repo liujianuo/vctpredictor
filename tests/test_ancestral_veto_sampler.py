@@ -418,6 +418,49 @@ def _counting_uniform_stub_factory(call_state):
     return counting_stub
 
 
+def _recording_uniform_stub_factory(recorded):
+    """Build a uniform stub that records each acting team id.
+
+    Args:
+        recorded: A mutable list the returned closure appends the
+            acting team id to on every invocation.
+
+    Returns:
+        A stub closure matching the ``VetoStepPredictorFn`` contract
+        that records the acting id and returns a uniform distribution.
+
+    Raises:
+        Nothing.
+    """
+
+    def recording_stub(
+        acting_team_id, action, remaining_maps, date, matches_df, maps_df
+    ):
+        """Record the acting team id, then return a uniform distribution.
+
+        Args:
+            acting_team_id: The acting team's stable id to record.
+            action: The step's action (ignored).
+            remaining_maps: The sorted remaining-maps list the returned
+                distribution aligns to.
+            date: The as-of cutoff (ignored).
+            matches_df: The materialised matches table (ignored).
+            maps_df: The materialised maps table (ignored).
+
+        Returns:
+            A ``list`` of ``len(remaining_maps)`` equal ``float``
+            probabilities summing to approximately 1.
+
+        Raises:
+            Nothing.
+        """
+        recorded.append(acting_team_id)
+        n = len(remaining_maps)
+        return [1.0 / n] * n
+
+    return recording_stub
+
+
 def _assert_walk_shape(samples):
     """Assert every sampled sequence is structurally sane.
 
@@ -987,6 +1030,90 @@ def test_enumerate_returns_5040_sequences_all_formats():
         assert sum(s.sequence_probability for s in sequences) == pytest.approx(
             1.0
         )
+
+
+# Sample Bo5 Grand Final walks follow A A A B A B + decider.
+def test_sample_grand_final_bo5_actor_order():
+    matches_df, maps_df = _greedy_league_tables()
+    recorded = []
+    stub = _recording_uniform_stub_factory(recorded)
+    samples = sample_veto_sequences(
+        "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
+        {"ban": stub, "pick": stub},
+        n_samples=3,
+        rng=np.random.default_rng(0),
+        map_pool=POOL,
+        series_stage="Playoffs: Grand Final",
+    )
+    for seq in samples:
+        assert [a.team for a in seq.actions] == [
+            "A", "A", "A", "B", "A", "B", None
+        ]
+    assert recorded == ["A", "A", "A", "B", "A", "B"] * 3
+    _assert_walk_shape(samples)
+
+
+# All 5,040 enumerated Bo5 Grand Final walks follow the pattern.
+def test_enumerate_grand_final_bo5_actor_order():
+    matches_df, maps_df = _greedy_league_tables()
+    sequences = enumerate_veto_sequences(
+        "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
+        {"ban": _uniform_stub, "pick": _uniform_stub},
+        map_pool=POOL,
+        series_stage="Playoffs: Grand Final",
+    )
+    assert len(sequences) == 5040
+    for seq in sequences:
+        assert [a.team for a in seq.actions] == [
+            "A", "A", "A", "B", "A", "B", None
+        ]
+    total = sum(s.sequence_probability for s in sequences)
+    assert abs(total - 1.0) <= 1e-9
+
+
+# None and an explicit Lower Final label give identical samples.
+def test_sampler_default_stage_unchanged():
+    matches_df, maps_df = _greedy_league_tables()
+    none_samples = sample_veto_sequences(
+        "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
+        {"ban": _uniform_stub, "pick": _uniform_stub},
+        n_samples=5,
+        rng=np.random.default_rng(7),
+        map_pool=POOL,
+    )
+    lf_samples = sample_veto_sequences(
+        "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
+        {"ban": _uniform_stub, "pick": _uniform_stub},
+        n_samples=5,
+        rng=np.random.default_rng(7),
+        map_pool=POOL,
+        series_stage="Playoffs: Lower Final",
+    )
+    assert [s.to_dict() for s in none_samples] == [
+        s.to_dict() for s in lf_samples
+    ]
+
+
+# A non-string, non-None series_stage raises ValueError.
+def test_invalid_series_stage_raises():
+    matches_df, maps_df = _greedy_league_tables()
+    for bad in (5, ["x"]):
+        with pytest.raises(ValueError):
+            sample_veto_sequences(
+                "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
+                {"ban": _uniform_stub, "pick": _uniform_stub},
+                n_samples=1,
+                rng=np.random.default_rng(0),
+                map_pool=POOL,
+                series_stage=bad,
+            )
+        with pytest.raises(ValueError):
+            enumerate_veto_sequences(
+                "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
+                {"ban": _uniform_stub, "pick": _uniform_stub},
+                map_pool=POOL,
+                series_stage=bad,
+            )
 
 
 def test_enumerate_memoises_per_step_distributions():

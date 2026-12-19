@@ -349,7 +349,7 @@ class _StubPredictor:
         return self
 
     def predict(self, team_a, team_b, best_of, map_pool, as_of_date, *,
-                top_n, event_name=None):
+                top_n, event_name=None, series_stage=None):
         """Return the next canned result.
 
         Args:
@@ -360,6 +360,7 @@ class _StubPredictor:
             as_of_date: The shared as-of ISO string.
             top_n: The ``--top-n`` knob.
             event_name: The fixture's event string (P17b).
+            series_stage: The optional series-stage label (M47.1d).
 
         Returns:
             The next canned ``PredictionResult``, cycled.

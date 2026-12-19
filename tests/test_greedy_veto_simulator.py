@@ -419,6 +419,44 @@ def test_bo5_shape():
     ]
 
 
+# A Bo5 Grand Final uses the A A A B A B + decider actor order.
+def test_simulate_veto_grand_final_bo5_actor_order():
+    matches_df, maps_df = _league_tables()
+    out = simulate_veto(
+        "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
+        map_win_rate.DEFAULT_K, map_pool=POOL,
+        series_stage="Playoffs: Grand Final",
+    )
+    assert [a.team for a in out] == ["A", "A", "A", "B", "A", "B", None]
+    assert [a.action for a in out] == list(ACTION_SEQUENCES["Bo5"])
+
+
+# None stage behaves exactly like an explicit non-GF label.
+def test_simulate_veto_stage_none_matches_lower_final():
+    matches_df, maps_df = _league_tables()
+    none_out = simulate_veto(
+        "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
+        map_win_rate.DEFAULT_K, map_pool=POOL,
+    )
+    lf_out = simulate_veto(
+        "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
+        map_win_rate.DEFAULT_K, map_pool=POOL,
+        series_stage="Playoffs: Lower Final",
+    )
+    assert none_out == lf_out
+
+
+# Bo3 ignores a Grand Final stage label.
+def test_simulate_veto_bo3_ignores_grand_final_stage():
+    matches_df, maps_df = _league_tables()
+    out = simulate_veto(
+        "A", "B", "Bo3", QUERY_DATE, matches_df, maps_df,
+        map_win_rate.DEFAULT_K, map_pool=POOL,
+        series_stage="Playoffs: Grand Final",
+    )
+    assert [a.team for a in out] == ["A", "B", "A", "B", "A", "B", None]
+
+
 # --------------------------------------------------------------------------
 # plan#5d: determinism (no set/dict iteration-order reliance)
 # --------------------------------------------------------------------------

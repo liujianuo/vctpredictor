@@ -313,7 +313,7 @@ def _team_names():
 
 def _make_spec(match_id="1", *, best_of="Bo3", best_of_int=3,
                team_a_id="A", team_b_id="B", scheduled_at=None,
-               event="Example Event"):
+               event="Example Event", series_stage=None):
     """Build a synthetic :class:`FixtureSpec`.
 
     Args:
@@ -329,6 +329,7 @@ def _make_spec(match_id="1", *, best_of="Bo3", best_of_int=3,
             original "Example Event" so existing callers' behaviour is
             unchanged; the P7b fixture generator passes real-stage
             names for display realism).
+        series_stage: The optional vlr series-stage label (M47.1d).
 
     Returns:
         A frozen :class:`FixtureSpec` with the given fields.
@@ -346,6 +347,7 @@ def _make_spec(match_id="1", *, best_of="Bo3", best_of_int=3,
         best_of_int=best_of_int,
         team_a_id=team_a_id,
         team_b_id=team_b_id,
+        series_stage=series_stage,
     )
 
 
@@ -410,9 +412,9 @@ class _StubPredictor:
     Attributes:
         construction_kwargs: A list of the keyword dicts passed to each
             construction call (one entry per ``__call__`` invocation).
-        calls: A list of 7-tuples recording every ``predict`` call's
+        calls: A list of 8-tuples recording every ``predict`` call's
             ``(team_a, team_b, best_of, map_pool, as_of_date, top_n,
-            event_name)``.
+            event_name, series_stage)``.
     """
 
     def __init__(self, results=(), error=None):
@@ -469,7 +471,7 @@ class _StubPredictor:
         return self
 
     def predict(self, team_a, team_b, best_of, map_pool, as_of_date, *,
-                top_n, event_name=None):
+                top_n, event_name=None, series_stage=None):
         """Record one call and return the next canned result.
 
         Args:
@@ -481,6 +483,8 @@ class _StubPredictor:
             top_n: The ``--top-n`` knob.
             event_name: The fixture's event string (P17b; the export
                 always passes ``spec.event``).
+            series_stage: The fixture's optional series-stage label
+                (M47.1d).
 
         Returns:
             The next canned ``PredictionResult`` from ``results``,
@@ -494,7 +498,7 @@ class _StubPredictor:
         """
         self.calls.append(
             (team_a, team_b, best_of, map_pool, as_of_date, top_n,
-             event_name)
+             event_name, series_stage)
         )
         if self.error is not None:
             raise self.error

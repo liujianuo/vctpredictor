@@ -816,6 +816,58 @@ def test_zero_total_sequence_probability_raises(monkeypatch):
         )
 
 
+# M47.1d: predict_series_outcome_via_veto_marginalization forwards
+# series_stage to sample_veto_sequences.
+def test_series_stage_forwarded_to_sampler(monkeypatch):
+    import evaluation.veto_marginalized_series as vms
+
+    captured = {}
+
+    def capturing_sampler(*args, **kwargs):
+        """Capture forwarded kwargs and return one valid sample.
+
+        Args:
+            args: Positional sampler arguments (ignored).
+            kwargs: Keyword sampler arguments (stored).
+
+        Returns:
+            A single valid Bo3 ``SampledVetoSequence``.
+
+        Raises:
+            Nothing.
+        """
+        captured["kwargs"] = kwargs
+        actions = (
+            SampledVetoAction(0, "A", "ban", "Abyss", 0.5),
+            SampledVetoAction(1, "B", "ban", "Ascent", 0.5),
+            SampledVetoAction(2, "A", "pick", "Haven", 0.5),
+            SampledVetoAction(3, "B", "pick", "Lotus", 0.5),
+            SampledVetoAction(4, "A", "ban", "Split", 0.5),
+            SampledVetoAction(5, "B", "ban", "Summit", 0.5),
+            SampledVetoAction(6, None, "decider", "Sunset", 1.0),
+        )
+        return [
+            SampledVetoSequence(
+                "A", "B", "Bo3", QUERY_DATE, actions, 0.5
+            )
+        ]
+
+    monkeypatch.setattr(vms, "sample_veto_sequences", capturing_sampler)
+    matches_df, maps_df = _empty_tables()
+    vms.predict_series_outcome_via_veto_marginalization(
+        "A", "B", "Bo3", QUERY_DATE, matches_df, maps_df,
+        _fixed_map_model_fn,
+        {"ban": _first_sorted_stub, "pick": _first_sorted_stub},
+        n_samples=1,
+        rng=np.random.default_rng(0),
+        map_pool=POOL,
+        series_stage="Playoffs: Grand Final",
+    )
+    assert captured["kwargs"]["series_stage"] == (
+        "Playoffs: Grand Final"
+    )
+
+
 # --------------------------------------------------------------------------
 # plan#13: integration with real fitted models (skip-guarded)
 # --------------------------------------------------------------------------

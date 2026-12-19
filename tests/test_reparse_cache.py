@@ -96,6 +96,21 @@ def test_reparse_restores_ids_and_reports_missing_and_failed(
     assert untouched3 is not None and untouched3.to_dict() == match3_before
 
 
+# Reparse backfills series_stage from cached page HTML.
+def test_reparse_backfills_series_stage(tmp_path):
+    db_path = str(tmp_path / "cache.sqlite3")
+    match = _parse("https://www.vlr.gg/1/x")
+    match.series_stage = None
+    cache.set_cached_page(match.url, MATCH_HTML, db_path)
+    cache.set_cached_match(match, db_path)
+    summary = vlr.reparse_cached_matches(db_path)
+    assert summary.reparsed == 1
+    assert summary.failed == 0
+    restored = cache.get_cached_match("1", db_path)
+    assert restored is not None
+    assert restored.series_stage == "Group Stage: Week 1"
+
+
 def test_driver_exit_codes(tmp_path, monkeypatch):
     # Exit 2 for an empty cache; 0 for a clean run and for a
     # missing-page-only run; 1 when any match fails.

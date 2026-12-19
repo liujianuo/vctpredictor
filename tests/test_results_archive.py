@@ -271,6 +271,55 @@ def test_nan_and_numpy_values_become_json_native():
     json.loads(text)
 
 
+# Optional series_stage is emitted when present in the source table.
+def test_archive_emits_series_stage_when_present():
+    matches = _matches_df()
+    matches["series_stage"] = [
+        "Playoffs: Lower Final",
+        "Playoffs: Grand Final",
+    ]
+    payload = ra.build_archive_payload(
+        matches,
+        _maps_df(),
+        _veto_df(),
+        _abbrev(),
+        match_ids=["100", "200"],
+        source=_source(),
+        no_forecast_notes={},
+    )
+    rows = {row["match_id"]: row for row in payload["matches"]}
+    assert rows["100"]["series_stage"] == "Playoffs: Grand Final"
+    assert rows["200"]["series_stage"] == "Playoffs: Lower Final"
+    parsed = ra.parse_archive(json.loads(ra.serialize_archive(payload)))
+    assert list(parsed.matches_df["series_stage"]) == [
+        "Playoffs: Grand Final",
+        "Playoffs: Lower Final",
+    ]
+
+
+# Absent series_stage is omitted from the payload entirely.
+def test_archive_omits_series_stage_when_absent():
+    payload = _payload()
+    assert all("series_stage" not in row for row in payload["matches"])
+    assert "series_stage" not in ra.serialize_archive(payload)
+
+
+# Parsing the committed archive fills series_stage with None.
+def test_parse_archive_without_series_stage_fills_none():
+    archive = ra.read_archive("data/v1/results_archive.json")
+    assert archive is not None
+    assert "series_stage" in archive.matches_df.columns
+    assert archive.matches_df["series_stage"].isna().all()
+
+
+# A non-string, non-null series_stage is rejected on parse.
+def test_parse_archive_rejects_non_str_series_stage():
+    payload = _payload()
+    payload["matches"][0]["series_stage"] = 5
+    with pytest.raises(ValueError, match="series_stage"):
+        ra.parse_archive(payload)
+
+
 def test_parse_rejects_wrong_schema():
     # archive_schema must be 1.
     payload = _payload()

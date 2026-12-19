@@ -223,6 +223,7 @@ def test_match_to_fixture_upcoming_exact_record():
         "team_a_name": "FUT Esports",
         "team_b_name": "Karmine Corp",
         "url": UPCOMING_URL,
+        "series_stage": "Playoffs: Upper Final",
     }
 
 

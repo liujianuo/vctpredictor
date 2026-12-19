@@ -191,7 +191,13 @@ defaulted constant — every row gets `config.region` (`"emea"`), which
 M47 will replace with per-event regions. `labels.parquet` and
 `splits.parquet` carry the same two columns as their own trailing
 columns, attached by `match_id` so later milestones can filter and group
-by season/region without re-parsing event names.
+by season/region without re-parsing event names. Since M47.1d `matches`
+also carries a trailing `series_stage` column: the whitespace-normalised
+stage label parsed from the match header's
+`.match-header-event-series` element (e.g. `Playoffs: Grand Final`), or
+`null` when absent. Existing caches backfill it offline via
+`python -m drivers.reparse_cache` (no network access); the scraped
+upcoming-fixture records carry the same optional key.
 
 ### 3.2 Label distribution
 
@@ -222,6 +228,14 @@ exactly: 94 Bo3 matches at 4 bans plus 2 Bo5 matches at 2 bans gives 380, and 94
 at 2 picks plus 2 at 4 picks gives 196, with 96 deciders. Parsers fail loudly on
 unrecognised phrasing rather than skipping an action, and are covered by
 real-HTML fixture suites for Bo1, Bo3 and Bo5 formats and for phrasing variants.
+
+Actor order is not always strict alternation. A Bo5 played as a playoff Grand
+Final uses the upper-bracket advantage order `A A A B A B` plus the decider,
+with team1 (`team_a`) as A; every other format and stage keeps strict
+alternation (`A B A B A B` plus the decider). The corpus contains 11 Bo5 Grand
+Finals and 11 Bo5 Lower Finals in `world2026` (and every Bo5 is one or the
+other); all 11 Grand Finals act `A A A B A B` with team1 = A, while every
+Lower Final alternates.
 
 ### 3.4 Score-parser hardening
 

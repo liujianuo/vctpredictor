@@ -184,6 +184,26 @@ def test_match_overwrite_updates(tmp_path):
     assert got.url == "https://www.vlr.gg/1/new-url"
 
 
+# Match.series_stage round-trips through cache serialization.
+def test_match_series_stage_round_trip(tmp_path):
+    db = tmp_path / "c.sqlite3"
+    match = make_match()
+    match.series_stage = "Playoffs: Grand Final"
+    cache.set_cached_match(match, db_path=db)
+    got = cache.get_cached_match(match.match_id, db_path=db)
+    assert got == match
+    assert got.series_stage == "Playoffs: Grand Final"
+
+
+# Older cached dicts without series_stage load as None.
+def test_match_from_dict_without_series_stage_is_none():
+    data = make_match().to_dict()
+    assert data["series_stage"] is None
+    del data["series_stage"]
+    match = Match.from_dict(data)
+    assert match.series_stage is None
+
+
 def test_list_cached_match_ids_empty_db(tmp_path):
     # A fresh cache has no matches: the bulk id listing returns an
     # empty list rather than raising.

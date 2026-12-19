@@ -107,7 +107,7 @@ class _NonStageRaisingPredictor(_StubPredictor):
     """
 
     def predict(self, team_a, team_b, best_of, map_pool, as_of_date, *,
-                top_n, event_name=None):
+                top_n, event_name=None, series_stage=None):
         """Raise the event-stage ValueError for non-Stage events.
 
         Args:
@@ -119,6 +119,7 @@ class _NonStageRaisingPredictor(_StubPredictor):
             top_n: The ``--top-n`` knob (forwarded).
             event_name: The fixture's event string; a non-blank value
                 lacking a ``"Stage"`` token raises.
+            series_stage: The optional series-stage label (M47.1d).
 
         Returns:
             The parent's next canned result for Stage-tagged events.
@@ -134,7 +135,7 @@ class _NonStageRaisingPredictor(_StubPredictor):
             )
         return super().predict(
             team_a, team_b, best_of, map_pool, as_of_date, top_n=top_n,
-            event_name=event_name,
+            event_name=event_name, series_stage=series_stage,
         )
 
 
@@ -1356,14 +1357,16 @@ def test_main_end_to_end_writes_and_records_calls(tmp_path, monkeypatch):
     assert "bootstrap_models" not in ctor
     assert len(stub.calls) == 2
     for call in stub.calls:
-        team_a, team_b, best_of, map_pool, as_of_date, top_n, event_name = (
-            call
-        )
+        (
+            team_a, team_b, best_of, map_pool, as_of_date, top_n,
+            event_name, series_stage,
+        ) = call
         assert (team_a, team_b, best_of) == ("A", "B", "Bo3")
         assert map_pool is None
         assert as_of_date == "2026-09-01T00:00:00"
         assert top_n == 7
         assert event_name == "Example Event"
+        assert series_stage is None
 
     artifact_path = tmp_path / "v1" / "predictions.json"
     assert artifact_path.exists()
@@ -1378,6 +1381,67 @@ def test_main_end_to_end_writes_and_records_calls(tmp_path, monkeypatch):
         "ci_level": 0.8,
         "top_n": 7,
     }
+
+
+# The optional series_stage key is parsed and normalised.
+def test_parse_fixture_record_series_stage_optional():
+    base = {
+        "match_id": "1",
+        "event": "VCT 2026: EMEA Stage 2",
+        "scheduled_at": "2026-09-13T10:00:00",
+        "best_of": "Bo5",
+        "team_a_id": "A",
+        "team_b_id": "B",
+    }
+    assert ep.parse_fixture_record(base).series_stage is None
+    assert ep.parse_fixture_record(
+        dict(base, series_stage=None)
+    ).series_stage is None
+    assert ep.parse_fixture_record(
+        dict(base, series_stage=" Playoffs:  Grand Final ")
+    ).series_stage == "Playoffs: Grand Final"
+    assert ep.parse_fixture_record(
+        dict(base, series_stage="  ")
+    ).series_stage is None
+
+
+# A non-string, non-null series_stage is rejected.
+def test_parse_fixture_record_series_stage_bad_type():
+    record = {
+        "match_id": "1",
+        "event": "VCT 2026: EMEA Stage 2",
+        "scheduled_at": "2026-09-13T10:00:00",
+        "best_of": "Bo5",
+        "team_a_id": "A",
+        "team_b_id": "B",
+        "series_stage": 5,
+    }
+    with pytest.raises(
+        ep.InvalidFixtureError, match="'series_stage' must be a string"
+    ):
+        ep.parse_fixture_record(record)
+
+
+# export_fixtures forwards each fixture's series_stage to predict.
+def test_export_forwards_series_stage_to_predict():
+    stub = _StubPredictor(results=[_make_result(), _make_result()])
+    specs = [
+        _make_spec("1", series_stage="Playoffs: Grand Final"),
+        _make_spec("2"),
+    ]
+    fixtures, failures, _present = ep.export_fixtures(
+        stub,
+        specs,
+        _team_names(),
+        as_of_iso="2026-09-01T00:00:00",
+        top_n=10,
+    )
+    assert failures == 0
+    assert len(fixtures) == 2
+    assert [call[7] for call in stub.calls] == [
+        "Playoffs: Grand Final",
+        None,
+    ]
 
 
 def test_export_fixtures_passes_per_fixture_event_name():

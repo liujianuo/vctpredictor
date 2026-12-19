@@ -656,6 +656,8 @@ def _stub_simulate_veto(
     maps_df,
     k,
     map_pool=None,
+    *,
+    series_stage=None,
 ):
     """Stub the greedy simulator with the fixed hand-known veto sequence.
 
@@ -672,6 +674,8 @@ def _stub_simulate_veto(
         k: The shrinkage strength; asserted equal to
             ``map_win_rate.DEFAULT_K``.
         map_pool: Unused by the stub.
+        series_stage: Unused by the stub (accepted for signature
+            parity with the real simulator, M47.1d).
 
     Returns:
         The :data:`_STUB_VETO_ACTIONS` tuple, wrapped in a ``list``
@@ -790,6 +794,8 @@ def stub_predictor_wiring(monkeypatch):
         n_samples,
         rng,
         map_pool=None,
+        *,
+        series_stage=None,
     ):
         call_state["predict_calls"] += 1
         assert callable(map_model_fn)
@@ -1153,7 +1159,7 @@ def test_make_top_vetos_fn_missing_table_raises_file_not_found(tmp_path):
         pred.make_top_vetos_fn(tmp_path, "v1")
 
 
-def test_make_top_vetos_fn_returns_6_arg_closure_with_documented_defaults(
+def test_make_top_vetos_fn_returns_closure_with_documented_defaults(
     tmp_path, stub_top_vetos_wiring
 ):
     # F3/F6: make_top_vetos_fn returns a callable whose signature is
@@ -1166,12 +1172,18 @@ def test_make_top_vetos_fn_returns_6_arg_closure_with_documented_defaults(
     assert callable(top_vetos)
     parameters = list(inspect.signature(top_vetos).parameters)
     assert parameters == [
-        "team_a", "team_b", "best_of", "map_pool", "as_of_date", "n"
+        "team_a", "team_b", "best_of", "map_pool", "as_of_date", "n",
+        "series_stage",
     ]
     assert (
         inspect.signature(top_vetos).parameters["n"].default
         == pred.DEFAULT_TOP_N
     )
+    stage_param = inspect.signature(top_vetos).parameters[
+        "series_stage"
+    ]
+    assert stage_param.kind == inspect.Parameter.KEYWORD_ONLY
+    assert stage_param.default is None
     assert pred.DEFAULT_TOP_N == 10
     factory = inspect.signature(pred.make_top_vetos_fn)
     assert factory.parameters["ci_level"].default == DEFAULT_CI_LEVEL
@@ -1401,7 +1413,7 @@ def test_make_predictor_returns_5_arg_callable(tmp_path, stub_predictor_wiring):
     parameters = inspect.signature(predictor).parameters
     assert list(parameters) == [
         "team_a", "team_b", "best_of", "map_pool", "as_of_date",
-        "top_n", "event_name",
+        "top_n", "event_name", "series_stage",
     ]
     top_n_param = parameters["top_n"]
     assert top_n_param.kind == inspect.Parameter.KEYWORD_ONLY
@@ -1409,6 +1421,9 @@ def test_make_predictor_returns_5_arg_callable(tmp_path, stub_predictor_wiring):
     event_name_param = parameters["event_name"]
     assert event_name_param.kind == inspect.Parameter.KEYWORD_ONLY
     assert event_name_param.default is None
+    stage_param = parameters["series_stage"]
+    assert stage_param.kind == inspect.Parameter.KEYWORD_ONLY
+    assert stage_param.default is None
     assert pred.DEFAULT_TOP_N == 10
 
 
@@ -1424,12 +1439,16 @@ def test_predictor_predict_signature_gains_event_name(
     parameters = inspect.signature(predictor.predict).parameters
     assert list(parameters) == [
         "team_a", "team_b", "best_of", "map_pool", "as_of_date",
-        "top_n", "event_name",
+        "top_n", "event_name", "series_stage",
     ]
     assert parameters["top_n"].kind == inspect.Parameter.KEYWORD_ONLY
     assert parameters["top_n"].default == pred.DEFAULT_TOP_N
     assert parameters["event_name"].kind == inspect.Parameter.KEYWORD_ONLY
     assert parameters["event_name"].default is None
+    assert parameters["series_stage"].kind == (
+        inspect.Parameter.KEYWORD_ONLY
+    )
+    assert parameters["series_stage"].default is None
 
 
 def test_make_predictor_defaults_match_documented(tmp_path, stub_predictor_wiring):
@@ -2429,7 +2448,7 @@ def _install_pending_recording_stubs(monkeypatch):
 
     def recording_greedy(
         team_a, team_b, best_of, date, matches_df_arg, maps_df_arg, k,
-        map_pool=None,
+        map_pool=None, *, series_stage=None,
     ):
         recorded["greedy"].append(matches_df_arg)
         assert k == 10.0
@@ -2486,6 +2505,8 @@ def _install_pending_recording_stubs(monkeypatch):
         n_samples,
         rng,
         map_pool=None,
+        *,
+        series_stage=None,
     ):
         recorded["m31"].append(matches_df_arg)
         return _stub_prediction(team1_id, team2_id, best_of, date, n_samples)
@@ -2798,6 +2819,8 @@ def test_veto_sensitivity_all_samples_identical_zero_width(
         n_samples,
         rng,
         map_pool=None,
+        *,
+        series_stage=None,
     ):
         return _stub_prediction(team1_id, team2_id, best_of, date, 1)
 
@@ -2991,7 +3014,8 @@ def test_main_prints_json_result(capsys, monkeypatch):
         bootstrap_models=None,
     ):
         def stub_predict(
-            team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10
+            team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10,
+            series_stage=None,
         ):
             assert top_n == 3
             return PredictionResult(
@@ -3272,11 +3296,11 @@ def test_predictor_wraps_make_predictor_single_load(tmp_path, monkeypatch):
 
         def stub_predict(
             team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10,
-            event_name=None,
+            event_name=None, series_stage=None,
         ):
             closure_calls.append(
                 (team_a, team_b, best_of, map_pool, as_of_date, top_n,
-                 event_name)
+                 event_name, series_stage)
             )
             result = _canned_prediction_result(
                 n_games_backing=len(closure_calls)
@@ -3309,10 +3333,11 @@ def test_predictor_wraps_make_predictor_single_load(tmp_path, monkeypatch):
 
     assert factory_calls["count"] == 1
     assert closure_calls == [
-        ("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", 10, None),
-        ("C", "D", "Bo1", None, "2026-01-02T00:00:00", 10, None),
+        ("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", 10,
+         None, None),
+        ("C", "D", "Bo1", None, "2026-01-02T00:00:00", 10, None, None),
         ("E", "F", "Bo5", _STUB_POOL, "2026-01-03T00:00:00", 10,
-         "VCT 2026: EMEA Stage 2"),
+         "VCT 2026: EMEA Stage 2", None),
     ]
     # Each .predict return is the stub closure's own result object,
     # unmodified.
@@ -3382,6 +3407,8 @@ def test_predictor_real_wiring_loads_once(tmp_path, monkeypatch):
         n_samples,
         rng,
         map_pool=None,
+        *,
+        series_stage=None,
     ):
         counters["m31"] += 1
         assert callable(map_model_fn)
@@ -3579,11 +3606,11 @@ def test_main_stream_mode_end_to_end(capsys, monkeypatch):
 
         def stub_predict(
             team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10,
-            event_name=None,
+            event_name=None, series_stage=None,
         ):
             call_log.append(
                 (team_a, team_b, best_of, map_pool, as_of_date, top_n,
-                 event_name)
+                 event_name, series_stage)
             )
             # Vary the per-map backing by the queried team_a so each
             # printed line is distinguishable.
@@ -3683,7 +3710,7 @@ def test_stream_mode_errors_propagate_uncaught(
 
         def stub_predict(
             team_a, team_b, best_of, map_pool, as_of_date, *, top_n=10,
-            event_name=None,
+            event_name=None, series_stage=None,
         ):
             return _canned_prediction_result(n_games_backing=1)
 
@@ -3832,3 +3859,311 @@ def test_real_v1_predict_top_vetos_smoke():
     # The full widened result round-trips through json.dumps.
     json.dumps(result.to_dict())
     assert elapsed > 0.0
+
+
+# --------------------------------------------------------------------------
+# M47.1d: series_stage plumbing through predict()/CLI/Predictor
+# --------------------------------------------------------------------------
+
+
+def _install_series_stage_recording_stubs(monkeypatch):
+    """Wrap greedy, M31 and enumeration to record series_stage.
+
+    Args:
+        monkeypatch: pytest's built-in monkeypatch fixture.
+
+    Returns:
+        A dict with keys ``greedy``, ``m31`` and ``enum`` holding the
+        most recent ``series_stage`` each callee received.
+
+    Raises:
+        Nothing.
+    """
+    recorded = {}
+    original_enum = pred.ancestral_veto_sampler.enumerate_veto_sequences
+
+    def recording_greedy(*args, **kwargs):
+        """Record series_stage and delegate to the greedy stub.
+
+        Args:
+            args: Positional greedy simulator arguments.
+            kwargs: Keyword greedy simulator arguments.
+
+        Returns:
+            The stub greedy veto action list.
+
+        Raises:
+            Nothing.
+        """
+        recorded["greedy"] = kwargs.get("series_stage")
+        return _stub_simulate_veto(*args, **kwargs)
+
+    def recording_m31(
+        team1_id,
+        team2_id,
+        best_of,
+        date,
+        matches_df_arg,
+        maps_df_arg,
+        map_model_fn,
+        predictor_fn_by_action,
+        n_samples,
+        rng,
+        map_pool=None,
+        *,
+        series_stage=None,
+    ):
+        """Record series_stage and return the stub M31 prediction.
+
+        Args:
+            team1_id: Side A id.
+            team2_id: Side B id.
+            best_of: Series length string.
+            date: As-of date.
+            matches_df_arg: Matches table (unused).
+            maps_df_arg: Maps table (unused).
+            map_model_fn: Map model callable (unused).
+            predictor_fn_by_action: Step predictors (unused).
+            n_samples: Sample count for the stub prediction.
+            rng: RNG (unused).
+            map_pool: Map pool (unused).
+            series_stage: Captured series stage value.
+
+        Returns:
+            A hand-computable stub prediction.
+
+        Raises:
+            Nothing.
+        """
+        recorded["m31"] = series_stage
+        return _stub_prediction(team1_id, team2_id, best_of, date, n_samples)
+
+    def recording_enum(*args, **kwargs):
+        """Record series_stage and delegate to the real enumerator.
+
+        Args:
+            args: Positional enumerator arguments.
+            kwargs: Keyword enumerator arguments.
+
+        Returns:
+            The real enumeration result.
+
+        Raises:
+            Nothing.
+        """
+        recorded["enum"] = kwargs.get("series_stage")
+        return original_enum(*args, **kwargs)
+
+    monkeypatch.setattr(
+        pred.greedy_veto_simulator, "simulate_veto", recording_greedy
+    )
+    monkeypatch.setattr(
+        pred.veto_marginalized_series,
+        "predict_series_outcome_via_veto_marginalization",
+        recording_m31,
+    )
+    monkeypatch.setattr(
+        pred.ancestral_veto_sampler,
+        "enumerate_veto_sequences",
+        recording_enum,
+    )
+    return recorded
+
+
+# predict() forwards series_stage to all three veto callees.
+def test_predict_forwards_series_stage(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    recorded = _install_series_stage_recording_stubs(monkeypatch)
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, bootstrap_models=()
+    )
+    predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00",
+        series_stage="Playoffs: Grand Final",
+    )
+    assert recorded == {
+        "greedy": "Playoffs: Grand Final",
+        "m31": "Playoffs: Grand Final",
+        "enum": "Playoffs: Grand Final",
+    }
+
+
+# Omitting series_stage forwards None to every callee.
+def test_predict_series_stage_default_none(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    recorded = _install_series_stage_recording_stubs(monkeypatch)
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, bootstrap_models=()
+    )
+    predictor("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00")
+    assert recorded == {"greedy": None, "m31": None, "enum": None}
+
+
+# A non-str series_stage raises before any greedy/M31/enumeration work.
+def test_predict_rejects_non_str_series_stage_before_work(
+    tmp_path, monkeypatch
+):
+    _, recorded = _install_pending_recording_stubs(monkeypatch)
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=3, bootstrap_models=()
+    )
+    for bad in (5, ["x"]):
+        with pytest.raises(ValueError, match="series_stage"):
+            predictor(
+                "A", "B", "Bo3", _STUB_POOL, "2026-01-03T00:00:00",
+                series_stage=bad,
+            )
+    for key in (
+        "greedy", "map_model", "veto", "m31", "bootstrap", "backing",
+        "ranked_veto",
+    ):
+        assert recorded[key] == []
+
+
+# Predictor.predict forwards series_stage to the wrapped closure.
+def test_predictor_wrapper_forwards_series_stage(monkeypatch):
+    captured = {}
+
+    def fake_make_predictor(
+        output_dir,
+        version,
+        *,
+        n_samples=pred.DEFAULT_N_SAMPLES,
+        seed=pred.DEFAULT_SEED,
+        ci_level=pred.DEFAULT_CI_LEVEL,
+        bootstrap_models=None,
+    ):
+        """Return a stub closure that records series_stage.
+
+        Args:
+            output_dir: Output directory (ignored).
+            version: Dataset version (ignored).
+            n_samples: Sample count (ignored).
+            seed: Seed (ignored).
+            ci_level: CI level (ignored).
+            bootstrap_models: Bootstrap models (ignored).
+
+        Returns:
+            The stub predict closure.
+
+        Raises:
+            Nothing.
+        """
+
+        def fake_predict(
+            team_a,
+            team_b,
+            best_of,
+            map_pool,
+            as_of_date,
+            *,
+            top_n=pred.DEFAULT_TOP_N,
+            event_name=None,
+            series_stage=None,
+        ):
+            """Record series_stage and return a sentinel.
+
+            Args:
+                team_a: Side A id (ignored).
+                team_b: Side B id (ignored).
+                best_of: Series length (ignored).
+                map_pool: Map pool (ignored).
+                as_of_date: As-of date (ignored).
+                top_n: Top-n knob (ignored).
+                event_name: Event name (ignored).
+                series_stage: Captured series stage.
+
+            Returns:
+                The string ``"sentinel"``.
+
+            Raises:
+                Nothing.
+            """
+            captured["series_stage"] = series_stage
+            return "sentinel"
+
+        return fake_predict
+
+    monkeypatch.setattr(pred, "make_predictor", fake_make_predictor)
+    predictor = Predictor("data", "v1")
+    result = predictor.predict(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00",
+        series_stage="Playoffs: Grand Final",
+    )
+    assert result == "sentinel"
+    assert captured["series_stage"] == "Playoffs: Grand Final"
+
+
+# top_vetos forwards series_stage to enumerate_veto_sequences.
+def test_top_vetos_forwards_series_stage(
+    tmp_path, stub_top_vetos_wiring, monkeypatch
+):
+    captured = {}
+
+    def recording_enum(*args, **kwargs):
+        """Record series_stage and return an empty enumeration.
+
+        Args:
+            args: Positional enumerator arguments (ignored).
+            kwargs: Keyword enumerator arguments (captured).
+
+        Returns:
+            An empty list.
+
+        Raises:
+            Nothing.
+        """
+        captured["series_stage"] = kwargs.get("series_stage")
+        return []
+
+    monkeypatch.setattr(
+        pred.ancestral_veto_sampler,
+        "enumerate_veto_sequences",
+        recording_enum,
+    )
+    top_vetos = pred.make_top_vetos_fn("data", "v1")
+    result = top_vetos(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00",
+        series_stage="Playoffs: Grand Final",
+    )
+    assert result == ()
+    assert captured["series_stage"] == "Playoffs: Grand Final"
+
+
+# --series-stage parses, defaulting to None.
+def test_parse_args_series_stage():
+    base = [
+        "--team-a", "A", "--team-b", "B", "--best-of", "Bo3",
+        "--as-of-date", "2026-01-01T00:00:00",
+    ]
+    assert pred.parse_args(base).series_stage is None
+    args = pred.parse_args(
+        base + ["--series-stage", "Playoffs: Grand Final"]
+    )
+    assert args.series_stage == "Playoffs: Grand Final"
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not _real_v1_available(),
+    reason="real v1 tables/artifacts not present",
+)
+def test_real_v1_grand_final_advantage_actor_order():
+    # Real v1 match 731401 is a Bo5 Grand Final; predicting it with the
+    # GF stage label must produce the A A A B A B + decider actor order.
+    predictor = pred.make_predictor(
+        "data", "v1", n_samples=1, seed=2026, ci_level=0.9,
+        bootstrap_models=(),
+    )
+    result = predictor(
+        "8877", "474", "Bo5", None, "2026-08-30T11:00:00",
+        top_n=1, series_stage="Playoffs: Grand Final",
+    )
+    teams = [a.team for a in result.predicted_veto]
+    assert len(teams) == 7
+    assert teams[0] == teams[1] == teams[2] == teams[4]
+    assert teams[3] == teams[5]
+    assert teams[0] != teams[3]
+    assert teams[6] is None

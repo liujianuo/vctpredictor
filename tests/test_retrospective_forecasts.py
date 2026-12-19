@@ -345,7 +345,7 @@ class _FailingTeamPredictor(_StubPredictor):
         self.failing_team = failing_team
 
     def predict(self, team_a, team_b, best_of, map_pool, as_of_date, *,
-                top_n, event_name=None):
+                top_n, event_name=None, series_stage=None):
         """Record the call and fail selectively for one team.
 
         Args:
@@ -356,6 +356,7 @@ class _FailingTeamPredictor(_StubPredictor):
             as_of_date: The as-of cutoff string.
             top_n: The ranking knob.
             event_name: The event name.
+            series_stage: The optional series-stage label (M47.1d).
 
         Returns:
             The next canned result for non-failing calls.
@@ -366,12 +367,13 @@ class _FailingTeamPredictor(_StubPredictor):
         if team_a == self.failing_team:
             self.calls.append(
                 (team_a, team_b, best_of, map_pool, as_of_date, top_n,
-                 event_name)
+                 event_name, series_stage)
             )
             raise ValueError("simulated predict failure")
         return super().predict(
             team_a, team_b, best_of, map_pool, as_of_date,
             top_n=top_n, event_name=event_name,
+            series_stage=series_stage,
         )
 
 
@@ -444,6 +446,25 @@ def test_match_days_groups_and_orders():
     assert m1["scheduled_at"] == "2026-09-24T05:00:00"
     assert m1["event_name"] == EVENT
     assert m1["best_of"] == "Bo3"
+
+
+# match_days includes series_stage when present and None otherwise.
+def test_match_days_includes_series_stage():
+    rows = _matches_rows()
+    rows[2]["series_stage"] = "Playoffs: Grand Final"
+    rows[3]["series_stage"] = None
+    rows[4]["series_stage"] = "Playoffs: Lower Final"
+    days = rf.match_days(pd.DataFrame(rows), EVENT)
+    day_matches = [m for _, matches in days for m in matches]
+    assert [m["series_stage"] for m in day_matches] == [
+        "Playoffs: Grand Final",
+        None,
+        "Playoffs: Lower Final",
+    ]
+    days_absent = rf.match_days(pd.DataFrame(_matches_rows()), EVENT)
+    for _, matches in days_absent:
+        for match in matches:
+            assert match["series_stage"] is None
 
 
 def test_match_days_no_rows_raises():
@@ -598,12 +619,61 @@ def test_run_logs_schema2_entries_with_provenance(
         assert "matches.parquet" in provenance["source_tables_sha256"]
     assert len(stub.calls) == 3
     for call in stub.calls:
-        _, _, _, _, as_of_date, _, event_name = call
+        _, _, _, _, as_of_date, _, event_name, series_stage = call
         assert as_of_date.endswith("T00:00:00")
         assert event_name == EVENT
+        assert series_stage is None
     assert (
         "retrospective forecasts: days=2 skipped=0 trained=2" in caplog.text
     )
+
+
+# predict_day forwards each match's series_stage through FixtureSpec
+# to Predictor.predict.
+def test_predict_day_forwards_series_stage(tmp_path, monkeypatch):
+    argv, _trainer, stub, _target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    original_match_days = rf.match_days
+    stages = {
+        "m1": "Playoffs: Grand Final",
+        "m2": None,
+        "m3": "Playoffs: Lower Final",
+    }
+
+    def with_stage(matches_df, event_name):
+        """Add series_stage to each match dict from match_days.
+
+        Args:
+            matches_df: The source matches table.
+            event_name: The event display name.
+
+        Returns:
+            The grouped day list with series_stage attached.
+
+        Raises:
+            Nothing.
+        """
+        return [
+            (
+                day,
+                [
+                    dict(match, series_stage=stages[match["match_id"]])
+                    for match in day_matches
+                ],
+            )
+            for day, day_matches in original_match_days(
+                matches_df, event_name
+            )
+        ]
+
+    monkeypatch.setattr(rf, "match_days", with_stage)
+    assert rf.main(argv) == 0
+    assert [call[7] for call in stub.calls] == [
+        "Playoffs: Grand Final",
+        None,
+        "Playoffs: Lower Final",
+    ]
 
 
 def test_resume_skips_logged_days_and_is_byte_stable(
