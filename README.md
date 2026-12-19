@@ -1058,7 +1058,70 @@ forecast log, Champions retrospective forecast, results archive or
   OOF `T_w`/`T_c` per retrain, `select_temperature(is_cross, T_w, T_c)`
   at predict time (`is_cross` from `features.elo.team_league_regions` via
   `region_splits.tag_pair_kind`), additive `Predictor.predict()` changes
-  only, and the P31 gate.
+  only, and the P31 gate. But M50b (section 6.11) confirmed the form.
+
+### 6.11 Full retrain and scope ablation (M50b)
+
+M50b is the full-corpus retrain and scope-ablation comparison that feeds
+P35b. **Recorded milestone only:** no model file, production artifact,
+`Predictor.predict()`, forecast log, `predictions.json` or anything under
+`data/v1` / `data/v2` changed; `ADOPTED_MODEL_FORM` stays
+`m48_sep_wide`.
+
+- **What was run.** A new reporting driver
+  `drivers/evaluate_full_retrain.py` plus the additive
+  `evaluation.region_splits.run_rolling_alternative_arm`
+  (`ALTERNATIVE_ARMS = (multinomial, binary)`) and an additive `X`
+  passthrough on `evaluate_config`. Part A scores four arms on world2026
+  (`temperature` = the adopted ordinal logit + single OOF T,
+  `ordinal` = no T, `multinomial`, `binary` on `y <= 1`) over all 22
+  M49 weekly windows and subsets. Part B reruns the same four arms for
+  v1, v2 and world2026 from the common start (2026-04-27, the first
+  weekly grid date where every scope has >= 20 earlier matches) and
+  scores them on the common EMEA held-out set (194 maps / 78 matches /
+  76 known-veto series). The "both" scope needs M47 and is skipped.
+- **Part A headline (1080 maps / 424 matches / 22 windows; task 115
+  parity exact).** Temperature all: LL 1.0156, RPS 0.7372, binary LL
+  0.6880, ECE 0.0264, slope 0.7572; within LL 1.0334, cross LL 0.9207
+  (ECE 0.1129, slope 3.2260), international LL 0.9063. No-temperature
+  ordinal all LL 1.0149 (delta -0.0007, CI [-0.0049, +0.0035]);
+  multinomial all LL 1.0151 (delta -0.0005, CI [-0.0055, +0.0044],
+  cross delta +0.0186 -> worse on cross/international); binary all
+  binary LL 0.6869 (delta vs ordinal -0.0001, accuracy gap +0.0019).
+  **No T, MN or BIN flag fired.**
+- **Part B headline (common EMEA set).** Temperature-arm map LL:
+  v1 1.1020, v2 1.0756, world2026 1.0673; RPS 0.7473 -> 0.7362 ->
+  0.7159; binary LL 0.6976 -> 0.6896 -> 0.6757; series LL 1.4127 ->
+  1.3945 -> 1.3619. Pre-registered SCOPE verdicts on map LL:
+  `v2_minus_v1` inconclusive (delta -0.0264, CI [-0.0561, +0.0030]),
+  `world2026_minus_v1` **helps** (delta -0.0347, CI [-0.0659,
+  -0.0061]), `world2026_minus_v2` inconclusive (delta -0.0082, CI
+  [-0.0285, +0.0131]; RPS delta -0.0204, CI [-0.0411, -0.0007]).
+  All-region training therefore improves EMEA metrics relative to v1;
+  the 78-match common set is low power, and no
+  `all_region_hurts_emea` flag fired.
+- **Full retrain record.** Adopted `m48_sep_wide` fitted on all 1268
+  loaded world2026 played maps: converged, 91 iterations, T* 0.528545,
+  thresholds [-0.228651, -0.045748, 0.191384]; full multinomial and
+  binary also converged (n_train 1268). `days_since_diff` and
+  `roster_decay_diff` are exact-0 coefficients (constant columns on
+  world2026); no model file is written.
+- **Final model form for P35b.** Unchanged and confirmed:
+  `ADOPTED_MODEL_FORM = "m48_sep_wide"`, `ordinal_logit` lambda 1.0
+  with uniform penalty, one OOF temperature refit at every retrain, no
+  cross temperature, trained on world2026, 14 features (13 v1 features
+  + `region_strength_diff`). No flags fired, so
+  `final_model_form.changed == false` and no user decision is needed.
+- **Command and report.** `python -m drivers.evaluate_full_retrain
+  --dump-predictions data/world2026/full_retrain_dumps` (~6.5 min;
+  report `data/world2026/full_retrain_report.json`, untracked). Full
+  tables, bootstrap, per-window train counts, coefficients and caveats
+  are in `tasks/116-full-retrain-scope-ablation/report.md`.
+- **Caveats.** world2026 is one season, not the 2024-2026 multi-region
+  corpus; the "both" arm needs M47; M45/M43.5/M46/M46.5 were not built;
+  the common EMEA set has ~78 clusters; all fits are unweighted lambda
+  1.0; on EMEA-only scopes `region_strength_diff` is constant 0; 2027
+  events are the true out-of-sample test.
 
 ---
 
@@ -1740,6 +1803,8 @@ python -m drivers.evaluate_region_splits --version world2026 --sd-grid 0,50 --m4
 python -m drivers.evaluate_region_splits --version world2026 --sd-grid 0,50 --m48c \
   --dump-predictions ~/.cache/vctpredictor/t115/preds \
   --report-path data/world2026/cross_scale_evaluation_report.json  # section 6.10, M48c
+python -m drivers.evaluate_full_retrain \
+  --dump-predictions data/world2026/full_retrain_dumps  # section 6.11, M50b
 ```
 
 Every driver writes its report as JSON under the version directory it was given,
