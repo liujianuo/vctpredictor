@@ -89,6 +89,7 @@ FEATURE_MODULES = (
     "first_blood.py",
     "h2h_context.py",
     "map_win_rate.py",
+    "opponent_adjusted.py",
     "player_form.py",
     "side_win_rate.py",
     "signed_margin.py",

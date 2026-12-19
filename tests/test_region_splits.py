@@ -975,3 +975,102 @@ def test_decide_region_feature_rule_cases():
                 ece={"sd50": 0.10, "c1": 0.09},
             )
         )
+
+
+# decide_region_feature supports the M48b cross-or-all R1 variant.
+def test_decide_region_feature_cross_or_all_r1():
+    base = _region_decision_kwargs(
+        ci_high={"c1": 0.001, "c2": 0.001}
+    )
+    # (a) cross CI positive, all CI negative, cross delta <= 0 passes.
+    kwargs_a = dict(base)
+    kwargs_a["all_ll_bootstrap"] = {
+        "c1": {"ci95_high": -0.0005},
+        "c2": {"ci95_high": -0.0005},
+    }
+    kwargs_a["cross_ll_delta"] = {"c1": -0.002, "c2": -0.002}
+    res_a = region_splits.decide_region_feature(**kwargs_a)
+    check_a = res_a["checks"]["c1"][
+        "R1_cross_or_all_ci95_high_lt_0"
+    ]
+    assert check_a["pass"] is True
+    assert check_a["value"] == {
+        "cross_ci95_high": 0.001,
+        "all_ci95_high": -0.0005,
+        "cross_delta": -0.002,
+    }
+    assert "R1_cross_ci95_high_lt_0" not in res_a["checks"]["c1"]
+    # (b) all CI negative but cross delta positive fails.
+    kwargs_b = dict(base)
+    kwargs_b["all_ll_bootstrap"] = {
+        "c1": {"ci95_high": -0.0005},
+        "c2": {"ci95_high": -0.0005},
+    }
+    kwargs_b["cross_ll_delta"] = {"c1": 0.0001, "c2": 0.0001}
+    res_b = region_splits.decide_region_feature(**kwargs_b)
+    assert res_b["checks"]["c1"][
+        "R1_cross_or_all_ci95_high_lt_0"
+    ]["pass"] is False
+    assert res_b["passing"] == []
+    # (c) defaults keep the old R1 key and unchanged fixture results.
+    defaults = region_splits.decide_region_feature(
+        **_region_decision_kwargs()
+    )
+    assert defaults["adopted"] == "c1"
+    assert defaults["passing"] == ["c1", "c2"]
+    assert (
+        "R1_cross_or_all_ci95_high_lt_0"
+        not in defaults["checks"]["c1"]
+    )
+    assert defaults["checks"]["c1"][
+        "R1_cross_ci95_high_lt_0"
+    ] == {"value": -0.01, "pass": True}
+    # (d) with both kwargs the new key is present, old key absent.
+    assert "R1_cross_or_all_ci95_high_lt_0" in res_a["checks"]["c1"]
+    assert "R1_cross_ci95_high_lt_0" not in res_a["checks"]["c1"]
+    # (e) None all-CI and cross CI >= 0 fails that branch.
+    kwargs_e = _region_decision_kwargs(
+        ci_high={"c1": 0.01, "c2": -0.01}
+    )
+    kwargs_e["all_ll_bootstrap"] = {
+        "c1": {"ci95_high": None},
+        "c2": {"ci95_high": -0.001},
+    }
+    kwargs_e["cross_ll_delta"] = {"c1": -0.002, "c2": -0.002}
+    res_e = region_splits.decide_region_feature(**kwargs_e)
+    assert res_e["checks"]["c1"][
+        "R1_cross_or_all_ci95_high_lt_0"
+    ]["pass"] is False
+    assert res_e["checks"]["c2"][
+        "R1_cross_or_all_ci95_high_lt_0"
+    ]["pass"] is True
+    # (f) providing only one of the two kwargs raises ValueError.
+    only_all = dict(base)
+    only_all["all_ll_bootstrap"] = {
+        "c1": {"ci95_high": -0.001},
+        "c2": {"ci95_high": -0.001},
+    }
+    with pytest.raises(ValueError):
+        region_splits.decide_region_feature(**only_all)
+    only_delta = dict(base)
+    only_delta["cross_ll_delta"] = {"c1": -0.001, "c2": -0.001}
+    with pytest.raises(ValueError):
+        region_splits.decide_region_feature(**only_delta)
+
+
+# decide_region_feature marks an empty R5 event mapping vacuous.
+def test_decide_region_feature_r5_vacuous():
+    res = region_splits.decide_region_feature(
+        **_region_decision_kwargs(
+            events={
+                "c1": {},
+                "c2": {"London": -0.001},
+            }
+        )
+    )
+    v1 = res["checks"]["c1"]["R5_event_cross_le_tol"]
+    assert v1 == {"value": {}, "pass": True, "vacuous": True}
+    v2 = res["checks"]["c2"]["R5_event_cross_le_tol"]
+    assert v2["pass"] is True
+    assert v2["value"] == {"London": -0.001}
+    assert "vacuous" not in v2
