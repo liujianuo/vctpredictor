@@ -17,9 +17,10 @@ export const DAILY_RETRAIN_ID = "daily-retrain";
 /**
  * Renders the "How past forecasts were made" methodology section.
  *
- * @returns A `<section id="past-forecasts">` with an `<h2>` and four
+ * @returns A `<section id="past-forecasts">` with an `<h2>` and five
  *   explanatory paragraphs covering the day-before cutoff, the live log
- *   contract, the retrospective Champions backfill and the absent bands.
+ *   contract, the retrospective Champions backfill, the December 2026
+ *   re-forecast with an updated model, and the absent bands.
  * @throws Nothing — pure static copy.
  */
 export function PastForecastsSection(): JSX.Element {
@@ -49,6 +50,15 @@ export function PastForecastsSection(): JSX.Element {
         match on 18 October was predicted by a model that had seen matches
         up to 17 October and nothing later, and team and map statistics
         used the same cutoff.
+      </p>
+      <p className="text-sm text-muted">
+        In December 2026 the Champions forecasts were made again with an
+        updated model, using the same day-before rule. It adds an input for how
+        strong each team&apos;s league is, estimated from earlier matches between
+        leagues, and it is still trained on 2026 matches from every league.
+        The earlier forecasts stay in the log; the site shows the newer ones.
+        Champions 2026 matches were part of the data used to choose the
+        updated model, so these forecasts are not a fully independent test.
       </p>
       <p className="text-sm text-muted">
         Retrospective forecasts carry no uncertainty bands, because the
