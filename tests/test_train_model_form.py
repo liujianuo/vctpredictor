@@ -1,0 +1,426 @@
+"""Fast (and one slow) tests for drivers/train_model_form.py (task 117).
+
+Covers form-name resolution, the deterministic ``model_form.json``
+description, the ``fit_window`` argument wiring for the adopted form and
+a penalised/cross-temperature arm, the three-artifact CLI output, and a
+slow real-world2026 check that the trainer's rows equal the rows the
+M49/M50b harness evaluated.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from drivers import train_model_form
+from evaluation import region_splits
+from models import _shared, ordinal_logit
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _world2026_available() -> bool:
+    """Report whether the real world2026 tables exist on disk.
+
+    Args:
+        Nothing.
+
+    Returns:
+        ``True`` when ``data/world2026/matches.parquet`` exists under
+        the repo root, else ``False``.
+
+    Raises:
+        Nothing.
+    """
+    return (_REPO_ROOT / "data" / "world2026" /
+            "matches.parquet").exists()
+
+
+def _tiny_model(n_features: int) -> ordinal_logit.OrdinalLogitModel:
+    """Build a tiny valid ordinal model with ``n_features`` columns.
+
+    Args:
+        n_features: The number of feature columns.
+
+    Returns:
+        An :class:`models.ordinal_logit.OrdinalLogitModel` with zero
+        coefficients, thresholds ``(-1, 0, 1)`` and unit standardizers.
+
+    Raises:
+        Nothing.
+    """
+    names = _shared.region_feature_names(
+        _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    )
+    return ordinal_logit.OrdinalLogitModel(
+        coefficients=np.zeros(n_features, dtype=float),
+        thresholds=np.asarray([-1.0, 0.0, 1.0]),
+        standardizer_means=np.zeros(n_features, dtype=float),
+        standardizer_stds=np.ones(n_features, dtype=float),
+        feature_names=names[:n_features],
+        converged=True,
+        n_iter=3,
+        final_loss=1.0,
+        n_train=10,
+        l2_lambda=1.0,
+    )
+
+
+# "adopted" resolves to ADOPTED_MODEL_FORM; a known key returns itself;
+# an unknown name raises ValueError.
+def test_resolve_model_form_adopted_and_errors():
+    assert (
+        train_model_form.resolve_model_form("adopted")
+        == _shared.ADOPTED_MODEL_FORM
+    )
+    assert train_model_form.resolve_model_form("m48c_xtemp") == "m48c_xtemp"
+    with pytest.raises(ValueError, match="unknown model form"):
+        train_model_form.resolve_model_form("nope")
+
+
+# model_form_artifact("m48_sep_wide") matches the D2 dict exactly.
+def test_model_form_artifact_m48_sep_wide():
+    artifact = train_model_form.model_form_artifact("m48_sep_wide")
+    region = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    assert artifact == {
+        "artifact": "model_form",
+        "schema": 1,
+        "model_form": _shared.model_form_to_dict("m48_sep_wide"),
+        "region_spec": {
+            "fold_prior_sd": 0.0,
+            "tau_all": 160.0,
+            "tau_season": 120.0,
+            "include_cross_elo": False,
+        },
+        "feature_names": list(_shared.region_feature_names(region)),
+    }
+    assert len(artifact["feature_names"]) == 14
+    assert artifact["feature_names"][-1] == "region_strength_diff"
+
+
+# fit_model_form forwards the expected feature names, penalty vector,
+# cross flags and fold table to fit_window for the adopted form and a
+# penalised cross-temperature arm.
+def test_fit_model_form_uses_fit_window_args(monkeypatch):
+    from evaluation import harness
+
+    rows = pd.DataFrame(
+        {
+            "match_id": ["m1", "m1", "m2"],
+            "map_index": [0, 1, 0],
+            "date": ["2026-01-01", "2026-01-01", "2026-01-02"],
+            "team1_id": ["a", "a", "c"],
+            "team2_id": ["b", "b", "d"],
+            "map_name": ["Ascent", "Bind", "Ascent"],
+            "outcome_ordinal": [0, 3, 1],
+        }
+    )
+    matches_df = pd.DataFrame(
+        {
+            "match_id": ["m1", "m2"],
+            "date": ["2026-01-01", "2026-01-02"],
+            "team1_id": ["a", "c"],
+            "team2_id": ["b", "d"],
+        }
+    )
+    splits_df = pd.DataFrame(
+        {
+            "match_id": ["m1", "m2", "m3"],
+            "split": ["train", "train", "test"],
+        }
+    )
+    recorded: dict[str, object] = {}
+
+    def fake_held_out(matches_df, maps_df, labels_df, splits_df, split="test"):
+        """Return the three synthetic trainer rows.
+
+        Args:
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            labels_df: Unused labels table.
+            splits_df: Unused splits table.
+            split: Unused split name.
+
+        Returns:
+            The synthetic three-row frame.
+
+        Raises:
+            Nothing.
+        """
+        return rows
+
+    def fake_matrix(rows_df, matches_df, maps_df, pms_df, spec):
+        """Return a known (3, 14) design matrix.
+
+        Args:
+            rows_df: The synthetic row table.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            pms_df: Unused player-map-stats table.
+            spec: The requested region spec.
+
+        Returns:
+            A ``(3, 14)`` array of zeros with column 13 set to 1.
+
+        Raises:
+            Nothing.
+        """
+        out = np.zeros((len(rows_df), 14), dtype=float)
+        out[:, 13] = 1.0
+        return out
+
+    def fake_fit_window(
+        X, y, ids, mask, train_matches_df, l2_lambda, **kwargs
+    ):
+        """Record the call arguments and return a stub WindowFit.
+
+        Args:
+            X: The design matrix.
+            y: The outcome ordinals.
+            ids: The row match ids.
+            mask: The train mask.
+            train_matches_df: The fold match table.
+            l2_lambda: The L2 strength.
+            **kwargs: The remaining keyword arguments.
+
+        Returns:
+            A stub :class:`evaluation.region_splits.WindowFit`.
+
+        Raises:
+            Nothing.
+        """
+        recorded["X"] = X
+        recorded["y"] = y
+        recorded["ids"] = ids
+        recorded["mask"] = mask
+        recorded["train_matches_df"] = train_matches_df
+        recorded["l2_lambda"] = l2_lambda
+        recorded.update(kwargs)
+        return region_splits.WindowFit(
+            model=_tiny_model(len(kwargs.get("feature_names", ())) or 14),
+            temperature=0.5,
+            calibration_nll_at_t1=10.0,
+            calibration_nll_at_t_star=9.0,
+            oof_coverage={},
+        )
+
+    monkeypatch.setattr(harness, "build_held_out_maps", fake_held_out)
+    monkeypatch.setattr(
+        _shared, "build_region_feature_matrix", fake_matrix
+    )
+    monkeypatch.setattr(
+        region_splits, "fit_window", fake_fit_window
+    )
+
+    empty_df = pd.DataFrame()
+    train_model_form.fit_model_form(
+        "m48_sep_wide",
+        matches_df,
+        empty_df,
+        labels_df=empty_df,
+        splits_df=splits_df,
+        player_map_stats_df=None,
+    )
+    assert len(recorded["feature_names"]) == 14
+    assert recorded["penalty_weights"] is None
+    assert recorded["row_is_cross"] is None
+    assert recorded["cross_temperature_prior_sd"] is None
+    assert recorded["l2_lambda"] == 1.0
+    assert np.all(recorded["mask"])
+    fold_table = recorded["train_matches_df"]
+    assert list(fold_table.columns) == ["match_id", "date"]
+    assert sorted(fold_table["match_id"]) == ["m1", "m2"]
+
+    train_model_form.fit_model_form(
+        "m48c_rsw_xtemp",
+        matches_df,
+        empty_df,
+        labels_df=empty_df,
+        splits_df=splits_df,
+        player_map_stats_df=None,
+    )
+    penalty = recorded["penalty_weights"]
+    index = recorded["feature_names"].index("region_strength_diff")
+    assert penalty[index] == pytest.approx(0.1)
+    for i, weight in enumerate(penalty):
+        if i != index:
+            assert weight == pytest.approx(1.0)
+    assert recorded["row_is_cross"].dtype == bool
+    assert recorded["cross_temperature_prior_sd"] == 0.5
+
+
+# main() writes the three artifacts with the expected keys and shapes.
+def test_main_writes_three_artifacts(tmp_path, monkeypatch):
+    stub_fit = region_splits.WindowFit(
+        model=_tiny_model(14),
+        temperature=0.5,
+        calibration_nll_at_t1=10.0,
+        calibration_nll_at_t_star=9.0,
+        oof_coverage={"covered_matches": 2},
+        cross_temperature=None,
+        n_calibration=2,
+        t_grid_min=0.05,
+        t_grid_max=20.0,
+    )
+
+    def fake_load(*args, **kwargs):
+        """Return an empty placeholder table for any loader call.
+
+        Args:
+            *args: Unused loader arguments.
+            **kwargs: Unused loader keyword arguments.
+
+        Returns:
+            An empty ``pandas.DataFrame``.
+
+        Raises:
+            Nothing.
+        """
+        return pd.DataFrame()
+
+    monkeypatch.setattr(
+        train_model_form.evaluate,
+        "load_feature_matches_table",
+        fake_load,
+    )
+    monkeypatch.setattr(
+        train_model_form.evaluate, "load_maps_table", fake_load
+    )
+    monkeypatch.setattr(
+        train_model_form.evaluate, "load_labels_table", fake_load
+    )
+    monkeypatch.setattr(
+        train_model_form.evaluate, "load_splits_table", fake_load
+    )
+    monkeypatch.setattr(
+        train_model_form.evaluate,
+        "load_player_map_stats_table",
+        fake_load,
+    )
+    monkeypatch.setattr(
+        train_model_form,
+        "fit_model_form",
+        lambda *args, **kwargs: stub_fit,
+    )
+
+    out = tmp_path / "out"
+    rc = train_model_form.main(
+        [
+            "--version",
+            "world2026",
+            "--output-dir",
+            str(out),
+            "--model-form",
+            "m48_sep_wide",
+        ]
+    )
+    assert rc == 0
+    version_dir = out / "world2026"
+    ordinal_text = (version_dir / "ordinal_logit_model.json").read_text(
+        encoding="utf-8"
+    )
+    temp_path = version_dir / "temperature_scaling_model.json"
+    form_path = version_dir / "model_form.json"
+    assert temp_path.exists()
+    assert form_path.exists()
+    ordinal_artifact = json.loads(ordinal_text)
+    assert len(ordinal_artifact["feature_names"]) == 14
+    temp_artifact = json.loads(
+        temp_path.read_text(encoding="utf-8")
+    )
+    assert "cross_temperature" not in temp_artifact
+    assert json.loads(
+        form_path.read_text(encoding="utf-8")
+    ) == train_model_form.model_form_artifact("m48_sep_wide")
+
+    # Re-run with a cross temperature present: the key is written.
+    stub_xtemp = region_splits.WindowFit(
+        model=_tiny_model(14),
+        temperature=0.5,
+        calibration_nll_at_t1=10.0,
+        calibration_nll_at_t_star=9.0,
+        oof_coverage={"covered_matches": 2},
+        cross_temperature=0.8,
+        n_calibration=2,
+        t_grid_min=0.05,
+        t_grid_max=20.0,
+    )
+    monkeypatch.setattr(
+        train_model_form,
+        "fit_model_form",
+        lambda *args, **kwargs: stub_xtemp,
+    )
+    out2 = tmp_path / "out2"
+    rc = train_model_form.main(
+        [
+            "--version",
+            "world2026",
+            "--output-dir",
+            str(out2),
+            "--model-form",
+            "m48c_xtemp",
+        ]
+    )
+    assert rc == 0
+    temp_artifact2 = json.loads(
+        (out2 / "world2026" / "temperature_scaling_model.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert temp_artifact2["cross_temperature"] == pytest.approx(0.8)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not _world2026_available(),
+    reason="world2026 data not present",
+)
+# the trainer's train rows equal the rows the M49/M50b harness evaluated
+# before 2026-09-24 (1182 played maps).
+def test_trainer_rows_match_m49_rows_world2026():
+    from drivers import evaluate
+    from drivers import evaluate_region_splits as region_driver
+    from evaluation import harness
+    from utils import asof, splits
+
+    matches_df = evaluate.load_feature_matches_table(
+        _REPO_ROOT / "data", "world2026"
+    )
+    maps_df = evaluate.load_maps_table(_REPO_ROOT / "data", "world2026")
+    labels_df = evaluate.load_labels_table(_REPO_ROOT / "data", "world2026")
+    veto_df = evaluate.load_veto_actions_table(
+        _REPO_ROOT / "data", "world2026"
+    )
+    day = "2026-09-24"
+    splits_df = splits.split_matches_before(matches_df, day)
+    trainer_rows = harness.build_held_out_maps(
+        matches_df, maps_df, labels_df, splits_df, split="train"
+    )
+    feature_rows, _series, _exclusions = region_driver.build_feature_rows(
+        matches_df, maps_df, labels_df, veto_df
+    )
+    cutoff = asof.parse_query_date(day)
+    parsed_dates = asof.parse_date_column(feature_rows["date"])
+    m49_rows = feature_rows[
+        feature_rows["is_played"]
+        & (feature_rows["outcome_ordinal"] >= 0)
+        & (parsed_dates < cutoff)
+    ]
+    trainer_keys = set(
+        zip(
+            trainer_rows["match_id"].astype(str),
+            trainer_rows["map_index"].astype(int),
+        )
+    )
+    m49_keys = set(
+        zip(
+            m49_rows["match_id"].astype(str),
+            m49_rows["map_index"].astype(int),
+        )
+    )
+    assert trainer_keys == m49_keys
+    assert len(trainer_keys) == 1182

@@ -62,6 +62,12 @@ logger = logging.getLogger(__name__)
 # add an entry here rather than changing the harness itself.
 ModelFactory = Callable[[Path, str], harness.ModelFn]
 
+# The model-form sidecar artifact filename (P35b, task 117): written only
+# by ``drivers/train_model_form.py``. Its presence switches the
+# temperature factory to the extended-feature serving path; its absence
+# keeps the historical 13-feature path (v1 has no such file).
+MODEL_FORM_FILENAME = "model_form.json"
+
 
 def _four_way_baseline_factory(output_dir: Path, version: str) -> harness.ModelFn:
     """Return the M18 four-way baseline as a model function.
