@@ -8,6 +8,8 @@ cross-checks the Python-side TypedDict field sets against the schema's
 declared properties so the two representations cannot silently diverge.
 """
 
+import copy
+
 import pytest
 from jsonschema.exceptions import ValidationError
 
@@ -360,7 +362,7 @@ def _completed_forecast():
         "model_version": "abc1234",
         "dataset_version": "v1",
         "bo5_unvalidated": False,
-        "overall": _overall(),
+        "overall": _overall(with_greedy_veto=True),
         "top_vetos": [],
         "coverage_mass": 0.0,
         "map_leverage": [],
@@ -400,8 +402,15 @@ def _completed_comparison(result=None):
         for m in result["maps"]
     ]
     has_veto = result["veto"] is not None
+    reference = _seven_actions()
     return {
-        "veto_reference": "top_veto" if has_veto else None,
+        "veto_reference": "greedy" if has_veto else None,
+        "veto_aligned_actions": (
+            copy.deepcopy(reference) if has_veto else None
+        ),
+        "veto_step_swapped": (
+            [False] * len(reference) if has_veto else None
+        ),
         "veto_step_matches": (
             [True] * len(result["veto"]) if has_veto else None
         ),
@@ -996,6 +1005,108 @@ def test_no_forecast_reason_enum_matches_results_constant():
     assert tuple(x for x in enum if x is not None) == (
         results.NO_FORECAST_REASONS
     )
+
+
+def test_veto_alignment_null_coupling_rejected():
+    # veto_reference, veto_aligned_actions and veto_step_swapped must be
+    # null together.
+    base = _completed_fixture("c1", with_forecast=True, with_veto=True)
+    for field, value in (
+        ("veto_reference", None),
+        ("veto_aligned_actions", None),
+        ("veto_step_swapped", None),
+    ):
+        record = copy.deepcopy(base)
+        record["comparison"][field] = value
+        with pytest.raises(ValidationError, match="must be null together"):
+            contract.validate_completed_fixture(record)
+
+
+def test_veto_aligned_length_mismatch_rejected():
+    # veto_aligned_actions and veto_step_swapped must match the
+    # reference length.
+    record = _completed_fixture(
+        "c1", with_forecast=True, with_veto=True
+    )
+    record["comparison"]["veto_aligned_actions"].pop()
+    record["comparison"]["veto_step_swapped"].pop()
+    with pytest.raises(ValidationError, match="must have the same length"):
+        contract.validate_completed_fixture(record)
+
+
+def test_veto_swapped_unpaired_flag_rejected():
+    # A stage's two positions must carry the same swap flag.
+    record = _completed_fixture(
+        "c1", with_forecast=True, with_veto=True
+    )
+    record["comparison"]["veto_step_swapped"][0] = True
+    with pytest.raises(ValidationError, match="must share the same flag"):
+        contract.validate_completed_fixture(record)
+
+
+def test_veto_swapped_decider_rejected():
+    # A swapped stage may not contain a decider step.
+    record = _completed_fixture(
+        "c1", with_forecast=True, with_veto=True
+    )
+    reference = [
+        _veto_action(0, action="ban", map_name="Ascent"),
+        _veto_action(
+            1,
+            action="decider",
+            team=None,
+            team_name=None,
+            map_name="Bind",
+        ),
+    ]
+    record["forecast"]["overall"]["greedy_veto"] = reference
+    record["comparison"]["veto_aligned_actions"] = copy.deepcopy(
+        reference
+    )
+    record["comparison"]["veto_step_swapped"] = [True, True]
+    with pytest.raises(ValidationError, match="decider step"):
+        contract.validate_completed_fixture(record)
+
+
+def test_veto_aligned_not_permutation_of_reference_rejected():
+    # aligned[i] must be a verbatim copy of reference[i] or its paired
+    # partner.
+    record = _completed_fixture(
+        "c1", with_forecast=True, with_veto=True
+    )
+    record["comparison"]["veto_aligned_actions"][0]["map_name"] = (
+        "Lotus"
+    )
+    with pytest.raises(ValidationError, match="does not equal"):
+        contract.validate_completed_fixture(record)
+
+
+def test_veto_aligned_valid_swap_accepted():
+    # Swapping a real non-decider pair and setting both flags validates.
+    record = _completed_fixture(
+        "c1", with_forecast=True, with_veto=True
+    )
+    aligned = record["comparison"]["veto_aligned_actions"]
+    reference = record["forecast"]["overall"]["greedy_veto"]
+    aligned[0], aligned[1] = (
+        copy.deepcopy(aligned[1]),
+        copy.deepcopy(aligned[0]),
+    )
+    swapped = record["comparison"]["veto_step_swapped"]
+    swapped[0] = swapped[1] = True
+    assert aligned[0] == reference[1]
+    assert aligned[1] == reference[0]
+    assert contract.validate_completed_fixture(record) is None
+
+
+def test_veto_alignment_top_veto_without_top_vetos_rejected():
+    # veto_reference "top_veto" requires a non-empty top_vetos list.
+    record = _completed_fixture(
+        "c1", with_forecast=True, with_veto=True
+    )
+    record["comparison"]["veto_reference"] = "top_veto"
+    with pytest.raises(ValidationError, match="top_vetos is empty"):
+        contract.validate_completed_fixture(record)
 
 
 def test_validate_completed_fixture_accepts_valid_record():

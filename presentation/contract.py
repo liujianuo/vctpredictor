@@ -43,8 +43,9 @@ kept in lockstep with the Python side by a drift-guard test
   :func:`validate_completed_fixture` in Python, because draft-07 JSON
   Schema cannot express cross-field length parity;
 - the artifact is versioned by the required top-level
-  ``contract_version`` (:data:`CONTRACT_VERSION` = 3; the unversioned
-  original artifact counts as version 1), carries upcoming fixtures
+  ``contract_version`` (:data:`CONTRACT_VERSION` = 4; the unversioned
+  original artifact counts as version 1; v4 adds
+  ``veto_aligned_actions`` / ``veto_step_swapped``), carries upcoming fixtures
   (each tagged ``status: "upcoming"``) and completed results (each
   tagged ``status: "completed"``), and no ``match_id`` may appear more
   than once across both arrays — enforced in Python by
@@ -90,7 +91,7 @@ _SCHEMA_PATH = Path(__file__).with_name("contract.schema.json")
 
 # The current wire contract version (P33/D2). The unversioned original
 # artifact counts as version 1; build_artifact always writes this.
-CONTRACT_VERSION = 3
+CONTRACT_VERSION = 4
 
 
 class Knobs(TypedDict):
@@ -515,12 +516,23 @@ class Comparison(TypedDict):
         veto_reference: ``"top_veto"`` (top_vetos[0]) or ``"greedy"``
             (``overall.greedy_veto`` when top_vetos is empty), or
             ``None`` when the actual veto is null.
-        veto_step_matches: Per-actual-step match flags, or ``None``
-            when the actual veto is null.
+        veto_aligned_actions: The reference predicted veto with the two
+            steps of each stage swapped when their acting teams are
+            the reverse of the actual stage's (P35); each step is
+            copied verbatim (including ``step_index``), list position
+            is the display row, and the value is ``None`` iff the
+            actual veto is null.
+        veto_step_swapped: Parallel to ``veto_aligned_actions``; true
+            at both positions of each swapped stage, false elsewhere,
+            and ``None`` iff ``veto_aligned_actions`` is ``None``.
+        veto_step_matches: Per-actual-step match flags against the
+            stage-aligned reference (``veto_aligned_actions``), or
+            ``None`` when the actual veto is null.
         veto_steps_matched: Count of True entries in
             ``veto_step_matches``, or ``None``.
         actual_veto_rank: 1-based rank of the first ``top_vetos`` entry
-            matching the actual veto on every step, or ``None``.
+            matching the actual veto on every step after aligning each
+            entry's stages to the actual veto, or ``None``.
         predicted_winner: ``"a"`` if ``p_a_wins_series > 0.5``,
             ``"b"`` if below, ``None`` on an exact 0.5 tie.
         p_actual_winner: Forecast probability of the actual series
@@ -547,6 +559,8 @@ class Comparison(TypedDict):
     """
 
     veto_reference: Literal["top_veto", "greedy"] | None
+    veto_aligned_actions: list[VetoAction] | None
+    veto_step_swapped: list[bool] | None
     veto_step_matches: list[bool] | None
     veto_steps_matched: int | None
     actual_veto_rank: int | None
@@ -619,7 +633,7 @@ class Artifact(TypedDict):
 
     Attributes:
         contract_version: The wire contract version
-            (:data:`CONTRACT_VERSION` = 3; the unversioned original
+            (:data:`CONTRACT_VERSION` = 4; the unversioned original
             artifact counts as version 1).
         generated_at: ISO-8601 export run time (equal to the as-of
             date used for every prediction in the artifact).
@@ -836,6 +850,18 @@ def _check_completed_fixture_consistency(record: dict) -> None:
       comparison is present;
     - ``len(comparison["veto_step_matches"]) == len(result["veto"])``
       when both are present (non-null);
+    - ``veto_reference``, ``veto_aligned_actions`` and
+      ``veto_step_swapped`` are null together;
+    - when the aligned veto is non-null (a coupled veto): its reference
+      is ``forecast["top_vetos"][0]["actions"]`` for ``"top_veto"``
+      (an empty ``top_vetos`` is rejected) or
+      ``forecast["overall"]["greedy_veto"]`` for ``"greedy"``;
+      ``veto_aligned_actions`` and ``veto_step_swapped`` both have the
+      reference's length; every stage pair has equal swap flags, a true
+      pair has no ``decider`` step at either reference position, an
+      odd trailing position is not swapped, and
+      ``veto_aligned_actions[i] == reference[i ^ 1 if
+      veto_step_swapped[i] else i]``;
     - for each ``comparison["maps"][i]``, ``forecast_source``,
       ``probabilities``, ``p_a_wins_map`` and ``n_games_backing`` are
       either all ``None`` or all non-``None``;
@@ -889,6 +915,71 @@ def _check_completed_fixture_consistency(record: dict) -> None:
             f"entries but result.veto has {len(veto)}; they must be "
             "parallel"
         )
+    veto_reference = comparison["veto_reference"]
+    aligned_actions = comparison["veto_aligned_actions"]
+    step_swapped = comparison["veto_step_swapped"]
+    if (
+        (veto_reference is None) != (aligned_actions is None)
+        or (veto_reference is None) != (step_swapped is None)
+    ):
+        raise ValidationError(
+            f"completed record {match_id!r}: veto_reference, "
+            "veto_aligned_actions and veto_step_swapped must be null "
+            "together (veto_reference is null iff "
+            "veto_aligned_actions is null iff veto_step_swapped is "
+            "null)"
+        )
+    if aligned_actions is not None:
+        if veto_reference == "top_veto":
+            top_vetos = forecast["top_vetos"]
+            if not top_vetos:
+                raise ValidationError(
+                    f"completed record {match_id!r}: veto_reference "
+                    "is 'top_veto' but forecast.top_vetos is empty"
+                )
+            reference_actions = top_vetos[0]["actions"]
+        else:
+            reference_actions = forecast["overall"]["greedy_veto"]
+        n_steps = len(reference_actions)
+        if not (
+            len(aligned_actions) == len(step_swapped) == n_steps
+        ):
+            raise ValidationError(
+                f"completed record {match_id!r}: "
+                "veto_aligned_actions, veto_step_swapped and the "
+                "reference veto must have the same length "
+                f"({len(aligned_actions)}, {len(step_swapped)}, "
+                f"{n_steps})"
+            )
+        for start in range(0, n_steps - 1, 2):
+            if step_swapped[start] != step_swapped[start + 1]:
+                raise ValidationError(
+                    f"completed record {match_id!r}: "
+                    f"veto_step_swapped positions {start} and "
+                    f"{start + 1} must share the same flag"
+                )
+            if step_swapped[start] and any(
+                reference_actions[i]["action"] == "decider"
+                for i in (start, start + 1)
+            ):
+                raise ValidationError(
+                    f"completed record {match_id!r}: swapped stage "
+                    f"positions {start} and {start + 1} contain a "
+                    "decider step"
+                )
+        if n_steps % 2 == 1 and step_swapped[n_steps - 1]:
+            raise ValidationError(
+                f"completed record {match_id!r}: trailing position "
+                f"{n_steps - 1} must not be swapped"
+            )
+        for index in range(n_steps):
+            source = index ^ 1 if step_swapped[index] else index
+            if aligned_actions[index] != reference_actions[source]:
+                raise ValidationError(
+                    f"completed record {match_id!r}: "
+                    f"veto_aligned_actions[{index}] does not equal "
+                    f"the reference step at position {source}"
+                )
     for map_comparison in comparison["maps"]:
         source = map_comparison["forecast_source"]
         probabilities = map_comparison["probabilities"]

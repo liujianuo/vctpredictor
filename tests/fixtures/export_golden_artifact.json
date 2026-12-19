@@ -1,5 +1,5 @@
 {
-  "contract_version": 3,
+  "contract_version": 4,
   "dataset_version": "v1",
   "fixtures": [
     {
@@ -722,6 +722,57 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 0,
+            "team": "A",
+            "team_name": "Team A"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 1,
+            "team": "B",
+            "team_name": "Team B"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 2,
+            "team": "A",
+            "team_name": "Team A"
+          },
+          {
+            "action": "pick",
+            "map_name": "Split",
+            "step_index": 3,
+            "team": "B",
+            "team_name": "Team B"
+          },
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 4,
+            "team": "A",
+            "team_name": "Team A"
+          },
+          {
+            "action": "ban",
+            "map_name": "Abyss",
+            "step_index": 5,
+            "team": "B",
+            "team_name": "Team B"
+          },
+          {
+            "action": "decider",
+            "map_name": "Sunset",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           true,
@@ -731,6 +782,15 @@
           true,
           true,
           true
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
         ],
         "veto_steps_matched": 7
       },

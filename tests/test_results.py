@@ -4,14 +4,22 @@ Fast synthetic tests with in-memory DataFrames; no real data files,
 no network.
 """
 
+import copy
 import json
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from drivers import labels
-from presentation import contract, forecast_log, results
-from utils import series_paths
+from presentation import (
+    contract,
+    forecast_log,
+    reshape,
+    results,
+    results_archive,
+)
+from utils import asof, series_paths
 from utils.config import ConfigError
 
 # --------------------------------------------------------------------------
@@ -884,6 +892,173 @@ def test_compare_veto_falls_back_to_greedy_when_no_top_vetos():
     assert comparison["actual_veto_rank"] is None
 
 
+def test_align_reference_veto_swaps_reversed_stages():
+    # A predicted A B ... against actual B A ... swaps all three
+    # stages; aligned steps are shallow copies and inputs are untouched.
+    reference = [
+        _predicted_action(i, "A" if i % 2 == 0 else "B", action, f"M{i}")
+        for i, action in enumerate(
+            ("ban", "ban", "pick", "pick", "ban", "ban", "decider")
+        )
+    ]
+    reference[6]["team"] = None
+    actual = [
+        _actual_action(
+            i,
+            None if i == 6 else ("B" if i % 2 == 0 else "A"),
+            action,
+            f"M{i}",
+        )
+        for i, action in enumerate(
+            ("ban", "ban", "pick", "pick", "ban", "ban", "decider")
+        )
+    ]
+    reference_before = copy.deepcopy(reference)
+    actual_before = copy.deepcopy(actual)
+    aligned, swapped = results.align_reference_veto(reference, actual)
+    assert swapped == [True, True, True, True, True, True, False]
+    assert aligned[0] is not reference[1]
+    assert aligned[0] == reference[1]
+    assert aligned[1] == reference[0]
+    assert aligned[6] == reference[6]
+    assert reference == reference_before
+    assert actual == actual_before
+
+
+def test_align_reference_veto_never_swaps_same_team_stage():
+    # A stage where one team acts twice is never swapped (GF pattern),
+    # including an old A B prediction against an actual A A stage.
+    actions = ("ban", "ban", "pick", "pick", "ban", "ban", "decider")
+    gf_teams = ["A", "A", "A", "B", "A", "B"]
+    actual = [
+        _actual_action(
+            i, None if i == 6 else gf_teams[i], actions[i], f"M{i}"
+        )
+        for i in range(7)
+    ]
+    gf_pred = [
+        _predicted_action(
+            i, None if i == 6 else gf_teams[i], actions[i], f"M{i}"
+        )
+        for i in range(7)
+    ]
+    _, swapped = results.align_reference_veto(gf_pred, actual)
+    assert swapped == [False] * 7
+    old_pred_teams = ["A", "B", "A", "B", "A", "B"]
+    old_pred = [
+        _predicted_action(
+            i,
+            None if i == 6 else old_pred_teams[i],
+            actions[i],
+            f"M{i}",
+        )
+        for i in range(7)
+    ]
+    _, swapped = results.align_reference_veto(old_pred, actual)
+    assert swapped == [False] * 7
+    pred_aa = [
+        _predicted_action(0, "A", "ban", "Ascent"),
+        _predicted_action(1, "A", "ban", "Haven"),
+    ]
+    actual_ba = [
+        _actual_action(0, "B", "ban", "Ascent"),
+        _actual_action(1, "A", "ban", "Haven"),
+    ]
+    _, swapped = results.align_reference_veto(pred_aa, actual_ba)
+    assert swapped == [False, False]
+
+
+def test_align_reference_veto_skips_unresolved_actual_team():
+    # An actual stage with an unresolved team is never swapped.
+    reference = [
+        _predicted_action(0, "A", "ban", "Ascent"),
+        _predicted_action(1, "B", "ban", "Haven"),
+    ]
+    actual = [
+        _actual_action(0, "B", "ban", "Ascent"),
+        _actual_action(1, None, "ban", "Haven"),
+    ]
+    _, swapped = results.align_reference_veto(reference, actual)
+    assert swapped == [False, False]
+
+
+def test_align_reference_veto_decider_pair_not_a_stage():
+    # A two-step [ban, decider] sequence is not a stage.
+    reference = [
+        _predicted_action(0, "A", "ban", "Ascent"),
+        _predicted_action(1, "B", "decider", "Bind"),
+    ]
+    actual = [
+        _actual_action(0, "B", "ban", "Ascent"),
+        _actual_action(1, "A", "decider", "Bind"),
+    ]
+    _, swapped = results.align_reference_veto(reference, actual)
+    assert swapped == [False, False]
+
+
+def test_compare_veto_counts_matches_on_aligned_rows():
+    # After the stage swap both rows match on team + action + map.
+    reference = [
+        _predicted_action(0, "A", "ban", "Ascent"),
+        _predicted_action(1, "B", "ban", "Haven"),
+    ]
+    top0 = _ranked_entry(1, reference)
+    forecast = _compare_forecast(top_vetos=[top0])
+    actual_veto = [
+        _actual_action(0, "B", "ban", "Haven"),
+        _actual_action(1, "A", "ban", "Ascent"),
+    ]
+    result = _actual_result(veto=actual_veto)
+    comparison = results.compare(
+        forecast, result, [[2, 0], [2, 1], [1, 2], [0, 2]]
+    )
+    assert comparison["veto_step_swapped"] == [True, True]
+    assert comparison["veto_aligned_actions"][0] == reference[1]
+    assert comparison["veto_aligned_actions"][1] == reference[0]
+    assert comparison["veto_step_matches"] == [True, True]
+    assert comparison["veto_steps_matched"] == 2
+
+
+def test_compare_veto_rank_uses_aligned_entries():
+    # top_vetos[1] equals the actual veto only up to within-stage order,
+    # so after stage alignment the actual_veto_rank is 2.
+    top0 = _ranked_entry(
+        1,
+        [
+            _predicted_action(0, "A", "ban", "Bind"),
+            _predicted_action(1, "B", "ban", "Split"),
+        ],
+    )
+    top1 = _ranked_entry(
+        2,
+        [
+            _predicted_action(0, "A", "ban", "Ascent"),
+            _predicted_action(1, "B", "ban", "Haven"),
+        ],
+    )
+    forecast = _compare_forecast(top_vetos=[top0, top1])
+    actual_veto = [
+        _actual_action(0, "B", "ban", "Haven"),
+        _actual_action(1, "A", "ban", "Ascent"),
+    ]
+    result = _actual_result(veto=actual_veto)
+    comparison = results.compare(
+        forecast, result, [[2, 0], [2, 1], [1, 2], [0, 2]]
+    )
+    assert comparison["actual_veto_rank"] == 2
+
+
+def test_compare_null_veto_has_null_alignment():
+    # A null actual veto leaves both new alignment fields null.
+    forecast = _compare_forecast()
+    result = _actual_result(veto=None)
+    comparison = results.compare(
+        forecast, result, [[2, 0], [2, 1], [1, 2], [0, 2]]
+    )
+    assert comparison["veto_aligned_actions"] is None
+    assert comparison["veto_step_swapped"] is None
+
+
 def test_compare_map_lookup_greedy_then_top_veto_then_null():
     # Per-map probabilities look in overall.per_map first, then in each
     # top_vetos entry's per_map in rank order, else null fields; a
@@ -1188,3 +1363,107 @@ def test_sort_results_newest_first_tiebreak_match_id():
     ]
     ordered = results.sort_results(records)
     assert [r["match_id"] for r in ordered] == ["d", "c", "b", "a"]
+
+def _committed_record(match_id):
+    """Build one completed record for a committed real-data match.
+
+    Reads only the committed ``data/v1/results_archive.json`` and
+    ``data/v1/forecast_log.jsonl`` (skipping the test when either file
+    is missing) and runs
+    :func:`presentation.results.build_completed_fixture` with the
+    archive's matches row, maps and veto slices, the forecast-log
+    entries, the archive's team-name map and abbreviation map.
+    ``scheduled_at_iso`` is derived from the archive ``date`` column
+    the same way :mod:`drivers.export_predictions` derives it.
+
+    Args:
+        match_id: The match id string to build.
+
+    Returns:
+        The ``CompletedFixture`` dict for ``match_id``.
+
+    Raises:
+        pytest.skip.Exception: If either committed data file is
+            missing.
+        KeyError: If the archive has no matches row for ``match_id``.
+        ValueError: If the date column cannot be parsed (propagated
+            from :func:`utils.asof.parse_date_column`).
+        presentation.results.ForecastInvalidError: If the match's
+            forecast is unusable.
+    """
+    data_dir = Path(__file__).resolve().parents[1] / "data" / "v1"
+    archive_path = data_dir / "results_archive.json"
+    log_path = data_dir / "forecast_log.jsonl"
+    if not archive_path.exists() or not log_path.exists():
+        pytest.skip("committed results archive or forecast log missing")
+    archive = results_archive.read_archive(archive_path)
+    entries = forecast_log.read_log(log_path)
+    matches_df = archive.matches_df
+    match_key = str(match_id)
+    mask = matches_df["match_id"].astype(str) == match_key
+    if not mask.any():
+        raise KeyError(match_id)
+    row = matches_df[mask].iloc[0].to_dict()
+    parsed = asof.parse_date_column(matches_df.loc[mask, "date"])
+    row["scheduled_at_iso"] = parsed.iloc[0].isoformat(
+        timespec="seconds"
+    )
+    maps_df = archive.maps_df
+    maps_slice = (
+        maps_df[maps_df["match_id"].astype(str) == match_key]
+        if len(maps_df) > 0 and "match_id" in maps_df.columns
+        else maps_df.iloc[0:0]
+    )
+    veto_df = archive.veto_df
+    veto_slice = (
+        veto_df[veto_df["match_id"].astype(str) == match_key]
+        if len(veto_df) > 0 and "match_id" in veto_df.columns
+        else veto_df.iloc[0:0]
+    )
+    return results.build_completed_fixture(
+        row,
+        maps_slice,
+        veto_slice,
+        entries,
+        reshape.build_team_name_map(archive.matches_df),
+        archive.abbreviation_to_id.get(match_key, {}),
+    )
+
+
+# 754741 (G2 v T1) has all three stages reversed and 3 aligned matches.
+def test_real_754741_reversed_stages_are_swapped():
+    record = _committed_record("754741")
+    comparison = record["comparison"]
+    assert comparison["veto_step_swapped"] == [
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        False,
+    ]
+    aligned = comparison["veto_aligned_actions"]
+    actual_veto = record["result"]["veto"]
+    for i in range(6):
+        assert aligned[i]["team"] == actual_veto[i]["team"]
+    assert comparison["veto_step_matches"] == [
+        True,
+        False,
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
+    assert comparison["veto_steps_matched"] == 3
+    assert (
+        aligned[0]["team"],
+        aligned[0]["action"],
+        aligned[0]["map_name"],
+    ) == ("14", "ban", "Split")
+    assert (
+        aligned[1]["team"],
+        aligned[1]["action"],
+        aligned[1]["map_name"],
+    ) == ("11058", "ban", "Haven")

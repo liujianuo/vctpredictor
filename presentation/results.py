@@ -37,6 +37,17 @@ modules (:mod:`presentation.contract`, :mod:`presentation.derived`,
 - **D4.** Overtime uses ``min(a_score, b_score) >= 12``; tied map rows
   are skipped; a malformed veto (non-contiguous step indices or an
   unknown action) becomes ``None`` rather than dropping the record.
+- **D23 (P35).** Veto comparison is stage-aligned. A veto is compared
+  in stages of two consecutive steps (``VETO_STAGE_SIZE``); the decider
+  stands alone and is never part of a stage. When the predicted acting
+  teams of a stage are the reverse of the actual stage's, the two
+  predicted steps are swapped so each row lines up with the team that
+  actually acted (a stage where one team acts twice, such as the Grand
+  Final advantage bans, is never swapped). ``veto_step_matches`` is the
+  unchanged single-step rule applied to those aligned rows,
+  ``actual_veto_rank`` tests each ``top_vetos`` entry after the same
+  stage alignment, and the frozen ``forecast.top_vetos`` order is left
+  untouched.
 """
 
 from __future__ import annotations
@@ -75,6 +86,10 @@ RESULTS_SCOPE_KEY = "results_scope"
 
 # The closed set of veto actions a valid actual veto step may carry.
 VETO_ACTIONS = frozenset({"ban", "pick", "decider"})
+
+# P35: veto stages are pairs of consecutive steps (the decider stands
+# alone and is never part of a stage).
+VETO_STAGE_SIZE = 2
 
 # The local best_of string -> map-count map (build_completed_fixture).
 _BEST_OF_INTS = {"Bo1": 1, "Bo3": 3, "Bo5": 5}
@@ -517,12 +532,98 @@ def build_forecast_block(entry: dict) -> contract.Forecast:
     }
 
 
+def align_reference_veto(
+    reference: Sequence[Mapping],
+    actual: Sequence[Mapping],
+) -> tuple[list[dict], list[bool]]:
+    """Stage-align a predicted veto against the actual veto (P35, D23).
+
+    Implements the user decision of 2026-12-19: a veto runs in stages
+    of two consecutive steps (D1: positions ``(2k, 2k+1)`` with both
+    positions inside both sequences; a pair is a stage only if neither
+    position is a ``decider`` step in either sequence; the decider and
+    any odd trailing position stand alone). Within each stage the two
+    predicted steps are swapped iff all four acting teams are non-null,
+    the predicted teams differ, the actual teams differ, and the
+    predicted pair is the exact reverse of the actual pair (D2). A
+    stage where one team acts twice (for example the Grand Final
+    advantage bans) is therefore never swapped, and an actual stage
+    with an unresolved team (``team is None``) is never swapped either.
+    The rule is purely positional within a stage and never looks at
+    maps or actions.
+
+    Args:
+        reference: The predicted veto steps, ordered by display row;
+            each step may be a predicted ``VetoAction`` or a
+            ``ResultVetoAction`` mapping (only ``action`` and ``team``
+            are read). Never mutated.
+        actual: The actual veto steps (``ResultVetoAction`` mappings),
+            ordered by display row. Never mutated.
+
+    Returns:
+        A ``(aligned, swapped)`` tuple with
+        ``len(aligned) == len(swapped) == len(reference)``.
+        ``aligned[i]`` is a shallow copy (``dict``) of
+        ``reference[i ^ 1]`` when ``swapped[i]`` is true and of
+        ``reference[i]`` otherwise; the copies keep their original
+        ``step_index``. ``swapped[i]`` is true at both positions of
+        each swapped stage and false elsewhere.
+
+    Raises:
+        KeyError: If any step in ``reference`` or ``actual`` lacks an
+            ``action`` or ``team`` key.
+    """
+    for step in reference:
+        step["action"]
+        step["team"]
+    for step in actual:
+        step["action"]
+        step["team"]
+    count = len(reference)
+    swapped = [False] * count
+    for start in range(0, count - 1, VETO_STAGE_SIZE):
+        last = start + VETO_STAGE_SIZE - 1
+        if last >= len(actual):
+            continue
+        positions = range(start, start + VETO_STAGE_SIZE)
+        if any(
+            reference[i]["action"] == "decider"
+            or actual[i]["action"] == "decider"
+            for i in positions
+        ):
+            continue
+        p0, p1 = reference[start]["team"], reference[last]["team"]
+        a0, a1 = actual[start]["team"], actual[last]["team"]
+        if (
+            p0 is not None
+            and p1 is not None
+            and a0 is not None
+            and a1 is not None
+            and p0 != p1
+            and a0 != a1
+            and (p0, p1) == (a1, a0)
+        ):
+            swapped[start] = True
+            swapped[last] = True
+    aligned = [
+        dict(reference[i ^ 1] if swapped[i] else reference[i])
+        for i in range(count)
+    ]
+    return aligned, swapped
+
+
 def _step_matches(actual_step: Mapping, predicted_step: Mapping) -> bool:
-    """Apply D8's single-step match rule.
+    """Apply D8's single-step match rule to aligned rows.
+
+    :func:`compare` applies this rule to the stage-aligned predicted
+    steps (D23): after alignment a predicted row belongs to the same
+    team as the actual row, so the team check asks whether the right
+    team took the right action on the right map in that stage.
 
     Args:
         actual_step: One ``ResultVetoAction`` wire dict.
-        predicted_step: One predicted ``VetoAction``-shaped mapping.
+        predicted_step: One predicted ``VetoAction``-shaped mapping
+            (possibly a copied aligned step).
 
     Returns:
         True iff the actions are equal, the normalized map names are
@@ -571,10 +672,17 @@ def compare(
     """Compare a frozen forecast against one actual result (D8/D9/D12).
 
     Veto comparison references ``forecast.top_vetos[0].actions`` (or
-    ``forecast.overall.greedy_veto`` when ``top_vetos`` is empty) and
-    computes the per-step match rule, the step-match count, and the
-    1-based rank of the first ``top_vetos`` entry matching the actual
-    veto on every step. Per-map probabilities look first in
+    ``forecast.overall.greedy_veto`` when ``top_vetos`` is empty),
+    stage-aligns it to the actual veto with
+    :func:`align_reference_veto` (D23), and computes the per-step match
+    rule on the aligned rows, the step-match count, and the 1-based
+    rank of the first ``top_vetos`` entry that matches the actual veto
+    on every step after the same stage alignment. The aligned reference
+    is returned as ``veto_aligned_actions`` (steps copied verbatim,
+    including ``step_index``) and the per-position swap flags as
+    ``veto_step_swapped``; both are ``None`` when the actual veto is
+    ``None``. The frozen ``forecast.top_vetos`` order is never changed.
+    Per-map probabilities look first in
     ``overall.per_map`` (greedy) then in each ``top_vetos`` entry's
     ``per_map`` in rank order (top_veto), recording ``None`` fields when
     no hit is found and copying the matched entry's ``probabilities``,
@@ -610,6 +718,8 @@ def compare(
         veto_step_matches = None
         veto_steps_matched = None
         actual_veto_rank = None
+        veto_aligned_actions = None
+        veto_step_swapped = None
     else:
         if top_vetos:
             veto_reference = "top_veto"
@@ -617,13 +727,18 @@ def compare(
         else:
             veto_reference = "greedy"
             reference_actions = overall["greedy_veto"]
+        veto_aligned_actions, veto_step_swapped = (
+            align_reference_veto(reference_actions, actual_veto)
+        )
         step_flags: list[bool] = []
         for index, actual_step in enumerate(actual_veto):
-            if index >= len(reference_actions):
+            if index >= len(veto_aligned_actions):
                 step_flags.append(False)
             else:
                 step_flags.append(
-                    _step_matches(actual_step, reference_actions[index])
+                    _step_matches(
+                        actual_step, veto_aligned_actions[index]
+                    )
                 )
         veto_step_matches = step_flags
         veto_steps_matched = int(sum(step_flags))
@@ -632,10 +747,13 @@ def compare(
             actions = entry["actions"]
             if len(actions) != len(actual_veto):
                 continue
+            entry_aligned, _ = align_reference_veto(
+                actions, actual_veto
+            )
             if all(
                 _step_matches(actual_step, predicted_step)
                 for actual_step, predicted_step in zip(
-                    actual_veto, actions
+                    actual_veto, entry_aligned
                 )
             ):
                 actual_veto_rank = rank_index
@@ -755,6 +873,8 @@ def compare(
 
     return {
         "veto_reference": veto_reference,
+        "veto_aligned_actions": veto_aligned_actions,
+        "veto_step_swapped": veto_step_swapped,
         "veto_step_matches": veto_step_matches,
         "veto_steps_matched": veto_steps_matched,
         "actual_veto_rank": actual_veto_rank,

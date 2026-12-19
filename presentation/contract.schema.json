@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Presentation artifact wire contract",
-  "description": "The wire data contract for a generated presentation artifact (presentation_layer.md §6), complete on day one per decision D: narrative and metrics are typed here and stubbed by the export driver (P5), not added at P20/P21a. Versioned by the required top-level contract_version (3; the unversioned original artifact counts as version 1, and v3 adds the per-map probabilities/p_a_wins_map/n_games_backing fields plus predicted_score_index) and carrying both the upcoming fixtures array and the completed-match results array (P33). Contract rules encoded mechanically: floats are always JSON numbers, never formatted strings; null means \"not computed\", never zero; structurally-constant fields are omitted, never shipped null (RankedVeto declares neither veto_sensitivity nor top_vetos and closes additionalProperties so a reshaping bug that re-includes either fails validation).",
+  "description": "The wire data contract for a generated presentation artifact (presentation_layer.md §6), complete on day one per decision D: narrative and metrics are typed here and stubbed by the export driver (P5), not added at P20/P21a. Versioned by the required top-level contract_version (4; the unversioned original artifact counts as version 1, v3 adds the per-map probabilities/p_a_wins_map/n_games_backing fields plus predicted_score_index, and v4 adds veto_aligned_actions/veto_step_swapped) and carrying both the upcoming fixtures array and the completed-match results array (P33). Contract rules encoded mechanically: floats are always JSON numbers, never formatted strings; null means \"not computed\", never zero; structurally-constant fields are omitted, never shipped null (RankedVeto declares neither veto_sensitivity nor top_vetos and closes additionalProperties so a reshaping bug that re-includes either fails validation).",
   "$ref": "#/definitions/Artifact",
   "definitions": {
     "Artifact": {
@@ -23,7 +23,7 @@
         "contract_version": {
           "type": "integer",
           "minimum": 1,
-          "description": "Wire contract version (3 for this schema; the unversioned original artifact counts as version 1)."
+          "description": "Wire contract version (4 for this schema; the unversioned original artifact counts as version 1)."
         },
         "generated_at": {
           "type": "string",
@@ -819,6 +819,8 @@
       "description": "Python-computed comparison of the frozen forecast against the actual result. Every nullable scalar is null when not computable (never zero).",
       "required": [
         "veto_reference",
+        "veto_aligned_actions",
+        "veto_step_swapped",
         "veto_step_matches",
         "veto_steps_matched",
         "actual_veto_rank",
@@ -841,9 +843,19 @@
           "description": "Which predicted veto was compared against: \"top_veto\" (top_vetos[0]) or \"greedy\" (overall.greedy_veto when top_vetos is empty); null when the actual veto is null.",
           "enum": ["top_veto", "greedy", null]
         },
+        "veto_aligned_actions": {
+          "type": ["array", "null"],
+          "description": "The reference predicted veto (top_vetos[0].actions or overall.greedy_veto per veto_reference) with the two steps of each stage swapped when their acting teams are the reverse of the actual stage's (P35); steps copied verbatim incl. step_index; list position is the display row; null iff the actual veto is null.",
+          "items": { "$ref": "#/definitions/VetoAction" }
+        },
+        "veto_step_swapped": {
+          "type": ["array", "null"],
+          "description": "Parallel to veto_aligned_actions: true at both positions of each swapped stage; null iff veto_aligned_actions is null.",
+          "items": { "type": "boolean" }
+        },
         "veto_step_matches": {
           "type": ["array", "null"],
-          "description": "Per-actual-step match flags against the reference veto; null when the actual veto is null.",
+          "description": "Per-actual-step match flags against the stage-aligned reference (veto_aligned_actions); null when the actual veto is null.",
           "items": { "type": "boolean" }
         },
         "veto_steps_matched": {
@@ -853,7 +865,7 @@
         "actual_veto_rank": {
           "type": ["integer", "null"],
           "minimum": 1,
-          "description": "1-based rank of the first top_vetos entry matching the actual veto on every step; null when none matches or the actual veto is null."
+          "description": "1-based rank of the first top_vetos entry matching the actual veto on every step after aligning each entry's stages to the actual veto; null when none matches or the actual veto is null."
         },
         "predicted_winner": {
           "type": ["string", "null"],
