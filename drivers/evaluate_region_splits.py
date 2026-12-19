@@ -96,6 +96,19 @@ _CAVEATS = (
         "team_league_regions uses each team's 2026 league region from "
         "the whole table (static membership)."
     ),
+    (
+        "M48 arm selection uses all 2026 eval weeks; 2027 events are "
+        "the true out-of-sample test."
+    ),
+    (
+        "Region strength theta estimates the top-team (qualified) gap "
+        "after conditioning on as-of Elo; applying it to non-qualified "
+        "teams is an extrapolation (selection effect)."
+    ),
+    (
+        "Season = calendar year; world2026 has one season, so "
+        "region-season equals region-all-time here."
+    ),
 )
 
 
@@ -116,13 +129,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         (float, default 50.0), ``lambda_diagnostic`` (bool),
         ``no_series`` (bool), ``max_windows`` (int or ``None``),
         ``bootstrap_draws`` (int, default 2000), ``seed`` (int,
-        default 0) and ``report_path`` (str or ``None``).
+        default 0), ``report_path`` (str or ``None``), ``m48`` (bool),
+        ``m48_arms`` (str, default the four M48 arms) and
+        ``dump_predictions`` (str or ``None``).
 
     Raises:
         SystemExit: On invalid argparse input (unknown flag,
             non-numeric ``--sd-grid``/``--baseline-sd``, a baseline SD
-            absent from the SD grid, non-integer numeric flags, or
-            ``--report-path`` ending in ``_model.json``).
+            absent from the SD grid, non-integer numeric flags,
+            ``--report-path`` ending in ``_model.json``, or an unknown
+            ``--m48-arms`` arm).
     """
     parser = argparse.ArgumentParser(
         description=(
@@ -207,6 +223,28 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "must not end in _model.json)"
         ),
     )
+    parser.add_argument(
+        "--m48",
+        action="store_true",
+        help="also run the M48 region-strength feature arms",
+    )
+    parser.add_argument(
+        "--m48-arms",
+        default="m48_sep,m48_both,m48_sep_wide,m48_sep_x",
+        help=(
+            "comma-separated M48 arms to append when --m48 is set "
+            "(default: m48_sep,m48_both,m48_sep_wide,m48_sep_x)"
+        ),
+    )
+    parser.add_argument(
+        "--dump-predictions",
+        default=None,
+        help=(
+            "directory to write per-config map and series prediction "
+            "CSVs into (default: no dump; must not resolve inside "
+            "data/v1)"
+        ),
+    )
     args = parser.parse_args(argv)
     try:
         grid = _parse_sd_grid(args.sd_grid)
@@ -228,6 +266,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "--report-path must not end in '_model.json' (this "
             "driver writes no model artifacts)"
         )
+    try:
+        _parse_m48_arms(args.m48_arms)
+    except ValueError as exc:
+        parser.error(str(exc))
     return args
 
 
@@ -262,6 +304,37 @@ def _parse_sd_grid(text: str) -> tuple[float, ...]:
             )
         values.append(value)
     return tuple(values)
+
+
+def _parse_m48_arms(text: str) -> tuple[str, ...]:
+    """Parse and validate a comma-separated M48 arm list.
+
+    Args:
+        text: The raw comma-separated arm names (for example
+            ``"m48_sep,m48_both"``).
+
+    Returns:
+        A tuple of arm names in the given order, each a key of
+        ``models._shared.M48_FEATURE_SPECS``.
+
+    Raises:
+        ValueError: If the string is empty, has an empty item, or names
+            an arm not present in
+            ``models._shared.M48_FEATURE_SPECS``.
+    """
+    parts = [part.strip() for part in text.split(",")]
+    if not parts or any(part == "" for part in parts):
+        raise ValueError(
+            "--m48-arms must be a comma-separated arm list"
+        )
+    unknown = [
+        part for part in parts if part not in _shared.M48_FEATURE_SPECS
+    ]
+    if unknown:
+        raise ValueError(
+            "unknown --m48-arms item(s): " + ", ".join(unknown)
+        )
+    return tuple(parts)
 
 
 def load_tables(
@@ -595,6 +668,9 @@ def config_name(sd: float, l2_lambda: float = 1.0) -> str:
     Returns:
         ``f"sd{sd:g}"`` when ``l2_lambda == 1.0``, else
         ``f"sd{sd:g}_l{l2_lambda:g}"``.
+
+    Raises:
+        Nothing.
     """
     base = f"sd{float(sd):g}"
     if float(l2_lambda) == 1.0:
@@ -665,6 +741,71 @@ def make_sd_config(
     )
 
 
+def make_region_feature_config(
+    name: str,
+    spec: _shared.RegionFeatureSpec,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    pms_df: pd.DataFrame,
+) -> region_splits.ModelConfig:
+    """Build one M48 region-strength feature config preset.
+
+    Args:
+        name: The config name (an arm name from
+            ``_shared.M48_FEATURE_SPECS``).
+        spec: The :class:`models._shared.RegionFeatureSpec` describing
+            the base fold prior SD, hierarchical taus and whether the
+            cross-Elo column is included.
+        matches_df: The materialised matches table.
+        maps_df: The materialised maps table.
+        pms_df: The materialised player_map_stats table.
+
+    Returns:
+        A :class:`evaluation.region_splits.ModelConfig` whose
+        ``feature_fn`` calls
+        ``models._shared.build_region_feature_matrix`` and whose
+        ``feature_names`` is
+        ``models._shared.region_feature_names(spec)``.
+
+    Raises:
+        Nothing directly; feature_fn propagates
+        ``build_region_feature_matrix``'s errors when called.
+    """
+    feature_names = _shared.region_feature_names(spec)
+
+    def feature_fn(rows: pd.DataFrame) -> np.ndarray:
+        """Build the extended as-of design matrix for ``rows``.
+
+        Args:
+            rows: The feature-row table.
+
+        Returns:
+            The raw ``(n, p)`` float design matrix.
+
+        Raises:
+            KeyError / ValueError / ConfigError: Propagated from
+                ``models._shared.build_region_feature_matrix``.
+        """
+        return _shared.build_region_feature_matrix(
+            rows, matches_df, maps_df, pms_df, spec
+        )
+
+    return region_splits.ModelConfig(
+        name=name,
+        feature_fn=feature_fn,
+        l2_lambda=1.0,
+        meta={
+            "feature_set": name,
+            "fold_prior_sd": float(spec.fold_prior_sd),
+            "tau_all": float(spec.tau_all),
+            "tau_season": float(spec.tau_season),
+            "include_cross_elo": bool(spec.include_cross_elo),
+            "l2_lambda": 1.0,
+        },
+        feature_names=feature_names,
+    )
+
+
 def build_configs(
     args: argparse.Namespace, tables: tuple
 ) -> list[region_splits.ModelConfig]:
@@ -684,7 +825,8 @@ def build_configs(
 
     Raises:
         ValueError: If ``--sd-grid`` is malformed (propagated from
-            :func:`_parse_sd_grid`).
+            :func:`_parse_sd_grid`) or an M48 arm name is unknown
+            (propagated from :func:`_parse_m48_arms`).
     """
     matches_df, maps_df, _labels_df, pms_df, _veto_df = tables
     grid = _parse_sd_grid(args.sd_grid)
@@ -700,6 +842,21 @@ def build_configs(
                         sd, l2_lambda, matches_df, maps_df, pms_df
                     )
                 )
+    if getattr(args, "m48", False):
+        arms = _parse_m48_arms(
+            getattr(
+                args,
+                "m48_arms",
+                "m48_sep,m48_both,m48_sep_wide,m48_sep_x",
+            )
+        )
+        for arm in arms:
+            spec = _shared.M48_FEATURE_SPECS[arm]
+            configs.append(
+                make_region_feature_config(
+                    arm, spec, matches_df, maps_df, pms_df
+                )
+            )
     return configs
 
 
@@ -789,8 +946,8 @@ def _align_map_predictions(
         eval_map_rows: The played eval rows in canonical order.
 
     Returns:
-        ``eval_map_rows`` with the eight probability columns
-        (``ord_p0..3``, ``tmp_p0..3``) attached.
+        ``eval_map_rows`` with ``window_index`` and the eight
+        probability columns (``ord_p0..3``, ``tmp_p0..3``) attached.
 
     Raises:
         ValueError: If a played eval row has no matching prediction or
@@ -803,7 +960,7 @@ def _align_map_predictions(
     ]
     played_preds = predictions.loc[
         predictions["is_played"].to_numpy(dtype=bool),
-        ["match_id", "map_index", *prob_columns],
+        ["match_id", "map_index", "window_index", *prob_columns],
     ]
     merged = eval_map_rows.merge(
         played_preds,
@@ -830,6 +987,7 @@ def evaluate_config(
     train_matches_df: pd.DataFrame,
     windows: Sequence[region_splits.EvalWindow],
     with_series: bool,
+    team_regions: Mapping[str, str] | None = None,
 ) -> dict:
     """Evaluate one config over all windows, splits and levels.
 
@@ -849,13 +1007,18 @@ def evaluate_config(
             training matches.
         windows: The evaluation windows.
         with_series: Whether to score the series level.
+        team_regions: Optional team id -> league region mapping. When
+            given, the result carries a ``region_side`` D8 breakdown
+            (temperature kind, cross-region eval maps).
 
     Returns:
         A dict with ``meta``, ``l2_lambda``, ``feature_seconds``,
         ``fit_seconds_total``, ``temperatures``, ``map`` (kind ->
         subset -> metrics), ``series`` (kind -> subset -> metrics),
-        ``per_event`` (event -> ``{"all", "cross"}``), plus the
-        in-memory-only keys ``_windows`` and ``_row_losses``.
+        ``per_event`` (event -> ``{"all", "cross"}``), ``region_side``
+        when ``team_regions`` was given, plus the in-memory-only keys
+        ``_windows``, ``_row_losses``, ``_merged`` and
+        ``_series_temp``.
 
     Raises:
         ValueError: If predictions cannot be aligned or any metric /
@@ -982,7 +1145,7 @@ def evaluate_config(
             for item in windows_out
         )
     )
-    return {
+    result = {
         "meta": dict(config.meta),
         "l2_lambda": float(config.l2_lambda),
         "feature_seconds": float(run["feature_seconds"]),
@@ -995,7 +1158,17 @@ def evaluate_config(
         "per_event": per_event,
         "_windows": windows_out,
         "_row_losses": row_losses,
+        "_merged": merged,
+        "_series_temp": series_temp_df,
     }
+    if team_regions is not None:
+        result["region_side"] = region_splits.region_side_breakdown(
+            merged,
+            temp_probs[:, 0] + temp_probs[:, 1],
+            y_values < 2,
+            team_regions,
+        )
+    return result
 
 
 def bootstrap_block(
@@ -1268,6 +1441,145 @@ def sd_decision_block(
     return decision
 
 
+def m48_decision_block(
+    results: Mapping[str, dict],
+    bootstrap: Mapping[str, dict],
+    baseline_name: str,
+    arms: Sequence[str],
+) -> dict:
+    """Assemble the pre-registered M48 adoption decision block (D7).
+
+    Builds the temperature-kind map-level inputs for
+    ``evaluation.region_splits.decide_region_feature`` from the
+    evaluated results and bootstrap labels ``<arm>_minus_<baseline>``,
+    then adds the final-window coefficient summary (D9) and the D8
+    region-side breakdown for ``sd0``, the baseline and every arm.
+
+    Args:
+        results: Mapping config name -> :func:`evaluate_config`
+            result.
+        bootstrap: The block from :func:`bootstrap_block`.
+        baseline_name: The baseline config name (``"sd50"``).
+        arms: The M48 arm names in candidate tie-break order.
+
+    Returns:
+        The decision dict from ``decide_region_feature`` plus
+        ``coefficients_last_window`` and ``region_side``. The
+        coefficient entry per arm holds ``region_strength_diff``,
+        ``elo_differential``, ``cross_elo_differential`` (when the
+        arm's feature set has it) and ``per_elo_point_ratio``.
+
+    Raises:
+        ValueError: If the candidate list is invalid or the baseline
+            ECE is missing (propagated from
+            ``decide_region_feature``).
+        KeyError: If a required result key is missing.
+    """
+    baseline = results[baseline_name]
+    baseline_map = baseline["map"]["temperature"]
+    events = sorted(baseline["per_event"].keys())
+    cross_ll: dict[str, float | None] = {}
+    cross_ece: dict[str, float | None] = {
+        baseline_name: baseline_map["cross_region"]["ece"]
+    }
+    cross_rps_delta: dict[str, float | None] = {}
+    international_ll_delta: dict[str, float | None] = {}
+    within_ll_delta: dict[str, float | None] = {}
+    event_cross_delta: dict[str, dict[str, float | None]] = {}
+    cross_ll_bootstrap: dict[str, Mapping] = {}
+    for arm in arms:
+        res = results[arm]
+        map_temp = res["map"]["temperature"]
+        cross_ll[arm] = map_temp["cross_region"]["log_loss"]
+        cross_ece[arm] = map_temp["cross_region"]["ece"]
+        cross_rps_delta[arm] = _delta(
+            map_temp["cross_region"]["rps"],
+            baseline_map["cross_region"]["rps"],
+        )
+        international_ll_delta[arm] = _delta(
+            map_temp["international"]["log_loss"],
+            baseline_map["international"]["log_loss"],
+        )
+        within_ll_delta[arm] = _delta(
+            map_temp["within_region"]["log_loss"],
+            baseline_map["within_region"]["log_loss"],
+        )
+        event_deltas: dict[str, float | None] = {}
+        for event in events:
+            event_deltas[event] = _delta(
+                res["per_event"][event]["cross"]["log_loss"],
+                baseline["per_event"][event]["cross"]["log_loss"],
+            )
+        event_cross_delta[arm] = event_deltas
+        label = f"{arm}_minus_{baseline_name}"
+        cross_ll_bootstrap[arm] = (
+            bootstrap.get(label, {})
+            .get("map", {})
+            .get("cross_region", {})
+            .get("map_log_loss", {})
+        )
+    decision = region_splits.decide_region_feature(
+        arms,
+        baseline_name,
+        cross_ll,
+        cross_ll_bootstrap,
+        cross_rps_delta,
+        international_ll_delta,
+        within_ll_delta,
+        event_cross_delta,
+        cross_ece,
+    )
+    coefficients_last_window: dict[str, dict] = {}
+    for arm in arms:
+        windows = results[arm].get("_windows", [])
+        if not windows:
+            coefficients_last_window[arm] = {
+                "region_strength_diff": None,
+                "elo_differential": None,
+                "per_elo_point_ratio": None,
+            }
+            continue
+        last = windows[-1]
+        coeffs = last.get("coefficients", {})
+        stds = last.get("standardizer_stds", {})
+        beta_rsd = coeffs.get("region_strength_diff")
+        beta_elo = coeffs.get("elo_differential")
+        entry: dict = {
+            "region_strength_diff": beta_rsd,
+            "elo_differential": beta_elo,
+        }
+        if "cross_elo_differential" in coeffs:
+            entry["cross_elo_differential"] = coeffs[
+                "cross_elo_differential"
+            ]
+        ratio = None
+        if (
+            beta_rsd is not None
+            and beta_elo is not None
+            and beta_elo != 0.0
+        ):
+            std_rsd = stds.get("region_strength_diff")
+            std_elo = stds.get("elo_differential")
+            if (
+                std_rsd is not None
+                and std_elo is not None
+                and std_rsd != 0.0
+                and std_elo != 0.0
+            ):
+                ratio = float(
+                    (beta_rsd / std_rsd) / (beta_elo / std_elo)
+                )
+        entry["per_elo_point_ratio"] = ratio
+        coefficients_last_window[arm] = entry
+    region_side: dict[str, object] = {}
+    for name in ("sd0", baseline_name, *arms):
+        if name in results and name not in region_side:
+            region_side[name] = results[name].get("region_side")
+    decision["coefficients_last_window"] = coefficients_last_window
+    decision["region_side"] = region_side
+    return decision
+
+
 def _lambda_diagnostic_block(
     results: Mapping[str, dict],
     configs: Sequence[region_splits.ModelConfig],
@@ -1409,6 +1721,119 @@ def _resolve_report_path(
     return path
 
 
+def _resolve_dump_dir(path: str | Path) -> Path:
+    """Resolve and validate the ``--dump-predictions`` directory.
+
+    Args:
+        path: The raw directory path from the CLI.
+
+    Returns:
+        The resolved absolute ``Path``.
+
+    Raises:
+        ValueError: If the path resolves inside ``<repo>/data/v1``.
+    """
+    resolved = Path(path).resolve()
+    repo_root = Path(__file__).resolve().parents[1]
+    forbidden = (repo_root / "data" / "v1").resolve()
+    if resolved == forbidden or forbidden in resolved.parents:
+        raise ValueError(
+            f"--dump-predictions path {str(path)!r} resolves inside "
+            "data/v1; refusing to write there"
+        )
+    return resolved
+
+
+def write_prediction_dumps(
+    results: Mapping[str, dict], out_dir: Path
+) -> list[str]:
+    """Write per-config map and series prediction CSVs (D11).
+
+    Creates ``out_dir`` if missing. For each config writes
+    ``<config>_maps.csv`` (played eval rows in canonical order with
+    identity, split, window and both probability kinds) and
+    ``<config>_series.csv`` (temperature-kind known-veto series, with
+    ``p_0..p_{K-1}`` columns where ``K`` is the maximum series length;
+    columns beyond a row's own series length are blank).
+
+    Args:
+        results: Mapping config name -> :func:`evaluate_config`
+            result (must carry ``_merged`` and ``_series_temp``).
+        out_dir: The output directory for the CSV dumps.
+
+    Returns:
+        The list of written file paths as strings, maps then series per
+        config, in ``results`` order.
+
+    Raises:
+        KeyError: If a result is missing a required frame or column.
+        OSError: If the directory or a file cannot be written.
+    """
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    map_columns = [
+        "match_id",
+        "map_index",
+        "date",
+        "event_name",
+        "event_kind",
+        "pair_kind",
+        "team1_id",
+        "team2_id",
+        "map_name",
+        "outcome_ordinal",
+        "window_index",
+        "ord_p0",
+        "ord_p1",
+        "ord_p2",
+        "ord_p3",
+        "tmp_p0",
+        "tmp_p1",
+        "tmp_p2",
+        "tmp_p3",
+    ]
+    series_base_columns = [
+        "match_id",
+        "best_of",
+        "true_index",
+        "p_a_series",
+    ]
+    written: list[str] = []
+    for name, result in results.items():
+        merged = result["_merged"]
+        map_path = out_path / f"{name}_maps.csv"
+        merged[map_columns].to_csv(map_path, index=False)
+        written.append(str(map_path))
+        series_df = result.get("_series_temp")
+        series_records: list[dict] = []
+        max_k = 0
+        if series_df is not None and len(series_df) > 0:
+            max_k = int(series_df["best_of"].max())
+            for row in series_df.itertuples(index=False):
+                probs = list(row.probs)
+                record: dict = {
+                    "match_id": row.match_id,
+                    "best_of": int(row.best_of),
+                    "true_index": int(row.true_index),
+                    "p_a_series": float(row.p_a_series),
+                }
+                for j in range(max_k):
+                    record[f"p_{j}"] = (
+                        float(probs[j]) if j < len(probs) else None
+                    )
+                series_records.append(record)
+        series_columns = series_base_columns + [
+            f"p_{j}" for j in range(max_k)
+        ]
+        series_out = pd.DataFrame(
+            series_records, columns=series_columns
+        )
+        series_path = out_path / f"{name}_series.csv"
+        series_out.to_csv(series_path, index=False)
+        written.append(str(series_path))
+    return written
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the region-split evaluation end to end and write the report.
 
@@ -1421,8 +1846,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Raises:
         ValueError: If ``--bootstrap-draws`` is not positive, the
-            report path is invalid, a league row is tagged cross, or
-            any feature/model/metric step fails (propagated).
+            report path is invalid, a dump directory resolves inside
+            ``data/v1``, an M48 arm is unknown, a league row is tagged
+            cross, or any feature/model/metric step fails (propagated).
         KeyError: If a required table column is missing (propagated).
         FileNotFoundError: If an input table is missing (propagated).
         OSError: If the report cannot be written.
@@ -1440,6 +1866,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     output_dir = Path(args.output_dir)
     report_path = _resolve_report_path(args, output_dir)
+    dump_dir = (
+        _resolve_dump_dir(args.dump_predictions)
+        if args.dump_predictions is not None
+        else None
+    )
+    m48_arms = (
+        _parse_m48_arms(args.m48_arms) if args.m48 else ()
+    )
     tables = load_tables(output_dir, args.version)
     matches_df = tables[0]
     maps_df = tables[1]
@@ -1475,6 +1909,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     baseline_name = config_name(
         float(args.baseline_sd)
     )
+    team_regions = elo.team_league_regions(matches_df)
     results: dict[str, dict] = {}
     for config in configs:
         results[config.name] = evaluate_config(
@@ -1484,6 +1919,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             match_dates,
             windows,
             not args.no_series,
+            team_regions=team_regions,
         )
     bootstrap = bootstrap_block(
         results,
@@ -1494,10 +1930,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.seed,
     )
     sd_decision = sd_decision_block(results, bootstrap, args)
+    config_by_name = {config.name: config for config in configs}
     configs_report: dict = {}
     runtime_configs: dict = {}
     for name, result in results.items():
-        configs_report[name] = {
+        config_obj = config_by_name[name]
+        config_entry = {
             "meta": result["meta"],
             "l2_lambda": result["l2_lambda"],
             "feature_seconds": result["feature_seconds"],
@@ -1506,7 +1944,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             "map": result["map"],
             "series": result["series"],
             "per_event": result["per_event"],
+            "feature_names": list(
+                config_obj.feature_names or _shared.FEATURE_NAMES
+            ),
         }
+        if "region_side" in result:
+            config_entry["region_side"] = result["region_side"]
+        if name in m48_arms:
+            config_entry["windows"] = result["_windows"]
+        configs_report[name] = config_entry
         runtime_configs[name] = {
             "feature_seconds": result["feature_seconds"],
             "fit_seconds_total": result["fit_seconds_total"],
@@ -1555,9 +2001,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             "configs": runtime_configs,
         },
     }
+    if args.m48:
+        report["m48_decision"] = m48_decision_block(
+            results, bootstrap, baseline_name, m48_arms
+        )
     if args.lambda_diagnostic:
         report["lambda_diagnostic"] = _lambda_diagnostic_block(
             results, configs, bootstrap, baseline_name
+        )
+    if dump_dir is not None:
+        written = write_prediction_dumps(results, dump_dir)
+        logger.info(
+            "wrote %d prediction dump files to %s",
+            len(written),
+            dump_dir,
         )
     safe_report = _sanitize_json(report)
     report_path.parent.mkdir(parents=True, exist_ok=True)
