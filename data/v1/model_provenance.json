@@ -6,6 +6,6 @@
     "train_conditional_logit_pick.py",
     "train_bootstrap_replicates.py"
   ],
-  "git_sha": "a7dedddcf3ad85f815654597cfb8b115f49c5e01",
-  "trained_at": "2026-09-05T18:24:00"
+  "git_sha": "92113b8a13997cf38de63476af009736f579ba8d",
+  "trained_at": "2026-12-19T13:37:12"
 }

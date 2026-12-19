@@ -1,37 +1,37 @@
 {
   "coefficient_report": [
     {
-      "coefficient": 0.16712143594402348,
+      "coefficient": 0.16671465021311296,
       "direction": "favors more pickable",
       "feature": "acting_map_specialization"
     },
     {
-      "coefficient": 0.03547010344660592,
+      "coefficient": 0.03594523814526502,
       "direction": "favors more pickable",
       "feature": "acting_map_win_rate"
     },
     {
-      "coefficient": -0.03271327012988903,
+      "coefficient": -0.02851094840879207,
       "direction": "favors less pickable",
       "feature": "opponent_map_win_rate"
     },
     {
-      "coefficient": -0.019939249727905957,
+      "coefficient": -0.0075876996993638115,
       "direction": "favors less pickable",
       "feature": "map_round_margin_variance"
     },
     {
-      "coefficient": -0.00044974947100171733,
+      "coefficient": -0.000917176555308142,
       "direction": "favors less pickable",
       "feature": "map_ot_rate"
     }
   ],
   "coefficients": [
-    0.03547010344660592,
-    -0.03271327012988903,
-    0.16712143594402348,
-    -0.019939249727905957,
-    -0.00044974947100171733
+    0.03594523814526502,
+    -0.02851094840879207,
+    0.16671465021311296,
+    -0.0075876996993638115,
+    -0.000917176555308142
   ],
   "converged": true,
   "feature_names": [
@@ -41,22 +41,22 @@
     "map_round_margin_variance",
     "map_ot_rate"
   ],
-  "final_loss": 1.455171036717984,
+  "final_loss": 1.4565274375945394,
   "l2_lambda": 1.0,
   "n_iter": 64,
-  "n_train": 166,
+  "n_train": 176,
   "standardizer_means": [
-    0.5074360239136378,
-    0.5115785470587613,
-    0.0011534570410289045,
-    7.314078730115014,
-    0.11824818495104407
+    0.5114208010437682,
+    0.5150894587121309,
+    0.0012421175979051415,
+    7.325799633924795,
+    0.1183655426923453
   ],
   "standardizer_stds": [
-    0.18875836753523714,
-    0.1876516443921006,
-    0.04006235815930803,
-    4.672782870821021,
-    0.07854925675991965
+    0.18667288371374338,
+    0.18581998675685457,
+    0.04024841999054319,
+    4.585888009957678,
+    0.0762748724138859
   ]
 }

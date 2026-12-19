@@ -1,37 +1,37 @@
 {
   "coefficient_report": [
     {
-      "coefficient": -0.10354157786323917,
+      "coefficient": -0.10971989343292479,
       "direction": "favors less bannable",
       "feature": "acting_map_specialization"
     },
     {
-      "coefficient": -0.04846148982679533,
+      "coefficient": -0.04364921910068799,
       "direction": "favors less bannable",
       "feature": "map_round_margin_variance"
     },
     {
-      "coefficient": 0.023182688903100993,
+      "coefficient": 0.024034804297375284,
       "direction": "favors more bannable",
       "feature": "opponent_map_win_rate"
     },
     {
-      "coefficient": -0.021982611752716975,
+      "coefficient": -0.02362745349807989,
       "direction": "favors less bannable",
       "feature": "acting_map_win_rate"
     },
     {
-      "coefficient": 0.000809099575395764,
+      "coefficient": 0.0010050387556952882,
       "direction": "favors more bannable",
       "feature": "map_ot_rate"
     }
   ],
   "coefficients": [
-    -0.021982611752716975,
-    0.023182688903100993,
-    -0.10354157786323917,
-    -0.04846148982679533,
-    0.000809099575395764
+    -0.02362745349807989,
+    0.024034804297375284,
+    -0.10971989343292479,
+    -0.04364921910068799,
+    0.0010050387556952882
   ],
   "converged": true,
   "feature_names": [
@@ -41,22 +41,22 @@
     "map_round_margin_variance",
     "map_ot_rate"
   ],
-  "final_loss": 1.3763261957491983,
+  "final_loss": 1.3749672462503566,
   "l2_lambda": 1.0,
-  "n_iter": 41,
-  "n_train": 320,
+  "n_iter": 43,
+  "n_train": 340,
   "standardizer_means": [
-    0.5030889007195806,
-    0.5117993172835671,
-    -0.0011448948246631332,
-    7.024202209194439,
-    0.11882062215485202
+    0.5071876185097295,
+    0.5154070622031284,
+    -0.001138179769505086,
+    7.058282799647031,
+    0.11890888499815919
   ],
   "standardizer_stds": [
-    0.1896018403751009,
-    0.1882794120920605,
-    0.04025381620194747,
-    4.490689943762225,
-    0.0792558396325188
+    0.18771085616724126,
+    0.1864802726050706,
+    0.04042229158641671,
+    4.411992198841525,
+    0.07691441317251144
   ]
 }

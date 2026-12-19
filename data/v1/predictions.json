@@ -2,7 +2,7 @@
   "contract_version": 3,
   "dataset_version": "v1",
   "fixtures": [],
-  "generated_at": "2026-12-19T05:29:50",
+  "generated_at": "2026-12-19T13:37:14",
   "intervals_present": false,
   "knobs": {
     "ci_level": 0.9,
@@ -11,7 +11,7 @@
     "top_n": 10
   },
   "metrics": {},
-  "model_version": "a7dedddcf3ad85f815654597cfb8b115f49c5e01",
+  "model_version": "92113b8a13997cf38de63476af009736f579ba8d",
   "results": [
     {
       "best_of": "Bo5",

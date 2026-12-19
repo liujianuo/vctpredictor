@@ -1,11 +1,11 @@
 {
-  "calibration_nll_at_t1": 185.316740121591,
-  "calibration_nll_at_t_star": 185.30962698155687,
-  "n_calibration": 165,
+  "calibration_nll_at_t1": 202.7196950603594,
+  "calibration_nll_at_t_star": 199.77265952971902,
+  "n_calibration": 175,
   "oof_coverage": {
-    "covered_matches": 65,
-    "train_matches": 83,
-    "warmup_excluded_count": 18,
+    "covered_matches": 70,
+    "train_matches": 87,
+    "warmup_excluded_count": 17,
     "warmup_excluded_ids": [
       "644709",
       "644710",
@@ -23,16 +23,15 @@
       "644723",
       "644724",
       "644725",
-      "644726",
-      "644727"
+      "644726"
     ]
   },
   "t_grid_max": 20.0,
   "t_grid_min": 0.05,
-  "temperature": 1.0501106981571713,
+  "temperature": 20.0,
   "thresholds": [
-    -0.36417565404164365,
-    -0.06734818198492576,
-    0.14788067119268933
+    -0.35100757991674997,
+    -0.06593001443776703,
+    0.16006444403770084
   ]
 }
