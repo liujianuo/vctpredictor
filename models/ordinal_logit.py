@@ -54,7 +54,11 @@ Design decisions (recorded here, do not re-derive in later milestones):
   the thin categories would chase noise. Thresholds are intercept-like
   and are *not* shrunk (no L2 on ``a1, a2, a3``). ``l2_lambda`` is a
   documented default, not CV-tuned in this task — tuning it is
-  future-milestone scope.
+  future-milestone scope. An optional per-feature weight vector
+  ``penalty_weights`` (M48c) multiplies the L2 term featurewise
+  (``(l2_lambda / 2) * sum(w_k * beta_k^2)``), so a sparse column can be
+  shrunk less than a dense one; ``None`` keeps the exact historical
+  path.
 
 - **Missing-value fallback policy (apply per-side before differencing).**
   The M16/M17 features legitimately return ``None`` for "no signal";
@@ -419,6 +423,56 @@ def _row_gradients(
     return c3, 0.0, 0.0, c3
 
 
+def _validate_penalty_weights(penalty_weights, p: int) -> np.ndarray:
+    """Validate per-feature L2 penalty weights and return a float copy.
+
+    Feature-specific L2 weights (M48c) let a sparse column be shrunk
+    less than a dense one. The vector must be a 1-D real array of
+    length ``p`` with every entry finite and non-negative; boolean
+    arrays and multi-dimensional arrays are rejected.
+
+    Args:
+        penalty_weights: The proposed per-feature weights, already an
+            array-like (``None`` is handled by the caller and is not
+            accepted here).
+        p: The expected number of feature columns (``X.shape[1]``).
+
+    Returns:
+        A new ``(p,)`` float ``ndarray`` copy of the validated weights.
+
+    Raises:
+        ValueError: If ``penalty_weights`` is not 1-D, has length other
+            than ``p``, is a boolean array, cannot be coerced to a
+            float array, or contains non-finite or negative entries.
+    """
+    arr = np.asarray(penalty_weights)
+    if arr.dtype == bool:
+        raise ValueError("penalty_weights must not be a boolean array")
+    try:
+        arr = np.asarray(penalty_weights, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "penalty_weights must be a 1-D array of non-negative floats"
+        ) from exc
+    if arr.ndim != 1:
+        raise ValueError(
+            f"penalty_weights must be a 1-D vector, got {arr.ndim} "
+            "dimension(s)"
+        )
+    if arr.shape[0] != p:
+        raise ValueError(
+            f"penalty_weights has {arr.shape[0]} entries but the design "
+            f"matrix has {p} columns; they must match"
+        )
+    if not np.all(np.isfinite(arr)):
+        raise ValueError(
+            "penalty_weights must contain only finite values"
+        )
+    if np.any(arr < 0.0):
+        raise ValueError("penalty_weights must be non-negative")
+    return arr.astype(float, copy=True)
+
+
 def _loss_and_gradient(
     X: np.ndarray,
     y: np.ndarray,
@@ -426,6 +480,7 @@ def _loss_and_gradient(
     raw_thresholds: np.ndarray,
     l2_lambda: float,
     sample_weight: np.ndarray | None = None,
+    penalty_weights: np.ndarray | None = None,
 ) -> tuple[float, np.ndarray, np.ndarray]:
     """Return the batch objective and its analytic gradient.
 
@@ -457,6 +512,11 @@ def _loss_and_gradient(
             (:func:`decay_weights`) normalises the weights to mean 1 so
             ``sum(sample_weight) == n`` and ``l2_lambda`` keeps its
             meaning.
+        penalty_weights: Optional per-feature L2 weights, ``(p,)``
+            finite non-negative floats, or ``None`` for the plain
+            unweighted L2 term (the exact historical path). When given
+            the penalty is ``(l2_lambda / 2) * sum(w_k * beta_k^2)``
+            and its gradient is ``l2_lambda * w_k * beta_k``.
 
     Returns:
         A ``(loss, grad_beta, grad_raw)`` tuple: ``loss`` the scalar
@@ -466,7 +526,9 @@ def _loss_and_gradient(
         With ``sample_weight=None`` the objective is exactly the
         historical unweighted ``mean(NLL) + L2`` (bit-for-bit); with
         weights it is the weighted mean ``sum(w_i NLL_i) / sum(w_i) +
-        L2``.
+        L2``. With ``penalty_weights=None`` the L2 term is the exact
+        historical ``(l2_lambda / 2) * sum(beta^2)``; with a weight
+        vector it is the weighted sum described above.
 
     Raises:
         ValueError: If the input shapes are inconsistent (``X`` rows !=
@@ -522,8 +584,14 @@ def _loss_and_gradient(
     sum_t3 /= denom
     # L2 on beta only (thresholds are intercept-like and must not be
     # shrunk); the penalty is NOT averaged over the batch.
-    l2_penalty = (l2_lambda / 2.0) * float(np.sum(beta**2))
-    grad_beta += l2_lambda * beta
+    if penalty_weights is None:
+        l2_penalty = (l2_lambda / 2.0) * float(np.sum(beta**2))
+        grad_beta += l2_lambda * beta
+    else:
+        l2_penalty = (l2_lambda / 2.0) * float(
+            np.sum(penalty_weights * beta**2)
+        )
+        grad_beta += l2_lambda * penalty_weights * beta
     # Chain rule through the softplus reparameterization
     # (d softplus(a)/da == sigmoid(a)).
     sig_a2 = _sigmoid(float(raw_thresholds[1]))
@@ -547,6 +615,7 @@ def _gradient_descent(
     grad_tol: float,
     loss_tol: float,
     sample_weight: np.ndarray | None = None,
+    penalty_weights: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, bool, int, tuple[float, ...]]:
     """Run full-batch gradient descent with Armijo backtracking.
 
@@ -575,6 +644,9 @@ def _gradient_descent(
         sample_weight: Optional per-row weights threaded through to
             :func:`_loss_and_gradient` (see its docstring); ``None``
             keeps the historical unweighted objective.
+        penalty_weights: Optional per-feature L2 weights threaded
+            through to :func:`_loss_and_gradient` (see its docstring);
+            ``None`` keeps the historical uniform L2 term.
 
     Returns:
         A ``(best_beta, best_raw, converged, n_iter, loss_trace)``
@@ -602,7 +674,7 @@ def _gradient_descent(
 
     for iteration in range(max_iter):
         loss, grad_beta, grad_raw = _loss_and_gradient(
-            Xs, y, beta, raw, l2_lambda, sample_weight
+            Xs, y, beta, raw, l2_lambda, sample_weight, penalty_weights
         )
         n_iter = iteration + 1
         if loss < best_loss:
@@ -627,7 +699,13 @@ def _gradient_descent(
             trial_beta = beta - step * grad_beta
             trial_raw = raw - step * grad_raw
             trial_loss, _, _ = _loss_and_gradient(
-                Xs, y, trial_beta, trial_raw, l2_lambda, sample_weight
+                Xs,
+                y,
+                trial_beta,
+                trial_raw,
+                l2_lambda,
+                sample_weight,
+                penalty_weights,
             )
             if trial_loss <= loss - _ARMIJO_C * step * grad_norm**2:
                 beta = trial_beta
@@ -710,6 +788,7 @@ def fit(
     loss_tol: float = 1e-10,
     sample_weight: np.ndarray | None = None,
     feature_names: tuple[str, ...] | None = None,
+    penalty_weights: np.ndarray | None = None,
 ) -> OrdinalLogitModel:
     """Fit the ordinal logistic regression by Armijo gradient descent.
 
@@ -758,6 +837,12 @@ def fit(
             column-width check becomes
             ``X.shape[1] == len(feature_names)`` and the model stores
             this tuple.
+        penalty_weights: Optional per-feature L2 penalty weights
+            (M48c), a 1-D array of ``X.shape[1]`` finite non-negative
+            floats, or ``None`` for the uniform (all-ones) penalty.
+            Multiplies the L2 term featurewise:
+            ``(l2_lambda / 2) * sum(w_k * beta_k^2)``. Not stored on
+            the returned model and not serialized by :func:`to_dict`.
 
     Returns:
         A frozen :class:`OrdinalLogitModel` with the fitted
@@ -774,7 +859,9 @@ def fit(
             ``None``, else ``len(feature_names)``), ``y`` is empty or
             contains a value outside ``{0, 1, 2, 3}``, ``sample_weight``
             is not a 1-D ``(n,)`` vector of finite non-negative floats
-            with positive sum, ``feature_names`` is not a non-empty
+            with positive sum, ``penalty_weights`` is not a 1-D array
+            of ``X.shape[1]`` finite non-negative floats (a boolean
+            array included), ``feature_names`` is not a non-empty
             tuple of unique strings, or any hyperparameter is invalid
             (see the validate helpers).
     """
@@ -855,10 +942,17 @@ def fit(
                 "sample_weight must have a positive sum (not all zero)"
             )
 
+    if penalty_weights is None:
+        pw_arr = None
+    else:
+        pw_arr = _validate_penalty_weights(
+            penalty_weights, X_arr.shape[1]
+        )
+
     means, stds = fit_standardizer(X_arr)
     Xs = apply_standardizer(X_arr, means, stds)
     beta, raw, converged, n_iter, trace = _gradient_descent(
-        Xs, y_arr, l2, max_it, g_tol, l_tol, w_arr
+        Xs, y_arr, l2, max_it, g_tol, l_tol, w_arr, pw_arr
     )
     thresholds = _thresholds_from_raw(raw)
     return OrdinalLogitModel(
