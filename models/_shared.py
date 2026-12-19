@@ -112,9 +112,13 @@ cross-region temperature prior SD (``sigma`` of
 **the temperature parameters are not frozen numbers** — they are refit
 at every retrain by the same out-of-fold procedure (``fit_temperature``
 for the within temperature ``T_w``, then ``fit_cross_temperature`` for
-``T_c`` when the prior SD is not ``None``). The serving path that
-applies ``select_temperature(is_cross, T_w, T_c)`` at predict time
-belongs to P35b; this module only records the form.
+``T_c`` when the prior SD is not ``None``). P35b's serving path
+(``drivers/evaluate.py``'s model-form branch) rebuilds the spec from
+the artifact's stored ``region_spec`` via :func:`region_spec_from_dict`
+and computes one map's extended vector with
+:func:`build_region_feature_vector`, then applies
+``temperature_scaling.select_temperature(is_cross, T_w, T_c)`` at
+predict time.
 """
 
 from __future__ import annotations
@@ -1407,6 +1411,193 @@ def build_region_feature_matrix(
         cross_elo = np.where(cross_mask, base[:, 1], 0.0)
         columns.append(cross_elo)
     return np.column_stack(columns).astype(float)
+
+
+def region_spec_from_dict(d: dict) -> RegionFeatureSpec:
+    """Rebuild a :class:`RegionFeatureSpec` from a stored dict.
+
+    The serving path (P35b) rebuilds the spec from the artifact's own
+    ``region_spec`` so an artifact keeps serving as it was trained even
+    if the current preset table changes later. Validation: the four
+    keys ``fold_prior_sd``, ``tau_all``, ``tau_season`` and
+    ``include_cross_elo`` must all be present (a missing key raises
+    ``KeyError``); each of the three floats must be finite and
+    non-negative, and ``include_cross_elo`` must be a real ``bool``
+    (not an int/string) — anything else raises ``ValueError``.
+
+    Args:
+        d: The stored mapping with keys ``fold_prior_sd``, ``tau_all``,
+            ``tau_season`` and ``include_cross_elo``.
+
+    Returns:
+        A :class:`RegionFeatureSpec` carrying the validated values.
+
+    Raises:
+        KeyError: If any of the four required keys is missing.
+        ValueError: If a float is a boolean, non-numeric, non-finite or
+            negative, or if ``include_cross_elo`` is not a ``bool``.
+    """
+    raw_fold = d["fold_prior_sd"]
+    raw_all = d["tau_all"]
+    raw_season = d["tau_season"]
+    include_cross = d["include_cross_elo"]
+    vals = []
+    for name, value in (
+        ("fold_prior_sd", raw_fold),
+        ("tau_all", raw_all),
+        ("tau_season", raw_season),
+    ):
+        if isinstance(value, bool):
+            raise ValueError(  # noqa: TRY004 — D2: ValueError contract
+                f"{name} must be a non-negative finite float, got "
+                f"{value!r}"
+            )
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"{name} must be a non-negative finite float, got "
+                f"{value!r}"
+            ) from exc
+        if not math.isfinite(parsed) or parsed < 0.0:
+            raise ValueError(
+                f"{name} must be a non-negative finite float, got "
+                f"{value!r}"
+            )
+        vals.append(parsed)
+    if not isinstance(include_cross, bool):
+        raise ValueError(  # noqa: TRY004 — D2: ValueError contract
+            "include_cross_elo must be a bool, got "
+            f"{include_cross!r}"
+        )
+    return RegionFeatureSpec(
+        fold_prior_sd=vals[0],
+        tau_all=vals[1],
+        tau_season=vals[2],
+        include_cross_elo=include_cross,
+    )
+
+
+def build_region_feature_vector(
+    team1_id: str,
+    team2_id: str,
+    map_name: str,
+    date: str,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    player_map_stats_df: pd.DataFrame,
+    spec: RegionFeatureSpec,
+) -> np.ndarray:
+    """Build one extended region-strength feature vector for one map.
+
+    The single-row serving sibling of
+    :func:`build_region_feature_matrix`: it returns the same columns in
+    the same :func:`region_feature_names` order for one map. Steps:
+
+    1. The 13 base values come from :func:`build_feature_vector` with
+       ``region_offset_prior_sd=spec.fold_prior_sd`` (memoised under
+       the ``"map"`` namespace with the prior SD in its cache key).
+    2. ``region_strength_diff`` is
+       ``features.elo.batched_region_strength_diff`` over a one-row
+       frame ``(team1_id, team2_id, date)`` with
+       ``tau_all=spec.tau_all`` / ``tau_season=spec.tau_season``,
+       memoised under the ``"region"`` namespace keyed by
+       ``(team1_id, team2_id, date, tau_all, tau_season)`` so different
+       maps of the same pair/date share one computation inside a
+       :func:`feature_vector_cache_scope`.
+    3. When ``spec.include_cross_elo`` is true, the row's base
+       ``elo_differential`` (``base[1]``) is appended when
+       ``features.elo.cross_region_pair_mask`` says the pair is
+       cross-region, else ``0.0``.
+
+    Args:
+        team1_id: The queried team1's stable id ("A").
+        team2_id: The queried team2's stable id ("B").
+        map_name: The map to predict for.
+        date: The as-of cutoff (strict ``<``).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        player_map_stats_df: The materialised ``player_map_stats``
+            table.
+        spec: The :class:`RegionFeatureSpec` to build.
+
+    Returns:
+        A float numpy array of length
+        ``len(region_feature_names(spec))``: the 13 base features, then
+        ``region_strength_diff``, then (only when
+        ``spec.include_cross_elo``) ``cross_elo_differential``.
+
+    Raises:
+        ValueError: If a base feature fails (see
+            :func:`build_feature_vector`), if the region-strength fit or
+            a tau is invalid (propagated from
+            ``features.elo.batched_region_strength_diff``), or if the
+            assembled length disagrees with
+            :func:`region_feature_names`.
+        KeyError: If any table lacks a required column (propagated from
+            :func:`build_feature_vector`,
+            ``features.elo.batched_region_strength_diff`` or
+            ``features.elo.cross_region_pair_mask``).
+        TypeError: If the query date is list-like (propagated from
+            ``utils.asof``).
+        ConfigError: If ``map_name`` is not a string (propagated from
+            ``utils.config.normalize_map_name`` via the feature
+            modules).
+    """
+    base = build_feature_vector(
+        team1_id,
+        team2_id,
+        map_name,
+        date,
+        matches_df,
+        maps_df,
+        player_map_stats_df,
+        region_offset_prior_sd=spec.fold_prior_sd,
+    )
+    one_row = pd.DataFrame(
+        {
+            asof.TEAM1_ID_COL: [team1_id],
+            asof.TEAM2_ID_COL: [team2_id],
+            asof.DATE_COL: [date],
+        }
+    )
+    region = cached_feature_vector(
+        "region",
+        (
+            team1_id,
+            team2_id,
+            date,
+            float(spec.tau_all),
+            float(spec.tau_season),
+        ),
+        (matches_df, maps_df),
+        lambda: elo.batched_region_strength_diff(
+            one_row,
+            matches_df,
+            maps_df,
+            tau_all=spec.tau_all,
+            tau_season=spec.tau_season,
+        ),
+    )
+    parts = [base, np.asarray(region, dtype=float).ravel()]
+    if spec.include_cross_elo:
+        is_cross = bool(
+            elo.cross_region_pair_mask(one_row, matches_df)[0]
+        )
+        parts.append(
+            np.asarray(
+                [base[1] if is_cross else 0.0], dtype=float
+            )
+        )
+    vector = np.concatenate(parts).astype(float)
+    expected = len(region_feature_names(spec))
+    if vector.shape != (expected,):
+        raise ValueError(
+            f"assembled region feature vector has length "
+            f"{vector.shape[0]}, expected {expected} for spec "
+            f"{spec!r}"
+        )
+    return vector
 
 
 @dataclass(frozen=True)

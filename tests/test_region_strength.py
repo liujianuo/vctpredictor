@@ -969,3 +969,266 @@ def test_real_v1_region_feature_column_is_zero(
         train_rows, matches_df, maps_df
     )
     assert np.all(result == 0.0)
+
+
+
+# single-row extended builder wiring: base 13 + region diff + optional
+# cross Elo, with the spec's prior SD and taus passed through.
+def test_build_region_feature_vector_wiring(monkeypatch):
+    base = np.arange(13.0)
+    base[1] = 25.0
+    recorded_prior = []
+    recorded_taus = []
+    mask_value = {"value": True}
+
+    def fake_build(
+        team1_id,
+        team2_id,
+        map_name,
+        date,
+        matches_df,
+        maps_df,
+        pms_df,
+        *,
+        region_offset_prior_sd=None,
+    ):
+        """Return the known 13-vector and record the prior SD.
+
+        Args:
+            team1_id: Unused team1 id.
+            team2_id: Unused team2 id.
+            map_name: Unused map name.
+            date: Unused date.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            pms_df: Unused player-map-stats table.
+            region_offset_prior_sd: Recorded prior SD.
+
+        Returns:
+            A copy of the known 13-vector.
+
+        Raises:
+            Nothing.
+        """
+        recorded_prior.append(region_offset_prior_sd)
+        return base.copy()
+
+    def fake_rsd(rows_df, matches_df, maps_df, **kwargs):
+        """Return the known region-strength diff and record the taus.
+
+        Args:
+            rows_df: Unused one-row query table.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            **kwargs: Recorded ``tau_all``/``tau_season``.
+
+        Returns:
+            A one-element float array ``[7.5]``.
+
+        Raises:
+            Nothing.
+        """
+        recorded_taus.append((kwargs["tau_all"], kwargs["tau_season"]))
+        return np.asarray([7.5])
+
+    def fake_mask(rows_df, matches_df):
+        """Return the configurable cross-region mask.
+
+        Args:
+            rows_df: Unused one-row query table.
+            matches_df: Unused matches table.
+
+        Returns:
+            A one-element boolean array holding the configured value.
+
+        Raises:
+            Nothing.
+        """
+        return np.asarray([mask_value["value"]], dtype=bool)
+
+    monkeypatch.setattr(_shared, "build_feature_vector", fake_build)
+    monkeypatch.setattr(
+        elo, "batched_region_strength_diff", fake_rsd
+    )
+    monkeypatch.setattr(elo, "cross_region_pair_mask", fake_mask)
+
+    spec = _shared.RegionFeatureSpec(0.0, 160.0, 120.0)
+    result = _shared.build_region_feature_vector(
+        "t1", "t2", "Ascent", "2026-09-24T00:00:00",
+        object(), object(), object(), spec,
+    )
+    assert result.shape == (14,)
+    assert np.array_equal(result[:13], base)
+    assert result[13] == 7.5
+    assert recorded_prior[-1] == 0.0
+    assert recorded_taus[-1] == (160.0, 120.0)
+
+    spec_x = _shared.RegionFeatureSpec(0.0, 40.0, 30.0, True)
+    result_x = _shared.build_region_feature_vector(
+        "t1", "t2", "Ascent", "2026-09-24T00:00:00",
+        object(), object(), object(), spec_x,
+    )
+    assert result_x.shape == (15,)
+    assert result_x[14] == 25.0
+    assert recorded_taus[-1] == (40.0, 30.0)
+
+    mask_value["value"] = False
+    result_no_cross = _shared.build_region_feature_vector(
+        "t1", "t2", "Ascent", "2026-09-24T00:00:00",
+        object(), object(), object(), spec_x,
+    )
+    assert result_no_cross.shape == (15,)
+    assert result_no_cross[14] == 0.0
+
+
+# the region column is memoised per (pair, date, taus) inside a cache
+# scope and recomputed on every call outside one.
+def test_build_region_feature_vector_region_cached(monkeypatch):
+    region_calls = []
+
+    def fake_build(
+        team1_id, team2_id, map_name, date,
+        matches_df, maps_df, pms_df, *, region_offset_prior_sd=None,
+    ):
+        """Return a fixed 13-vector without recording anything.
+
+        Args:
+            team1_id: Unused team1 id.
+            team2_id: Unused team2 id.
+            map_name: Unused map name.
+            date: Unused date.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            pms_df: Unused player-map-stats table.
+            region_offset_prior_sd: Unused prior SD.
+
+        Returns:
+            A zero 13-vector.
+
+        Raises:
+            Nothing.
+        """
+        return np.zeros(13, dtype=float)
+
+    def fake_rsd(rows_df, matches_df, maps_df, **kwargs):
+        """Count calls and return a one-element array.
+
+        Args:
+            rows_df: Unused one-row query table.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            **kwargs: Unused taus.
+
+        Returns:
+            A one-element float array ``[3.0]``.
+
+        Raises:
+            Nothing.
+        """
+        region_calls.append(1)
+        return np.asarray([3.0])
+
+    monkeypatch.setattr(_shared, "build_feature_vector", fake_build)
+    monkeypatch.setattr(
+        elo, "batched_region_strength_diff", fake_rsd
+    )
+    spec = _shared.RegionFeatureSpec(0.0, 160.0, 120.0)
+    matches_df = pd.DataFrame({"x": [1]})
+    maps_df = pd.DataFrame({"x": [1]})
+    with _shared.feature_vector_cache_scope():
+        for map_name in ("Ascent", "Bind"):
+            _shared.build_region_feature_vector(
+                "t1", "t2", map_name, "2026-09-24T00:00:00",
+                matches_df, maps_df, object(), spec,
+            )
+    assert len(region_calls) == 1
+    region_calls.clear()
+    for map_name in ("Ascent", "Bind"):
+        _shared.build_region_feature_vector(
+            "t1", "t2", map_name, "2026-09-24T00:00:00",
+            matches_df, maps_df, object(), spec,
+        )
+    assert len(region_calls) == 2
+
+
+# region_spec_from_dict round-trips the adopted preset and rejects
+# missing keys or invalid values.
+def test_region_spec_from_dict_round_trip_and_errors():
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    stored = {
+        "fold_prior_sd": spec.fold_prior_sd,
+        "tau_all": spec.tau_all,
+        "tau_season": spec.tau_season,
+        "include_cross_elo": spec.include_cross_elo,
+    }
+    assert _shared.region_spec_from_dict(stored) == spec
+    with pytest.raises(KeyError):
+        _shared.region_spec_from_dict(
+            {k: v for k, v in stored.items() if k != "tau_all"}
+        )
+    for bad in (-1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            _shared.region_spec_from_dict({**stored, "tau_all": bad})
+    with pytest.raises(ValueError):
+        _shared.region_spec_from_dict(
+            {**stored, "include_cross_elo": 1}
+        )
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not _world2026_available(),
+    reason="world2026 data not present",
+)
+# the single-row builder matches the batched matrix on real
+# world2026 Champions 2026 played map rows (first 20 rows).
+def test_region_feature_vector_matches_matrix_world2026():
+    from drivers import evaluate
+    from evaluation import harness
+
+    matches_df = evaluate.load_feature_matches_table(
+        _REPO_ROOT / "data", "world2026"
+    )
+    maps_df = evaluate.load_maps_table(
+        _REPO_ROOT / "data", "world2026"
+    )
+    labels_df = evaluate.load_labels_table(
+        _REPO_ROOT / "data", "world2026"
+    )
+    pms_df = evaluate.load_player_map_stats_table(
+        _REPO_ROOT / "data", "world2026"
+    )
+    splits_df = pd.DataFrame(
+        {"match_id": matches_df["match_id"], "split": "train"}
+    )
+    held_out = harness.build_held_out_maps(
+        matches_df, maps_df, labels_df, splits_df, split="train"
+    )
+    champions_ids = set(
+        matches_df.loc[
+            matches_df["event_name"] == "Valorant Champions 2026",
+            "match_id",
+        ]
+    )
+    rows = held_out[
+        held_out["match_id"].isin(champions_ids)
+        & (held_out["outcome_ordinal"] >= 0)
+    ].head(20).reset_index(drop=True)
+    assert len(rows) == 20
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    matrix = _shared.build_region_feature_matrix(
+        rows, matches_df, maps_df, pms_df, spec
+    )
+    nonzero = False
+    for i, row in enumerate(rows.itertuples(index=False)):
+        vec = _shared.build_region_feature_vector(
+            row.team1_id, row.team2_id, row.map_name, row.date,
+            matches_df, maps_df, pms_df, spec,
+        )
+        assert np.array_equal(vec, matrix[i]), (
+            f"row {i} differs: max_abs="
+            f"{float(np.max(np.abs(vec - matrix[i])))}"
+        )
+        if matrix[i, 13] != 0.0:
+            nonzero = True
+    assert nonzero
