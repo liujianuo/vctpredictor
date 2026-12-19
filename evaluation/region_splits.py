@@ -1606,21 +1606,30 @@ def decide_region_feature(
     cross_ece: Mapping[str, float | None],
     within_tolerance: float = 0.001,
     event_tolerance: float = 0.002,
+    *,
+    all_ll_bootstrap: Mapping[str, Mapping] | None = None,
+    cross_ll_delta: Mapping[str, float | None] | None = None,
 ) -> dict:
-    """Apply the pre-registered M48 region-feature adoption rule (D7).
+    """Apply the pre-registered M48/M48b region-feature adoption rule.
 
     For every candidate ``c``, relative to ``baseline_name`` (all
     values are temperature-kind map-level quantities on the current
     corpus):
 
     - R1: bootstrap ``cross_region`` ``map_log_loss`` delta
-      ``ci95_high < 0``;
+      ``ci95_high < 0``; when ``all_ll_bootstrap`` and
+      ``cross_ll_delta`` are given, the stored key is instead
+      ``R1_cross_or_all_ci95_high_lt_0`` and R1 passes when the cross
+      CI high is < 0, or when the all-region CI high is < 0 and the
+      cross log-loss point delta is <= 0 (any ``None`` in a branch
+      fails that branch);
     - R2: ``cross_region`` RPS point delta ``<= 0``;
     - R3: ``international`` log loss point delta ``<= 0``;
     - R4: ``within_region`` log loss point delta ``<=
       within_tolerance`` (default 0.001);
     - R5: every international event's cross log loss point delta
-      ``<= event_tolerance`` (default 0.002);
+      ``<= event_tolerance`` (default 0.002); an empty event mapping
+      passes and is recorded with ``"vacuous": true``;
     - R6: ``cross_region`` ECE(c) ``<=`` ECE(baseline).
 
     Any ``None`` value fails its check. Among candidates passing all
@@ -1646,16 +1655,25 @@ def decide_region_feature(
             the baseline).
         within_tolerance: R4 tolerance.
         event_tolerance: R5 per-event tolerance.
+        all_ll_bootstrap: Optional candidate -> bootstrap ``map`` /
+            ``all`` ``map_log_loss`` delta dict (with ``ci95_high``),
+            enabling the M48b cross-or-all R1 variant.
+        cross_ll_delta: Optional candidate -> ``cross_region`` log-loss
+            point delta used by the cross-or-all R1 variant.
 
     Returns:
         A dict with ``adopted`` (str or ``None``), ``passing`` (list
         of names in candidate order), ``checks`` (candidate -> check
-        name -> ``{"value", "pass"}``) and ``reason``
-        (``"adopted:<name>"`` or ``"no_candidate_passed"``).
+        name -> ``{"value", "pass"}``; the R5 entry carries
+        ``"vacuous": true`` only when the candidate's event mapping is
+        empty) and ``reason`` (``"adopted:<name>"`` or
+        ``"no_candidate_passed"``).
 
     Raises:
         ValueError: If ``candidates`` is empty, contains
-            ``baseline_name``, or ``cross_ece`` lacks the baseline key.
+            ``baseline_name``, or ``cross_ece`` lacks the baseline key;
+            or if exactly one of ``all_ll_bootstrap`` and
+            ``cross_ll_delta`` is provided.
     """
     if len(candidates) == 0:
         raise ValueError("candidates must not be empty")
@@ -1667,6 +1685,17 @@ def decide_region_feature(
         raise ValueError(
             f"cross_ece is missing baseline {baseline_name!r}"
         )
+    if (all_ll_bootstrap is None) != (cross_ll_delta is None):
+        raise ValueError(
+            "all_ll_bootstrap and cross_ll_delta must either both be "
+            "given or both be None"
+        )
+    r1_cross_or_all = all_ll_bootstrap is not None
+    r1_key = (
+        "R1_cross_or_all_ci95_high_lt_0"
+        if r1_cross_or_all
+        else "R1_cross_ci95_high_lt_0"
+    )
     baseline_ece = cross_ece[baseline_name]
     checks: dict[str, dict] = {}
     passing: list[str] = []
@@ -1677,6 +1706,30 @@ def decide_region_feature(
             if isinstance(ci_entry, Mapping)
             else None
         )
+        if r1_cross_or_all:
+            all_entry = all_ll_bootstrap.get(candidate, {})
+            all_high = (
+                all_entry.get("ci95_high")
+                if isinstance(all_entry, Mapping)
+                else None
+            )
+            cross_delta = cross_ll_delta.get(candidate)
+            r1_value: object = {
+                "cross_ci95_high": ci_high,
+                "all_ci95_high": all_high,
+                "cross_delta": cross_delta,
+            }
+            r1_pass = (
+                ci_high is not None and ci_high < 0.0
+            ) or (
+                all_high is not None
+                and all_high < 0.0
+                and cross_delta is not None
+                and cross_delta <= 0.0
+            )
+        else:
+            r1_value = ci_high
+            r1_pass = ci_high is not None and ci_high < 0.0
         rps_value = cross_rps_delta.get(candidate)
         intl_value = international_ll_delta.get(candidate)
         within_value = within_ll_delta.get(candidate)
@@ -1687,14 +1740,27 @@ def decide_region_feature(
                 value is not None and value <= event_tolerance
                 for value in event_value.values()
             )
+            vacuous = len(event_value) == 0
         else:
             event_value = None
             event_pass = False
+            vacuous = False
+        if vacuous:
+            r5_entry = {
+                "value": event_value,
+                "pass": True,
+                "vacuous": True,
+            }
+        else:
+            r5_entry = {
+                "value": event_value,
+                "pass": bool(event_pass),
+            }
         ece_value = cross_ece.get(candidate)
         candidate_checks = {
-            "R1_cross_ci95_high_lt_0": {
-                "value": ci_high,
-                "pass": bool(ci_high is not None and ci_high < 0.0),
+            r1_key: {
+                "value": r1_value,
+                "pass": bool(r1_pass),
             },
             "R2_cross_rps_delta_le_0": {
                 "value": rps_value,
@@ -1715,10 +1781,7 @@ def decide_region_feature(
                     and within_value <= within_tolerance
                 ),
             },
-            "R5_event_cross_le_tol": {
-                "value": event_value,
-                "pass": bool(event_pass),
-            },
+            "R5_event_cross_le_tol": r5_entry,
             "R6_cross_ece_le_baseline": {
                 "value": ece_value,
                 "pass": bool(
