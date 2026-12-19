@@ -12,6 +12,12 @@ export {
   type MetricsSummaryV1,
 } from "./metricsSummary";
 export { ArchitectureSection } from "./ArchitectureSection";
+export {
+  PastForecastsSection,
+  DailyRetrainSection,
+  PAST_FORECASTS_ID,
+  DAILY_RETRAIN_ID,
+} from "./PastForecastsSection";
 export { MetricsEmpty } from "./MetricsEmpty";
 export { MetricsTables } from "./MetricsTables";
 export { Specifics } from "./Specifics";

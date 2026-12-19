@@ -14,8 +14,10 @@ import type { JSX } from "react";
 import { ArtifactStateNotices } from "@/components/artifact-state";
 import {
   ArchitectureSection,
+  DailyRetrainSection,
   MetricsEmpty,
   MetricsTables,
+  PastForecastsSection,
   readMetricsSummary,
   ScaleCaveat,
   Specifics,
@@ -44,8 +46,8 @@ export interface MethodologyBodyProps {
  *
  * @param props.artifact - The validated artifact.
  * @returns The `<main>` with the shared notices, a back link, the `<h1>`
- *   and the four sections (architecture, metrics or the empty state, the
- *   four specifics, and the scale caveat).
+ *   and the sections (architecture, past forecasts, daily retrain, metrics
+ *   or the empty state, the four specifics, and the scale caveat).
  * @throws Error - Propagated from `readMetricsSummary` when `metrics` is
  *   non-empty but malformed (a Python/TypeScript contract drift).
  */
@@ -63,6 +65,10 @@ export function MethodologyBody({
       <h1 className="text-2xl font-semibold">How the predictions work</h1>
 
       <ArchitectureSection />
+
+      <PastForecastsSection />
+
+      <DailyRetrainSection />
 
       <section aria-labelledby={HOW_WELL_HEADING_ID}>
         <h2 id={HOW_WELL_HEADING_ID} className="text-lg font-semibold">

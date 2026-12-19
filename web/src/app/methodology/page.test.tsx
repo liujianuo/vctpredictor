@@ -202,3 +202,25 @@ describe("MethodologyPage — route-level static markup", () => {
     expect(match).toContain("/methodology");
   });
 });
+
+describe("MethodologyBody — past-forecasts and daily-retrain sections", () => {
+  it("renders the past-forecasts and daily-retrain sections", () => {
+    for (const fileName of ["dev_artifact.json", "edge_off_season.json"]) {
+      const artifact = readArtifact(fileName);
+      const { container, unmount } = render(
+        <MethodologyBody artifact={artifact} />,
+      );
+      const headings = Array.from(container.querySelectorAll("h2")).map(
+        (h) => h.textContent,
+      );
+      expect(headings).toContain("How past forecasts were made");
+      expect(headings).toContain("The model retrains daily");
+      expect(container.querySelector("#past-forecasts")).not.toBeNull();
+      const text = container.textContent ?? "";
+      expect(text).toContain("midnight UTC at the start of the match day");
+      expect(text).toContain("only matches played before that day");
+      expect(text).toContain("retrains daily");
+      unmount();
+    }
+  });
+});
