@@ -715,7 +715,7 @@ bootstrap CIs, and settled the region-offset prior-SD question before M48.
 
 - **Purpose.** One harness for M48 and M48b: add a `ModelConfig` preset (a
   name plus a strictly as-of `feature_fn`) and the same driver reports its
-effect by split with `<name>_minus_sd50` bootstrap deltas. No harness
+  effect by split with `<name>_minus_sd50` bootstrap deltas. No harness
   changes are needed; changing the feature vector (e.g. a 14th column) is
   that milestone's job, not the harness's.
 - **Design.** Windows are `[eval_start + k*refit_days, eval_start +
@@ -761,6 +761,102 @@ effect by split with `<name>_minus_sd50` bootstrap deltas. No harness
   are optimistic; once the SD is selected on 2026 there is no untouched 2026
   holdout (2027 events are the true out-of-sample test); `team_league_regions`
   uses static 2026 league membership from the whole table.
+
+### 6.8 Region-strength prior (M48) and rating-graph connectivity (M47.5)
+
+M48 adds a hierarchical, as-of region-strength estimator in `features.elo`
+plus an opt-in extended feature set and four evaluation arms; M47.5's
+connectivity diagnostic is folded in. **Recorded milestone only:** no
+production model, `Predictor.predict()`, forecast log, Champions
+retrospective forecast or archive changed, and v1 is byte-identical.
+
+- **Estimator.** A ridge Bradley-Terry fit on the same cross-region map
+  table as the M47.1b offset (maps dated strictly before the cutoff,
+  conditioned on the as-of Elo differential `d`): an all-time region
+  offset `a_r ~ N(0, tau_all^2)` plus a region-season deviation
+  `b_{r,y} ~ N(0, tau_season^2)` for every season in the cutoff's cross
+  maps, with query-season effective offset `theta_r = a_r + b_{r,y*}`
+  (`b = 0` when the query season has no cross maps yet). Shrinkage runs
+  region-season -> region all-time -> 0. Season is calendar year.
+  Defaults `REGION_STRENGTH_TAU_ALL = 40.0`,
+  `REGION_STRENGTH_TAU_SEASON = 30.0` give combined SD 50, matching the
+  production offset prior; on a single-season corpus `theta` equals the
+  existing ridge fit at `SD = sqrt(tau_all^2 + tau_season^2)`.
+  `region_strength_as_of` returns `RegionStrength` (offsets, prior
+  combined SD, posterior SD, shrinkage, effective map counts, region
+  graph); `batched_region_strength_diff` is the batched sibling.
+- **Selection effect (named assumption).** Teams at international events
+  are their region's best, so `theta` estimates the top-team
+  (qualified) gap: the BT fit conditions on as-of Elo, cross-region
+  pairs exist only between qualified teams at international events (the
+  same population fitted), the hierarchical prior is the shrinkage, and
+  the new column's coefficient is learned so a mis-scaled `theta` is
+  rescaled by data. No extra conservative multiplier is applied (a user
+  decision; cross-region predictions are under-confident). Applying
+  `theta` to a non-qualified team is an extrapolation; it cannot arise
+  in the current corpus because league maps are same-region and
+  `theta` cancels.
+- **Connectivity gate (M47.5).** Region-graph nodes are known league
+  regions, edges are region pairs with at least one cross map before the
+  cutoff. The main component has the most regions (ties -> most cross
+  maps, each once; remaining tie -> none); regions outside it are gated
+  to `theta = 0` and listed in `gated_regions`. The gate applies only to
+  the new estimator; `region_offsets_as_of` and `sd*` configs are
+  unchanged. `drivers.diagnose_rating_graph` writes the per-cutoff
+  diagnostic JSON.
+- **Extended feature set (opt-in).** `models._shared.build_region_feature_matrix`
+  takes a `RegionFeatureSpec` (`fold_prior_sd`, `tau_all`, `tau_season`,
+  `include_cross_elo`) and appends `region_strength_diff`
+  (`theta[r1] - theta[r2]`, a gated region contributing 0) and optionally
+  `cross_elo_differential` (base Elo on cross-region pairs else 0) after
+  the 13 default columns. `FEATURE_NAMES`, `build_feature_vector`,
+  `build_feature_matrix`, the default `ordinal_logit.fit` path and all v1
+  artifacts are untouched; `ordinal_logit.fit` gained an optional
+  `feature_names` kwarg and `ModelConfig` an optional `feature_names`.
+  Single-row extended support is out of scope until P37/P38.
+- **Arms and adoption rule.** `--m48` adds `m48_sep` (raw Elo + rsd,
+  40/30), `m48_both` (folded SD50 + rsd, 40/30), `m48_sep_wide` (raw Elo
+  + rsd, 160/120) and `m48_sep_x` (raw Elo + rsd + cross Elo, 40/30)
+  against baseline `sd50`; `--m48-arms` selects a subset. The
+  pre-registered D7 rule checks R1 cross bootstrap log-loss CI high < 0,
+  R2 cross RPS delta <= 0, R3 international log-loss delta <= 0, R4
+  within log-loss delta <= +0.001, R5 every international event's cross
+  log-loss delta <= +0.002, and R6 cross ECE <= baseline; adopted is the
+  best cross log loss among passing candidates (`None` if none passes).
+  The report adds `m48_decision` with checks, final-window coefficients,
+  per-Elo-point ratio and the D8 region-side breakdown; `--dump-predictions
+  DIR` writes per-config map and series CSVs (rejected inside `data/v1`).
+- **Commands and reports.** `python -m drivers.diagnose_rating_graph
+  --version world2026` writes `data/world2026/rating_graph_connectivity.json`
+  (untracked, ~10 s, 38 cutoffs). `python -m drivers.evaluate_region_splits
+  --version world2026 --sd-grid 0,50 --m48 --dump-predictions <dir>
+  --report-path data/world2026/region_feature_evaluation_report.json`
+  writes the M48 report (untracked, 6 configs, 22 windows, ~11.7 min) and
+  does not touch `data/world2026/region_split_evaluation_report.json`.
+- **Result.** Counts match task 111 (1,080 eval maps / 424 matches; 119
+  cross / 46 matches; 412 series; `sd0`/`sd50` metrics equal task 111 to
+  6 decimals). The connectivity diagnostic is connected from 2026-03-02
+  onward (54 cross maps at 2026-04-13; 100 maps / 39 matches at
+  2026-09-24), with gated regions only at 2026-02-23/28 (no cross maps
+  before the cutoff). The D7 verdict is **`adopted = m48_sep_wide`**
+  (cross log loss 0.9207 vs 0.926640 at `sd50`, bootstrap delta CI
+  [-0.0109, -0.0013], both event cross deltas <= +0.002: London -0.0004,
+  Champions -0.0094; within delta +0.000082; cross ECE 0.1129 <= 0.1325).
+  `m48_sep`/`m48_both` have lower cross log loss (0.9130/0.9105) but fail
+  R5 on London (+0.0027/+0.0023); `m48_sep_x` fails R1 (CI high +0.0019)
+  and R5 London (+0.0050). Region-side China gap stays negative in every
+  arm (`sd50` -0.231 -> adopted -0.211) while cross slope improves
+  3.337 -> 3.226; TYLOO vs G2 (Champions, 0-2) p_A falls from 0.557/0.581
+  at `sd50` to 0.540/0.565 under the adopted arm. Full tables and
+  commentary are in `tasks/112-region-strength-prior/report.md`.
+- **M48b hook.** `features.elo.batched_expected_win_probability` returns
+  `sigma(s * (raw_elo_diff + region_strength_diff))` per row as of each
+  row's own date; M48b's baseline is `m48_sep_wide`. Because feature
+  modules may not import sibling features, M48b puts its residual
+  builders in `features/elo.py` or composes them in `models/_shared.py`;
+  a new preset goes through `make_region_feature_config` (or a sibling
+  factory) with a `RegionFeatureSpec`-like spec. P37/P38 production use
+  needs single-row extended support and the P31 promotion gate.
 
 ---
 
@@ -1431,6 +1527,10 @@ python -m drivers.evaluate_veto_conditional_variance --version v1  # section 9, 
 python -m drivers.evaluate_reliability_diagrams      --version v1  # section 10
 
 python -m drivers.evaluate_region_splits --version world2026 --lambda-diagnostic  # section 6.7, M49
+python -m drivers.diagnose_rating_graph --version world2026  # section 6.8, M47.5/M48
+python -m drivers.evaluate_region_splits --version world2026 --sd-grid 0,50 --m48 \
+  --dump-predictions ~/.cache/vctpredictor/t112/preds \
+  --report-path data/world2026/region_feature_evaluation_report.json  # section 6.8, M48
 ```
 
 Every driver writes its report as JSON under the version directory it was given,
