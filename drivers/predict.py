@@ -3,7 +3,8 @@
 Ships the documented library entry point
 
     predict(team_a, team_b, best_of, map_pool, as_of_date,
-            *, top_n=DEFAULT_TOP_N, event_name=None)
+            *, top_n=DEFAULT_TOP_N, event_name=None,
+            series_stage=None)
 
 (returned by :func:`make_predictor` over the materialised tables and
 fitted artifacts for one dataset version) plus a thin command-line
@@ -63,7 +64,9 @@ boundary-test change is needed.
   loads tables/artifacts once and returns the ``predict`` closure
   (five positional arguments, plus — since M39.4/G3 — the keyword-only
   ``top_n`` ranking knob and, since P17b, the keyword-only
-  ``event_name`` future-fixture knob). ``team_a``/``team_b`` are stable
+  ``event_name`` future-fixture knob and, since M47.1d, the
+  keyword-only ``series_stage`` veto-format knob).
+  ``team_a``/``team_b`` are stable
   ``team_id`` strings (the
   vocabulary every feature/model consumes, e.g. ``"397"``), **not**
   display names.
@@ -537,7 +540,7 @@ from models import (
 )
 from models.greedy_veto_simulator import SimulatedVetoAction
 from models.ordinal_logit import OrdinalLogitModel
-from utils import asof, series_paths
+from utils import asof, series_paths, veto_format
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
 logger = logging.getLogger(__name__)
@@ -1321,14 +1324,19 @@ def make_predictor(
 
     Returns:
         The ``predict(team_a, team_b, best_of, map_pool, as_of_date,
-        *, top_n=DEFAULT_TOP_N, event_name=None) ->
+        *, top_n=DEFAULT_TOP_N, event_name=None,
+        series_stage=None) ->
         PredictionResult`` closure (D1): the five positional arguments
         are the documented public signature; since M39.4 (G3) the
         keyword-only ``top_n`` selects how many ranked enumerated
         vetoes land in the result's ``top_vetos`` field, and since
         P17b the keyword-only ``event_name`` (default ``None``)
         enables future-fixture prediction by appending a placeholder
-        pending match row when no same-date row involves either team.
+        pending match row when no same-date row involves either team;
+        and since M47.1d the keyword-only ``series_stage`` (default
+        ``None``) selects the veto actor order (a Bo5 Grand Final
+        uses A A A B A B + decider; every other format/stage
+        alternates).
 
     Raises:
         FileNotFoundError: If any of the required tables/artifacts does
@@ -1451,6 +1459,7 @@ def make_predictor(
         *,
         top_n: int = DEFAULT_TOP_N,
         event_name: str | None = None,
+        series_stage: str | None = None,
     ) -> PredictionResult:
         """Run one prediction inside the caller's feature-cache scope.
 
@@ -1473,6 +1482,8 @@ def make_predictor(
             top_n: How many ranked vetoes to include (see ``predict``).
             event_name: Optional future-fixture event name (see
                 ``predict``).
+            series_stage: Optional vlr series-stage label selecting
+                the veto actor order (see ``predict``).
 
         Returns:
             The full :class:`PredictionResult`, exactly as documented
@@ -1510,6 +1521,11 @@ def make_predictor(
                 f"got {event_name!r}"
             )
 
+        # M47.1d (D2): validate series_stage's string/None shape before
+        # any work; the normalised label is not substituted for the
+        # caller's original value passed to the simulators.
+        veto_format.normalize_series_stage(series_stage)
+
         # D5: map the queried page ids to identity feature keys before
         # any stage-1/stage-2 use; the mapped keys flow everywhere the
         # page ids flowed, including the pending-row helper.
@@ -1544,6 +1560,7 @@ def make_predictor(
                 maps_df,
                 k=map_win_rate.DEFAULT_K,
                 map_pool=map_pool,
+                series_stage=series_stage,
             )
         )
 
@@ -1634,6 +1651,7 @@ def make_predictor(
                 n_samples=n_samples,
                 rng=np.random.default_rng(seed),
                 map_pool=map_pool,
+                series_stage=series_stage,
             )
         )
         series = SeriesPrediction(
@@ -1663,6 +1681,7 @@ def make_predictor(
             maps_df,
             predictor_fn_by_action,
             map_pool=map_pool,
+            series_stage=series_stage,
         )
         ranked = sorted(
             enumerated,
@@ -1708,6 +1727,7 @@ def make_predictor(
         *,
         top_n: int = DEFAULT_TOP_N,
         event_name: str | None = None,
+        series_stage: str | None = None,
     ) -> PredictionResult:
         """Predict one match's veto, per-map, series and veto sensitivity.
 
@@ -1755,9 +1775,9 @@ def make_predictor(
 
         Args:
             team_a: The queried team A's vlr.gg page id (side A of the
-                scoreline vocabulary; the even-step veto actor).
-            team_b: The queried team B's vlr.gg page id (side B; the
-                odd-step veto actor).
+                scoreline vocabulary; side A acts first, and in a Bo5
+                Grand Final acts according to the A A A B A B order).
+            team_b: The queried team B's vlr.gg page id (side B).
             best_of: The series length as the ``"Bo<N>"`` string
                 (``"Bo1"``/``"Bo3"``/``"Bo5"``); anything else raises
                 ``ValueError`` from the greedy simulator (which only
@@ -1803,6 +1823,15 @@ def make_predictor(
                 real corpus' ``event_name`` shape); a non-Stage event
                 raises the same ``ValueError`` a historical match
                 would, propagated unchanged (P17b D6).
+            series_stage: The raw vlr series-stage label, or ``None``
+                (keyword-only, default ``None``); passed to the greedy
+                simulator, the M31 sampler and the exact enumeration
+                (M47.1d). Under :mod:`utils.veto_format`, a ``Bo5``
+                whose stage is a Grand Final (e.g. ``"Playoffs: Grand
+                Final"``) uses the A A A B A B actor order; ``None``,
+                blank or any other stage keeps strict alternation. A
+                non-``str``, non-``None`` value raises ``ValueError``
+                before any work.
 
         Returns:
             A :class:`PredictionResult` carrying the full 7-action
@@ -1843,7 +1872,9 @@ def make_predictor(
                 an event whose ``event_name`` has no parseable
                 ``Stage N`` token (P17b D6 — propagated unchanged from
                 ``features.h2h_context.event_stage`` exactly as for a
-                historical match). If ``ci_level``/``n_samples`` were
+                historical match); or if ``series_stage`` is neither a
+                ``str`` nor ``None`` (M47.1d D2, before any work). If
+                ``ci_level``/``n_samples`` were
                 invalid they were already rejected by
                 :func:`make_predictor`.
             ConfigError: If ``map_pool`` is ``None`` and no configured
@@ -1863,6 +1894,7 @@ def make_predictor(
                 as_of_date,
                 top_n=top_n,
                 event_name=event_name,
+                series_stage=series_stage,
             )
 
     return predict
@@ -1968,9 +2000,9 @@ def _build_ranked_veto_entries(
             is already applied — this helper builds one entry for
             every sequence it receives.
         team_a: The queried team A's vlr.gg page id (side A of the
-            scoreline vocabulary; the even-step veto actor).
-        team_b: The queried team B's vlr.gg page id (side B; the
-            odd-step veto actor).
+            scoreline vocabulary; side A acts first, and in a Bo5
+            Grand Final acts according to the A A A B A B order).
+        team_b: The queried team B's vlr.gg page id (side B).
         as_of_date: The as-of cutoff for every feature lookup (the
             same date the enumeration ran under; strict ``<``).
         matches_df: The full materialised ``matches`` table the
@@ -2250,6 +2282,8 @@ def make_top_vetos_fn(
         map_pool,
         as_of_date: str,
         n: int = DEFAULT_TOP_N,
+        *,
+        series_stage: str | None = None,
     ) -> tuple[RankedVetoPrediction, ...]:
         """Run one exact top-veto listing in the cache scope.
 
@@ -2270,6 +2304,8 @@ def make_top_vetos_fn(
                 pool (see ``top_vetos``).
             as_of_date: The as-of cutoff (see ``top_vetos``).
             n: How many top sequences to return (see ``top_vetos``).
+            series_stage: Optional vlr series-stage label selecting
+                the veto actor order (see ``top_vetos``).
 
         Returns:
             A tuple of :class:`RankedVetoPrediction` entries, exactly as
@@ -2292,6 +2328,10 @@ def make_top_vetos_fn(
                 "rank an empty top list"
             )
 
+        # M47.1d (D2): validate series_stage's string/None shape before
+        # any work (see ``predict``).
+        veto_format.normalize_series_stage(series_stage)
+
         # D5: map page ids to identity feature keys before enumeration.
         team_a = identity_keys.feature_key_for_page(
             team_a, as_of_date, page_key_lookup
@@ -2311,6 +2351,7 @@ def make_top_vetos_fn(
             maps_df,
             predictor_fn_by_action,
             map_pool=map_pool,
+            series_stage=series_stage,
         )
 
         # F7: stable descending sort by joint probability; exact ties
@@ -2353,6 +2394,8 @@ def make_top_vetos_fn(
         map_pool,
         as_of_date: str,
         n: int = DEFAULT_TOP_N,
+        *,
+        series_stage: str | None = None,
     ) -> tuple[RankedVetoPrediction, ...]:
         """List the top-``n`` veto sequences by exact joint probability.
 
@@ -2408,9 +2451,9 @@ def make_top_vetos_fn(
 
         Args:
             team_a: The queried team A's vlr.gg page id (side A of the
-                scoreline vocabulary; the even-step veto actor).
-            team_b: The queried team B's vlr.gg page id (side B; the
-                odd-step veto actor).
+                scoreline vocabulary; side A acts first, and in a Bo5
+                Grand Final acts according to the A A A B A B order).
+            team_b: The queried team B's vlr.gg page id (side B).
             best_of: The series length as the ``"Bo<N>"`` string
                 (``"Bo1"``/``"Bo3"``/``"Bo5"``); anything else raises
                 ``ValueError`` from the enumeration.
@@ -2428,6 +2471,14 @@ def make_top_vetos_fn(
                 than the 5,040-sequence total return all 5,040 without
                 error; ``n < 1`` raises ``ValueError`` before any
                 enumeration.
+            series_stage: The raw vlr series-stage label, or ``None``
+                (keyword-only, default ``None``); forwarded to the
+                exact enumeration (M47.1d). A ``Bo5`` whose stage is a
+                Grand Final (e.g. ``"Playoffs: Grand Final"``) uses
+                the A A A B A B actor order; ``None``, blank or any
+                other stage keeps strict alternation. A non-``str``,
+                non-``None`` value raises ``ValueError`` before any
+                work.
 
         Returns:
             A ``tuple`` of ``min(n, 5040)`` :class:`RankedVetoPrediction`
@@ -2447,7 +2498,9 @@ def make_top_vetos_fn(
                 null/NaN/tied score (from the per-map model or backing
                 calls — propagated); if ``as_of_date`` is
                 null/unparseable/timezone-aware (from ``utils.asof``);
-                or if any per-step predictor vector fails validation
+                or if ``series_stage`` is neither a ``str`` nor ``None``
+                (M47.1d D2, before any work); or if any per-step
+                predictor vector fails validation
                 (from the enumeration, naming the step/arm).
             ConfigError: If ``map_pool`` is ``None`` and no configured
                 era covers ``as_of_date``'s calendar date, or a map
@@ -2459,7 +2512,13 @@ def make_top_vetos_fn(
         """
         with _shared.feature_vector_cache_scope():
             return _top_vetos_impl(
-                team_a, team_b, best_of, map_pool, as_of_date, n
+                team_a,
+                team_b,
+                best_of,
+                map_pool,
+                as_of_date,
+                n,
+                series_stage=series_stage,
             )
 
     return top_vetos
@@ -2587,14 +2646,16 @@ class Predictor:
         *,
         top_n: int = DEFAULT_TOP_N,
         event_name: str | None = None,
+        series_stage: str | None = None,
     ) -> PredictionResult:
         """Predict one match, delegating to the wrapped closure.
 
         E1: calls the privately-held closure that :func:`make_predictor`
         returned at construction time (loaded once, reused for every
         call) with the exact arguments passed, forwarding the M39.4
-        keyword-only ``top_n`` and the P17b keyword-only ``event_name``
-        unchanged (both are per-call knobs, so they are taken here,
+        keyword-only ``top_n``, the P17b keyword-only ``event_name``
+        and the M47.1d keyword-only ``series_stage``
+        unchanged (all are per-call knobs, so they are taken here,
         not at :class:`Predictor` construction), and returns its
         result unmodified. Bitwise identical to calling
         :func:`make_predictor` once and invoking the returned closure
@@ -2626,6 +2687,12 @@ class Predictor:
                 docstring: a non-blank string enables future-fixture
                 prediction when no same-date row involves either team;
                 ``None`` leaves behaviour byte-identical).
+            series_stage: The raw vlr series-stage label, or ``None``
+                (keyword-only, default ``None``); forwarded unchanged
+                to the wrapped closure (M47.1d: a Bo5 Grand Final uses
+                the A A A B A B actor order, every other format/stage
+                alternates; a non-``str``, non-``None`` value raises
+                ``ValueError``).
 
         Returns:
             The wrapped closure's :class:`PredictionResult` for the
@@ -2634,7 +2701,8 @@ class Predictor:
 
         Raises:
             ValueError: Propagated unchanged from the wrapped closure
-                (``top_n < 1``, a non-str/blank ``event_name``,
+                (``top_n < 1``, a non-str/blank ``event_name``, a
+                non-str/``None`` ``series_stage``,
                 invalid ``best_of``, wrong-size/duplicate ``map_pool``,
                 bad ``as_of_date``, a non-Stage ``event_name``,
                 degenerate M31 samples, etc.).
@@ -2652,6 +2720,7 @@ class Predictor:
             as_of_date,
             top_n=top_n,
             event_name=event_name,
+            series_stage=series_stage,
         )
 
 
@@ -2665,7 +2734,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with twelve attributes: ``team_a``
+        An ``argparse.Namespace`` with thirteen attributes: ``team_a``
         (``str`` or ``None``, required unless ``--stream`` is given),
         ``team_b`` (``str`` or ``None``, required unless ``--stream``
         is given), ``best_of`` (``str`` or ``None``, required unless
@@ -2682,7 +2751,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         :data:`DEFAULT_CI_LEVEL`) and ``top_n`` (``int``, default
         :data:`DEFAULT_TOP_N` — since M39.4/G7, how many ranked
         enumerated vetoes each result's ``top_vetos`` listing
-        carries).
+        carries) and ``series_stage`` (``str`` or ``None``, default
+        ``None`` — the optional vlr series label, e.g. ``"Playoffs:
+        Grand Final"``; M47.1d).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior)
@@ -2728,7 +2799,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "persistent JSONL query-stream mode (E4): build one "
             "Predictor and answer one JSON query object per stdin line "
             "({\"team_a\", \"team_b\", \"best_of\", \"as_of_date\", "
-            "\"map_pool\"?}), printing one compact JSON result per "
+            "\"map_pool\"?, \"series_stage\"?}), printing one compact "
+            "JSON result per "
             "line; mutually exclusive with --team-a/--team-b/--best-of/"
             "--as-of-date/--map-pool, which must be omitted"
         ),
@@ -2774,6 +2846,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "as-of cutoff for every feature lookup (ISO-8601, e.g. "
             "2026-08-23T12:00:00; strictly-earlier data only); required "
             "unless --stream is given"
+        ),
+    )
+    parser.add_argument(
+        "--series-stage",
+        default=None,
+        help=(
+            "vlr series label, e.g. \"Playoffs: Grand Final\"; Bo5 "
+            "Grand Finals use the upper-bracket advantage veto order"
         ),
     )
     parser.add_argument(
@@ -2871,8 +2951,10 @@ def main(argv: Sequence[str] | None = None) -> int:
       there is nothing to amortise) — no bootstrap models
       (``bootstrap_models`` is not a CLI flag; intervals are ``None``
       from the CLI per D4) — and the closure is called once
-      with the query arguments and the M39.4/G7 session-level
-      ``top_n`` (``args.top_n``, default :data:`DEFAULT_TOP_N`), so
+      with the query arguments, the M39.4/G7 session-level
+      ``top_n`` (``args.top_n``, default :data:`DEFAULT_TOP_N`) and
+      the M47.1d ``series_stage`` (``args.series_stage``, default
+      ``None``), so
       the printed result's ``"top_vetos"`` key (a list of the top-
       ranked enumerated vetoes) is present automatically via
       :meth:`PredictionResult.to_dict` (additive — no existing key
@@ -2896,12 +2978,14 @@ def main(argv: Sequence[str] | None = None) -> int:
       predictor is ready (version/knobs; no per-query team names since
       none are known yet). Then each non-blank stdin line is parsed as
       one JSON query object ``{"team_a": str, "team_b": str, "best_of":
-      str, "as_of_date": str, "map_pool": [str, ...] | null}`` — blank
-      / whitespace-only lines are skipped silently (standard JSONL
-      convention), extra keys are ignored, a present ``"map_pool"``
+      str, "as_of_date": str, "map_pool": [str, ...] | null,
+      "series_stage": str | null}`` — blank / whitespace-only lines
+      are skipped silently (standard JSONL convention), extra keys are
+      ignored, a present ``"map_pool"``
       JSON array is converted to a ``tuple`` and an absent/``null``
       ``"map_pool"`` means ``None`` (D8: the era pool resolves from
-      config). Each query is answered via ``Predictor.predict`` (with
+      config); an absent/``null`` ``"series_stage"`` means ``None``
+      (M47.1d). Each query is answered via ``Predictor.predict`` (with
       the session-level ``top_n`` forwarded per call, G7) and the
       result prints as one compact JSON line
       (``json.dumps(result.to_dict(), sort_keys=True)``, no
@@ -2942,7 +3026,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             of the query input (a non-7 or duplicate ``--map-pool``, an
             unsupported ``--best-of`` — though argparse ``choices=``
             already constrains it — a bad ``--as-of-date``, degenerate
-            M31 samples). Stream mode — the same pipeline rejections
+            M31 samples, a non-str/``None`` series-stage label).
+            Stream mode — the same pipeline rejections
             propagated per query (E5), plus
             :class:`json.JSONDecodeError` when a stdin line is not
             valid JSON.
@@ -2988,6 +3073,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             map_pool,
             args.as_of_date,
             top_n=args.top_n,
+            series_stage=args.series_stage,
         )
 
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
@@ -3057,6 +3143,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             map_pool,
             query["as_of_date"],
             top_n=args.top_n,
+            series_stage=query.get("series_stage"),
         )
         print(json.dumps(result.to_dict(), sort_keys=True), flush=True)
     return 0
