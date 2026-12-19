@@ -1192,3 +1192,391 @@ def test_real_v1_ban_training_examples_on_train_split():
         assert example.opponent_team_id != example.acting_team_id
         assert 0 <= example.true_map_index < len(example.remaining_maps)
         assert sorted(example.remaining_maps) == list(example.remaining_maps)
+
+
+# --------------------------------------------------------------------------
+# plan105: multi-region derived tag resolution and observed veto pool
+# --------------------------------------------------------------------------
+
+
+def _p105_matches(rows):
+    """Build a matches frame with the columns the derivation needs.
+
+    Args:
+        rows: A list of ``(match_id, team1_id, team2_id)`` tuples.
+
+    Returns:
+        A ``pandas.DataFrame`` with ``match_id``, ``date``,
+        ``team1_id``, ``team2_id`` and ``best_of`` columns.
+
+    Raises:
+        Nothing.
+    """
+    return pd.DataFrame(
+        [
+            {
+                "match_id": mid,
+                "date": "2026-07-10T04:00:00",
+                "team1_id": team1_id,
+                "team2_id": team2_id,
+                "best_of": "Bo3",
+            }
+            for mid, team1_id, team2_id in rows
+        ]
+    )
+
+
+def _p105_veto(rows):
+    """Build a veto-actions frame from per-step tuples.
+
+    Args:
+        rows: A list of ``(match_id, step_index, team, action,
+            map_name)`` tuples.
+
+    Returns:
+        A ``pandas.DataFrame`` with those five columns.
+
+    Raises:
+        Nothing.
+    """
+    return pd.DataFrame(
+        rows,
+        columns=["match_id", "step_index", "team", "action", "map_name"],
+    )
+
+
+# An off-era Bo3 dated inside the 2026-s1-ascent era (pool Ascent
+# Breeze Fracture Haven Lotus Pearl Split) whose seven veto maps match
+# the unlisted Summit/Sunset pool instead.
+_P105_OFF_ERA_ROWS = [
+    ("off1", 0, "A", "ban", "Ascent", "2026-07-10T04:00:00", "A", "B"),
+    ("off1", 1, "B", "ban", "Breeze", "2026-07-10T04:00:00", "A", "B"),
+    ("off1", 2, "A", "pick", "Haven", "2026-07-10T04:00:00", "A", "B"),
+    ("off1", 3, "B", "pick", "Lotus", "2026-07-10T04:00:00", "A", "B"),
+    ("off1", 4, "A", "ban", "Split", "2026-07-10T04:00:00", "A", "B"),
+    ("off1", 5, "B", "ban", "Summit", "2026-07-10T04:00:00", "A", "B"),
+    ("off1", 6, None, "decider", "Sunset", "2026-07-10T04:00:00", "A", "B"),
+]
+
+
+def test_derive_veto_tag_team_ids_singleton_tags():
+    # Tags A/B and C/A across two matches resolve to their ids (A shared
+    # first id anchors both matches, elimination gives the other tags).
+    matches = _p105_matches([("m1", "1", "2"), ("m2", "1", "3")])
+    veto = _p105_veto(
+        [
+            ("m1", 0, "A", "ban", "Abyss"),
+            ("m1", 1, "B", "ban", "Ascent"),
+            ("m2", 0, "C", "ban", "Abyss"),
+            ("m2", 1, "A", "ban", "Ascent"),
+        ]
+    )
+    result = ve.derive_veto_tag_team_ids(veto, matches)
+    assert result == {
+        "m1": {"A": "1", "B": "2"},
+        "m2": {"A": "1", "C": "3"},
+    }
+
+
+def test_derive_veto_tag_team_ids_single_appearance_by_elimination():
+    # X appears in only one match against a tag resolved elsewhere and
+    # receives the remaining id of the pair (the KBG case).
+    matches = _p105_matches([("m1", "1", "2"), ("m2", "1", "3")])
+    veto = _p105_veto(
+        [
+            ("m1", 0, "A", "ban", "Abyss"),
+            ("m1", 1, "X", "ban", "Ascent"),
+            ("m2", 0, "A", "ban", "Abyss"),
+            ("m2", 1, "Y", "ban", "Ascent"),
+        ]
+    )
+    result = ve.derive_veto_tag_team_ids(veto, matches)
+    assert result["m1"] == {"A": "1", "X": "2"}
+    assert result["m2"] == {"A": "1", "Y": "3"}
+
+
+def test_derive_veto_tag_team_ids_collision_by_elimination():
+    # T is id 1 in m1 and id 1@x in m2, so candidates["T"] is empty;
+    # both matches still resolve through their anchored partner tags
+    # (the TE case).
+    matches = _p105_matches(
+        [
+            ("m1", "1", "2"),
+            ("m2", "1@x", "3"),
+            ("m3", "2", "5"),
+            ("m4", "3", "6"),
+        ]
+    )
+    veto = _p105_veto(
+        [
+            ("m1", 0, "T", "ban", "Abyss"),
+            ("m1", 1, "A", "ban", "Ascent"),
+            ("m2", 0, "T", "ban", "Abyss"),
+            ("m2", 1, "B", "ban", "Ascent"),
+            ("m3", 0, "A", "ban", "Abyss"),
+            ("m3", 1, "C", "ban", "Ascent"),
+            ("m4", 0, "B", "ban", "Abyss"),
+            ("m4", 1, "D", "ban", "Ascent"),
+        ]
+    )
+    result = ve.derive_veto_tag_team_ids(veto, matches)
+    assert result["m1"] == {"A": "2", "T": "1"}
+    assert result["m2"] == {"B": "3", "T": "1@x"}
+
+
+def test_derive_veto_tag_team_ids_raises_when_both_tags_ambiguous():
+    # Two tags that appear nowhere else each keep a two-id candidate
+    # set, so the match cannot be resolved and the error names it.
+    matches = _p105_matches([("amb1", "1", "2")])
+    veto = _p105_veto(
+        [
+            ("amb1", 0, "X", "ban", "Abyss"),
+            ("amb1", 1, "Y", "ban", "Ascent"),
+        ]
+    )
+    with pytest.raises(ValueError, match="amb1"):
+        ve.derive_veto_tag_team_ids(veto, matches)
+
+
+def test_derive_veto_tag_team_ids_raises_on_missing_match():
+    # A veto match absent from matches_df cannot be resolved.
+    matches = _p105_matches([("m1", "1", "2")])
+    veto = _p105_veto(
+        [("ghost", 0, "A", "ban", "Abyss"), ("ghost", 1, "B", "ban", "X")]
+    )
+    with pytest.raises(ValueError, match="absent"):
+        ve.derive_veto_tag_team_ids(veto, matches)
+
+
+def test_derive_veto_tag_team_ids_raises_on_three_tags():
+    # A match with three distinct non-null tags violates the two-team
+    # invariant.
+    matches = _p105_matches([("m1", "1", "2")])
+    veto = _p105_veto(
+        [
+            ("m1", 0, "A", "ban", "Abyss"),
+            ("m1", 1, "B", "ban", "Ascent"),
+            ("m1", 2, "C", "pick", "Haven"),
+        ]
+    )
+    with pytest.raises(ValueError, match="expected exactly 2"):
+        ve.derive_veto_tag_team_ids(veto, matches)
+
+
+def test_derive_veto_tag_team_ids_raises_on_degenerate_pair():
+    # A match whose two team ids are identical cannot be derived.
+    matches = _p105_matches([("m1", "1", "1")])
+    veto = _p105_veto(
+        [
+            ("m1", 0, "A", "ban", "Abyss"),
+            ("m1", 1, "B", "ban", "Ascent"),
+        ]
+    )
+    with pytest.raises(ValueError, match="degenerate"):
+        ve.derive_veto_tag_team_ids(veto, matches)
+
+
+def test_derive_veto_tag_team_ids_ignores_decider_na():
+    # Decider rows with None and NaN team values are ignored, not
+    # counted as tags.
+    matches = _p105_matches([("m1", "1", "2"), ("m2", "1", "3")])
+    veto = _p105_veto(
+        [
+            ("m1", 0, "A", "ban", "Abyss"),
+            ("m1", 1, "B", "ban", "Ascent"),
+            ("m1", 2, None, "decider", "Haven"),
+            ("m1", 3, float("nan"), "decider", "Lotus"),
+            ("m2", 0, "A", "ban", "Abyss"),
+            ("m2", 1, "C", "ban", "Ascent"),
+        ]
+    )
+    result = ve.derive_veto_tag_team_ids(veto, matches)
+    assert result == {
+        "m1": {"A": "1", "B": "2"},
+        "m2": {"A": "1", "C": "3"},
+    }
+
+
+def test_resolve_veto_team_ids_derived_mode():
+    # Non-EMEA tags resolve, deciders get None, and the original columns
+    # plus trailing team_id are preserved in order.
+    matches = _p105_matches([("m1", "10", "20"), ("m2", "10", "30")])
+    veto = _p105_veto(
+        [
+            ("m1", 0, "Z", "ban", "Abyss"),
+            ("m1", 1, "Q", "ban", "Ascent"),
+            ("m1", 2, None, "decider", "Haven"),
+            ("m2", 0, "Z", "ban", "Abyss"),
+            ("m2", 1, "R", "ban", "Ascent"),
+        ]
+    )
+    resolved = ve.resolve_veto_team_ids(
+        veto, matches, tag_resolution="derived"
+    )
+    assert list(resolved.columns) == [
+        "match_id",
+        "step_index",
+        "team",
+        "action",
+        "map_name",
+        "team_id",
+    ]
+    assert list(resolved["team_id"]) == ["10", "20", None, "10", "30"]
+
+
+def test_resolve_veto_team_ids_rejects_unknown_tag_resolution():
+    # An unknown mode fails before any work.
+    matches = _p105_matches([("m1", "1", "2")])
+    veto = _p105_veto([("m1", 0, "A", "ban", "Abyss")])
+    with pytest.raises(ValueError, match="tag_resolution"):
+        ve.resolve_veto_team_ids(veto, matches, tag_resolution="foo")
+
+
+def test_resolve_veto_team_ids_closed_mode_still_raises_on_unknown_tag():
+    # The default closed table still rejects a non-EMEA tag (v1
+    # regression).
+    matches = _p105_matches([("m1", "1", "2")])
+    veto = _p105_veto(
+        [
+            ("m1", 0, "ZZ", "ban", "Abyss"),
+            ("m1", 1, "QQ", "ban", "Ascent"),
+        ]
+    )
+    with pytest.raises(ValueError, match="unknown team abbreviation"):
+        ve.resolve_veto_team_ids(veto, matches)
+
+
+def test_build_held_out_veto_matches_derived_mode():
+    # The derived builder returns HELD_OUT_VETO_COLUMNS with resolved
+    # per-match ids.
+    matches = _p105_matches([("m1", "10", "20"), ("m2", "10", "30")])
+    veto = _p105_veto(
+        [
+            ("m1", 0, "Z", "ban", "Abyss"),
+            ("m1", 1, "Q", "ban", "Ascent"),
+            ("m2", 0, "Z", "ban", "Abyss"),
+            ("m2", 1, "R", "ban", "Ascent"),
+        ]
+    )
+    splits = pd.DataFrame(
+        {"match_id": ["m1", "m2"], "split": ["train", "train"]}
+    )
+    held = ve.build_held_out_veto_matches(
+        veto, matches, splits, split="train", tag_resolution="derived"
+    )
+    assert list(held.columns) == list(ve.HELD_OUT_VETO_COLUMNS)
+    assert list(held["team_id"]) == ["10", "20", "10", "30"]
+
+
+def test_ban_examples_observed_pool_accepts_off_era_pool():
+    # The off-era match fails the era pool but builds 4 ban examples
+    # under the observed pool; the first remaining list is all 7 maps.
+    held = _full_held_out_frame(_P105_OFF_ERA_ROWS)
+    with pytest.raises(ValueError, match="resolved pool"):
+        ve.build_ban_training_examples(
+            held, _matches_df([]), _maps_df([])
+        )
+    examples = ve.build_ban_training_examples(
+        held, _matches_df([]), _maps_df([]), pool_source="observed"
+    )
+    assert len(examples) == 4
+    assert list(examples[0].remaining_maps) == [
+        "Ascent",
+        "Breeze",
+        "Haven",
+        "Lotus",
+        "Split",
+        "Summit",
+        "Sunset",
+    ]
+
+
+def test_pick_examples_observed_pool_accepts_off_era_pool():
+    # The same off-era match builds 2 pick examples under the observed
+    # pool.
+    held = _full_held_out_frame(_P105_OFF_ERA_ROWS)
+    examples = ve.build_pick_training_examples(
+        held, _matches_df([]), _maps_df([]), pool_source="observed"
+    )
+    assert len(examples) == 2
+
+
+def test_observed_pool_rejects_explicit_map_pool():
+    # observed mode conflicts with an explicit map_pool.
+    held = _full_held_out_frame(_P105_OFF_ERA_ROWS)
+    with pytest.raises(ValueError, match="conflicts"):
+        ve.build_ban_training_examples(
+            held,
+            _matches_df([]),
+            _maps_df([]),
+            map_pool=POOL,
+            pool_source="observed",
+        )
+
+
+def test_observed_pool_rejects_repeated_map():
+    # A repeated map means the observed set has fewer maps than rows.
+    rows = [
+        ("rep", 0, "A", "ban", "Ascent", "2026-07-10T04:00:00", "A", "B"),
+        ("rep", 1, "B", "ban", "Ascent", "2026-07-10T04:00:00", "A", "B"),
+        ("rep", 2, "A", "pick", "Haven", "2026-07-10T04:00:00", "A", "B"),
+        ("rep", 3, "B", "pick", "Lotus", "2026-07-10T04:00:00", "A", "B"),
+        ("rep", 4, "A", "ban", "Split", "2026-07-10T04:00:00", "A", "B"),
+        ("rep", 5, "B", "ban", "Summit", "2026-07-10T04:00:00", "A", "B"),
+        ("rep", 6, None, "decider", "Sunset", "2026-07-10T04:00:00", "A", "B"),
+    ]
+    held = _full_held_out_frame(rows)
+    with pytest.raises(ValueError, match="each map exactly once"):
+        ve.build_ban_training_examples(
+            held, _matches_df([]), _maps_df([]), pool_source="observed"
+        )
+
+
+def test_unknown_pool_source_raises():
+    # An unknown pool_source is rejected before iterating.
+    held = _full_held_out_frame(_P105_OFF_ERA_ROWS)
+    with pytest.raises(ValueError, match="pool_source"):
+        ve.build_ban_training_examples(
+            held, _matches_df([]), _maps_df([]), pool_source="foo"
+        )
+
+
+@pytest.mark.skipif(
+    not _real_v1_available(_REAL_V1_TABLES),
+    reason="materialised v1 dataset not present (run materialize.py and "
+    "splits.py first)",
+)
+def test_real_v1_derived_tags_equal_closed_table():
+    # On v1 the derived per-match map equals the closed EMEA table for
+    # every tag and resolves all 101 veto matches.
+    veto_df = pd.read_parquet("data/v1/veto_actions.parquet")
+    matches_df = pd.read_parquet("data/v1/matches.parquet")
+    result = ve.derive_veto_tag_team_ids(veto_df, matches_df)
+    assert len(result) == 101
+    for tag_map in result.values():
+        assert len(tag_map) == 2
+        for tag, team_id in tag_map.items():
+            assert team_id == ve.TEAM_ABBREVIATION_TO_ID[tag]
+
+
+def test_real_world2026_derived_tags_resolve_all_matches():
+    # Every world2026 veto match resolves to exactly its match pair.
+    veto_path = Path("data/world2026/veto_actions.parquet")
+    ident_path = Path("data/world2026/team_identities.parquet")
+    if not veto_path.exists() or not ident_path.exists():
+        pytest.skip("world2026 dataset not present")
+    from drivers.evaluate import load_feature_matches_table
+
+    veto_df = pd.read_parquet(veto_path)
+    matches_df = load_feature_matches_table(Path("data"), "world2026")
+    result = ve.derive_veto_tag_team_ids(veto_df, matches_df)
+    assert len(result) == veto_df["match_id"].nunique()
+    pair_by_mid = {
+        str(row.match_id): {str(row.team1_id), str(row.team2_id)}
+        for row in matches_df[
+            ["match_id", "team1_id", "team2_id"]
+        ].itertuples(index=False)
+    }
+    for mid, tag_map in result.items():
+        assert len(tag_map) == 2
+        assert set(tag_map.values()) == pair_by_mid[mid]
