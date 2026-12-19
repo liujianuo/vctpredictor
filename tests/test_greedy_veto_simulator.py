@@ -457,6 +457,19 @@ def test_simulate_veto_bo3_ignores_grand_final_stage():
     assert [a.team for a in out] == ["A", "B", "A", "B", "A", "B", None]
 
 
+# Non-string, non-None stages raise ValueError for every format.
+def test_simulate_veto_invalid_series_stage_raises():
+    matches_df, maps_df = _league_tables()
+    for best_of in ("Bo1", "Bo3", "Bo5"):
+        for bad in (5, ["x"]):
+            with pytest.raises(ValueError):
+                simulate_veto(
+                    "A", "B", best_of, QUERY_DATE, matches_df,
+                    maps_df, map_win_rate.DEFAULT_K, map_pool=POOL,
+                    series_stage=bad,
+                )
+
+
 # --------------------------------------------------------------------------
 # plan#5d: determinism (no set/dict iteration-order reliance)
 # --------------------------------------------------------------------------

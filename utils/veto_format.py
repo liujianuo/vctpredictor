@@ -136,6 +136,8 @@ def actor_order(
     ``best_of == "Bo5"`` and :func:`is_grand_final` is true for
     ``series_stage``; otherwise :data:`ALTERNATING_ACTORS` (decision D2:
     an unknown/blank stage yields the current strict alternation).
+    ``series_stage`` is validated on every call, including Bo1/Bo3, so a
+    non-``str`` stage never slips through the non-Bo5 short-circuit.
 
     Args:
         best_of: The series length string (``"Bo1"``, ``"Bo3"`` or
@@ -150,9 +152,10 @@ def actor_order(
 
     Raises:
         ValueError: If ``series_stage`` is neither ``None`` nor a
-            ``str`` (propagated from
-            :func:`normalize_series_stage` via :func:`is_grand_final`).
+            ``str`` (propagated from :func:`normalize_series_stage`,
+            called unconditionally before the format check).
     """
-    if best_of == "Bo5" and is_grand_final(series_stage):
+    normalized = normalize_series_stage(series_stage)
+    if best_of == "Bo5" and is_grand_final(normalized):
         return GRAND_FINAL_BO5_ACTORS
     return ALTERNATING_ACTORS

@@ -1094,26 +1094,27 @@ def test_sampler_default_stage_unchanged():
     ]
 
 
-# A non-string, non-None series_stage raises ValueError.
+# A non-string, non-None series_stage raises ValueError for every format.
 def test_invalid_series_stage_raises():
     matches_df, maps_df = _greedy_league_tables()
-    for bad in (5, ["x"]):
-        with pytest.raises(ValueError):
-            sample_veto_sequences(
-                "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
-                {"ban": _uniform_stub, "pick": _uniform_stub},
-                n_samples=1,
-                rng=np.random.default_rng(0),
-                map_pool=POOL,
-                series_stage=bad,
-            )
-        with pytest.raises(ValueError):
-            enumerate_veto_sequences(
-                "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df,
-                {"ban": _uniform_stub, "pick": _uniform_stub},
-                map_pool=POOL,
-                series_stage=bad,
-            )
+    for best_of in ("Bo1", "Bo3", "Bo5"):
+        for bad in (5, ["x"]):
+            with pytest.raises(ValueError):
+                sample_veto_sequences(
+                    "A", "B", best_of, QUERY_DATE, matches_df, maps_df,
+                    {"ban": _uniform_stub, "pick": _uniform_stub},
+                    n_samples=1,
+                    rng=np.random.default_rng(0),
+                    map_pool=POOL,
+                    series_stage=bad,
+                )
+            with pytest.raises(ValueError):
+                enumerate_veto_sequences(
+                    "A", "B", best_of, QUERY_DATE, matches_df, maps_df,
+                    {"ban": _uniform_stub, "pick": _uniform_stub},
+                    map_pool=POOL,
+                    series_stage=bad,
+                )
 
 
 def test_enumerate_memoises_per_step_distributions():

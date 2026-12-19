@@ -73,5 +73,6 @@ def test_non_str_stage_raises():
         assert repr(bad) in str(excinfo.value)
         with pytest.raises(ValueError):
             is_grand_final(bad)
-        with pytest.raises(ValueError):
-            actor_order("Bo5", bad)
+        for best_of in ("Bo1", "Bo3", "Bo5"):
+            with pytest.raises(ValueError):
+                actor_order(best_of, bad)
