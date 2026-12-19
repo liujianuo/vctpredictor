@@ -30,7 +30,9 @@ BUILD and later milestones do not re-derive them):
    table is a maintenance point, not an automatable derivation: a
    future scrape introducing a 17th abbreviation must make
    :func:`verify_team_abbreviation_map` raise loudly rather than
-   silently mis-mapping or dropping the match.
+   silently mis-mapping or dropping the match. Multi-region
+   versions use :func:`derive_veto_tag_team_ids` instead
+   (decision 15).
 2. **Held-out set: the M10 ``test`` split, restricted to matches that
    have veto data.** Mirrors ``evaluation/harness.py``'s own precedent
    (``"test"`` is the only split reserved for final evaluation).
@@ -206,6 +208,21 @@ BUILD and later milestones do not re-derive them):
     featurization happens at this layer (module-boundary standard,
     unchanged from decision 12).
 
+15. **Multi-region scopes (M47.1c): the derived tag map and the
+    observed pool, both opt-in; v1 defaults unchanged.** The
+    closed EMEA abbreviation table cannot resolve non-EMEA teams,
+    so :func:`derive_veto_tag_team_ids` derives a per-match
+    ``{tag: id}`` map from the veto/matches tables (intersection
+    across matches plus per-match elimination, failing loudly
+    when ambiguous). Regional pool switch dates make 55 world2026
+    matches differ from the config era pool, so the teacher-forced
+    walk accepts ``pool_source="observed"`` to use each match's
+    own veto map set as its pool. Both behaviours are guarded by
+    keyword defaults (``tag_resolution="closed"``,
+    ``pool_source="era"``) so the v1 code path stays byte for
+    byte identical; the CLI exposes them together via
+    ``--multi-region`` on the two veto trainers.
+
 Dependency rung: ``utils/ -> features/ -> models/ -> evaluation/ ->
 drivers/``. This module may depend downward on ``models.*``,
 ``features.*`` and ``utils.*`` only (encoded as a regression test in
@@ -290,6 +307,18 @@ HELD_OUT_VETO_COLUMNS = (
     "best_of",
     "split",
 )
+
+# Allowed values for resolve_veto_team_ids /
+# build_held_out_veto_matches tag_resolution: "closed" uses the
+# hand-maintained EMEA table (v1); "derived" derives the
+# per-match tag map from the data (M47.1c).
+TAG_RESOLUTIONS: tuple[str, ...] = ("closed", "derived")
+
+# Allowed values for _iter_teacher_forced_steps / the
+# training-example builders pool_source: "era" resolves the
+# config era pool by date (v1); "observed" uses each match's
+# own observed veto map set (M47.1c).
+POOL_SOURCES: tuple[str, ...] = ("era", "observed")
 
 # Fixed column order for the scored table produced by
 # score_veto_steps: one row per scored (non-decider) step.
@@ -395,24 +424,159 @@ def verify_team_abbreviation_map(
             )
 
 
+def derive_veto_tag_team_ids(
+    veto_df: pd.DataFrame,
+    matches_df: pd.DataFrame,
+) -> dict[str, dict[str, str]]:
+    """Derive a per-match veto tag -> team id map from the data.
+
+    Implements decision 15's data-derived resolution for multi-region
+    scopes: every non-null ``team`` tag in ``veto_df`` is mapped to a
+    stable id for each ``match_id``. Because one tag can denote
+    different ids in different matches (e.g. two teams sharing a
+    display abbreviation), the result is per match rather than one flat
+    tag -> id dictionary. For each match the algorithm collects the two
+    distinct non-null tags, intersects each tag's candidate
+    ``{team1_id, team2_id}`` pair across every veto match where that
+    tag appears, and then makes one pass in sorted ``match_id`` order:
+    singleton candidates resolve directly, a single resolved tag gives
+    the other tag the remaining id of the pair (elimination), and any
+    remaining ambiguity raises ``ValueError``. The final mapping must
+    resolve both tags to exactly the match's pair. The derivation reads
+    the whole veto table, including matches after a training cutoff;
+    that is not outcome leakage because a tag is static identity
+    metadata, while labels and features still come only from
+    train-split rows and as-of tables.
+
+    Args:
+        veto_df: The materialised ``veto_actions`` table (needs
+            ``match_id`` and ``team``; decider rows may carry a missing
+            ``team`` value and are ignored).
+        matches_df: The materialised ``matches`` table (needs
+            ``match_id``, ``team1_id``, ``team2_id``).
+
+    Returns:
+        A dict mapping each ``str(match_id)`` present in ``veto_df`` to
+        a ``{tag: team_id}`` dict with exactly two plain-``str``
+        entries (one per distinct non-null tag of that match).
+
+    Raises:
+        ValueError: If a veto ``match_id`` is absent from
+            ``matches_df``; if that match's ``team1_id`` equals
+            ``team2_id``; if a veto match has other than exactly 2
+            distinct non-null ``team`` tags; if a match has no resolved
+            tag and cannot be disambiguated (the message names the
+            match, both tags and their candidate sets); or if the final
+            mapping for a match does not have two entries whose ids
+            equal the match's ``{team1_id, team2_id}`` pair (e.g. two
+            singleton tags mapping to the same id).
+        KeyError: If ``veto_df`` lacks ``match_id``/``team`` or
+            ``matches_df`` lacks ``match_id``/``team1_id``/``team2_id``
+            (propagated from pandas column indexing).
+    """
+    pairs = {
+        str(row.match_id): (str(row.team1_id), str(row.team2_id))
+        for row in matches_df[
+            ["match_id", "team1_id", "team2_id"]
+        ].itertuples(index=False)
+    }
+    tags_by_match: dict[str, list[str]] = {}
+    for match_id, group in veto_df.groupby("match_id", sort=True):
+        mid = str(match_id)
+        pair = pairs.get(mid)
+        if pair is None:
+            raise ValueError(
+                f"veto match_id {mid!r} is absent from matches_df; "
+                "cannot derive its team tags against {team1_id, "
+                "team2_id}"
+            )
+        if pair[0] == pair[1]:
+            raise ValueError(
+                f"veto match_id {mid!r} has degenerate team pair "
+                f"({pair[0]!r}, {pair[1]!r}); the two teams must differ"
+            )
+        tags = sorted(
+            {
+                str(value)
+                for value in group["team"].tolist()
+                if not pd.isna(value)
+            }
+        )
+        if len(tags) != 2:
+            raise ValueError(
+                f"veto match_id {mid!r} has {len(tags)} distinct "
+                f"non-null team tag(s) {tags}; expected exactly 2"
+            )
+        tags_by_match[mid] = tags
+    candidates: dict[str, set[str]] = {}
+    for mid, tags in tags_by_match.items():
+        pair_set = set(pairs[mid])
+        for tag in tags:
+            if tag not in candidates:
+                candidates[tag] = set(pair_set)
+            else:
+                candidates[tag] &= pair_set
+    result: dict[str, dict[str, str]] = {}
+    for mid in sorted(tags_by_match):
+        tags = tags_by_match[mid]
+        pair = pairs[mid]
+        resolved = {
+            tag: next(iter(candidates[tag]))
+            for tag in tags
+            if len(candidates[tag]) == 1
+        }
+        if len(resolved) == 1:
+            resolved_tag = next(iter(resolved))
+            other_tag = next(t for t in tags if t != resolved_tag)
+            remaining = [
+                tid for tid in pair if tid != resolved[resolved_tag]
+            ]
+            if len(remaining) == 1:
+                resolved[other_tag] = remaining[0]
+        if len(resolved) == 0:
+            candidate_desc = {
+                tag: sorted(candidates[tag]) for tag in tags
+            }
+            raise ValueError(
+                f"veto match {mid!r}: cannot resolve either team tag "
+                f"{tags}; candidate sets are {candidate_desc}"
+            )
+        if len(resolved) != 2 or set(resolved.values()) != set(pair):
+            raise ValueError(
+                f"veto match {mid!r}: resolved tags {resolved} do not "
+                f"map to the match's pair {sorted(set(pair))}"
+            )
+        result[mid] = {tag: resolved[tag] for tag in tags}
+    return result
+
+
 def resolve_veto_team_ids(
     veto_df: pd.DataFrame,
     matches_df: pd.DataFrame,
+    *,
+    tag_resolution: str = "closed",
 ) -> pd.DataFrame:
     """Attach a resolved ``team_id`` column to the veto-actions table.
 
-    Runs :func:`verify_team_abbreviation_map` first (the decision-1
-    self-check must pass before any abbreviation is trusted), then
-    returns ``veto_df`` with an added ``team_id`` column holding the
-    mapped stable id for each non-null ``team`` abbreviation, and
-    ``None`` where ``team`` is ``None`` (decider rows — the last
-    remaining map is forced, not chosen, so no team is credited).
+    Normalises ``team`` to object dtype with ``None`` on decider rows
+    and adds a trailing ``team_id`` column resolved by
+    ``tag_resolution``. ``"closed"`` (the default) runs
+    :func:`verify_team_abbreviation_map` first (the decision-1
+    self-check must pass before any abbreviation is trusted) and maps
+    through :data:`TEAM_ABBREVIATION_TO_ID`. ``"derived"`` (decision
+    15) derives a per-match tag -> id map with
+    :func:`derive_veto_tag_team_ids` and looks up each non-null row's
+    tag in its own match's map; decider rows get ``None``.
 
     Args:
         veto_df: The materialised ``veto_actions`` table (needs
             ``match_id`` and ``team``).
-        matches_df: The materialised ``matches`` table, passed through
-            to :func:`verify_team_abbreviation_map`.
+        matches_df: The materialised ``matches`` table (needs
+            ``match_id``, ``team1_id``, ``team2_id``), passed to the
+            selected resolver.
+        tag_resolution: One of :data:`TAG_RESOLUTIONS`: ``"closed"``
+            (default, v1) or ``"derived"`` (multi-region). Any other
+            value raises before any work is done.
 
     Returns:
         A new ``pandas.DataFrame`` with all of ``veto_df``'s columns in
@@ -420,33 +584,49 @@ def resolve_veto_team_ids(
         dtype, ``None`` on decider rows). Row order is unchanged.
 
     Raises:
-        ValueError / KeyError: Everything propagated from
-            :func:`verify_team_abbreviation_map` unchanged (an
-            unresolvable abbreviation, a non-two-abbreviation match, a
-            stale pair, a missing column, or a veto match absent from
-            ``matches_df``).
+        ValueError: If ``tag_resolution`` is not in
+            :data:`TAG_RESOLUTIONS`; or everything propagated from
+            :func:`verify_team_abbreviation_map` (closed mode) or
+            :func:`derive_veto_tag_team_ids` (derived mode): an
+            unresolvable abbreviation/tag, a non-two-abbreviation/tag
+            match, a stale pair, or a veto match absent from
+            ``matches_df``.
+        KeyError: If a required column is missing (propagated from
+            pandas column indexing / the selected resolver).
     """
-    verify_team_abbreviation_map(veto_df, matches_df)
+    if tag_resolution not in TAG_RESOLUTIONS:
+        raise ValueError(
+            f"unknown tag_resolution {tag_resolution!r}; expected one "
+            f"of {TAG_RESOLUTIONS}"
+        )
+    team_values = [
+        None if pd.isna(value) else str(value)
+        for value in veto_df["team"].tolist()
+    ]
+    if tag_resolution == "closed":
+        verify_team_abbreviation_map(veto_df, matches_df)
+        team_ids = [
+            None if value is None else TEAM_ABBREVIATION_TO_ID[value]
+            for value in team_values
+        ]
+    else:
+        per_match = derive_veto_tag_team_ids(veto_df, matches_df)
+        match_values = veto_df["match_id"].tolist()
+        team_ids = [
+            None if tag is None else per_match[str(mid)][tag]
+            for mid, tag in zip(match_values, team_values)
+        ]
     resolved = veto_df.copy()
     # pandas 3 reads the parquet ``team`` column as a string dtype that
     # surfaces decider rows' missing value as NA (``nan``), not Python
     # ``None``. Normalise to ``None`` here (object dtype) so every
     # downstream ``is None`` / ``is not None`` decider check and the
     # documented "``None`` on decider rows" contract hold unchanged.
-    team_values = [
-        None if pd.isna(value) else str(value)
-        for value in veto_df["team"].tolist()
-    ]
     resolved["team"] = pd.Series(
         team_values, index=veto_df.index, dtype=object
     )
     resolved["team_id"] = pd.Series(
-        [
-            None if value is None else TEAM_ABBREVIATION_TO_ID[value]
-            for value in team_values
-        ],
-        index=veto_df.index,
-        dtype=object,
+        team_ids, index=veto_df.index, dtype=object
     )
     return resolved
 
@@ -456,6 +636,8 @@ def build_held_out_veto_matches(
     matches_df: pd.DataFrame,
     splits_df: pd.DataFrame,
     split: str = "test",
+    *,
+    tag_resolution: str = "closed",
 ) -> pd.DataFrame:
     """Assemble the held-out veto-step table to evaluate against.
 
@@ -488,6 +670,9 @@ def build_held_out_veto_matches(
             ``split``).
         split: The split value to hold out, ``"test"`` by default (the
             only split ``utils.splits`` defines for final evaluation).
+        tag_resolution: Passed through to
+            :func:`resolve_veto_team_ids` (``"closed"`` by default,
+            ``"derived"`` for multi-region scopes).
 
     Returns:
         A ``pandas.DataFrame`` with exactly :data:`HELD_OUT_VETO_COLUMNS`
@@ -502,15 +687,18 @@ def build_held_out_veto_matches(
             ``match_id`` is absent from ``splits_df`` (propagated from
             :func:`utils.splits.join_split_to_maps`); or everything
             propagated from :func:`resolve_veto_team_ids`
-            (unresolvable abbreviation, non-two-abbreviation match,
-            stale pair, veto match absent from ``matches_df``).
+            (unknown ``tag_resolution``, unresolvable
+            abbreviation/tag, non-two-abbreviation/tag match, stale
+            pair, veto match absent from ``matches_df``).
         KeyError: If ``veto_df`` lacks a veto column, ``matches_df``
             lacks a match column, or ``splits_df`` lacks
             ``match_id``/``split`` (propagated from pandas /
             :func:`utils.splits.join_split_to_maps` /
             :func:`resolve_veto_team_ids`).
     """
-    resolved = resolve_veto_team_ids(veto_df, matches_df)
+    resolved = resolve_veto_team_ids(
+        veto_df, matches_df, tag_resolution=tag_resolution
+    )
     joined = resolved.merge(
         matches_df[["match_id", "date", "team1_id", "team2_id", "best_of"]],
         on="match_id",
@@ -815,6 +1003,8 @@ def _iter_teacher_forced_steps(
     matches_df: pd.DataFrame,
     maps_df: pd.DataFrame,
     map_pool=None,
+    *,
+    pool_source: str = "era",
 ):
     """Yield one record per real veto step of every held-out match.
 
@@ -853,6 +1043,12 @@ def _iter_teacher_forced_steps(
             ``config.json`` via :meth:`utils.config.Config.era_as_of`
             on the match date's calendar date, exactly like
             ``simulate_veto``.
+        pool_source: One of :data:`POOL_SOURCES`: ``"era"`` (default,
+            v1) uses ``map_pool`` or the config era pool;
+            ``"observed"`` (multi-region, decision 15) uses the set of
+            the match's own normalized ``map_name`` values, which must
+            contain each map exactly once, and conflicts with an
+            explicit ``map_pool``.
 
     Yields:
         One dict per veto step (deciders included) with keys:
@@ -868,8 +1064,12 @@ def _iter_teacher_forced_steps(
         (the row's normalized map name).
 
     Raises:
-        ValueError: If a match's real normalized map-name set does not
-            exactly equal the resolved pool; if a non-decider row's
+        ValueError: If ``pool_source`` is not in :data:`POOL_SOURCES`;
+            if ``pool_source == "observed"`` and ``map_pool`` is given;
+            if an observed pool has duplicate or missing maps (distinct
+            maps differ from the row count); if a match's real
+            normalized map-name set does not exactly equal the resolved
+            pool; if a non-decider row's
             acting ``team_id`` is neither of the match's ``team1_id``/
             ``team2_id`` (an unresolvable opponent — fail loudly
             rather than emit a wrong training label); if
@@ -884,10 +1084,30 @@ def _iter_teacher_forced_steps(
         TypeError: If a match date is list-like (propagated from
             :func:`utils.asof.parse_query_date`).
     """
+    if pool_source not in POOL_SOURCES:
+        raise ValueError(
+            f"unknown pool_source {pool_source!r}; expected one of "
+            f"{POOL_SOURCES}"
+        )
+    if pool_source == "observed" and map_pool is not None:
+        raise ValueError(
+            "pool_source='observed' conflicts with an explicit map_pool"
+        )
     for match_id, group in held_out_df.groupby("match_id", sort=True):
         ordered = group.sort_values("step_index")
         match_date = ordered["date"].iloc[0]
-        if map_pool is None:
+        if pool_source == "observed":
+            pool = {
+                config.normalize_map_name(name)
+                for name in ordered["map_name"]
+            }
+            if len(pool) != len(ordered):
+                raise ValueError(
+                    f"veto match {match_id!r}: {len(ordered)} veto rows "
+                    f"but {len(pool)} distinct maps; an observed pool "
+                    "needs each map exactly once"
+                )
+        elif map_pool is None:
             query_ts = asof.parse_query_date(match_date)
             pool = set(config.load_config().era_as_of(query_ts.date()).map_pool)
         else:
@@ -1139,6 +1359,8 @@ def build_ban_training_examples(
     matches_df: pd.DataFrame,
     maps_df: pd.DataFrame,
     map_pool=None,
+    *,
+    pool_source: str = "era",
 ) -> list[BanTrainingExample]:
     """Build the per-step ban training examples from a held-out veto table.
 
@@ -1172,6 +1394,10 @@ def build_ban_training_examples(
             ``config.json`` via :meth:`utils.config.Config.era_as_of`
             on the match date's calendar date, exactly like
             ``simulate_veto``.
+        pool_source: Passed through to
+            :func:`_iter_teacher_forced_steps`: ``"era"`` (default, v1)
+            or ``"observed"`` (each match's own veto map set,
+            multi-region decision 15).
 
     Returns:
         A list of :class:`BanTrainingExample` objects in
@@ -1181,8 +1407,10 @@ def build_ban_training_examples(
 
     Raises:
         ValueError: If the held-out table contains no ban rows at all;
-            if a match's real normalized map-name set does not exactly
-            equal the resolved pool; if a ban row's acting ``team_id``
+            if ``pool_source`` is invalid or conflicts with ``map_pool``
+            or yields a duplicate observed map; if a match's real
+            normalized map-name set does not exactly equal the resolved
+            pool; if a ban row's acting ``team_id``
             is neither of the match's ``team1_id``/``team2_id`` (an
             unresolvable opponent); if ``map_pool=None`` and no era
             covers the match's date or the config is invalid
@@ -1197,7 +1425,7 @@ def build_ban_training_examples(
     """
     examples: list[BanTrainingExample] = []
     for step in _iter_teacher_forced_steps(
-        held_out_df, matches_df, maps_df, map_pool
+        held_out_df, matches_df, maps_df, map_pool, pool_source=pool_source
     ):
         if step["action"] != "ban":
             continue
@@ -1259,6 +1487,8 @@ def build_pick_training_examples(
     matches_df: pd.DataFrame,
     maps_df: pd.DataFrame,
     map_pool=None,
+    *,
+    pool_source: str = "era",
 ) -> list[PickTrainingExample]:
     """Build the per-step pick training examples from a held-out veto table.
 
@@ -1304,6 +1534,10 @@ def build_pick_training_examples(
             ``config.json`` via :meth:`utils.config.Config.era_as_of`
             on the match date's calendar date, exactly like
             ``simulate_veto``.
+        pool_source: Passed through to
+            :func:`_iter_teacher_forced_steps`: ``"era"`` (default, v1)
+            or ``"observed"`` (each match's own veto map set,
+            multi-region decision 15).
 
     Returns:
         A list of :class:`PickTrainingExample` objects in
@@ -1313,8 +1547,10 @@ def build_pick_training_examples(
 
     Raises:
         ValueError: If the held-out table contains no pick rows at all;
-            if a match's real normalized map-name set does not exactly
-            equal the resolved pool; if a pick row's acting ``team_id``
+            if ``pool_source`` is invalid or conflicts with ``map_pool``
+            or yields a duplicate observed map; if a match's real
+            normalized map-name set does not exactly equal the resolved
+            pool; if a pick row's acting ``team_id``
             is neither of the match's ``team1_id``/``team2_id`` (an
             unresolvable opponent); if ``map_pool=None`` and no era
             covers the match's date or the config is invalid
@@ -1329,7 +1565,7 @@ def build_pick_training_examples(
     """
     examples: list[PickTrainingExample] = []
     for step in _iter_teacher_forced_steps(
-        held_out_df, matches_df, maps_df, map_pool
+        held_out_df, matches_df, maps_df, map_pool, pool_source=pool_source
     ):
         if step["action"] != "pick":
             continue
