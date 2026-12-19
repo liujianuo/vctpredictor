@@ -87,6 +87,9 @@ class UpcomingFixture:
         team_a_name: Team 1's display name (extra, not a D2 key).
         team_b_name: Team 2's display name (extra, not a D2 key).
         url: The source match page URL (extra, not a D2 key).
+        series_stage: The whitespace-normalised vlr series-stage label
+            (e.g. ``"Playoffs: Grand Final"``), or ``None`` when
+            absent (M47.1d).
     """
 
     match_id: str
@@ -98,15 +101,17 @@ class UpcomingFixture:
     team_a_name: str
     team_b_name: str
     url: str
+    series_stage: str | None = None
 
     def to_record(self) -> dict:
         """Serialize this fixture to the D7 JSON-object record shape.
 
         Returns:
             A dict with the six required D2 keys first, then the three
-            extras, suitable for ``json.dumps`` and for
+            extras and ``"series_stage"`` last (value or JSON
+            ``null``), suitable for ``json.dumps`` and for
             ``drivers.export_predictions.parse_fixture_record`` (which
-            ignores the extras).
+            ignores the extras and reads ``series_stage``).
 
         Raises:
             Nothing; pure dict construction.
@@ -121,6 +126,7 @@ class UpcomingFixture:
             "team_a_name": self.team_a_name,
             "team_b_name": self.team_b_name,
             "url": self.url,
+            "series_stage": self.series_stage,
         }
 
 
@@ -168,6 +174,7 @@ def match_to_fixture(match: Match) -> UpcomingFixture | str:
         team_a_name=match.team1.name,
         team_b_name=match.team2.name,
         url=match.url,
+        series_stage=match.series_stage,
     )
 
 
