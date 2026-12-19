@@ -322,6 +322,36 @@ def test_fit_window_matches_manual_oof_loop():
     )
 
 
+# WindowFit records the OOF calibration row count and the temperature
+# grid bounds from fit_temperature.
+def test_fit_window_records_temperature_grid():
+    feature_rows, match_dates, X = _synthetic_rows()
+    y = feature_rows["outcome_ordinal"].to_numpy(dtype=int)
+    ids = feature_rows["match_id"].to_numpy()
+    mask = np.ones(len(feature_rows), dtype=bool)
+    fit = region_splits.fit_window(
+        X,
+        y,
+        ids,
+        mask,
+        match_dates,
+        1.0,
+        n_folds=splits.DEFAULT_N_FOLDS,
+        min_fold_block=splits.MIN_FOLD_BLOCK_MATCHES,
+    )
+    oof_rows = 0
+    for _fold_id, _train_ids, val_ids in splits.walk_forward_folds(
+        match_dates,
+        n_folds=splits.DEFAULT_N_FOLDS,
+        min_fold_block=splits.MIN_FOLD_BLOCK_MATCHES,
+    ):
+        oof_rows += int(np.isin(ids, val_ids).sum())
+    assert oof_rows > 0
+    assert fit.n_calibration == oof_rows
+    assert fit.t_grid_min == 0.05
+    assert fit.t_grid_max == 20.0
+
+
 # fit_window never reads rows outside train_mask (NaN there is harmless).
 def test_fit_window_ignores_rows_outside_train_mask():
     feature_rows, match_dates, X = _synthetic_rows(

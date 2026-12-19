@@ -285,6 +285,12 @@ class WindowFit:
             fitted.
         cross_fit: The ``fit_cross_temperature`` result dict plus a
             ``"by_prior_sd"`` sensitivity mapping (M48c), or ``None``.
+        n_calibration: Number of assembled OOF rows the temperature was
+            fit on (P35b artifact metadata), or ``None``.
+        t_grid_min: Lower temperature grid bound from the OOF
+            temperature fit (``0.05``), or ``None``.
+        t_grid_max: Upper temperature grid bound from the OOF
+            temperature fit (``20.0``), or ``None``.
 
     Attributes:
         model: The fitted ``OrdinalLogitModel``.
@@ -294,6 +300,9 @@ class WindowFit:
         oof_coverage: OOF coverage metadata.
         cross_temperature: The fitted cross temperature or ``None``.
         cross_fit: The cross-temperature fit metadata or ``None``.
+        n_calibration: The OOF calibration row count or ``None``.
+        t_grid_min: The lower temperature grid bound or ``None``.
+        t_grid_max: The upper temperature grid bound or ``None``.
 
     Raises:
         Nothing (a frozen dataclass with no validation).
@@ -306,6 +315,9 @@ class WindowFit:
     oof_coverage: dict
     cross_temperature: float | None = None
     cross_fit: Mapping[str, object] | None = None
+    n_calibration: int | None = None
+    t_grid_min: float | None = None
+    t_grid_max: float | None = None
 
 
 def tag_pair_kind(
@@ -547,9 +559,12 @@ def fit_window(
 
     Returns:
         A :class:`WindowFit` holding the final model, the OOF
-        temperature, the two calibration NLLs, the OOF coverage dict
-        and (cross configs only) ``cross_temperature`` and
-        ``cross_fit`` (the fit dict plus ``"by_prior_sd"``).
+        temperature, the two calibration NLLs, the OOF coverage dict,
+        the OOF calibration row count and temperature grid bounds
+        (``n_calibration``/``t_grid_min``/``t_grid_max`` from the
+        ``fit_temperature`` result) and (cross configs only)
+        ``cross_temperature`` and ``cross_fit`` (the fit dict plus
+        ``"by_prior_sd"``).
 
     Raises:
         ValueError: If ``train_mask`` length does not match ``X``; if
@@ -686,6 +701,9 @@ def fit_window(
         oof_coverage=coverage,
         cross_temperature=cross_temperature,
         cross_fit=cross_fit,
+        n_calibration=int(temperature_fit["n_calibration"]),
+        t_grid_min=float(temperature_fit["t_grid_min"]),
+        t_grid_max=float(temperature_fit["t_grid_max"]),
     )
 
 
