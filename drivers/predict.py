@@ -467,6 +467,14 @@ M39.4 fold of the exact top-veto listing into ``predict()``.**
   no existing key removed or renamed). The ``--stream`` query object
   does **not** gain a per-query ``top_n`` (A4 — one session, one set
   of knobs, many queries).
+- **Task 106 — per-call feature-vector cache invariant.** Each
+  ``predict`` and ``top_vetos`` call runs inside
+  :func:`models._shared.feature_vector_cache_scope`, so every
+  map/ban/pick feature vector is built at most once per distinct key
+  for the duration of that call and a copy is returned to each
+  caller. The output is bit-identical to the uncached path, nothing
+  persists across calls (D6 idempotence is unchanged), and outside a
+  scope the builders behave exactly as before.
 
 **Probability order.** Every per-map 4-vector and every interval band
 in this module is in :data:`models._shared.OUTCOME_LABELS` order —
@@ -520,6 +528,7 @@ from evaluation import (
 )
 from features import map_win_rate
 from models import (
+    _shared,
     ancestral_veto_sampler,
     conditional_logit_ban,
     conditional_logit_pick,
@@ -1433,7 +1442,7 @@ def make_predictor(
                 for entry in replicate_artifact["replicates"]
             ]
 
-    def predict(
+    def _predict_impl(
         team_a: str,
         team_b: str,
         best_of: str,
@@ -1443,143 +1452,42 @@ def make_predictor(
         top_n: int = DEFAULT_TOP_N,
         event_name: str | None = None,
     ) -> PredictionResult:
-        """Predict one match's veto, per-map, series and veto sensitivity.
+        """Run one prediction inside the caller's feature-cache scope.
 
-        The documented M39 public API (D1): for one queried match —
-        two stable ``team_id`` strings, a ``"Bo<N>"`` series length, an
-        optional 7-map pool, and an as-of date — returns the full
-        :class:`PredictionResult`. Runs (a) the deterministic M25
-        greedy veto via
-        :func:`models.greedy_veto_simulator.simulate_veto` (D2, using
-        :data:`features.map_win_rate.DEFAULT_K` and the closed-over
-        tables); (b) one temperature-scaled four-way prediction per
-        played map (the greedy sequence's ``pick``/``decider`` maps in
-        step order), with each map's ``n_games_backing`` via
-        :func:`_n_games_backing_for_map` and, when
-        ``bootstrap_models`` was supplied to :func:`make_predictor`,
-        the epistemic interval over the raw-ordinal replicate models'
-        four-way predictions (D4); and (c) **one** M31 call
-        (:func:`evaluation.veto_marginalized_series
-        .predict_series_outcome_via_veto_marginalization` — D5) with
-        the temperature-scaled ``map_model_fn``, the closed-over
-        ``predictor_fn_by_action``, ``n_samples``, a **fresh**
-        ``numpy.random.default_rng(seed)`` per call (D6), and the
-        caller's ``map_pool`` passed straight through (D8, ``None``
-        resolves the era pool from config), whose aggregate becomes
-        ``series`` and whose per-sample detail is summarized into
-        ``veto_sensitivity`` via :func:`_veto_sensitivity_from_prediction`;
-        and, since M39.4 (G2/G4), (d) the exact top-``top_n`` ranking:
-        :func:`models.ancestral_veto_sampler.enumerate_veto_sequences`
-        over the same ``predictor_fn_by_action`` dict the M31 path
-        uses (no new loading), stable-descending sort by
-        ``sequence_probability`` (F7), slice to ``min(top_n, 5040)``,
-        and one :class:`RankedVetoPrediction` per surviving sequence
-        built via the shared :func:`_build_ranked_veto_entries`
-        helper (its per-map intervals inherit the same closed-over
-        ``bootstrap_models`` — G5, so the D10 auto-load reaches the
-        ranked entries for free — and its ``veto_sensitivity`` is
-        ``None`` — G6). The new step is exact and consumes no RNG.
+        The implementation behind :func:`predict`; see that closure's
+        full docstring for the complete contract, output shape and
+        validation order. It is only reached through ``predict``, which
+        opens :func:`models._shared.feature_vector_cache_scope` around
+        this call.
 
         Args:
-            team_a: The queried team A's vlr.gg page id (side A of the
-                scoreline vocabulary; the even-step veto actor).
-            team_b: The queried team B's vlr.gg page id (side B; the
-                odd-step veto actor).
-            best_of: The series length as the ``"Bo<N>"`` string
-                (``"Bo1"``/``"Bo3"``/``"Bo5"``); anything else raises
-                ``ValueError`` from the greedy simulator (which only
-                supports the :data:`models.greedy_veto_simulator
-                .ACTION_SEQUENCES` keys).
-            map_pool: The pool to veto over, as an iterable of map
-                names; ``None`` resolves the active era's pool from
-                ``config.json`` for ``as_of_date``'s calendar date
-                (D8). Every supported format requires a 7-map pool, so
-                a pool of any other size raises ``ValueError`` from the
-                simulator/sampler — propagated, not re-validated here.
-            as_of_date: The as-of cutoff for every feature lookup and
-                the era-pool resolution (e.g. the queried match's own
-                ISO-8601 timestamp; strict ``<``).
-            top_n: How many highest-probability enumerated veto
-                sequences to rank into the result's ``top_vetos``
-                field (keyword-only, default :data:`DEFAULT_TOP_N`).
-                The enumeration always walks all 5,040 sequences (it
-                is exact and memoised, F2); ``top_n`` only slices the
-                returned ranking. Values larger than the
-                5,040-sequence total return all 5,040 without error;
-                ``top_n < 1`` (including ``0`` — no skip convention is
-                adopted, A1) raises ``ValueError`` at the top of this
-                closure, before any work.
-            event_name: The queried fixture's event display string, or
-                ``None`` (keyword-only, default ``None``). When a
-                non-blank string is given **and** the closed-over
-                matches table has no row dated exactly ``as_of_date``
-                involving either ``team_a`` or ``team_b`` (a genuinely
-                future fixture), a single placeholder "pending" row is
-                appended to a per-call *copy* of the table so the two
-                exact-date lookups — the Stage-2 ``event_stage``
-                feature's match resolution and the Stage-1 veto
-                opponent resolution — each find exactly one row; the
-                placeholder is dated exactly ``as_of_date`` and is
-                therefore invisible to every strict ``<`` as-of
-                history feature (P17b). ``None`` — or a non-blank
-                string whose teams already have a same-date row —
-                leaves the table untouched, so existing behaviour is
-                byte-identical. A non-``str`` or blank-after-strip
-                value raises ``ValueError`` before any work. The
-                string must contain a parseable ``Stage N`` token (the
-                real corpus' ``event_name`` shape); a non-Stage event
-                raises the same ``ValueError`` a historical match
-                would, propagated unchanged (P17b D6).
+            team_a: The queried team A's vlr.gg page id (side A; see
+                ``predict``).
+            team_b: The queried team B's vlr.gg page id (side B; see
+                ``predict``).
+            best_of: The series length as the ``"Bo<N>"`` string (see
+                ``predict``).
+            map_pool: The veto pool iterable, or ``None`` for the era
+                pool (see ``predict``).
+            as_of_date: The as-of cutoff (see ``predict``).
+            top_n: How many ranked vetoes to include (see ``predict``).
+            event_name: Optional future-fixture event name (see
+                ``predict``).
 
         Returns:
-            A :class:`PredictionResult` carrying the full 7-action
-            deterministic ``predicted_veto`` (D2), one
-            :class:`PerMapPrediction` per played map in play order
-            (the greedy sequence's ``pick`` steps ascending, then the
-            forced ``decider`` map), the veto-marginalised
-            :class:`SeriesPrediction`, and the structural
-            :class:`VetoSensitivity` (both from the same single M31
-            call, D5) — plus, since M39.4 (G1), the ``top_vetos``
-            field holding ``min(top_n, 5040)``
-            :class:`RankedVetoPrediction` entries sorted by
-            descending ``veto_probability`` (stable; ties keep
-            enumeration order), each carrying that specific veto's
-            full :class:`PredictionResult` with ``veto_sensitivity is
-            None`` (G6) and per-map intervals from the same
-            ``bootstrap_models`` as the greedy per-map step (G5).
-            Identical arguments reproduce an identical result (D6,
-            G4).
+            The full :class:`PredictionResult`, exactly as documented
+            on ``predict``.
 
         Raises:
-            ValueError: If ``top_n < 1`` (naming the value, at the top
-                of the closure before any work); if ``event_name`` is
-                not a ``str`` or is blank after stripping (naming the
-                value, before any work); if ``best_of`` is not
-                a supported veto format, if ``map_pool`` has the wrong
-                size or contains duplicates after normalization, if an
-                as-of map has a null/NaN/tied score or ``k`` is
-                invalid (all from
-                :func:`models.greedy_veto_simulator.simulate_veto` /
-                the M31 sampler / the exact enumeration's own
-                validation — propagated); if ``as_of_date`` is
-                null/unparseable/timezone-aware (from ``utils.asof``);
-                if a played map's four-way vector is mis-sized (from
-                the M31 scorer); if the M31 sample set is a
-                degenerate all-zero-probability set (from the M31
-                aggregator); or if a non-``None`` ``event_name`` names
-                an event whose ``event_name`` has no parseable
-                ``Stage N`` token (P17b D6 — propagated unchanged from
-                ``features.h2h_context.event_stage`` exactly as for a
-                historical match). If ``ci_level``/``n_samples`` were
-                invalid they were already rejected by
-                :func:`make_predictor`.
-            ConfigError: If ``map_pool`` is ``None`` and no configured
-                era covers ``as_of_date``'s calendar date, or a map
-                name is not a string (from ``utils.config`` —
-                propagated).
-            KeyError / TypeError: Propagated from the feature
-                builders/predictors if a required table column is
-                absent or a callable misbehaves.
+            ValueError: If ``top_n < 1`` or any validation/feature error
+                occurs (same conditions and order as documented on
+                ``predict``).
+            KeyError: If a required table column is absent (as
+                documented on ``predict``).
+            TypeError: If an input has an invalid type (as documented
+                on ``predict``).
+            ConfigError: If the era pool or a map name is invalid (as
+                documented on ``predict``).
         """
         # M39.4 (G3): the top_n fail-fast, mirroring ``top_vetos``'s
         # n < 1 clause (F7) exactly — reject before any greedy/M31/
@@ -1790,6 +1698,172 @@ def make_predictor(
             veto_sensitivity=veto_sensitivity,
             top_vetos=top_vetos,
         )
+
+    def predict(
+        team_a: str,
+        team_b: str,
+        best_of: str,
+        map_pool,
+        as_of_date: str,
+        *,
+        top_n: int = DEFAULT_TOP_N,
+        event_name: str | None = None,
+    ) -> PredictionResult:
+        """Predict one match's veto, per-map, series and veto sensitivity.
+
+        The documented M39 public API (D1): for one queried match —
+        two stable ``team_id`` strings, a ``"Bo<N>"`` series length, an
+        optional 7-map pool, and an as-of date — returns the full
+        :class:`PredictionResult`. Runs (a) the deterministic M25
+        greedy veto via
+        :func:`models.greedy_veto_simulator.simulate_veto` (D2, using
+        :data:`features.map_win_rate.DEFAULT_K` and the closed-over
+        tables); (b) one temperature-scaled four-way prediction per
+        played map (the greedy sequence's ``pick``/``decider`` maps in
+        step order), with each map's ``n_games_backing`` via
+        :func:`_n_games_backing_for_map` and, when
+        ``bootstrap_models`` was supplied to :func:`make_predictor`,
+        the epistemic interval over the raw-ordinal replicate models'
+        four-way predictions (D4); and (c) **one** M31 call
+        (:func:`evaluation.veto_marginalized_series
+        .predict_series_outcome_via_veto_marginalization` — D5) with
+        the temperature-scaled ``map_model_fn``, the closed-over
+        ``predictor_fn_by_action``, ``n_samples``, a **fresh**
+        ``numpy.random.default_rng(seed)`` per call (D6), and the
+        caller's ``map_pool`` passed straight through (D8, ``None``
+        resolves the era pool from config), whose aggregate becomes
+        ``series`` and whose per-sample detail is summarized into
+        ``veto_sensitivity`` via :func:`_veto_sensitivity_from_prediction`;
+        and, since M39.4 (G2/G4), (d) the exact top-``top_n`` ranking:
+        :func:`models.ancestral_veto_sampler.enumerate_veto_sequences`
+        over the same ``predictor_fn_by_action`` dict the M31 path
+        uses (no new loading), stable-descending sort by
+        ``sequence_probability`` (F7), slice to ``min(top_n, 5040)``,
+        and one :class:`RankedVetoPrediction` per surviving sequence
+        built via the shared :func:`_build_ranked_veto_entries`
+        helper (its per-map intervals inherit the same closed-over
+        ``bootstrap_models`` — G5, so the D10 auto-load reaches the
+        ranked entries for free — and its ``veto_sensitivity`` is
+        ``None`` — G6). The new step is exact and consumes no RNG.
+
+        **Task-106 feature-vector cache:** the whole call runs inside
+        :func:`models._shared.feature_vector_cache_scope`. Every
+        map/ban/pick feature vector is then built at most once per
+        distinct key for the duration of this call (and a copy is
+        returned each time), with results bit-identical to the
+        uncached path; nothing persists across calls.
+
+        Args:
+            team_a: The queried team A's vlr.gg page id (side A of the
+                scoreline vocabulary; the even-step veto actor).
+            team_b: The queried team B's vlr.gg page id (side B; the
+                odd-step veto actor).
+            best_of: The series length as the ``"Bo<N>"`` string
+                (``"Bo1"``/``"Bo3"``/``"Bo5"``); anything else raises
+                ``ValueError`` from the greedy simulator (which only
+                supports the :data:`models.greedy_veto_simulator
+                .ACTION_SEQUENCES` keys).
+            map_pool: The pool to veto over, as an iterable of map
+                names; ``None`` resolves the active era's pool from
+                ``config.json`` for ``as_of_date``'s calendar date
+                (D8). Every supported format requires a 7-map pool, so
+                a pool of any other size raises ``ValueError`` from the
+                simulator/sampler — propagated, not re-validated here.
+            as_of_date: The as-of cutoff for every feature lookup and
+                the era-pool resolution (e.g. the queried match's own
+                ISO-8601 timestamp; strict ``<``).
+            top_n: How many highest-probability enumerated veto
+                sequences to rank into the result's ``top_vetos``
+                field (keyword-only, default :data:`DEFAULT_TOP_N`).
+                The enumeration always walks all 5,040 sequences (it
+                is exact and memoised, F2); ``top_n`` only slices the
+                returned ranking. Values larger than the
+                5,040-sequence total return all 5,040 without error;
+                ``top_n < 1`` (including ``0`` — no skip convention is
+                adopted, A1) raises ``ValueError`` at the top of this
+                closure, before any work.
+            event_name: The queried fixture's event display string, or
+                ``None`` (keyword-only, default ``None``). When a
+                non-blank string is given **and** the closed-over
+                matches table has no row dated exactly ``as_of_date``
+                involving either ``team_a`` or ``team_b`` (a genuinely
+                future fixture), a single placeholder "pending" row is
+                appended to a per-call *copy* of the table so the two
+                exact-date lookups — the Stage-2 ``event_stage``
+                feature's match resolution and the Stage-1 veto
+                opponent resolution — each find exactly one row; the
+                placeholder is dated exactly ``as_of_date`` and is
+                therefore invisible to every strict ``<`` as-of
+                history feature (P17b). ``None`` — or a non-blank
+                string whose teams already have a same-date row —
+                leaves the table untouched, so existing behaviour is
+                byte-identical. A non-``str`` or blank-after-strip
+                value raises ``ValueError`` before any work. The
+                string must contain a parseable ``Stage N`` token (the
+                real corpus' ``event_name`` shape); a non-Stage event
+                raises the same ``ValueError`` a historical match
+                would, propagated unchanged (P17b D6).
+
+        Returns:
+            A :class:`PredictionResult` carrying the full 7-action
+            deterministic ``predicted_veto`` (D2), one
+            :class:`PerMapPrediction` per played map in play order
+            (the greedy sequence's ``pick`` steps ascending, then the
+            forced ``decider`` map), the veto-marginalised
+            :class:`SeriesPrediction`, and the structural
+            :class:`VetoSensitivity` (both from the same single M31
+            call, D5) — plus, since M39.4 (G1), the ``top_vetos``
+            field holding ``min(top_n, 5040)``
+            :class:`RankedVetoPrediction` entries sorted by
+            descending ``veto_probability`` (stable; ties keep
+            enumeration order), each carrying that specific veto's
+            full :class:`PredictionResult` with ``veto_sensitivity is
+            None`` (G6) and per-map intervals from the same
+            ``bootstrap_models`` as the greedy per-map step (G5).
+            Identical arguments reproduce an identical result (D6,
+            G4).
+
+        Raises:
+            ValueError: If ``top_n < 1`` (naming the value, at the top
+                of the closure before any work); if ``event_name`` is
+                not a ``str`` or is blank after stripping (naming the
+                value, before any work); if ``best_of`` is not
+                a supported veto format, if ``map_pool`` has the wrong
+                size or contains duplicates after normalization, if an
+                as-of map has a null/NaN/tied score or ``k`` is
+                invalid (all from
+                :func:`models.greedy_veto_simulator.simulate_veto` /
+                the M31 sampler / the exact enumeration's own
+                validation — propagated); if ``as_of_date`` is
+                null/unparseable/timezone-aware (from ``utils.asof``);
+                if a played map's four-way vector is mis-sized (from
+                the M31 scorer); if the M31 sample set is a
+                degenerate all-zero-probability set (from the M31
+                aggregator); or if a non-``None`` ``event_name`` names
+                an event whose ``event_name`` has no parseable
+                ``Stage N`` token (P17b D6 — propagated unchanged from
+                ``features.h2h_context.event_stage`` exactly as for a
+                historical match). If ``ci_level``/``n_samples`` were
+                invalid they were already rejected by
+                :func:`make_predictor`.
+            ConfigError: If ``map_pool`` is ``None`` and no configured
+                era covers ``as_of_date``'s calendar date, or a map
+                name is not a string (from ``utils.config`` —
+                propagated).
+            KeyError / TypeError: Propagated from the feature
+                builders/predictors if a required table column is
+                absent or a callable misbehaves.
+        """
+        with _shared.feature_vector_cache_scope():
+            return _predict_impl(
+                team_a,
+                team_b,
+                best_of,
+                map_pool,
+                as_of_date,
+                top_n=top_n,
+                event_name=event_name,
+            )
 
     return predict
 
@@ -2169,7 +2243,7 @@ def make_top_vetos_fn(
         "pick": conditional_logit_pick.make_veto_step_predictor_fn(pick_model),
     }
 
-    def top_vetos(
+    def _top_vetos_impl(
         team_a: str,
         team_b: str,
         best_of: str,
@@ -2177,101 +2251,40 @@ def make_top_vetos_fn(
         as_of_date: str,
         n: int = DEFAULT_TOP_N,
     ) -> tuple[RankedVetoPrediction, ...]:
-        """List the top-``n`` veto sequences by exact joint probability.
+        """Run one exact top-veto listing in the cache scope.
 
-        The M39.2 public API (F3): for one queried match — two stable
-        ``team_id`` strings, a ``"Bo<N>"`` series length, an optional
-        7-map pool and an as-of date — exhaustively enumerates every
-        possible veto sequence
-        (:func:`models.ancestral_veto_sampler.enumerate_veto_sequences`,
-        exactly ``7! = 5,040`` over a 7-map pool, with the per-step
-        memoisation that keeps real predictor calls at <= 120), ranks
-        them by descending ``sequence_probability``, and returns the
-        top ``min(n, 5040)`` as ``(veto_probability, result)``
-        :class:`RankedVetoPrediction` pairs (F7). Each entry's
-        ``result`` is the :class:`PredictionResult` for that *specific*
-        fixed veto: its full action tuple (with the enumeration's
-        per-step ``probability`` field dropped via
-        :func:`_to_simulated_veto_action`), one temperature-scaled
-        :class:`PerMapPrediction` per played map (the ``pick``/
-        ``decider`` actions in step order, F6), and the **exact M30
-        conditional** :class:`SeriesPrediction` — each played map's
-        four-way vector collapsed to its A-win probability
-        (``probabilities[0] + probabilities[1]``, the
-        :data:`models._shared.OUTCOME_LABELS` order) and fed to
-        :func:`utils.series_paths.series_probabilities_in_order` — with
-        ``veto_sensitivity`` ``None`` (F5: a single fixed veto has no
-        Monte Carlo spread; no M31 sampling happens anywhere on this
-        path). Since M39.4 (G2) the per-veto construction itself
-        delegates to the shared module-level helper
-        :func:`_build_ranked_veto_entries` (the same helper
-        :func:`make_predictor`'s ``predict`` closure uses for its
-        fourth step) with this closure's own closed-over
-        tables/models — the per-veto body is no longer duplicated
-        between the two callers.
-
-        Ranking uses Python's stable descending sort
-        (``sorted(..., reverse=True)``): exact probability ties keep
-        their ``itertools.permutations`` enumeration order (F7); no
-        secondary tie-break key is attempted. ``n`` larger than the
-        5,040 total silently returns all 5,040 (documented, not an
-        error); ``n < 1`` raises ``ValueError`` before any enumeration
-        work happens (F7's fail-fast clause). The M25 greedy
-        ``predicted_veto`` of ``predict()`` is *not* assumed to be the
-        top-ranked entry here — the two are computed independently and
-        this listing makes no claim about where (or whether) the greedy
-        veto appears (F7, documented; see the module docstring).
+        The implementation behind :func:`top_vetos`; see that closure's
+        full docstring for the complete contract, output shape and
+        validation order. It is only reached through ``top_vetos``,
+        which opens :func:`models._shared.feature_vector_cache_scope`
+        around this call.
 
         Args:
-            team_a: The queried team A's vlr.gg page id (side A of the
-                scoreline vocabulary; the even-step veto actor).
-            team_b: The queried team B's vlr.gg page id (side B; the
-                odd-step veto actor).
-            best_of: The series length as the ``"Bo<N>"`` string
-                (``"Bo1"``/``"Bo3"``/``"Bo5"``); anything else raises
-                ``ValueError`` from the enumeration.
-            map_pool: The pool to veto over, as an iterable of map
-                names; ``None`` resolves the active era's pool from
-                ``config.json`` for ``as_of_date``'s calendar date
-                (D8). Every supported format requires a 7-map pool, so
-                a pool of any other size or with duplicates raises
-                ``ValueError`` from the enumeration.
-            as_of_date: The as-of cutoff for every feature lookup and
-                the era-pool resolution (e.g. the queried match's own
-                ISO-8601 timestamp; strict ``<``).
-            n: How many top sequences to return; must be a positive
-                integer (default :data:`DEFAULT_TOP_N`). Values larger
-                than the 5,040-sequence total return all 5,040 without
-                error; ``n < 1`` raises ``ValueError`` before any
-                enumeration.
+            team_a: The queried team A's vlr.gg page id (side A; see
+                ``top_vetos``).
+            team_b: The queried team B's vlr.gg page id (side B; see
+                ``top_vetos``).
+            best_of: The series length as the ``"Bo<N>"`` string (see
+                ``top_vetos``).
+            map_pool: The veto pool iterable, or ``None`` for the era
+                pool (see ``top_vetos``).
+            as_of_date: The as-of cutoff (see ``top_vetos``).
+            n: How many top sequences to return (see ``top_vetos``).
 
         Returns:
-            A ``tuple`` of ``min(n, 5040)`` :class:`RankedVetoPrediction`
-            entries sorted by descending ``veto_probability`` (stable;
-            ties keep enumeration order), each carrying that specific
-            veto's full :class:`PredictionResult` with
-            ``veto_sensitivity is None`` (F5) and a ``series`` computed
-            by the exact M30 recursion over the veto's played maps.
-            Deterministic: identical arguments reproduce an identical
-            tuple (no RNG anywhere on this path, F6).
+            A tuple of :class:`RankedVetoPrediction` entries, exactly as
+            documented on ``top_vetos``.
 
         Raises:
-            ValueError: If ``n < 1`` (naming the value, before any
-                enumeration); if ``best_of`` is not a supported veto
-                format; if ``map_pool`` has the wrong size or contains
-                duplicates after normalization; if an as-of map has a
-                null/NaN/tied score (from the per-map model or backing
-                calls — propagated); if ``as_of_date`` is
-                null/unparseable/timezone-aware (from ``utils.asof``);
-                or if any per-step predictor vector fails validation
-                (from the enumeration, naming the step/arm).
-            ConfigError: If ``map_pool`` is ``None`` and no configured
-                era covers ``as_of_date``'s calendar date, or a map
-                name is not a string (from ``utils.config`` —
-                propagated).
-            KeyError / TypeError: Propagated from the feature
-                builders/predictors if a required table column is
-                absent or a callable misbehaves.
+            ValueError: If ``n < 1`` or any validation/feature error
+                occurs (same conditions and order as documented on
+                ``top_vetos``).
+            KeyError: If a required table column is absent (as
+                documented on ``top_vetos``).
+            TypeError: If an input has an invalid type (as documented
+                on ``top_vetos``).
+            ConfigError: If the era pool or a map name is invalid (as
+                documented on ``top_vetos``).
         """
         if n < 1:
             raise ValueError(
@@ -2332,6 +2345,122 @@ def make_top_vetos_fn(
             ci_level,
             bootstrap_models,
         )
+
+    def top_vetos(
+        team_a: str,
+        team_b: str,
+        best_of: str,
+        map_pool,
+        as_of_date: str,
+        n: int = DEFAULT_TOP_N,
+    ) -> tuple[RankedVetoPrediction, ...]:
+        """List the top-``n`` veto sequences by exact joint probability.
+
+        The M39.2 public API (F3): for one queried match — two stable
+        ``team_id`` strings, a ``"Bo<N>"`` series length, an optional
+        7-map pool and an as-of date — exhaustively enumerates every
+        possible veto sequence
+        (:func:`models.ancestral_veto_sampler.enumerate_veto_sequences`,
+        exactly ``7! = 5,040`` over a 7-map pool, with the per-step
+        memoisation that keeps real predictor calls at <= 120), ranks
+        them by descending ``sequence_probability``, and returns the
+        top ``min(n, 5040)`` as ``(veto_probability, result)``
+        :class:`RankedVetoPrediction` pairs (F7). Each entry's
+        ``result`` is the :class:`PredictionResult` for that *specific*
+        fixed veto: its full action tuple (with the enumeration's
+        per-step ``probability`` field dropped via
+        :func:`_to_simulated_veto_action`), one temperature-scaled
+        :class:`PerMapPrediction` per played map (the ``pick``/
+        ``decider`` actions in step order, F6), and the **exact M30
+        conditional** :class:`SeriesPrediction` — each played map's
+        four-way vector collapsed to its A-win probability
+        (``probabilities[0] + probabilities[1]``, the
+        :data:`models._shared.OUTCOME_LABELS` order) and fed to
+        :func:`utils.series_paths.series_probabilities_in_order` — with
+        ``veto_sensitivity`` ``None`` (F5: a single fixed veto has no
+        Monte Carlo spread; no M31 sampling happens anywhere on this
+        path). Since M39.4 (G2) the per-veto construction itself
+        delegates to the shared module-level helper
+        :func:`_build_ranked_veto_entries` (the same helper
+        :func:`make_predictor`'s ``predict`` closure uses for its
+        fourth step) with this closure's own closed-over
+        tables/models — the per-veto body is no longer duplicated
+        between the two callers.
+
+        Ranking uses Python's stable descending sort
+        (``sorted(..., reverse=True)``): exact probability ties keep
+        their ``itertools.permutations`` enumeration order (F7); no
+        secondary tie-break key is attempted. ``n`` larger than the
+        5,040 total silently returns all 5,040 (documented, not an
+        error); ``n < 1`` raises ``ValueError`` before any enumeration
+        work happens (F7's fail-fast clause). The M25 greedy
+        ``predicted_veto`` of ``predict()`` is *not* assumed to be the
+        top-ranked entry here — the two are computed independently and
+        this listing makes no claim about where (or whether) the greedy
+        veto appears (F7, documented; see the module docstring).
+
+        **Task-106 feature-vector cache:** the whole call runs inside
+        :func:`models._shared.feature_vector_cache_scope`. Every
+        map/ban/pick feature vector is then built at most once per
+        distinct key for the duration of this call (and a copy is
+        returned each time), with results bit-identical to the
+        uncached path; nothing persists across calls.
+
+        Args:
+            team_a: The queried team A's vlr.gg page id (side A of the
+                scoreline vocabulary; the even-step veto actor).
+            team_b: The queried team B's vlr.gg page id (side B; the
+                odd-step veto actor).
+            best_of: The series length as the ``"Bo<N>"`` string
+                (``"Bo1"``/``"Bo3"``/``"Bo5"``); anything else raises
+                ``ValueError`` from the enumeration.
+            map_pool: The pool to veto over, as an iterable of map
+                names; ``None`` resolves the active era's pool from
+                ``config.json`` for ``as_of_date``'s calendar date
+                (D8). Every supported format requires a 7-map pool, so
+                a pool of any other size or with duplicates raises
+                ``ValueError`` from the enumeration.
+            as_of_date: The as-of cutoff for every feature lookup and
+                the era-pool resolution (e.g. the queried match's own
+                ISO-8601 timestamp; strict ``<``).
+            n: How many top sequences to return; must be a positive
+                integer (default :data:`DEFAULT_TOP_N`). Values larger
+                than the 5,040-sequence total return all 5,040 without
+                error; ``n < 1`` raises ``ValueError`` before any
+                enumeration.
+
+        Returns:
+            A ``tuple`` of ``min(n, 5040)`` :class:`RankedVetoPrediction`
+            entries sorted by descending ``veto_probability`` (stable;
+            ties keep enumeration order), each carrying that specific
+            veto's full :class:`PredictionResult` with
+            ``veto_sensitivity is None`` (F5) and a ``series`` computed
+            by the exact M30 recursion over the veto's played maps.
+            Deterministic: identical arguments reproduce an identical
+            tuple (no RNG anywhere on this path, F6).
+
+        Raises:
+            ValueError: If ``n < 1`` (naming the value, before any
+                enumeration); if ``best_of`` is not a supported veto
+                format; if ``map_pool`` has the wrong size or contains
+                duplicates after normalization; if an as-of map has a
+                null/NaN/tied score (from the per-map model or backing
+                calls — propagated); if ``as_of_date`` is
+                null/unparseable/timezone-aware (from ``utils.asof``);
+                or if any per-step predictor vector fails validation
+                (from the enumeration, naming the step/arm).
+            ConfigError: If ``map_pool`` is ``None`` and no configured
+                era covers ``as_of_date``'s calendar date, or a map
+                name is not a string (from ``utils.config`` —
+                propagated).
+            KeyError / TypeError: Propagated from the feature
+                builders/predictors if a required table column is
+                absent or a callable misbehaves.
+        """
+        with _shared.feature_vector_cache_scope():
+            return _top_vetos_impl(
+                team_a, team_b, best_of, map_pool, as_of_date, n
+            )
 
     return top_vetos
 
