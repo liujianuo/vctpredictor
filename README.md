@@ -1531,6 +1531,9 @@ first export after that change produces a new `content_hash` for each
 still-upcoming fixture and the log appends one extra line per fixture. That is
 expected append-only churn (past entries are never rewritten) and is harmless.
 
+P32 added `log_schema: 2` retrospective entries (see §14.5c); live entries stay
+schema 1, and the live append deduplicates against live entries only.
+
 ```bash
 python -m drivers.append_forecast_log [--version v1] [--output-dir data]
 ```
@@ -1539,6 +1542,54 @@ Exit codes: `0` success (including a no-op rerun and an off-season run that
 creates no log), `2` when `predictions.json` is missing for the version; any
 other failure (a corrupt log, an artifact that fails contract validation, a
 bad timestamp) raises, so `scripts/pipeline.sh` stops.
+
+### 14.5c Retrospective forecasts (P32)
+
+Champions Shanghai 2026 matches are forecast retrospectively: every match is
+predicted by a model retrained on data strictly before that match's calendar
+day. The batch driver does the whole event:
+
+```bash
+python -m drivers.retrospective_forecasts \
+    --work-dir ~/.cache/vctpredictor/p32-work --target-dir data
+```
+
+- **Work dir.** `--work-dir` is required and must lie outside the repository.
+  Each day lives under `<work-dir>/<day>/` with its own linked source tables,
+  per-step trainer logs (`logs/<step>.log`), four fitted model JSONs and a
+  `train_done.json` marker. The fitted models stay in the work dir; only
+  their sha256 appears in the log provenance.
+- **Cutoff semantics (D1).** For a match on day `D` the feature and training
+  cutoff coincide at `D T00:00:00`: `splits --train-before D` trains only on
+  matches dated before `D`, and `predict(..., as_of_date="<D>T00:00:00",
+  event_name=...)` resolves features as of the same instant through the
+  pending-placeholder path.
+- **Resume.** Re-running the identical command is safe: matches already in
+  the log are skipped, and a finished day's models are reused after their
+  recorded sha256 is re-verified. The log is append-only; the archive is
+  rewritten only when its bytes change.
+- **Log schema 2.** Retrospective entries carry `log_schema: 2` plus
+  `forecast_kind: "retrospective"`, `cutoff` and `provenance` (generator,
+  train cutoff, source table hashes, code commit/dirty flag, model hashes,
+  training-set size and predict knobs). Their `content_hash` covers those
+  extra keys. Schema-1 live entries are unchanged. Result selection prefers a
+  live pre-match entry, then the last retrospective entry whose cutoff
+  precedes the match.
+- **Results archive.** `data/<version>/results_archive.json` freezes the
+  event's matches, maps, veto rows, resolved veto-tag maps and no-forecast
+  notes without timestamps, so CI (which has no `world2026` tables) can
+  rebuild the same results from committed files. The export treats the
+  archive as authoritative for its match ids and never writes it.
+- **No-forecast notes.** A match that fails training or prediction is never
+  dropped: it still appears in the archive and exports with `forecast: null`
+  and `no_forecast_reason: "no_logged_forecast"`. The detailed reason lives in
+  the archive's `no_forecast_notes` and `<work-dir>/failures.json`, and the
+  driver exits `1` while any event match lacks a retrospective entry.
+
+Exit codes: `0` when every event match has a retrospective entry (or for
+`--dry-run`), `1` when at least one match lacks one, `64` for usage errors, a
+dirty tree without `--allow-dirty`, a work dir inside the repo, or a bad
+`--days` value.
 
 ### 14.6 Tests
 
