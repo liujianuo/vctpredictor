@@ -650,6 +650,20 @@ retrain**: no new feature column, no vector-order change, and no edit to
   full group, instead of raising. `world2026` needs this (27 null maps plus
   one non-conserving map); v1 has neither and is unaffected. The team-name
   reconciliation still raises.
+- **Veto models on multi-region scopes (M47.1c).** Training the ban/pick
+  conditional-logit models on `world2026` needs two opt-in changes.
+  `evaluation.veto_evaluation.derive_veto_tag_team_ids` derives a per-match
+  `{tag: team_id}` map from the veto/matches tables (candidate-pair
+  intersection across matches plus per-match elimination, failing loudly when
+  a match remains ambiguous), replacing the closed 16-entry EMEA tag table.
+  The teacher-forced replay also needs `pool_source="observed"`: regional
+  pool switch dates leave **55 of 498** `world2026` veto matches off the
+  date-keyed config era pool, and using each match's own observed veto map
+  set keeps them in training (prediction-time era pools are unchanged; all 34
+  Champions matches agree with the era pool). Both trainers expose the pair
+  together as `--multi-region`. **v1 keeps the closed EMEA table and the era
+  pool; defaults are unchanged** (no flag, no new arguments, byte-identical
+  v1 artifacts).
 - **Fit strictly before a date (`--train-before`).**
   `utils.splits.split_matches_before(df, cutoff)` labels matches dated
   strictly before the cutoff `train` and the rest `test`; `drivers.splits
@@ -665,6 +679,8 @@ retrain**: no new feature column, no vector-order change, and no edit to
   python -m drivers.splits --version world2026 --output-dir $W --train-before $D
   python -m drivers.train_ordinal_logit --version world2026 --output-dir $W
   python -m drivers.train_temperature_scaling --version world2026 --output-dir $W
+  python -m drivers.train_conditional_logit_ban --version world2026 --output-dir $W --multi-region
+  python -m drivers.train_conditional_logit_pick --version world2026 --output-dir $W --multi-region
   ```
 
 - **Evaluation.** `python -m drivers.evaluate_cross_region` runs the Champions
