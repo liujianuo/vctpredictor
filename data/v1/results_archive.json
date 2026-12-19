@@ -1,0 +1,3729 @@
+{
+ "abbreviation_to_id": {
+  "753444": {
+   "100T": "120",
+   "T1": "14"
+  },
+  "753445": {
+   "FUT": "1184",
+   "JDG": "13576"
+  },
+  "753446": {
+   "100T": "120",
+   "FUT": "1184"
+  },
+  "753447": {
+   "JDG": "13576",
+   "T1": "14"
+  },
+  "753448": {
+   "FUT": "1184",
+   "T1": "14"
+  },
+  "753449": {
+   "GE": "918",
+   "VIT": "2059"
+  },
+  "753450": {
+   "EDG": "1120",
+   "LOUD": "6961"
+  },
+  "753451": {
+   "LOUD": "6961",
+   "VIT": "2059"
+  },
+  "753452": {
+   "EDG": "1120",
+   "GE": "918"
+  },
+  "753453": {
+   "GE": "918",
+   "LOUD": "6961"
+  },
+  "753454": {
+   "G2": "11058",
+   "TYL": "731"
+  },
+  "753455": {
+   "PRX": "624",
+   "TL": "474"
+  },
+  "753456": {
+   "G2": "11058",
+   "PRX": "624"
+  },
+  "753457": {
+   "TL": "474",
+   "TYL": "731"
+  },
+  "753458": {
+   "G2": "11058",
+   "TL": "474"
+  },
+  "753459": {
+   "KC": "8877",
+   "XLG": "13581"
+  },
+  "753460": {
+   "NRG": "1034",
+   "NS": "11060"
+  },
+  "753461": {
+   "KC": "8877",
+   "NRG": "1034"
+  },
+  "753462": {
+   "NS": "11060",
+   "XLG": "13581"
+  },
+  "753463": {
+   "KC": "8877",
+   "NS": "11060"
+  },
+  "754730": {
+   "100T": "120",
+   "G2": "11058"
+  },
+  "754731": {
+   "NS": "11060",
+   "VIT": "2059"
+  },
+  "754732": {
+   "NRG": "1034",
+   "T1": "14"
+  },
+  "754733": {
+   "LOUD": "6961",
+   "PRX": "624"
+  },
+  "754734": {
+   "G2": "11058",
+   "VIT": "2059"
+  },
+  "754735": {
+   "LOUD": "6961",
+   "NRG": "1034"
+  },
+  "754736": {
+   "LOUD": "6961",
+   "VIT": "2059"
+  },
+  "754737": {
+   "LOUD": "6961",
+   "VIT": "2059"
+  },
+  "754738": {
+   "100T": "120",
+   "NS": "11060"
+  },
+  "754739": {
+   "PRX": "624",
+   "T1": "14"
+  },
+  "754740": {
+   "100T": "120",
+   "NRG": "1034"
+  },
+  "754741": {
+   "G2": "11058",
+   "T1": "14"
+  },
+  "754742": {
+   "100T": "120",
+   "G2": "11058"
+  },
+  "754743": {
+   "100T": "120",
+   "VIT": "2059"
+  }
+ },
+ "archive_schema": 1,
+ "maps": [
+  {
+   "duration": "56:52",
+   "map_index": 0,
+   "map_name": "Summit",
+   "match_id": "753444",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 5,
+   "team1_score": 13,
+   "team1_second_half_rounds": 8,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 1,
+   "team2_first_half_rounds": 7,
+   "team2_score": 8,
+   "team2_second_half_rounds": 1,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "52:23",
+   "map_index": 1,
+   "map_name": "Ascent",
+   "match_id": "753444",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 4,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 5,
+   "team2_score": 9,
+   "team2_second_half_rounds": 4,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "34:37",
+   "map_index": 0,
+   "map_name": "Ascent",
+   "match_id": "753445",
+   "team1_atk_rounds": 0,
+   "team1_def_rounds": 1,
+   "team1_first_half_rounds": 0,
+   "team1_score": 1,
+   "team1_second_half_rounds": 1,
+   "team2_atk_rounds": 1,
+   "team2_def_rounds": 12,
+   "team2_first_half_rounds": 12,
+   "team2_score": 13,
+   "team2_second_half_rounds": 1,
+   "winner": "FUT Esports"
+  },
+  {
+   "duration": "52:19",
+   "map_index": 1,
+   "map_name": "Summit",
+   "match_id": "753445",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 2,
+   "team1_first_half_rounds": 8,
+   "team1_score": 10,
+   "team1_second_half_rounds": 2,
+   "team2_atk_rounds": 9,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 4,
+   "team2_score": 13,
+   "team2_second_half_rounds": 9,
+   "winner": "FUT Esports"
+  },
+  {
+   "duration": "1:22:34",
+   "map_index": 0,
+   "map_name": "Split",
+   "match_id": "753446",
+   "team1_atk_rounds": 9,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 9,
+   "team1_score": 13,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 2,
+   "team2_def_rounds": 3,
+   "team2_first_half_rounds": 3,
+   "team2_score": 5,
+   "team2_second_half_rounds": 2,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "48:52",
+   "map_index": 1,
+   "map_name": "Lotus",
+   "match_id": "753446",
+   "team1_atk_rounds": 4,
+   "team1_def_rounds": 9,
+   "team1_first_half_rounds": 4,
+   "team1_score": 13,
+   "team1_second_half_rounds": 9,
+   "team2_atk_rounds": 2,
+   "team2_def_rounds": 8,
+   "team2_first_half_rounds": 8,
+   "team2_score": 10,
+   "team2_second_half_rounds": 2,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "59:04",
+   "map_index": 0,
+   "map_name": "Lotus",
+   "match_id": "753447",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 6,
+   "team1_score": 13,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 6,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 6,
+   "team2_score": 11,
+   "team2_second_half_rounds": 5,
+   "winner": "T1"
+  },
+  {
+   "duration": "31:22",
+   "map_index": 1,
+   "map_name": "Abyss",
+   "match_id": "753447",
+   "team1_atk_rounds": 3,
+   "team1_def_rounds": 0,
+   "team1_first_half_rounds": 3,
+   "team1_score": 3,
+   "team1_second_half_rounds": 0,
+   "team2_atk_rounds": 4,
+   "team2_def_rounds": 9,
+   "team2_first_half_rounds": 9,
+   "team2_score": 13,
+   "team2_second_half_rounds": 4,
+   "winner": "JD Gaming"
+  },
+  {
+   "duration": "35:47",
+   "map_index": 2,
+   "map_name": "Haven",
+   "match_id": "753447",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 8,
+   "team1_score": 13,
+   "team1_second_half_rounds": 5,
+   "team2_atk_rounds": 1,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 4,
+   "team2_score": 5,
+   "team2_second_half_rounds": 1,
+   "winner": "T1"
+  },
+  {
+   "duration": "1:00:31",
+   "map_index": 0,
+   "map_name": "Sunset",
+   "match_id": "753448",
+   "team1_atk_rounds": 5,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 5,
+   "team1_score": 10,
+   "team1_second_half_rounds": 5,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 7,
+   "team2_score": 13,
+   "team2_second_half_rounds": 6,
+   "winner": "T1"
+  },
+  {
+   "duration": "51:42",
+   "map_index": 1,
+   "map_name": "Ascent",
+   "match_id": "753448",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 6,
+   "team1_score": 10,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 6,
+   "team2_score": 13,
+   "team2_second_half_rounds": 7,
+   "winner": "T1"
+  },
+  {
+   "duration": "51:25",
+   "map_index": 0,
+   "map_name": "Abyss",
+   "match_id": "753449",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 4,
+   "team1_score": 10,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 8,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "48:15",
+   "map_index": 1,
+   "map_name": "Ascent",
+   "match_id": "753449",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 4,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 5,
+   "team2_score": 9,
+   "team2_second_half_rounds": 4,
+   "winner": "Global Esports"
+  },
+  {
+   "duration": "53:54",
+   "map_index": 2,
+   "map_name": "Summit",
+   "match_id": "753449",
+   "team1_atk_rounds": 5,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 6,
+   "team1_score": 11,
+   "team1_second_half_rounds": 5,
+   "team2_atk_rounds": 6,
+   "team2_def_rounds": 7,
+   "team2_first_half_rounds": 6,
+   "team2_score": 13,
+   "team2_second_half_rounds": 7,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "40:19",
+   "map_index": 0,
+   "map_name": "Lotus",
+   "match_id": "753450",
+   "team1_atk_rounds": 4,
+   "team1_def_rounds": 9,
+   "team1_first_half_rounds": 9,
+   "team1_score": 13,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 3,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 3,
+   "team2_score": 8,
+   "team2_second_half_rounds": 5,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "36:32",
+   "map_index": 1,
+   "map_name": "Summit",
+   "match_id": "753450",
+   "team1_atk_rounds": 5,
+   "team1_def_rounds": 8,
+   "team1_first_half_rounds": 8,
+   "team1_score": 13,
+   "team1_second_half_rounds": 5,
+   "team2_atk_rounds": 4,
+   "team2_def_rounds": 1,
+   "team2_first_half_rounds": 4,
+   "team2_score": 5,
+   "team2_second_half_rounds": 1,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "40:22",
+   "map_index": 0,
+   "map_name": "Ascent",
+   "match_id": "753451",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 8,
+   "team1_score": 13,
+   "team1_second_half_rounds": 5,
+   "team2_atk_rounds": 3,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 4,
+   "team2_score": 7,
+   "team2_second_half_rounds": 3,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "1:24:36",
+   "map_index": 1,
+   "map_name": "Summit",
+   "match_id": "753451",
+   "team1_atk_rounds": 3,
+   "team1_def_rounds": 9,
+   "team1_first_half_rounds": 9,
+   "team1_score": 19,
+   "team1_second_half_rounds": 3,
+   "team2_atk_rounds": 3,
+   "team2_def_rounds": 9,
+   "team2_first_half_rounds": 3,
+   "team2_score": 17,
+   "team2_second_half_rounds": 9,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "55:52",
+   "map_index": 0,
+   "map_name": "Summit",
+   "match_id": "753452",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 8,
+   "team1_score": 13,
+   "team1_second_half_rounds": 5,
+   "team2_atk_rounds": 1,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 4,
+   "team2_score": 5,
+   "team2_second_half_rounds": 1,
+   "winner": "Global Esports"
+  },
+  {
+   "duration": "34:27",
+   "map_index": 1,
+   "map_name": "Sunset",
+   "match_id": "753452",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 1,
+   "team2_first_half_rounds": 5,
+   "team2_score": 6,
+   "team2_second_half_rounds": 1,
+   "winner": "Global Esports"
+  },
+  {
+   "duration": "57:58",
+   "map_index": 0,
+   "map_name": "Split",
+   "match_id": "753453",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 5,
+   "team1_score": 13,
+   "team1_second_half_rounds": 8,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 1,
+   "team2_first_half_rounds": 7,
+   "team2_score": 8,
+   "team2_second_half_rounds": 1,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "57:29",
+   "map_index": 1,
+   "map_name": "Sunset",
+   "match_id": "753453",
+   "team1_atk_rounds": 9,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 9,
+   "team1_score": 13,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 6,
+   "team2_def_rounds": 3,
+   "team2_first_half_rounds": 3,
+   "team2_score": 9,
+   "team2_second_half_rounds": 6,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "46:28",
+   "map_index": 0,
+   "map_name": "Lotus",
+   "match_id": "753454",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 0,
+   "team1_first_half_rounds": 6,
+   "team1_score": 6,
+   "team1_second_half_rounds": 0,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 6,
+   "team2_score": 13,
+   "team2_second_half_rounds": 7,
+   "winner": "G2 Esports"
+  },
+  {
+   "duration": "32:17",
+   "map_index": 1,
+   "map_name": "Sunset",
+   "match_id": "753454",
+   "team1_atk_rounds": 2,
+   "team1_def_rounds": 1,
+   "team1_first_half_rounds": 2,
+   "team1_score": 3,
+   "team1_second_half_rounds": 1,
+   "team2_atk_rounds": 3,
+   "team2_def_rounds": 10,
+   "team2_first_half_rounds": 10,
+   "team2_score": 13,
+   "team2_second_half_rounds": 3,
+   "winner": "G2 Esports"
+  },
+  {
+   "duration": "38:12",
+   "map_index": 0,
+   "map_name": "Ascent",
+   "match_id": "753455",
+   "team1_atk_rounds": 0,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 4,
+   "team1_score": 4,
+   "team1_second_half_rounds": 0,
+   "team2_atk_rounds": 8,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "Paper Rex"
+  },
+  {
+   "duration": "39:10",
+   "map_index": 1,
+   "map_name": "Haven",
+   "match_id": "753455",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 2,
+   "team2_first_half_rounds": 5,
+   "team2_score": 7,
+   "team2_second_half_rounds": 2,
+   "winner": "Team Liquid"
+  },
+  {
+   "duration": "59:44",
+   "map_index": 2,
+   "map_name": "Lotus",
+   "match_id": "753455",
+   "team1_atk_rounds": 3,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 3,
+   "team1_score": 10,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 4,
+   "team2_def_rounds": 9,
+   "team2_first_half_rounds": 9,
+   "team2_score": 13,
+   "team2_second_half_rounds": 4,
+   "winner": "Paper Rex"
+  },
+  {
+   "duration": "47:59",
+   "map_index": 0,
+   "map_name": "Split",
+   "match_id": "753456",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 6,
+   "team1_score": 13,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 6,
+   "team2_def_rounds": 3,
+   "team2_first_half_rounds": 6,
+   "team2_score": 9,
+   "team2_second_half_rounds": 3,
+   "winner": "G2 Esports"
+  },
+  {
+   "duration": "51:35",
+   "map_index": 1,
+   "map_name": "Haven",
+   "match_id": "753456",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 4,
+   "team1_score": 11,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 8,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "Paper Rex"
+  },
+  {
+   "duration": "55:45",
+   "map_index": 2,
+   "map_name": "Lotus",
+   "match_id": "753456",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 3,
+   "team1_first_half_rounds": 6,
+   "team1_score": 9,
+   "team1_second_half_rounds": 3,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 6,
+   "team2_score": 13,
+   "team2_second_half_rounds": 7,
+   "winner": "Paper Rex"
+  },
+  {
+   "duration": "1:02:29",
+   "map_index": 0,
+   "map_name": "Split",
+   "match_id": "753457",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 1,
+   "team1_first_half_rounds": 7,
+   "team1_score": 8,
+   "team1_second_half_rounds": 1,
+   "team2_atk_rounds": 8,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 5,
+   "team2_score": 13,
+   "team2_second_half_rounds": 8,
+   "winner": "Team Liquid"
+  },
+  {
+   "duration": "47:31",
+   "map_index": 1,
+   "map_name": "Summit",
+   "match_id": "753457",
+   "team1_atk_rounds": 5,
+   "team1_def_rounds": 8,
+   "team1_first_half_rounds": 5,
+   "team1_score": 13,
+   "team1_second_half_rounds": 8,
+   "team2_atk_rounds": 0,
+   "team2_def_rounds": 7,
+   "team2_first_half_rounds": 7,
+   "team2_score": 7,
+   "team2_second_half_rounds": 0,
+   "winner": "TYLOO"
+  },
+  {
+   "duration": "36:11",
+   "map_index": 2,
+   "map_name": "Lotus",
+   "match_id": "753457",
+   "team1_atk_rounds": 0,
+   "team1_def_rounds": 2,
+   "team1_first_half_rounds": 0,
+   "team1_score": 2,
+   "team1_second_half_rounds": 2,
+   "team2_atk_rounds": 1,
+   "team2_def_rounds": 12,
+   "team2_first_half_rounds": 12,
+   "team2_score": 13,
+   "team2_second_half_rounds": 1,
+   "winner": "Team Liquid"
+  },
+  {
+   "duration": "1:08:15",
+   "map_index": 0,
+   "map_name": "Split",
+   "match_id": "753458",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 5,
+   "team1_score": 13,
+   "team1_second_half_rounds": 8,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 3,
+   "team2_first_half_rounds": 7,
+   "team2_score": 10,
+   "team2_second_half_rounds": 3,
+   "winner": "G2 Esports"
+  },
+  {
+   "duration": "44:35",
+   "map_index": 1,
+   "map_name": "Abyss",
+   "match_id": "753458",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 8,
+   "team1_score": 13,
+   "team1_second_half_rounds": 5,
+   "team2_atk_rounds": 3,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 4,
+   "team2_score": 7,
+   "team2_second_half_rounds": 3,
+   "winner": "G2 Esports"
+  },
+  {
+   "duration": "39:05",
+   "map_index": 0,
+   "map_name": "Sunset",
+   "match_id": "753459",
+   "team1_atk_rounds": 10,
+   "team1_def_rounds": 3,
+   "team1_first_half_rounds": 10,
+   "team1_score": 13,
+   "team1_second_half_rounds": 3,
+   "team2_atk_rounds": 1,
+   "team2_def_rounds": 2,
+   "team2_first_half_rounds": 2,
+   "team2_score": 3,
+   "team2_second_half_rounds": 1,
+   "winner": "Karmine Corp"
+  },
+  {
+   "duration": "38:36",
+   "map_index": 1,
+   "map_name": "Abyss",
+   "match_id": "753459",
+   "team1_atk_rounds": 9,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 9,
+   "team1_score": 13,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 3,
+   "team2_def_rounds": 3,
+   "team2_first_half_rounds": 3,
+   "team2_score": 6,
+   "team2_second_half_rounds": 3,
+   "winner": "Karmine Corp"
+  },
+  {
+   "duration": "47:23",
+   "map_index": 0,
+   "map_name": "Lotus",
+   "match_id": "753460",
+   "team1_atk_rounds": 4,
+   "team1_def_rounds": 1,
+   "team1_first_half_rounds": 4,
+   "team1_score": 5,
+   "team1_second_half_rounds": 1,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 8,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "NRG"
+  },
+  {
+   "duration": "51:29",
+   "map_index": 1,
+   "map_name": "Split",
+   "match_id": "753460",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 3,
+   "team1_first_half_rounds": 3,
+   "team1_score": 10,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 9,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 9,
+   "team2_score": 13,
+   "team2_second_half_rounds": 4,
+   "winner": "NRG"
+  },
+  {
+   "duration": "49:06",
+   "map_index": 0,
+   "map_name": "Ascent",
+   "match_id": "753461",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 2,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 5,
+   "team2_score": 7,
+   "team2_second_half_rounds": 2,
+   "winner": "Karmine Corp"
+  },
+  {
+   "duration": "53:49",
+   "map_index": 1,
+   "map_name": "Summit",
+   "match_id": "753461",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 4,
+   "team1_score": 11,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 8,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "NRG"
+  },
+  {
+   "duration": "54:16",
+   "map_index": 2,
+   "map_name": "Haven",
+   "match_id": "753461",
+   "team1_atk_rounds": 4,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 5,
+   "team1_score": 9,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 7,
+   "team2_score": 13,
+   "team2_second_half_rounds": 6,
+   "winner": "NRG"
+  },
+  {
+   "duration": "1:09:39",
+   "map_index": 0,
+   "map_name": "Summit",
+   "match_id": "753462",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 7,
+   "team1_score": 11,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 8,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 5,
+   "team2_score": 13,
+   "team2_second_half_rounds": 8,
+   "winner": "Nongshim RedForce"
+  },
+  {
+   "duration": "45:43",
+   "map_index": 1,
+   "map_name": "Sunset",
+   "match_id": "753462",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 6,
+   "team1_score": 11,
+   "team1_second_half_rounds": 5,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 6,
+   "team2_score": 13,
+   "team2_second_half_rounds": 7,
+   "winner": "Nongshim RedForce"
+  },
+  {
+   "duration": "1:01:16",
+   "map_index": 0,
+   "map_name": "Sunset",
+   "match_id": "753463",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 4,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 5,
+   "team2_score": 9,
+   "team2_second_half_rounds": 4,
+   "winner": "Karmine Corp"
+  },
+  {
+   "duration": "45:07",
+   "map_index": 1,
+   "map_name": "Summit",
+   "match_id": "753463",
+   "team1_atk_rounds": 0,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 5,
+   "team1_score": 5,
+   "team1_second_half_rounds": 0,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 7,
+   "team2_score": 13,
+   "team2_second_half_rounds": 6,
+   "winner": "Nongshim RedForce"
+  },
+  {
+   "duration": "41:26",
+   "map_index": 2,
+   "map_name": "Haven",
+   "match_id": "753463",
+   "team1_atk_rounds": 1,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 5,
+   "team1_score": 6,
+   "team1_second_half_rounds": 1,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 7,
+   "team2_score": 13,
+   "team2_second_half_rounds": 6,
+   "winner": "Nongshim RedForce"
+  },
+  {
+   "duration": "54:46",
+   "map_index": 0,
+   "map_name": "Abyss",
+   "match_id": "754730",
+   "team1_atk_rounds": 4,
+   "team1_def_rounds": 1,
+   "team1_first_half_rounds": 4,
+   "team1_score": 5,
+   "team1_second_half_rounds": 1,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 8,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "G2 Esports"
+  },
+  {
+   "duration": "56:39",
+   "map_index": 1,
+   "map_name": "Ascent",
+   "match_id": "754730",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 6,
+   "team1_score": 11,
+   "team1_second_half_rounds": 5,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 6,
+   "team2_score": 13,
+   "team2_second_half_rounds": 7,
+   "winner": "G2 Esports"
+  },
+  {
+   "duration": "57:54",
+   "map_index": 0,
+   "map_name": "Split",
+   "match_id": "754731",
+   "team1_atk_rounds": 5,
+   "team1_def_rounds": 8,
+   "team1_first_half_rounds": 5,
+   "team1_score": 13,
+   "team1_second_half_rounds": 8,
+   "team2_atk_rounds": 1,
+   "team2_def_rounds": 7,
+   "team2_first_half_rounds": 7,
+   "team2_score": 8,
+   "team2_second_half_rounds": 1,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "35:35",
+   "map_index": 1,
+   "map_name": "Abyss",
+   "match_id": "754731",
+   "team1_atk_rounds": 0,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 4,
+   "team1_score": 4,
+   "team1_second_half_rounds": 0,
+   "team2_atk_rounds": 8,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "Nongshim RedForce"
+  },
+  {
+   "duration": "1:00:34",
+   "map_index": 2,
+   "map_name": "Haven",
+   "match_id": "754731",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 5,
+   "team1_score": 14,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 7,
+   "team2_score": 12,
+   "team2_second_half_rounds": 5,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "1:13:27",
+   "map_index": 0,
+   "map_name": "Lotus",
+   "match_id": "754732",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 5,
+   "team1_score": 13,
+   "team1_second_half_rounds": 8,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 7,
+   "team2_score": 11,
+   "team2_second_half_rounds": 4,
+   "winner": "NRG"
+  },
+  {
+   "duration": "48:57",
+   "map_index": 1,
+   "map_name": "Summit",
+   "match_id": "754732",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 2,
+   "team2_first_half_rounds": 5,
+   "team2_score": 7,
+   "team2_second_half_rounds": 2,
+   "winner": "NRG"
+  },
+  {
+   "duration": "55:13",
+   "map_index": 0,
+   "map_name": "Split",
+   "match_id": "754733",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 1,
+   "team1_first_half_rounds": 8,
+   "team1_score": 9,
+   "team1_second_half_rounds": 1,
+   "team2_atk_rounds": 9,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 4,
+   "team2_score": 13,
+   "team2_second_half_rounds": 9,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "57:25",
+   "map_index": 1,
+   "map_name": "Sunset",
+   "match_id": "754733",
+   "team1_atk_rounds": 3,
+   "team1_def_rounds": 9,
+   "team1_first_half_rounds": 9,
+   "team1_score": 13,
+   "team1_second_half_rounds": 3,
+   "team2_atk_rounds": 3,
+   "team2_def_rounds": 9,
+   "team2_first_half_rounds": 3,
+   "team2_score": 15,
+   "team2_second_half_rounds": 9,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "1:04:40",
+   "map_index": 0,
+   "map_name": "Abyss",
+   "match_id": "754734",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 3,
+   "team1_first_half_rounds": 3,
+   "team1_score": 11,
+   "team1_second_half_rounds": 8,
+   "team2_atk_rounds": 9,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 9,
+   "team2_score": 13,
+   "team2_second_half_rounds": 4,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "35:37",
+   "map_index": 1,
+   "map_name": "Split",
+   "match_id": "754734",
+   "team1_atk_rounds": 0,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 4,
+   "team1_score": 4,
+   "team1_second_half_rounds": 0,
+   "team2_atk_rounds": 8,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "57:43",
+   "map_index": 0,
+   "map_name": "Haven",
+   "match_id": "754735",
+   "team1_atk_rounds": 3,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 3,
+   "team1_score": 9,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 4,
+   "team2_def_rounds": 9,
+   "team2_first_half_rounds": 9,
+   "team2_score": 13,
+   "team2_second_half_rounds": 4,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "49:56",
+   "map_index": 1,
+   "map_name": "Sunset",
+   "match_id": "754735",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 6,
+   "team1_score": 13,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 4,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 6,
+   "team2_score": 10,
+   "team2_second_half_rounds": 4,
+   "winner": "NRG"
+  },
+  {
+   "duration": "37:22",
+   "map_index": 2,
+   "map_name": "Summit",
+   "match_id": "754735",
+   "team1_atk_rounds": 2,
+   "team1_def_rounds": 1,
+   "team1_first_half_rounds": 1,
+   "team1_score": 3,
+   "team1_second_half_rounds": 2,
+   "team2_atk_rounds": 11,
+   "team2_def_rounds": 2,
+   "team2_first_half_rounds": 11,
+   "team2_score": 13,
+   "team2_second_half_rounds": 2,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "1:01:23",
+   "map_index": 0,
+   "map_name": "Lotus",
+   "match_id": "754736",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 6,
+   "team1_score": 13,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 2,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 6,
+   "team2_score": 8,
+   "team2_second_half_rounds": 2,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "1:18:00",
+   "map_index": 1,
+   "map_name": "Summit",
+   "match_id": "754736",
+   "team1_atk_rounds": 0,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 5,
+   "team1_score": 5,
+   "team1_second_half_rounds": 0,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 7,
+   "team2_score": 13,
+   "team2_second_half_rounds": 6,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "49:20",
+   "map_index": 2,
+   "map_name": "Haven",
+   "match_id": "754736",
+   "team1_atk_rounds": 5,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 5,
+   "team1_score": 11,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 6,
+   "team2_def_rounds": 7,
+   "team2_first_half_rounds": 7,
+   "team2_score": 13,
+   "team2_second_half_rounds": 6,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "53:35",
+   "map_index": 0,
+   "map_name": "Summit",
+   "match_id": "754737",
+   "team1_atk_rounds": 3,
+   "team1_def_rounds": 10,
+   "team1_first_half_rounds": 3,
+   "team1_score": 13,
+   "team1_second_half_rounds": 10,
+   "team2_atk_rounds": 2,
+   "team2_def_rounds": 9,
+   "team2_first_half_rounds": 9,
+   "team2_score": 11,
+   "team2_second_half_rounds": 2,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "49:13",
+   "map_index": 1,
+   "map_name": "Lotus",
+   "match_id": "754737",
+   "team1_atk_rounds": 4,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 4,
+   "team1_score": 8,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 8,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "38:38",
+   "map_index": 2,
+   "map_name": "Sunset",
+   "match_id": "754737",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 0,
+   "team2_first_half_rounds": 5,
+   "team2_score": 5,
+   "team2_second_half_rounds": 0,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "53:26",
+   "map_index": 3,
+   "map_name": "Haven",
+   "match_id": "754737",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 6,
+   "team1_score": 13,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 6,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 6,
+   "team2_score": 10,
+   "team2_second_half_rounds": 4,
+   "winner": "LOUD"
+  },
+  {
+   "duration": "1:01:34",
+   "map_index": 0,
+   "map_name": "Summit",
+   "match_id": "754738",
+   "team1_atk_rounds": 9,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 9,
+   "team1_score": 13,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 2,
+   "team2_def_rounds": 3,
+   "team2_first_half_rounds": 3,
+   "team2_score": 5,
+   "team2_second_half_rounds": 2,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "56:07",
+   "map_index": 1,
+   "map_name": "Sunset",
+   "match_id": "754738",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 3,
+   "team1_first_half_rounds": 6,
+   "team1_score": 9,
+   "team1_second_half_rounds": 3,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 6,
+   "team2_score": 13,
+   "team2_second_half_rounds": 7,
+   "winner": "Nongshim RedForce"
+  },
+  {
+   "duration": "29:10",
+   "map_index": 2,
+   "map_name": "Ascent",
+   "match_id": "754738",
+   "team1_atk_rounds": 2,
+   "team1_def_rounds": 11,
+   "team1_first_half_rounds": 11,
+   "team1_score": 13,
+   "team1_second_half_rounds": 2,
+   "team2_atk_rounds": 1,
+   "team2_def_rounds": 0,
+   "team2_first_half_rounds": 1,
+   "team2_score": 1,
+   "team2_second_half_rounds": 0,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "59:09",
+   "map_index": 0,
+   "map_name": "Lotus",
+   "match_id": "754739",
+   "team1_atk_rounds": 8,
+   "team1_def_rounds": 5,
+   "team1_first_half_rounds": 8,
+   "team1_score": 13,
+   "team1_second_half_rounds": 5,
+   "team2_atk_rounds": 3,
+   "team2_def_rounds": 4,
+   "team2_first_half_rounds": 4,
+   "team2_score": 7,
+   "team2_second_half_rounds": 3,
+   "winner": "T1"
+  },
+  {
+   "duration": "43:59",
+   "map_index": 1,
+   "map_name": "Ascent",
+   "match_id": "754739",
+   "team1_atk_rounds": 2,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 4,
+   "team1_score": 6,
+   "team1_second_half_rounds": 2,
+   "team2_atk_rounds": 8,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "Paper Rex"
+  },
+  {
+   "duration": "55:58",
+   "map_index": 2,
+   "map_name": "Summit",
+   "match_id": "754739",
+   "team1_atk_rounds": 10,
+   "team1_def_rounds": 3,
+   "team1_first_half_rounds": 3,
+   "team1_score": 13,
+   "team1_second_half_rounds": 10,
+   "team2_atk_rounds": 9,
+   "team2_def_rounds": 2,
+   "team2_first_half_rounds": 9,
+   "team2_score": 11,
+   "team2_second_half_rounds": 2,
+   "winner": "T1"
+  },
+  {
+   "duration": "1:09:45",
+   "map_index": 0,
+   "map_name": "Sunset",
+   "match_id": "754740",
+   "team1_atk_rounds": 5,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 5,
+   "team1_score": 12,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 7,
+   "team2_first_half_rounds": 7,
+   "team2_score": 14,
+   "team2_second_half_rounds": 5,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "35:02",
+   "map_index": 1,
+   "map_name": "Haven",
+   "match_id": "754740",
+   "team1_atk_rounds": 4,
+   "team1_def_rounds": 0,
+   "team1_first_half_rounds": 4,
+   "team1_score": 4,
+   "team1_second_half_rounds": 0,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 8,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "1:02:49",
+   "map_index": 0,
+   "map_name": "Lotus",
+   "match_id": "754741",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 6,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 5,
+   "team2_score": 11,
+   "team2_second_half_rounds": 6,
+   "winner": "G2 Esports"
+  },
+  {
+   "duration": "52:01",
+   "map_index": 1,
+   "map_name": "Abyss",
+   "match_id": "754741",
+   "team1_atk_rounds": 4,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 6,
+   "team1_score": 10,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 6,
+   "team2_def_rounds": 7,
+   "team2_first_half_rounds": 6,
+   "team2_score": 13,
+   "team2_second_half_rounds": 7,
+   "winner": "T1"
+  },
+  {
+   "duration": "43:51",
+   "map_index": 2,
+   "map_name": "Ascent",
+   "match_id": "754741",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 6,
+   "team1_score": 13,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 0,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 6,
+   "team2_score": 6,
+   "team2_second_half_rounds": 0,
+   "winner": "G2 Esports"
+  },
+  {
+   "duration": "1:23:47",
+   "map_index": 0,
+   "map_name": "Lotus",
+   "match_id": "754742",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 4,
+   "team1_first_half_rounds": 6,
+   "team1_score": 10,
+   "team1_second_half_rounds": 4,
+   "team2_atk_rounds": 7,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 6,
+   "team2_score": 13,
+   "team2_second_half_rounds": 7,
+   "winner": "G2 Esports"
+  },
+  {
+   "duration": "52:32",
+   "map_index": 1,
+   "map_name": "Ascent",
+   "match_id": "754742",
+   "team1_atk_rounds": 5,
+   "team1_def_rounds": 8,
+   "team1_first_half_rounds": 5,
+   "team1_score": 13,
+   "team1_second_half_rounds": 8,
+   "team2_atk_rounds": 3,
+   "team2_def_rounds": 7,
+   "team2_first_half_rounds": 7,
+   "team2_score": 10,
+   "team2_second_half_rounds": 3,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "49:25",
+   "map_index": 2,
+   "map_name": "Summit",
+   "match_id": "754742",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 2,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 5,
+   "team2_score": 7,
+   "team2_second_half_rounds": 2,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "54:56",
+   "map_index": 0,
+   "map_name": "Split",
+   "match_id": "754743",
+   "team1_atk_rounds": 4,
+   "team1_def_rounds": 1,
+   "team1_first_half_rounds": 4,
+   "team1_score": 5,
+   "team1_second_half_rounds": 1,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 8,
+   "team2_first_half_rounds": 8,
+   "team2_score": 13,
+   "team2_second_half_rounds": 5,
+   "winner": "100 Thieves"
+  },
+  {
+   "duration": "57:17",
+   "map_index": 1,
+   "map_name": "Lotus",
+   "match_id": "754743",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 6,
+   "team2_first_half_rounds": 5,
+   "team2_score": 11,
+   "team2_second_half_rounds": 6,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "50:32",
+   "map_index": 2,
+   "map_name": "Ascent",
+   "match_id": "754743",
+   "team1_atk_rounds": 7,
+   "team1_def_rounds": 6,
+   "team1_first_half_rounds": 6,
+   "team1_score": 13,
+   "team1_second_half_rounds": 7,
+   "team2_atk_rounds": 6,
+   "team2_def_rounds": 3,
+   "team2_first_half_rounds": 6,
+   "team2_score": 9,
+   "team2_second_half_rounds": 3,
+   "winner": "Team Vitality"
+  },
+  {
+   "duration": "50:48",
+   "map_index": 3,
+   "map_name": "Summit",
+   "match_id": "754743",
+   "team1_atk_rounds": 6,
+   "team1_def_rounds": 7,
+   "team1_first_half_rounds": 7,
+   "team1_score": 13,
+   "team1_second_half_rounds": 6,
+   "team2_atk_rounds": 5,
+   "team2_def_rounds": 5,
+   "team2_first_half_rounds": 5,
+   "team2_score": 10,
+   "team2_second_half_rounds": 5,
+   "winner": "Team Vitality"
+  }
+ ],
+ "matches": [
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-24T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753455",
+   "status": "completed",
+   "team1_id": "474",
+   "team1_name": "Team Liquid",
+   "team1_score": 1,
+   "team2_id": "624",
+   "team2_name": "Paper Rex",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-24T08:25:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753454",
+   "status": "completed",
+   "team1_id": "731",
+   "team1_name": "TYLOO",
+   "team1_score": 0,
+   "team2_id": "11058",
+   "team2_name": "G2 Esports",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-25T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753460",
+   "status": "completed",
+   "team1_id": "11060",
+   "team1_name": "Nongshim RedForce",
+   "team1_score": 0,
+   "team2_id": "1034",
+   "team2_name": "NRG",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-25T07:25:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753459",
+   "status": "completed",
+   "team1_id": "8877",
+   "team1_name": "Karmine Corp",
+   "team1_score": 2,
+   "team2_id": "13581",
+   "team2_name": "Xi Lai Gaming",
+   "team2_score": 0
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-26T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753449",
+   "status": "completed",
+   "team1_id": "918",
+   "team1_name": "Global Esports",
+   "team1_score": 1,
+   "team2_id": "2059",
+   "team2_name": "Team Vitality",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-26T08:30:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753450",
+   "status": "completed",
+   "team1_id": "6961",
+   "team1_name": "LOUD",
+   "team1_score": 2,
+   "team2_id": "1120",
+   "team2_name": "EDward Gaming",
+   "team2_score": 0
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-27T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753444",
+   "status": "completed",
+   "team1_id": "120",
+   "team1_name": "100 Thieves",
+   "team1_score": 2,
+   "team2_id": "14",
+   "team2_name": "T1",
+   "team2_score": 0
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-27T07:35:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753445",
+   "status": "completed",
+   "team1_id": "13576",
+   "team1_name": "JD Gaming",
+   "team1_score": 0,
+   "team2_id": "1184",
+   "team2_name": "FUT Esports",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-29T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753456",
+   "status": "completed",
+   "team1_id": "11058",
+   "team1_name": "G2 Esports",
+   "team1_score": 1,
+   "team2_id": "624",
+   "team2_name": "Paper Rex",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-29T08:30:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753461",
+   "status": "completed",
+   "team1_id": "8877",
+   "team1_name": "Karmine Corp",
+   "team1_score": 1,
+   "team2_id": "1034",
+   "team2_name": "NRG",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-30T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753451",
+   "status": "completed",
+   "team1_id": "2059",
+   "team1_name": "Team Vitality",
+   "team1_score": 2,
+   "team2_id": "6961",
+   "team2_name": "LOUD",
+   "team2_score": 0
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-09-30T07:55:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753446",
+   "status": "completed",
+   "team1_id": "120",
+   "team1_name": "100 Thieves",
+   "team1_score": 2,
+   "team2_id": "1184",
+   "team2_name": "FUT Esports",
+   "team2_score": 0
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-01T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753457",
+   "status": "completed",
+   "team1_id": "731",
+   "team1_name": "TYLOO",
+   "team1_score": 1,
+   "team2_id": "474",
+   "team2_name": "Team Liquid",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-01T08:05:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753462",
+   "status": "completed",
+   "team1_id": "13581",
+   "team1_name": "Xi Lai Gaming",
+   "team1_score": 0,
+   "team2_id": "11060",
+   "team2_name": "Nongshim RedForce",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-02T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753452",
+   "status": "completed",
+   "team1_id": "918",
+   "team1_name": "Global Esports",
+   "team1_score": 2,
+   "team2_id": "1120",
+   "team2_name": "EDward Gaming",
+   "team2_score": 0
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-02T07:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753447",
+   "status": "completed",
+   "team1_id": "14",
+   "team1_name": "T1",
+   "team1_score": 2,
+   "team2_id": "13576",
+   "team2_name": "JD Gaming",
+   "team2_score": 1
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-03T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753458",
+   "status": "completed",
+   "team1_id": "11058",
+   "team1_name": "G2 Esports",
+   "team1_score": 2,
+   "team2_id": "474",
+   "team2_name": "Team Liquid",
+   "team2_score": 0
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-03T07:30:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753463",
+   "status": "completed",
+   "team1_id": "8877",
+   "team1_name": "Karmine Corp",
+   "team1_score": 1,
+   "team2_id": "11060",
+   "team2_name": "Nongshim RedForce",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-04T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753453",
+   "status": "completed",
+   "team1_id": "6961",
+   "team1_name": "LOUD",
+   "team1_score": 2,
+   "team2_id": "918",
+   "team2_name": "Global Esports",
+   "team2_score": 0
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-04T07:25:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "753448",
+   "status": "completed",
+   "team1_id": "1184",
+   "team1_name": "FUT Esports",
+   "team1_score": 0,
+   "team2_id": "14",
+   "team2_name": "T1",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-07T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754732",
+   "status": "completed",
+   "team1_id": "1034",
+   "team1_name": "NRG",
+   "team1_score": 2,
+   "team2_id": "14",
+   "team2_name": "T1",
+   "team2_score": 0
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-07T07:30:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754733",
+   "status": "completed",
+   "team1_id": "624",
+   "team1_name": "Paper Rex",
+   "team1_score": 0,
+   "team2_id": "6961",
+   "team2_name": "LOUD",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-08T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754730",
+   "status": "completed",
+   "team1_id": "120",
+   "team1_name": "100 Thieves",
+   "team1_score": 0,
+   "team2_id": "11058",
+   "team2_name": "G2 Esports",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-08T07:20:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754731",
+   "status": "completed",
+   "team1_id": "2059",
+   "team1_name": "Team Vitality",
+   "team1_score": 2,
+   "team2_id": "11060",
+   "team2_name": "Nongshim RedForce",
+   "team2_score": 1
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-09T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754739",
+   "status": "completed",
+   "team1_id": "14",
+   "team1_name": "T1",
+   "team1_score": 2,
+   "team2_id": "624",
+   "team2_name": "Paper Rex",
+   "team2_score": 1
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-09T08:10:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754738",
+   "status": "completed",
+   "team1_id": "120",
+   "team1_name": "100 Thieves",
+   "team1_score": 2,
+   "team2_id": "11060",
+   "team2_name": "Nongshim RedForce",
+   "team2_score": 1
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-10T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754735",
+   "status": "completed",
+   "team1_id": "1034",
+   "team1_name": "NRG",
+   "team1_score": 1,
+   "team2_id": "6961",
+   "team2_name": "LOUD",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-10T08:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754734",
+   "status": "completed",
+   "team1_id": "11058",
+   "team1_name": "G2 Esports",
+   "team1_score": 0,
+   "team2_id": "2059",
+   "team2_name": "Team Vitality",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-11T05:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754740",
+   "status": "completed",
+   "team1_id": "1034",
+   "team1_name": "NRG",
+   "team1_score": 0,
+   "team2_id": "120",
+   "team2_name": "100 Thieves",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-11T07:15:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754741",
+   "status": "completed",
+   "team1_id": "11058",
+   "team1_name": "G2 Esports",
+   "team1_score": 2,
+   "team2_id": "14",
+   "team2_name": "T1",
+   "team2_score": 1
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-16T02:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754736",
+   "status": "completed",
+   "team1_id": "2059",
+   "team1_name": "Team Vitality",
+   "team1_score": 1,
+   "team2_id": "6961",
+   "team2_name": "LOUD",
+   "team2_score": 2
+  },
+  {
+   "best_of": "Bo3",
+   "date": "2026-10-16T06:10:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754742",
+   "status": "completed",
+   "team1_id": "120",
+   "team1_name": "100 Thieves",
+   "team1_score": 2,
+   "team2_id": "11058",
+   "team2_name": "G2 Esports",
+   "team2_score": 1
+  },
+  {
+   "best_of": "Bo5",
+   "date": "2026-10-17T03:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754743",
+   "status": "completed",
+   "team1_id": "2059",
+   "team1_name": "Team Vitality",
+   "team1_score": 3,
+   "team2_id": "120",
+   "team2_name": "100 Thieves",
+   "team2_score": 1
+  },
+  {
+   "best_of": "Bo5",
+   "date": "2026-10-18T02:00:00",
+   "event_name": "Valorant Champions 2026",
+   "match_id": "754737",
+   "status": "completed",
+   "team1_id": "6961",
+   "team1_name": "LOUD",
+   "team1_score": 3,
+   "team2_id": "2059",
+   "team2_name": "Team Vitality",
+   "team2_score": 1
+  }
+ ],
+ "no_forecast_notes": {},
+ "source": {
+  "event_names": [
+   "Valorant Champions 2026"
+  ],
+  "tables_sha256": {
+   "maps.parquet": "fa37b7dca6939f4843cdb547f3d8952710ae367c6b28878fe30c23d629661e16",
+   "matches.parquet": "cf55e3414a8567bcbc8193ad88e7b0508eaac0555082727971d3d2fa5792d884",
+   "veto_actions.parquet": "2a78477b8d6ad319b94e2d3e19d52c1cda0454a5d7b7925dc852619628014fd0"
+  },
+  "version": "world2026"
+ },
+ "veto_actions": [
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753444",
+   "step_index": 0,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "753444",
+   "step_index": 1,
+   "team": "100T"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "753444",
+   "step_index": 2,
+   "team": "T1"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "753444",
+   "step_index": 3,
+   "team": "100T"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753444",
+   "step_index": 4,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753444",
+   "step_index": 5,
+   "team": "100T"
+  },
+  {
+   "action": "decider",
+   "map_name": "Sunset",
+   "match_id": "753444",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753445",
+   "step_index": 0,
+   "team": "FUT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753445",
+   "step_index": 1,
+   "team": "JDG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "753445",
+   "step_index": 2,
+   "team": "FUT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "753445",
+   "step_index": 3,
+   "team": "JDG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "753445",
+   "step_index": 4,
+   "team": "FUT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "753445",
+   "step_index": 5,
+   "team": "JDG"
+  },
+  {
+   "action": "decider",
+   "map_name": "Split",
+   "match_id": "753445",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753446",
+   "step_index": 0,
+   "team": "FUT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753446",
+   "step_index": 1,
+   "team": "100T"
+  },
+  {
+   "action": "pick",
+   "map_name": "Split",
+   "match_id": "753446",
+   "step_index": 2,
+   "team": "FUT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "753446",
+   "step_index": 3,
+   "team": "100T"
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "753446",
+   "step_index": 4,
+   "team": "FUT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753446",
+   "step_index": 5,
+   "team": "100T"
+  },
+  {
+   "action": "decider",
+   "map_name": "Sunset",
+   "match_id": "753446",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753447",
+   "step_index": 0,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753447",
+   "step_index": 1,
+   "team": "JDG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "753447",
+   "step_index": 2,
+   "team": "T1"
+  },
+  {
+   "action": "pick",
+   "map_name": "Abyss",
+   "match_id": "753447",
+   "step_index": 3,
+   "team": "JDG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "753447",
+   "step_index": 4,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "753447",
+   "step_index": 5,
+   "team": "JDG"
+  },
+  {
+   "action": "decider",
+   "map_name": "Haven",
+   "match_id": "753447",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753448",
+   "step_index": 0,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "753448",
+   "step_index": 1,
+   "team": "FUT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "753448",
+   "step_index": 2,
+   "team": "T1"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "753448",
+   "step_index": 3,
+   "team": "FUT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753448",
+   "step_index": 4,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753448",
+   "step_index": 5,
+   "team": "FUT"
+  },
+  {
+   "action": "decider",
+   "map_name": "Summit",
+   "match_id": "753448",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "753449",
+   "step_index": 0,
+   "team": "VIT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753449",
+   "step_index": 1,
+   "team": "GE"
+  },
+  {
+   "action": "pick",
+   "map_name": "Abyss",
+   "match_id": "753449",
+   "step_index": 2,
+   "team": "VIT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "753449",
+   "step_index": 3,
+   "team": "GE"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753449",
+   "step_index": 4,
+   "team": "VIT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "753449",
+   "step_index": 5,
+   "team": "GE"
+  },
+  {
+   "action": "decider",
+   "map_name": "Summit",
+   "match_id": "753449",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753450",
+   "step_index": 0,
+   "team": "EDG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753450",
+   "step_index": 1,
+   "team": "LOUD"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "753450",
+   "step_index": 2,
+   "team": "EDG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "753450",
+   "step_index": 3,
+   "team": "LOUD"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753450",
+   "step_index": 4,
+   "team": "EDG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753450",
+   "step_index": 5,
+   "team": "LOUD"
+  },
+  {
+   "action": "decider",
+   "map_name": "Sunset",
+   "match_id": "753450",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "753451",
+   "step_index": 0,
+   "team": "VIT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753451",
+   "step_index": 1,
+   "team": "LOUD"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "753451",
+   "step_index": 2,
+   "team": "VIT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "753451",
+   "step_index": 3,
+   "team": "LOUD"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753451",
+   "step_index": 4,
+   "team": "VIT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753451",
+   "step_index": 5,
+   "team": "LOUD"
+  },
+  {
+   "action": "decider",
+   "map_name": "Lotus",
+   "match_id": "753451",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753452",
+   "step_index": 0,
+   "team": "GE"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753452",
+   "step_index": 1,
+   "team": "EDG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "753452",
+   "step_index": 2,
+   "team": "GE"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "753452",
+   "step_index": 3,
+   "team": "EDG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753452",
+   "step_index": 4,
+   "team": "GE"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753452",
+   "step_index": 5,
+   "team": "EDG"
+  },
+  {
+   "action": "decider",
+   "map_name": "Lotus",
+   "match_id": "753452",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "753453",
+   "step_index": 0,
+   "team": "GE"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753453",
+   "step_index": 1,
+   "team": "LOUD"
+  },
+  {
+   "action": "pick",
+   "map_name": "Split",
+   "match_id": "753453",
+   "step_index": 2,
+   "team": "GE"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "753453",
+   "step_index": 3,
+   "team": "LOUD"
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "753453",
+   "step_index": 4,
+   "team": "GE"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753453",
+   "step_index": 5,
+   "team": "LOUD"
+  },
+  {
+   "action": "decider",
+   "map_name": "Abyss",
+   "match_id": "753453",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "753454",
+   "step_index": 0,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753454",
+   "step_index": 1,
+   "team": "TYL"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "753454",
+   "step_index": 2,
+   "team": "G2"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "753454",
+   "step_index": 3,
+   "team": "TYL"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753454",
+   "step_index": 4,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753454",
+   "step_index": 5,
+   "team": "TYL"
+  },
+  {
+   "action": "decider",
+   "map_name": "Haven",
+   "match_id": "753454",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753455",
+   "step_index": 0,
+   "team": "PRX"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "753455",
+   "step_index": 1,
+   "team": "TL"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "753455",
+   "step_index": 2,
+   "team": "PRX"
+  },
+  {
+   "action": "pick",
+   "map_name": "Haven",
+   "match_id": "753455",
+   "step_index": 3,
+   "team": "TL"
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "753455",
+   "step_index": 4,
+   "team": "PRX"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753455",
+   "step_index": 5,
+   "team": "TL"
+  },
+  {
+   "action": "decider",
+   "map_name": "Lotus",
+   "match_id": "753455",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753456",
+   "step_index": 0,
+   "team": "PRX"
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "753456",
+   "step_index": 1,
+   "team": "G2"
+  },
+  {
+   "action": "pick",
+   "map_name": "Split",
+   "match_id": "753456",
+   "step_index": 2,
+   "team": "PRX"
+  },
+  {
+   "action": "pick",
+   "map_name": "Haven",
+   "match_id": "753456",
+   "step_index": 3,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753456",
+   "step_index": 4,
+   "team": "PRX"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "753456",
+   "step_index": 5,
+   "team": "G2"
+  },
+  {
+   "action": "decider",
+   "map_name": "Lotus",
+   "match_id": "753456",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "753457",
+   "step_index": 0,
+   "team": "TL"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753457",
+   "step_index": 1,
+   "team": "TYL"
+  },
+  {
+   "action": "pick",
+   "map_name": "Split",
+   "match_id": "753457",
+   "step_index": 2,
+   "team": "TL"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "753457",
+   "step_index": 3,
+   "team": "TYL"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753457",
+   "step_index": 4,
+   "team": "TL"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753457",
+   "step_index": 5,
+   "team": "TYL"
+  },
+  {
+   "action": "decider",
+   "map_name": "Lotus",
+   "match_id": "753457",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "753458",
+   "step_index": 0,
+   "team": "TL"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753458",
+   "step_index": 1,
+   "team": "G2"
+  },
+  {
+   "action": "pick",
+   "map_name": "Split",
+   "match_id": "753458",
+   "step_index": 2,
+   "team": "TL"
+  },
+  {
+   "action": "pick",
+   "map_name": "Abyss",
+   "match_id": "753458",
+   "step_index": 3,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "753458",
+   "step_index": 4,
+   "team": "TL"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "753458",
+   "step_index": 5,
+   "team": "G2"
+  },
+  {
+   "action": "decider",
+   "map_name": "Ascent",
+   "match_id": "753458",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753459",
+   "step_index": 0,
+   "team": "KC"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753459",
+   "step_index": 1,
+   "team": "XLG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "753459",
+   "step_index": 2,
+   "team": "KC"
+  },
+  {
+   "action": "pick",
+   "map_name": "Abyss",
+   "match_id": "753459",
+   "step_index": 3,
+   "team": "XLG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "753459",
+   "step_index": 4,
+   "team": "KC"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "753459",
+   "step_index": 5,
+   "team": "XLG"
+  },
+  {
+   "action": "decider",
+   "map_name": "Ascent",
+   "match_id": "753459",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753460",
+   "step_index": 0,
+   "team": "NRG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "753460",
+   "step_index": 1,
+   "team": "NS"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "753460",
+   "step_index": 2,
+   "team": "NRG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Split",
+   "match_id": "753460",
+   "step_index": 3,
+   "team": "NS"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753460",
+   "step_index": 4,
+   "team": "NRG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753460",
+   "step_index": 5,
+   "team": "NS"
+  },
+  {
+   "action": "decider",
+   "map_name": "Sunset",
+   "match_id": "753460",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753461",
+   "step_index": 0,
+   "team": "KC"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "753461",
+   "step_index": 1,
+   "team": "NRG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "753461",
+   "step_index": 2,
+   "team": "KC"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "753461",
+   "step_index": 3,
+   "team": "NRG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "753461",
+   "step_index": 4,
+   "team": "KC"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753461",
+   "step_index": 5,
+   "team": "NRG"
+  },
+  {
+   "action": "decider",
+   "map_name": "Haven",
+   "match_id": "753461",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "753462",
+   "step_index": 0,
+   "team": "XLG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "753462",
+   "step_index": 1,
+   "team": "NS"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "753462",
+   "step_index": 2,
+   "team": "XLG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "753462",
+   "step_index": 3,
+   "team": "NS"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753462",
+   "step_index": 4,
+   "team": "XLG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753462",
+   "step_index": 5,
+   "team": "NS"
+  },
+  {
+   "action": "decider",
+   "map_name": "Abyss",
+   "match_id": "753462",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "753463",
+   "step_index": 0,
+   "team": "KC"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "753463",
+   "step_index": 1,
+   "team": "NS"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "753463",
+   "step_index": 2,
+   "team": "KC"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "753463",
+   "step_index": 3,
+   "team": "NS"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "753463",
+   "step_index": 4,
+   "team": "KC"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "753463",
+   "step_index": 5,
+   "team": "NS"
+  },
+  {
+   "action": "decider",
+   "map_name": "Haven",
+   "match_id": "753463",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "754730",
+   "step_index": 0,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "754730",
+   "step_index": 1,
+   "team": "100T"
+  },
+  {
+   "action": "pick",
+   "map_name": "Abyss",
+   "match_id": "754730",
+   "step_index": 2,
+   "team": "G2"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "754730",
+   "step_index": 3,
+   "team": "100T"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "754730",
+   "step_index": 4,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "754730",
+   "step_index": 5,
+   "team": "100T"
+  },
+  {
+   "action": "decider",
+   "map_name": "Summit",
+   "match_id": "754730",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "754731",
+   "step_index": 0,
+   "team": "NS"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "754731",
+   "step_index": 1,
+   "team": "VIT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Split",
+   "match_id": "754731",
+   "step_index": 2,
+   "team": "NS"
+  },
+  {
+   "action": "pick",
+   "map_name": "Abyss",
+   "match_id": "754731",
+   "step_index": 3,
+   "team": "VIT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "754731",
+   "step_index": 4,
+   "team": "NS"
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "754731",
+   "step_index": 5,
+   "team": "VIT"
+  },
+  {
+   "action": "decider",
+   "map_name": "Haven",
+   "match_id": "754731",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "754732",
+   "step_index": 0,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "754732",
+   "step_index": 1,
+   "team": "NRG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "754732",
+   "step_index": 2,
+   "team": "T1"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "754732",
+   "step_index": 3,
+   "team": "NRG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "754732",
+   "step_index": 4,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "754732",
+   "step_index": 5,
+   "team": "NRG"
+  },
+  {
+   "action": "decider",
+   "map_name": "Abyss",
+   "match_id": "754732",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "754733",
+   "step_index": 0,
+   "team": "PRX"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "754733",
+   "step_index": 1,
+   "team": "LOUD"
+  },
+  {
+   "action": "pick",
+   "map_name": "Split",
+   "match_id": "754733",
+   "step_index": 2,
+   "team": "PRX"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "754733",
+   "step_index": 3,
+   "team": "LOUD"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "754733",
+   "step_index": 4,
+   "team": "PRX"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "754733",
+   "step_index": 5,
+   "team": "LOUD"
+  },
+  {
+   "action": "decider",
+   "map_name": "Summit",
+   "match_id": "754733",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "754734",
+   "step_index": 0,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "754734",
+   "step_index": 1,
+   "team": "VIT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Abyss",
+   "match_id": "754734",
+   "step_index": 2,
+   "team": "G2"
+  },
+  {
+   "action": "pick",
+   "map_name": "Split",
+   "match_id": "754734",
+   "step_index": 3,
+   "team": "VIT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "754734",
+   "step_index": 4,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "754734",
+   "step_index": 5,
+   "team": "VIT"
+  },
+  {
+   "action": "decider",
+   "map_name": "Ascent",
+   "match_id": "754734",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "754735",
+   "step_index": 0,
+   "team": "NRG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "754735",
+   "step_index": 1,
+   "team": "LOUD"
+  },
+  {
+   "action": "pick",
+   "map_name": "Haven",
+   "match_id": "754735",
+   "step_index": 2,
+   "team": "NRG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "754735",
+   "step_index": 3,
+   "team": "LOUD"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "754735",
+   "step_index": 4,
+   "team": "NRG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "754735",
+   "step_index": 5,
+   "team": "LOUD"
+  },
+  {
+   "action": "decider",
+   "map_name": "Summit",
+   "match_id": "754735",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "754736",
+   "step_index": 0,
+   "team": "VIT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "754736",
+   "step_index": 1,
+   "team": "LOUD"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "754736",
+   "step_index": 2,
+   "team": "VIT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "754736",
+   "step_index": 3,
+   "team": "LOUD"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "754736",
+   "step_index": 4,
+   "team": "VIT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "754736",
+   "step_index": 5,
+   "team": "LOUD"
+  },
+  {
+   "action": "decider",
+   "map_name": "Haven",
+   "match_id": "754736",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "754737",
+   "step_index": 0,
+   "team": "LOUD"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "754737",
+   "step_index": 1,
+   "team": "LOUD"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "754737",
+   "step_index": 2,
+   "team": "LOUD"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "754737",
+   "step_index": 3,
+   "team": "VIT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "754737",
+   "step_index": 4,
+   "team": "LOUD"
+  },
+  {
+   "action": "pick",
+   "map_name": "Haven",
+   "match_id": "754737",
+   "step_index": 5,
+   "team": "VIT"
+  },
+  {
+   "action": "decider",
+   "map_name": "Abyss",
+   "match_id": "754737",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "754738",
+   "step_index": 0,
+   "team": "100T"
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "754738",
+   "step_index": 1,
+   "team": "NS"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "754738",
+   "step_index": 2,
+   "team": "100T"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "754738",
+   "step_index": 3,
+   "team": "NS"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "754738",
+   "step_index": 4,
+   "team": "100T"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "754738",
+   "step_index": 5,
+   "team": "NS"
+  },
+  {
+   "action": "decider",
+   "map_name": "Ascent",
+   "match_id": "754738",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "754739",
+   "step_index": 0,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "754739",
+   "step_index": 1,
+   "team": "PRX"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "754739",
+   "step_index": 2,
+   "team": "T1"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "754739",
+   "step_index": 3,
+   "team": "PRX"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "754739",
+   "step_index": 4,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "754739",
+   "step_index": 5,
+   "team": "PRX"
+  },
+  {
+   "action": "decider",
+   "map_name": "Summit",
+   "match_id": "754739",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Lotus",
+   "match_id": "754740",
+   "step_index": 0,
+   "team": "100T"
+  },
+  {
+   "action": "ban",
+   "map_name": "Ascent",
+   "match_id": "754740",
+   "step_index": 1,
+   "team": "NRG"
+  },
+  {
+   "action": "pick",
+   "map_name": "Sunset",
+   "match_id": "754740",
+   "step_index": 2,
+   "team": "100T"
+  },
+  {
+   "action": "pick",
+   "map_name": "Haven",
+   "match_id": "754740",
+   "step_index": 3,
+   "team": "NRG"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "754740",
+   "step_index": 4,
+   "team": "100T"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "754740",
+   "step_index": 5,
+   "team": "NRG"
+  },
+  {
+   "action": "decider",
+   "map_name": "Summit",
+   "match_id": "754740",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "754741",
+   "step_index": 0,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Summit",
+   "match_id": "754741",
+   "step_index": 1,
+   "team": "G2"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "754741",
+   "step_index": 2,
+   "team": "T1"
+  },
+  {
+   "action": "pick",
+   "map_name": "Abyss",
+   "match_id": "754741",
+   "step_index": 3,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "754741",
+   "step_index": 4,
+   "team": "T1"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "754741",
+   "step_index": 5,
+   "team": "G2"
+  },
+  {
+   "action": "decider",
+   "map_name": "Ascent",
+   "match_id": "754741",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Haven",
+   "match_id": "754742",
+   "step_index": 0,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "754742",
+   "step_index": 1,
+   "team": "100T"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "754742",
+   "step_index": 2,
+   "team": "G2"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "754742",
+   "step_index": 3,
+   "team": "100T"
+  },
+  {
+   "action": "ban",
+   "map_name": "Split",
+   "match_id": "754742",
+   "step_index": 4,
+   "team": "G2"
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "754742",
+   "step_index": 5,
+   "team": "100T"
+  },
+  {
+   "action": "decider",
+   "map_name": "Summit",
+   "match_id": "754742",
+   "step_index": 6,
+   "team": null
+  },
+  {
+   "action": "ban",
+   "map_name": "Sunset",
+   "match_id": "754743",
+   "step_index": 0,
+   "team": "VIT"
+  },
+  {
+   "action": "ban",
+   "map_name": "Abyss",
+   "match_id": "754743",
+   "step_index": 1,
+   "team": "100T"
+  },
+  {
+   "action": "pick",
+   "map_name": "Split",
+   "match_id": "754743",
+   "step_index": 2,
+   "team": "VIT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Summit",
+   "match_id": "754743",
+   "step_index": 3,
+   "team": "100T"
+  },
+  {
+   "action": "pick",
+   "map_name": "Lotus",
+   "match_id": "754743",
+   "step_index": 4,
+   "team": "VIT"
+  },
+  {
+   "action": "pick",
+   "map_name": "Ascent",
+   "match_id": "754743",
+   "step_index": 5,
+   "team": "100T"
+  },
+  {
+   "action": "decider",
+   "map_name": "Haven",
+   "match_id": "754743",
+   "step_index": 6,
+   "team": null
+  }
+ ]
+}
