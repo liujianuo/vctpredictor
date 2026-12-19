@@ -304,12 +304,22 @@ def test_archive_omits_series_stage_when_absent():
     assert "series_stage" not in ra.serialize_archive(payload)
 
 
-# Parsing the committed archive fills series_stage with None.
+# Parsing a payload without series_stage fills the column with None.
 def test_parse_archive_without_series_stage_fills_none():
-    archive = ra.read_archive("data/v1/results_archive.json")
-    assert archive is not None
+    payload = _payload()
+    archive = ra.parse_archive(json.loads(ra.serialize_archive(payload)))
     assert "series_stage" in archive.matches_df.columns
     assert archive.matches_df["series_stage"].isna().all()
+
+
+# The committed archive carries a string series_stage on every match row.
+def test_committed_archive_has_series_stage_on_every_match():
+    archive = ra.read_archive("data/v1/results_archive.json")
+    assert archive is not None
+    stages = archive.matches_df.set_index("match_id")["series_stage"]
+    assert len(stages) == 34
+    assert all(isinstance(value, str) for value in stages)
+    assert stages.loc["754737"] == "Playoffs: Grand Final"
 
 
 # A non-string, non-null series_stage is rejected on parse.

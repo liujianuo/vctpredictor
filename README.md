@@ -1607,10 +1607,12 @@ python -m drivers.retrospective_forecasts \
   of the selected days with the saved day models (re-verified by sha256, so
   no retraining), appends the new schema-2 entries to the log (the latest
   retrospective entry wins), and skips appending an entry whose
-  `content_hash` matches the latest retrospective entry for that match (an
-  unchanged reforecast is a no-op on the log). Example: the 2026-10-18
-  Champions Grand Final (754737) was re-forecast for the M47.1d advantage
-  veto format with `--reforecast --days 2026-10-18`.
+  `content_hash` matches the latest retrospective entry for that match (a
+  reforecast is a no-op on the log when re-run at the same code commit,
+  since `content_hash` covers provenance, including `code_commit`).
+  Example: the 2026-10-18 Champions Grand Final (754737) was re-forecast
+  for the M47.1d advantage veto format with
+  `--reforecast --days 2026-10-18`.
 - **Log schema 2.** Retrospective entries carry `log_schema: 2` plus
   `forecast_kind: "retrospective"`, `cutoff` and `provenance` (generator,
   train cutoff, source table hashes, code commit/dirty flag, model hashes,

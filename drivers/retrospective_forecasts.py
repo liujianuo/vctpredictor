@@ -31,9 +31,10 @@ is re-predicted with the saved (sha256-verified) day models even if it
 is already logged, and the new schema-2 retrospective entries are
 appended to the log (the latest retrospective entry wins). A fresh
 entry whose ``content_hash`` equals the latest retrospective entry for
-the same match is not appended, so re-running an unchanged reforecast
-is a no-op on the log. ``--reforecast`` without ``--days`` is a usage
-error (exit 64).
+the same match is not appended, so re-running a reforecast is a no-op
+on the log when run at the same code commit (``content_hash`` covers
+provenance, including ``code_commit``). ``--reforecast`` without
+``--days`` is a usage error (exit 64).
 
 Exit codes: ``0`` when every event match has a retrospective entry (or
 for ``--dry-run``); ``1`` when at least one event match was not logged
