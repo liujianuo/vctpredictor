@@ -1,0 +1,226 @@
+// @vitest-environment happy-dom
+// ResultDetailView.test.tsx — P34 prediction-vs-result view tests,
+// backed by the committed dev artifact corpus.
+
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { Artifact, CompletedFixture } from "@/data/loadArtifact";
+
+import { FORECAST_KIND_COPY } from "./ForecastKindBadge";
+import { ResultDetailView } from "./ResultDetailView";
+
+/**
+ * Reads one committed presentation fixture from the repo-root corpus.
+ *
+ * @param fileName - Basename of the fixture JSON.
+ * @returns The parsed artifact cast to `Artifact`.
+ * @throws Propagates the fs error / JSON.parse error on missing or
+ *   malformed content.
+ */
+function readArtifact(fileName: string): Artifact {
+  const fixturePath = path.join(
+    process.cwd(),
+    "..",
+    "tests",
+    "fixtures",
+    "presentation",
+    fileName,
+  );
+  return JSON.parse(readFileSync(fixturePath, "utf8")) as Artifact;
+}
+
+/**
+ * Deep-clones a result record for in-test mutation.
+ *
+ * @param result - The completed match record to clone.
+ * @returns A structural clone safe to mutate.
+ * @throws Nothing.
+ */
+function cloneResult(result: CompletedFixture): CompletedFixture {
+  return JSON.parse(JSON.stringify(result)) as CompletedFixture;
+}
+
+/**
+ * Returns a record's non-null comparison, throwing when absent.
+ *
+ * @param result - The completed match record.
+ * @returns The record's comparison.
+ * @throws Error — when the record has no comparison (fixture bug).
+ */
+function comparisonOf(
+  result: CompletedFixture,
+): NonNullable<CompletedFixture["comparison"]> {
+  if (result.comparison === null) {
+    throw new Error(`expected ${result.match_id} to carry a comparison`);
+  }
+  return result.comparison;
+}
+
+const DEV = readArtifact("dev_artifact.json");
+const RESULT_9201 = DEV.results[0];
+const RESULT_9202 = DEV.results[1];
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("ResultDetailView — heading structure", () => {
+  it("renders the five forecast blocks for 9201", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9201} headings />,
+    );
+    const headings = Array.from(container.querySelectorAll("h2")).map(
+      (h) => h.textContent,
+    );
+    expect(headings).toEqual([
+      "Result",
+      "Prediction vs result",
+      "Series score",
+      "Veto",
+      "Maps",
+    ]);
+  });
+
+  it("renders Result and Forecast for 9202 with the no_logged_forecast copy", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9202} headings />,
+    );
+    const headings = Array.from(container.querySelectorAll("h2")).map(
+      (h) => h.textContent,
+    );
+    expect(headings).toEqual(["Result", "Forecast"]);
+    expect(container.textContent).toContain(
+      "No forecast was logged for this match.",
+    );
+  });
+});
+
+describe("ResultDetailView — 9201 comparisons", () => {
+  it("marks the veto steps that matched and renders all seven", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9201} headings />,
+    );
+    const comparison = comparisonOf(RESULT_9201);
+    expect(
+      container.querySelectorAll('li[data-step-match="true"]'),
+    ).toHaveLength(comparison.veto_steps_matched ?? -1);
+    const ol = container.querySelector("ol");
+    expect(ol?.querySelectorAll("li")).toHaveLength(7);
+  });
+
+  it("highlights exactly one actual score bar and states the actual score", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9201} headings />,
+    );
+    expect(container.querySelectorAll("[data-actual-score]")).toHaveLength(1);
+    const text = container.textContent ?? "";
+    expect(text).toContain("Actual score 2-1");
+    expect(text).toContain("the model gave it 17%");
+  });
+
+  it("states the most likely score and that it was missed", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9201} headings />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("Most likely score: 2-0");
+    expect(text).toContain("✗ missed");
+  });
+
+  it("renders one priced map row per played map with a bar and backing text", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9201} headings />,
+    );
+    const rows = Array.from(
+      container.querySelectorAll("li[data-map-index]"),
+    );
+    expect(rows).toHaveLength(RESULT_9201.result.maps.length);
+    for (const row of rows) {
+      expect(row.querySelector("svg")).not.toBeNull();
+      expect(row.textContent ?? "").toMatch(/from \d+ prior maps/);
+    }
+  });
+});
+
+describe("ResultDetailView — malformed or edge-case clones", () => {
+  it("shows the unpriced note and no svg for an unpriced map", () => {
+    const clone = cloneResult(RESULT_9201);
+    const comparison = comparisonOf(clone);
+    const map0 = comparison.maps[0];
+    map0.forecast_source = null;
+    map0.probabilities = null;
+    map0.p_a_wins_map = null;
+    map0.n_games_backing = null;
+    const { container } = render(
+      <ResultDetailView result={clone} headings />,
+    );
+    const row = container.querySelector('li[data-map-index="0"]');
+    expect(row?.querySelector("[data-map-unpriced]")).not.toBeNull();
+    expect(row?.querySelector("svg")).toBeNull();
+  });
+
+  it("shows the highest-ranked-veto note for a top_veto-sourced map", () => {
+    const clone = cloneResult(RESULT_9201);
+    const comparison = comparisonOf(clone);
+    comparison.maps[0].forecast_source = "top_veto";
+    const { container } = render(
+      <ResultDetailView result={clone} headings />,
+    );
+    expect(container.textContent).toContain("highest-ranked veto");
+  });
+
+  it("says the veto was not recorded when result.veto is null", () => {
+    const clone = cloneResult(RESULT_9201);
+    clone.result.veto = null;
+    const comparison = comparisonOf(clone);
+    comparison.veto_reference = null;
+    comparison.veto_step_matches = null;
+    comparison.veto_steps_matched = null;
+    comparison.actual_veto_rank = null;
+    const { container } = render(
+      <ResultDetailView result={clone} headings />,
+    );
+    expect(container.textContent).toContain(
+      "The actual veto was not recorded for this match.",
+    );
+    expect(container.querySelector("ol")).toBeNull();
+  });
+
+  it("states the actual veto rank when present", () => {
+    const clone = cloneResult(RESULT_9201);
+    const comparison = comparisonOf(clone);
+    comparison.actual_veto_rank = 2;
+    const { container } = render(
+      <ResultDetailView result={clone} headings />,
+    );
+    expect(container.textContent).toContain("#2 most likely");
+  });
+
+  it("renders retrospective provenance and the badge explanation", () => {
+    const clone = cloneResult(RESULT_9201);
+    if (clone.forecast === null) {
+      throw new Error("expected 9201 to carry a forecast");
+    }
+    clone.forecast.forecast_kind = "retrospective";
+    const { container } = render(
+      <ResultDetailView result={clone} headings />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("Retrospective");
+    expect(text).toContain(FORECAST_KIND_COPY.retrospective.explanation);
+    expect(text).toContain("trained only on matches before 2026-08-30");
+  });
+
+  it("throws when comparison.maps is not parallel to result.maps", () => {
+    const clone = cloneResult(RESULT_9201);
+    const comparison = comparisonOf(clone);
+    comparison.maps = comparison.maps.slice(0, 1);
+    expect(() =>
+      render(<ResultDetailView result={clone} headings />),
+    ).toThrow(/not parallel/);
+  });
+});
