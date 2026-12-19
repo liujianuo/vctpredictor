@@ -74,6 +74,7 @@ UTILS_MODULES = (
     "series_paths.py",
     "splits.py",
     "table_io.py",
+    "veto_format.py",
 )
 
 # The modules that live under features/ (excluding _shared.py and
