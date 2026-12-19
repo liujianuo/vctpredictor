@@ -76,7 +76,10 @@ the adjustment.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
+from collections.abc import Callable, Iterator
 
 import numpy as np
 import pandas as pd
@@ -472,7 +475,104 @@ def _match_id_for(
     return matches.iloc[0][asof.MATCH_ID_COL]
 
 
-def build_feature_vector(
+# D2-D4: per-public-call feature-vector memo. A ContextVar holding a
+# dict keyed by (namespace, scalar arguments, tuple of table object ids)
+# while a scope is open (None outside any scope). ContextVar is
+# thread-safe (no global mutable dict), nested scopes reuse the outer
+# cache, and the stored value keeps strong references to the input
+# tables so ids cannot be reused by garbage collection while the cache
+# is alive.
+_FEATURE_VECTOR_CACHE: contextvars.ContextVar[dict | None] = (
+    contextvars.ContextVar("_FEATURE_VECTOR_CACHE", default=None)
+)
+
+
+@contextlib.contextmanager
+def feature_vector_cache_scope() -> Iterator[None]:
+    """Open a per-call memo scope for map/ban/pick feature vectors.
+
+    Inside the scope, :func:`cached_feature_vector` stores each
+    computed vector keyed by its namespace, scalar arguments and table
+    identities, and returns a copy of the stored array on every call.
+    The scope creates a fresh cache dict on entry and always resets the
+    ContextVar on exit, including when an exception escapes the ``with``
+    block, so nothing persists across calls and memory cannot grow. A
+    nested scope is a no-op that reuses the outer cache.
+
+    Returns:
+        A context manager that yields ``None`` (nothing).
+
+    Raises:
+        Nothing of its own; exceptions from the body propagate after the
+        cache is reset.
+    """
+    if _FEATURE_VECTOR_CACHE.get() is not None:
+        yield
+        return
+    token = _FEATURE_VECTOR_CACHE.set({})
+    try:
+        yield
+    finally:
+        _FEATURE_VECTOR_CACHE.reset(token)
+
+
+def cached_feature_vector(
+    namespace: str,
+    scalar_key: tuple,
+    tables: tuple,
+    compute: Callable[[], np.ndarray],
+) -> np.ndarray:
+    """Memoise one feature vector within the active cache scope.
+
+    Outside :func:`feature_vector_cache_scope` this simply calls
+    ``compute()`` and returns its array unchanged (no copy). Inside a
+    scope the cache key is ``(namespace, scalar_key, tuple(id(t) for t
+    in tables))``; the cached entry stores the ``tables`` tuple itself
+    so its strong references pin the DataFrame objects and their ids
+    cannot be reused by garbage collection while the cache is alive.
+    Every call returns ``vector.copy()`` so callers may mutate their
+    row without corrupting the cache. If the key is unhashable (for
+    example a list-like ``date``), caching is skipped and ``compute()``
+    runs directly so callers see the same exception as uncached code.
+
+    Args:
+        namespace: The cache namespace (``"map"``, ``"ban"`` or
+            ``"pick"``) separating builders that share scalar shapes.
+        scalar_key: The builder's non-table arguments in signature
+            order.
+        tables: The builder's DataFrame arguments in signature order.
+        compute: Zero-argument callable computing the vector on a cache
+            miss.
+
+    Returns:
+        The feature vector as a numpy array: ``compute()``'s own array
+        outside a scope, or a fresh copy of the cached array inside a
+        scope.
+
+    Raises:
+        TypeError: Propagated from ``compute`` (for example a list-like
+            query date); an unhashable cache key itself never raises.
+        Exception: Any exception raised by ``compute`` propagates and is
+            never cached.
+    """
+    cache = _FEATURE_VECTOR_CACHE.get()
+    if cache is None:
+        return compute()
+    key = (namespace, scalar_key, tuple(id(t) for t in tables))
+    try:
+        hash(key)
+    except TypeError:
+        return compute()
+    hit = cache.get(key)
+    if hit is None:
+        vector = compute()
+        cache[key] = (tables, vector)
+    else:
+        vector = hit[1]
+    return vector.copy()
+
+
+def _compute_feature_vector(
     team1_id: str,
     team2_id: str,
     map_name: str,
@@ -484,6 +584,8 @@ def build_feature_vector(
     region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
 ) -> np.ndarray:
     """Build the 13-feature vector for one map, in FEATURE_NAMES order.
+
+    This is the uncached computation behind :func:`build_feature_vector`.
 
     Computes every feature exactly as the consuming models' designs
     specify (section A of :mod:`models.ordinal_logit`'s design; the
@@ -802,6 +904,124 @@ def build_feature_vector(
             first_blood_diff,
         ],
         dtype=float,
+    )
+
+
+def build_feature_vector(
+    team1_id: str,
+    team2_id: str,
+    map_name: str,
+    date: str,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    player_map_stats_df: pd.DataFrame,
+    *,
+    region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
+) -> np.ndarray:
+    """Build the 13-feature vector for one map, in FEATURE_NAMES order.
+
+    Computes every feature exactly as the consuming models' designs
+    specify (section A of :mod:`models.ordinal_logit`'s design; the
+    identical vector is used unchanged by :mod:`models.multinomial_logit`
+    — that is the entire point of "identical splits" comparability),
+    each as of the map's own match ``date`` (strict ``<`` boundary,
+    inherited unchanged from each feature module's own ``utils.asof``
+    usage — this module adds no new date filtering), with team-specific
+    features expressed as A-minus-B differences (A = ``team1_id``, B =
+    ``team2_id``). The missing-value fallback policy from this module's
+    docstring is applied per-side *before* differencing. No
+    normalization/standardization happens here — the returned values are
+    raw feature values; standardization is :func:`fit_standardizer` /
+    :func:`apply_standardizer`'s job (training-side only).
+
+    **Task-106 cache:** inside
+    :func:`models._shared.feature_vector_cache_scope` this returns a
+    copy of a memoised vector keyed by the argument values and input
+    table identities (so repeated calls within one ``predict()`` call
+    compute once per distinct team pair, map, date and prior SD);
+    outside a scope it computes exactly as before.
+
+    The three features added by roadmap M38.5 that survive M38.7's
+    pruning (steps 11-13 below — ``attack_side_win_rate_diff``,
+    ``signed_margin_diff``, ``first_blood_diff``) need **no
+    missing-value fallback**: all three wrapped estimators
+    (:func:`features.side_win_rate.team_map_side_rate`,
+    :func:`features.signed_margin.team_map_signed_margin`,
+    :func:`features.first_blood.team_map_first_blood_rate`) return a
+    numeric posterior ``.mean`` that degrades to exactly the (non-``None``)
+    prior when the team has zero as-of history on the map — never
+    ``None``. A zero-history side therefore contributes ``prior`` and the
+    A-minus-B difference of two zero-history sides is naturally ``0.0``,
+    so no ``if ... is None`` fallback code is needed (unlike the
+    ``acs_form_diff``/``days_since_diff``/``roster_decay_diff`` steps
+    immediately above, which wrap M16/M17 estimators that do return
+    ``None``). (The two M38.5 features pruned by M38.7 —
+    ``close_map_freq_diff`` and ``defense_side_win_rate_diff`` — were
+    removed from this vector entirely.)
+
+    Args:
+        team1_id: The queried team1's stable id ("A").
+        team2_id: The queried team2's stable id ("B").
+        map_name: The map to predict for (normalized inside each feature
+            estimator, so case/whitespace never break a match).
+        date: The as-of cutoff; rows dated ``>=`` this are excluded
+            (strict ``<``).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        player_map_stats_df: The materialised ``player_map_stats`` table
+            (needed by the M16/M17 features and the M38.4 first-blood
+            feature; required because the fixed model interface does not
+            pass it — see this module's docstring and the consuming
+            models' :func:`models.ordinal_logit.make_model_fn` /
+            :func:`models.multinomial_logit.make_model_fn`).
+        region_offset_prior_sd: The Gaussian prior SD in Elo points for
+            the M47.1b region offset added into ``elo_differential``
+            (keyword-only; default
+            :data:`features.elo.REGION_OFFSET_PRIOR_SD`). ``0.0``
+            disables the adjustment; a single-region table takes the
+            fast path and leaves the Elo column untouched.
+
+    Returns:
+        A 13-vector numpy array of ``float`` in :data:`FEATURE_NAMES`
+        order: ``map_win_rate_diff, elo_differential, ot_rate_diff,
+        map_round_margin_variance, acs_form_diff, rating_form_diff,
+        h2h_win_rate_centered, event_stage, days_since_diff,
+        roster_decay_diff, attack_side_win_rate_diff,
+        signed_margin_diff, first_blood_diff``.
+
+    Raises:
+        ValueError: If a feature's as-of history contains a null/tied
+            score or a null/unparseable date, if ``k``/window/threshold
+            hyperparameters are invalid, if the match row for
+            ``(team1_id, team2_id, date)`` is not unique (see
+            :func:`_match_id_for`), if a ``player_map_stats`` team name
+            matches neither side of its match, if the two side names
+            of a match collide, or if ``region_offset_prior_sd`` or a
+            region-offset fit is invalid (all propagated from the
+            individual feature modules).
+        KeyError: If any table lacks a required column (propagated from
+            the individual feature modules / :func:`_match_id_for`).
+        TypeError: If the query date is list-like (propagated from
+            ``utils.asof`` via the feature modules).
+        ConfigError: If ``map_name`` or an as-of map's ``map_name`` is
+            not a string (propagated from
+            :func:`utils.config.normalize_map_name` via the feature
+            modules).
+    """
+    return cached_feature_vector(
+        "map",
+        (team1_id, team2_id, map_name, date, region_offset_prior_sd),
+        (matches_df, maps_df, player_map_stats_df),
+        lambda: _compute_feature_vector(
+            team1_id,
+            team2_id,
+            map_name,
+            date,
+            matches_df,
+            maps_df,
+            player_map_stats_df,
+            region_offset_prior_sd=region_offset_prior_sd,
+        ),
     )
 
 

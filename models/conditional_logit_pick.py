@@ -156,6 +156,7 @@ from models._shared import (
     _validate_positive_float,
     _validate_positive_int,
     apply_standardizer,
+    cached_feature_vector,
     fit_standardizer,
 )
 from utils import asof
@@ -304,7 +305,7 @@ def _resolve_opponent_id(
     return str(row[asof.TEAM1_ID_COL])
 
 
-def build_pick_feature_vector(
+def _compute_pick_feature_vector(
     acting_team_id: str,
     opponent_team_id: str,
     map_name: str,
@@ -313,6 +314,8 @@ def build_pick_feature_vector(
     maps_df: pd.DataFrame,
 ) -> np.ndarray:
     """Build the 5-feature pick vector for one map, in FEATURE_NAMES order.
+
+    This is the uncached computation behind :func:`build_pick_feature_vector`.
 
     Computes every feature exactly as decision 1 specifies — the
     identical recipes M27's ban model documents (the roadmap's "the
@@ -410,6 +413,82 @@ def build_pick_feature_vector(
             map_ot,
         ],
         dtype=float,
+    )
+
+
+def build_pick_feature_vector(
+    acting_team_id: str,
+    opponent_team_id: str,
+    map_name: str,
+    date: str,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+) -> np.ndarray:
+    """Build the 5-feature pick vector for one map, in FEATURE_NAMES order.
+
+    Computes every feature exactly as decision 1 specifies — the
+    identical recipes M27's ban model documents (the roadmap's "the
+    feature set may be reused"), each as of the step's own ``date``
+    (strict ``<`` boundary, inherited unchanged from each feature
+    module's own ``utils.asof`` usage — this module adds no new date
+    filtering). Features 1-3 are team-and-map varying; features 4-5 are
+    map-only. The returned values are raw feature values —
+    standardization is :func:`fit`'s job, applied to the flattened
+    training design matrix only (decision 4).
+
+    **Task-106 cache:** inside
+    :func:`models._shared.feature_vector_cache_scope` this
+    returns a copy of a memoised vector keyed by the argument
+    values and input table identities (so repeated calls within
+    one ``predict()`` call compute once per distinct acting
+    team, opponent, map and date); outside a scope it computes
+    exactly as before.
+
+    Args:
+        acting_team_id: The picking team's stable id.
+        opponent_team_id: The other team's stable id.
+        map_name: The candidate map to score (normalized inside each
+            feature estimator, so case/whitespace never break a match).
+        date: The as-of cutoff; rows dated ``>=`` this are excluded
+            (strict ``<``).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+
+    Returns:
+        A 5-vector numpy array of ``float`` in :data:`FEATURE_NAMES`
+        order: ``acting_map_win_rate, opponent_map_win_rate,
+        acting_map_specialization, map_round_margin_variance,
+        map_ot_rate``.
+
+    Raises:
+        ValueError: If a feature's as-of history contains a null/tied
+            score or a null/unparseable date, or if ``k`` is invalid
+            (all propagated from
+            :func:`features.map_win_rate.team_map_win_rate` /
+            :func:`features.map_win_rate.team_overall_win_rate` /
+            :func:`features.closeness.map_round_margin_variance` /
+            :func:`features.closeness.map_ot_rate`).
+        KeyError: If either table lacks a required column (propagated
+            from the feature modules / ``utils.asof``).
+        TypeError: If ``date`` is list-like (propagated from
+            ``utils.asof`` via the feature modules).
+        ConfigError: If ``map_name`` or an as-of map's ``map_name`` is
+            not a string (propagated from
+            :func:`utils.config.normalize_map_name` via the feature
+            modules).
+    """
+    return cached_feature_vector(
+        "pick",
+        (acting_team_id, opponent_team_id, map_name, date),
+        (matches_df, maps_df),
+        lambda: _compute_pick_feature_vector(
+            acting_team_id,
+            opponent_team_id,
+            map_name,
+            date,
+            matches_df,
+            maps_df,
+        ),
     )
 
 
