@@ -1,8 +1,8 @@
 {
-  "contract_version": 3,
+  "contract_version": 4,
   "dataset_version": "v1",
   "fixtures": [],
-  "generated_at": "2026-12-19T13:37:14",
+  "generated_at": "2026-12-19T08:04:50",
   "intervals_present": false,
   "knobs": {
     "ci_level": 0.9,
@@ -11,7 +11,7 @@
     "top_n": 10
   },
   "metrics": {},
-  "model_version": "92113b8a13997cf38de63476af009736f579ba8d",
+  "model_version": "a7dedddcf3ad85f815654597cfb8b115f49c5e01",
   "results": [
     {
       "best_of": "Bo5",
@@ -88,8 +88,8 @@
         ],
         "n_map_winners_correct": 3,
         "n_maps_compared": 4,
-        "p_actual_series_score": 0.19820415477974287,
-        "p_actual_winner": 0.5276455953222285,
+        "p_actual_series_score": 0.19895252129108876,
+        "p_actual_winner": 0.5294145395394264,
         "predicted_score_index": 1,
         "predicted_series_score": [
           3,
@@ -97,68 +97,119 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 0,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 1,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 2,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 3,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "pick",
+            "map_name": "Sunset",
+            "step_index": 4,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 5,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "decider",
+            "map_name": "Haven",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           true,
-          false,
+          true,
           false,
           false,
           true,
           false,
           false
         ],
-        "veto_steps_matched": 2
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "veto_steps_matched": 3
       },
       "event": "Valorant Champions 2026",
       "forecast": {
         "bo5_unvalidated": true,
-        "coverage_mass": 0.009167658587758852,
+        "coverage_mass": 0.010754217849767066,
         "cutoff": "2026-10-18T00:00:00",
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
-        "logged_at": "2026-12-19T05:02:20",
+        "logged_at": "2026-12-19T08:04:14",
         "map_leverage": [
           {
             "flips_favorite": false,
-            "map_name": "Sunset",
-            "n_vetos_backing": 7,
-            "p_a_given_not": 0.5286072272327775,
-            "p_a_given_played": 0.5353939094015662,
-            "p_played": 0.7158996457615249,
-            "swing": 0.006786682168788638
+            "map_name": "Lotus",
+            "n_vetos_backing": 6,
+            "p_a_given_not": 0.5336955206200716,
+            "p_a_given_played": 0.5365304388114356,
+            "p_played": 0.5962264198830795,
+            "swing": 0.0028349181913639443
           },
           {
             "flips_favorite": false,
             "map_name": "Split",
             "n_vetos_backing": 6,
-            "p_a_given_not": 0.534836051169615,
-            "p_a_given_played": 0.5325391817967086,
-            "p_played": 0.5965687872670332,
-            "swing": -0.002296869372906407
+            "p_a_given_not": 0.5367288761186783,
+            "p_a_given_played": 0.5344762710583264,
+            "p_played": 0.5962440546495617,
+            "swing": -0.0022526050603518533
           },
           {
             "flips_favorite": false,
             "map_name": "Haven",
-            "n_vetos_backing": 5,
-            "p_a_given_not": 0.5348071734627966,
-            "p_a_given_played": 0.5321387476118665,
-            "p_played": 0.5026794613834491,
-            "swing": -0.0026684258509300784
-          },
-          {
-            "flips_favorite": false,
-            "map_name": "Ascent",
-            "n_vetos_backing": 2,
-            "p_a_given_not": 0.5336626339339027,
-            "p_a_given_played": 0.5325978727835374,
-            "p_played": 0.1848521055879928,
-            "swing": -0.0010647611503652454
+            "n_vetos_backing": 8,
+            "p_a_given_not": 0.536114165911537,
+            "p_a_given_played": 0.5352121652482851,
+            "p_played": 0.8075295254673589,
+            "swing": -0.0009020006632519673
           }
         ],
         "model_version": "retro-world2026-2026-10-18-0a560b1ad125",
         "narrative": "LOUD is favoured at 53%. The veto has little effect on the outcome.",
         "overall": {
-          "greedy_rank": 1,
+          "greedy_rank": 7,
           "greedy_veto": [
             {
               "action": "ban",
@@ -171,8 +222,8 @@
               "action": "ban",
               "map_name": "Haven",
               "step_index": 1,
-              "team": "2059",
-              "team_name": "Team Vitality"
+              "team": "6961",
+              "team_name": "LOUD"
             },
             {
               "action": "pick",
@@ -210,7 +261,7 @@
               "team_name": null
             }
           ],
-          "p_a_wins_series": 0.5276455953222285,
+          "p_a_wins_series": 0.5294145395394264,
           "per_map": [
             {
               "interval_high": null,
@@ -284,54 +335,54 @@
             }
           ],
           "series_probabilities": [
-            0.14069079664981443,
-            0.19820415477974287,
-            0.18875064389267127,
-            0.18547910809742452,
-            0.17646585160740602,
-            0.1104094449729408
+            0.14106161637710277,
+            0.19895252129108876,
+            0.18940040187123489,
+            0.1847516588742015,
+            0.17572872693312322,
+            0.1101050746532489
           ],
           "veto_sensitivity": {
             "band_widths": [
-              0.014655043049544347,
-              0.015157613819750088,
-              0.01629906461508468,
-              0.015489082874120264,
+              0.016176052002964236,
+              0.015151692180791765,
+              0.016299064615084652,
+              0.015536239543082003,
               0.014450231715889633,
-              0.012497353000137837
+              0.013661757143195341
             ],
-            "mean_band_width": 0.014758064845754475,
+            "mean_band_width": 0.015212506200167938,
             "unweighted_band_high": [
-              0.14613124068104383,
+              0.14786163124649176,
               0.20614480363361104,
               0.20006809639334844,
-              0.19024001955913383,
+              0.19028717622809557,
               0.18375879618320226,
-              0.11843403138067402
+              0.11825838842881536
             ],
             "unweighted_band_low": [
-              0.13147619763149948,
-              0.19098718981386095,
-              0.18376903177826376,
+              0.13168557924352753,
+              0.19099311145281928,
+              0.18376903177826379,
               0.17475093668501357,
               0.16930856446731263,
-              0.10593667838053618
+              0.10459663128562002
             ],
             "weighted_mean": [
-              0.14069079664981443,
-              0.19820415477974287,
-              0.18875064389267127,
-              0.18547910809742452,
-              0.17646585160740602,
-              0.1104094449729408
+              0.14106161637710277,
+              0.19895252129108876,
+              0.18940040187123489,
+              0.1847516588742015,
+              0.17572872693312322,
+              0.1101050746532489
             ],
             "weighted_variance": [
-              2.160681421993608e-05,
-              2.5683215735522225e-05,
-              2.3886591074875183e-05,
-              2.1190810599176153e-05,
-              2.23718893916449e-05,
-              1.5374019118280088e-05
+              2.2590503872546557e-05,
+              2.4147331119890615e-05,
+              2.3878190062206405e-05,
+              2.17545261200658e-05,
+              2.0539908101561322e-05,
+              1.5700835956624533e-05
             ]
           }
         },
@@ -347,147 +398,10 @@
               },
               {
                 "action": "ban",
-                "map_name": "Haven",
-                "step_index": 1,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "pick",
-                "map_name": "Abyss",
-                "step_index": 2,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "pick",
-                "map_name": "Summit",
-                "step_index": 3,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "pick",
-                "map_name": "Sunset",
-                "step_index": 4,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "pick",
-                "map_name": "Lotus",
-                "step_index": 5,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "decider",
-                "map_name": "Split",
-                "step_index": 6,
-                "team": null,
-                "team_name": null
-              }
-            ],
-            "favorite_flips": false,
-            "p_a_wins_series": 0.536114165911537,
-            "per_map": [
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Abyss",
-                "n_games_backing": 3,
-                "p_a_wins_map": 0.5337694285793919,
-                "p_overtime": 0.10421510684800289,
-                "probabilities": [
-                  0.4879748619493733,
-                  0.04579456663001863,
-                  0.05842054021798426,
-                  0.4078100312026238
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Summit",
-                "n_games_backing": 5,
-                "p_a_wins_map": 0.5300534089238064,
-                "p_overtime": 0.10433415810969399,
-                "probabilities": [
-                  0.48424652274753904,
-                  0.045806886176267325,
-                  0.05852727193342666,
-                  0.41141931914276697
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Sunset",
-                "n_games_backing": 2,
-                "p_a_wins_map": 0.5226153543521116,
-                "p_overtime": 0.10453820069634479,
-                "probabilities": [
-                  0.4767990953335549,
-                  0.04581625901855668,
-                  0.0587219416777881,
-                  0.4186627039701003
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Lotus",
-                "n_games_backing": 10,
-                "p_a_wins_map": 0.5090241389118453,
-                "p_overtime": 0.10479289479357279,
-                "probabilities": [
-                  0.46324317559890715,
-                  0.04578096331293813,
-                  0.05901193148063466,
-                  0.43196392960752006
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Split",
-                "n_games_backing": 6,
-                "p_a_wins_map": 0.5009062023507794,
-                "p_overtime": 0.10487206693281692,
-                "probabilities": [
-                  0.4551784723403012,
-                  0.04572773001047825,
-                  0.05914433692233867,
-                  0.4399494607268819
-                ]
-              }
-            ],
-            "rank": 1,
-            "series_probabilities": [
-              0.14786163124649176,
-              0.20122312676071857,
-              0.1870294079043267,
-              0.186352688437439,
-              0.17293651436540394,
-              0.10459663128562002
-            ],
-            "veto_probability": 0.0010201160868169652
-          },
-          {
-            "actions": [
-              {
-                "action": "ban",
-                "map_name": "Ascent",
-                "step_index": 0,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "ban",
                 "map_name": "Split",
                 "step_index": 1,
-                "team": "2059",
-                "team_name": "Team Vitality"
+                "team": "6961",
+                "team_name": "LOUD"
               },
               {
                 "action": "pick",
@@ -582,6 +496,143 @@
                   0.04578096331293813,
                   0.05901193148063466,
                   0.43196392960752006
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Haven",
+                "n_games_backing": 10,
+                "p_a_wins_map": 0.5025525325127339,
+                "p_overtime": 0.10486042583761013,
+                "probabilities": [
+                  0.4568120700892009,
+                  0.045740462423533024,
+                  0.059119963414077104,
+                  0.438327504073189
+                ]
+              }
+            ],
+            "rank": 1,
+            "series_probabilities": [
+              0.14786163124649176,
+              0.20122312676071857,
+              0.18764411811146792,
+              0.18573797823029772,
+              0.17293651436540394,
+              0.10459663128562002
+            ],
+            "veto_probability": 0.0011423065677130609
+          },
+          {
+            "actions": [
+              {
+                "action": "ban",
+                "map_name": "Ascent",
+                "step_index": 0,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "ban",
+                "map_name": "Lotus",
+                "step_index": 1,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Abyss",
+                "step_index": 2,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Summit",
+                "step_index": 3,
+                "team": "2059",
+                "team_name": "Team Vitality"
+              },
+              {
+                "action": "pick",
+                "map_name": "Sunset",
+                "step_index": 4,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Split",
+                "step_index": 5,
+                "team": "2059",
+                "team_name": "Team Vitality"
+              },
+              {
+                "action": "decider",
+                "map_name": "Haven",
+                "step_index": 6,
+                "team": null,
+                "team_name": null
+              }
+            ],
+            "favorite_flips": false,
+            "p_a_wins_series": 0.5336955206200715,
+            "per_map": [
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Abyss",
+                "n_games_backing": 3,
+                "p_a_wins_map": 0.5337694285793919,
+                "p_overtime": 0.10421510684800289,
+                "probabilities": [
+                  0.4879748619493733,
+                  0.04579456663001863,
+                  0.05842054021798426,
+                  0.4078100312026238
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Summit",
+                "n_games_backing": 5,
+                "p_a_wins_map": 0.5300534089238064,
+                "p_overtime": 0.10433415810969399,
+                "probabilities": [
+                  0.48424652274753904,
+                  0.045806886176267325,
+                  0.05852727193342666,
+                  0.41141931914276697
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Sunset",
+                "n_games_backing": 2,
+                "p_a_wins_map": 0.5226153543521116,
+                "p_overtime": 0.10453820069634479,
+                "probabilities": [
+                  0.4767990953335549,
+                  0.04581625901855668,
+                  0.0587219416777881,
+                  0.4186627039701003
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Split",
+                "n_games_backing": 6,
+                "p_a_wins_map": 0.5009062023507794,
+                "p_overtime": 0.10487206693281692,
+                "probabilities": [
+                  0.4551784723403012,
+                  0.04572773001047825,
+                  0.05914433692233867,
+                  0.4399494607268819
                 ]
               },
               {
@@ -602,150 +653,13 @@
             "rank": 2,
             "series_probabilities": [
               0.14786163124649176,
-              0.20122312676071857,
-              0.18764411811146792,
-              0.18573797823029772,
-              0.17293651436540394,
+              0.19801401258952264,
+              0.1878198767840571,
+              0.18591195149858725,
+              0.17579589659572126,
               0.10459663128562002
             ],
-            "veto_probability": 0.001010949348427273
-          },
-          {
-            "actions": [
-              {
-                "action": "ban",
-                "map_name": "Ascent",
-                "step_index": 0,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "ban",
-                "map_name": "Haven",
-                "step_index": 1,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "pick",
-                "map_name": "Sunset",
-                "step_index": 2,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "pick",
-                "map_name": "Summit",
-                "step_index": 3,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "pick",
-                "map_name": "Abyss",
-                "step_index": 4,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "pick",
-                "map_name": "Lotus",
-                "step_index": 5,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "decider",
-                "map_name": "Split",
-                "step_index": 6,
-                "team": null,
-                "team_name": null
-              }
-            ],
-            "favorite_flips": false,
-            "p_a_wins_series": 0.536114165911537,
-            "per_map": [
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Sunset",
-                "n_games_backing": 2,
-                "p_a_wins_map": 0.5226153543521116,
-                "p_overtime": 0.10453820069634479,
-                "probabilities": [
-                  0.4767990953335549,
-                  0.04581625901855668,
-                  0.0587219416777881,
-                  0.4186627039701003
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Summit",
-                "n_games_backing": 5,
-                "p_a_wins_map": 0.5300534089238064,
-                "p_overtime": 0.10433415810969399,
-                "probabilities": [
-                  0.48424652274753904,
-                  0.045806886176267325,
-                  0.05852727193342666,
-                  0.41141931914276697
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Abyss",
-                "n_games_backing": 3,
-                "p_a_wins_map": 0.5337694285793919,
-                "p_overtime": 0.10421510684800289,
-                "probabilities": [
-                  0.4879748619493733,
-                  0.04579456663001863,
-                  0.05842054021798426,
-                  0.4078100312026238
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Lotus",
-                "n_games_backing": 10,
-                "p_a_wins_map": 0.5090241389118453,
-                "p_overtime": 0.10479289479357279,
-                "probabilities": [
-                  0.46324317559890715,
-                  0.04578096331293813,
-                  0.05901193148063466,
-                  0.43196392960752006
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Split",
-                "n_games_backing": 6,
-                "p_a_wins_map": 0.5009062023507794,
-                "p_overtime": 0.10487206693281692,
-                "probabilities": [
-                  0.4551784723403012,
-                  0.04572773001047825,
-                  0.05914433692233867,
-                  0.4399494607268819
-                ]
-              }
-            ],
-            "rank": 3,
-            "series_probabilities": [
-              0.14786163124649176,
-              0.20122312676071857,
-              0.1870294079043267,
-              0.18635268843743896,
-              0.17293651436540394,
-              0.10459663128562002
-            ],
-            "veto_probability": 0.0010030723891986289
+            "veto_probability": 0.0011388651086457866
           },
           {
             "actions": [
@@ -760,8 +674,8 @@
                 "action": "ban",
                 "map_name": "Split",
                 "step_index": 1,
-                "team": "2059",
-                "team_name": "Team Vitality"
+                "team": "6961",
+                "team_name": "LOUD"
               },
               {
                 "action": "pick",
@@ -873,7 +787,7 @@
                 ]
               }
             ],
-            "rank": 4,
+            "rank": 3,
             "series_probabilities": [
               0.14786163124649176,
               0.20122312676071857,
@@ -882,7 +796,7 @@
               0.17293651436540394,
               0.10459663128562002
             ],
-            "veto_probability": 0.0009929092802950094
+            "veto_probability": 0.0011219224719702478
           },
           {
             "actions": [
@@ -895,21 +809,21 @@
               },
               {
                 "action": "ban",
-                "map_name": "Sunset",
+                "map_name": "Lotus",
                 "step_index": 1,
-                "team": "2059",
-                "team_name": "Team Vitality"
+                "team": "6961",
+                "team_name": "LOUD"
               },
               {
                 "action": "pick",
-                "map_name": "Summit",
+                "map_name": "Sunset",
                 "step_index": 2,
                 "team": "6961",
                 "team_name": "LOUD"
               },
               {
                 "action": "pick",
-                "map_name": "Lotus",
+                "map_name": "Summit",
                 "step_index": 3,
                 "team": "2059",
                 "team_name": "Team Vitality"
@@ -937,8 +851,22 @@
               }
             ],
             "favorite_flips": false,
-            "p_a_wins_series": 0.5286072272327775,
+            "p_a_wins_series": 0.5336955206200715,
             "per_map": [
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Sunset",
+                "n_games_backing": 2,
+                "p_a_wins_map": 0.5226153543521116,
+                "p_overtime": 0.10453820069634479,
+                "probabilities": [
+                  0.4767990953335549,
+                  0.04581625901855668,
+                  0.0587219416777881,
+                  0.4186627039701003
+                ]
+              },
               {
                 "interval_high": null,
                 "interval_low": null,
@@ -956,17 +884,112 @@
               {
                 "interval_high": null,
                 "interval_low": null,
-                "map_name": "Lotus",
-                "n_games_backing": 10,
-                "p_a_wins_map": 0.5090241389118453,
-                "p_overtime": 0.10479289479357279,
+                "map_name": "Abyss",
+                "n_games_backing": 3,
+                "p_a_wins_map": 0.5337694285793919,
+                "p_overtime": 0.10421510684800289,
                 "probabilities": [
-                  0.46324317559890715,
-                  0.04578096331293813,
-                  0.05901193148063466,
-                  0.43196392960752006
+                  0.4879748619493733,
+                  0.04579456663001863,
+                  0.05842054021798426,
+                  0.4078100312026238
                 ]
               },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Split",
+                "n_games_backing": 6,
+                "p_a_wins_map": 0.5009062023507794,
+                "p_overtime": 0.10487206693281692,
+                "probabilities": [
+                  0.4551784723403012,
+                  0.04572773001047825,
+                  0.05914433692233867,
+                  0.4399494607268819
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Haven",
+                "n_games_backing": 10,
+                "p_a_wins_map": 0.5025525325127339,
+                "p_overtime": 0.10486042583761013,
+                "probabilities": [
+                  0.4568120700892009,
+                  0.045740462423533024,
+                  0.059119963414077104,
+                  0.438327504073189
+                ]
+              }
+            ],
+            "rank": 4,
+            "series_probabilities": [
+              0.14786163124649176,
+              0.19801401258952264,
+              0.1878198767840571,
+              0.18591195149858725,
+              0.17579589659572123,
+              0.10459663128562002
+            ],
+            "veto_probability": 0.001117137819126126
+          },
+          {
+            "actions": [
+              {
+                "action": "ban",
+                "map_name": "Lotus",
+                "step_index": 0,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "ban",
+                "map_name": "Ascent",
+                "step_index": 1,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Abyss",
+                "step_index": 2,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Summit",
+                "step_index": 3,
+                "team": "2059",
+                "team_name": "Team Vitality"
+              },
+              {
+                "action": "pick",
+                "map_name": "Sunset",
+                "step_index": 4,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Split",
+                "step_index": 5,
+                "team": "2059",
+                "team_name": "Team Vitality"
+              },
+              {
+                "action": "decider",
+                "map_name": "Haven",
+                "step_index": 6,
+                "team": null,
+                "team_name": null
+              }
+            ],
+            "favorite_flips": false,
+            "p_a_wins_series": 0.5336955206200715,
+            "per_map": [
               {
                 "interval_high": null,
                 "interval_low": null,
@@ -979,6 +1002,34 @@
                   0.04579456663001863,
                   0.05842054021798426,
                   0.4078100312026238
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Summit",
+                "n_games_backing": 5,
+                "p_a_wins_map": 0.5300534089238064,
+                "p_overtime": 0.10433415810969399,
+                "probabilities": [
+                  0.48424652274753904,
+                  0.045806886176267325,
+                  0.05852727193342666,
+                  0.41141931914276697
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Sunset",
+                "n_games_backing": 2,
+                "p_a_wins_map": 0.5226153543521116,
+                "p_overtime": 0.10453820069634479,
+                "probabilities": [
+                  0.4767990953335549,
+                  0.04581625901855668,
+                  0.0587219416777881,
+                  0.4186627039701003
                 ]
               },
               {
@@ -1012,167 +1063,30 @@
             ],
             "rank": 5,
             "series_probabilities": [
-              0.14401631887882968,
-              0.19655000988851853,
-              0.1880408984654293,
-              0.18613072798173147,
-              0.177687531066724,
-              0.10757451371876703
+              0.14786163124649176,
+              0.19801401258952264,
+              0.1878198767840571,
+              0.18591195149858725,
+              0.17579589659572126,
+              0.10459663128562002
             ],
-            "veto_probability": 0.0008798843488425427
+            "veto_probability": 0.0010531793448628891
           },
           {
             "actions": [
+              {
+                "action": "ban",
+                "map_name": "Split",
+                "step_index": 0,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
               {
                 "action": "ban",
                 "map_name": "Ascent",
-                "step_index": 0,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "ban",
-                "map_name": "Sunset",
                 "step_index": 1,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "pick",
-                "map_name": "Abyss",
-                "step_index": 2,
                 "team": "6961",
                 "team_name": "LOUD"
-              },
-              {
-                "action": "pick",
-                "map_name": "Lotus",
-                "step_index": 3,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "pick",
-                "map_name": "Summit",
-                "step_index": 4,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "pick",
-                "map_name": "Split",
-                "step_index": 5,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "decider",
-                "map_name": "Haven",
-                "step_index": 6,
-                "team": null,
-                "team_name": null
-              }
-            ],
-            "favorite_flips": false,
-            "p_a_wins_series": 0.5286072272327774,
-            "per_map": [
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Abyss",
-                "n_games_backing": 3,
-                "p_a_wins_map": 0.5337694285793919,
-                "p_overtime": 0.10421510684800289,
-                "probabilities": [
-                  0.4879748619493733,
-                  0.04579456663001863,
-                  0.05842054021798426,
-                  0.4078100312026238
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Lotus",
-                "n_games_backing": 10,
-                "p_a_wins_map": 0.5090241389118453,
-                "p_overtime": 0.10479289479357279,
-                "probabilities": [
-                  0.46324317559890715,
-                  0.04578096331293813,
-                  0.05901193148063466,
-                  0.43196392960752006
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Summit",
-                "n_games_backing": 5,
-                "p_a_wins_map": 0.5300534089238064,
-                "p_overtime": 0.10433415810969399,
-                "probabilities": [
-                  0.48424652274753904,
-                  0.045806886176267325,
-                  0.05852727193342666,
-                  0.41141931914276697
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Split",
-                "n_games_backing": 6,
-                "p_a_wins_map": 0.5009062023507794,
-                "p_overtime": 0.10487206693281692,
-                "probabilities": [
-                  0.4551784723403012,
-                  0.04572773001047825,
-                  0.05914433692233867,
-                  0.4399494607268819
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Haven",
-                "n_games_backing": 10,
-                "p_a_wins_map": 0.5025525325127339,
-                "p_overtime": 0.10486042583761013,
-                "probabilities": [
-                  0.4568120700892009,
-                  0.045740462423533024,
-                  0.059119963414077104,
-                  0.438327504073189
-                ]
-              }
-            ],
-            "rank": 6,
-            "series_probabilities": [
-              0.14401631887882968,
-              0.1965500098885185,
-              0.18804089846542926,
-              0.1861307279817315,
-              0.177687531066724,
-              0.10757451371876704
-            ],
-            "veto_probability": 0.0008715089516475209
-          },
-          {
-            "actions": [
-              {
-                "action": "ban",
-                "map_name": "Split",
-                "step_index": 0,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "ban",
-                "map_name": "Haven",
-                "step_index": 1,
-                "team": "2059",
-                "team_name": "Team Vitality"
               },
               {
                 "action": "pick",
@@ -1204,14 +1118,14 @@
               },
               {
                 "action": "decider",
-                "map_name": "Ascent",
+                "map_name": "Haven",
                 "step_index": 6,
                 "team": null,
                 "team_name": null
               }
             ],
             "favorite_flips": false,
-            "p_a_wins_series": 0.5325978727835374,
+            "p_a_wins_series": 0.5367288761186783,
             "per_map": [
               {
                 "interval_high": null,
@@ -1272,143 +1186,6 @@
               {
                 "interval_high": null,
                 "interval_low": null,
-                "map_name": "Ascent",
-                "n_games_backing": 3,
-                "p_a_wins_map": 0.49148879010083313,
-                "p_overtime": 0.10489544007361185,
-                "probabilities": [
-                  0.445852770591741,
-                  0.04563601950909213,
-                  0.059259420564519716,
-                  0.44925178933464716
-                ]
-              }
-            ],
-            "rank": 7,
-            "series_probabilities": [
-              0.14786163124649176,
-              0.20122312676071857,
-              0.18351311477632715,
-              0.18986898156543852,
-              0.17293651436540394,
-              0.10459663128562002
-            ],
-            "veto_probability": 0.0008545949338972918
-          },
-          {
-            "actions": [
-              {
-                "action": "ban",
-                "map_name": "Ascent",
-                "step_index": 0,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "ban",
-                "map_name": "Sunset",
-                "step_index": 1,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "pick",
-                "map_name": "Abyss",
-                "step_index": 2,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "pick",
-                "map_name": "Summit",
-                "step_index": 3,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "pick",
-                "map_name": "Split",
-                "step_index": 4,
-                "team": "6961",
-                "team_name": "LOUD"
-              },
-              {
-                "action": "pick",
-                "map_name": "Lotus",
-                "step_index": 5,
-                "team": "2059",
-                "team_name": "Team Vitality"
-              },
-              {
-                "action": "decider",
-                "map_name": "Haven",
-                "step_index": 6,
-                "team": null,
-                "team_name": null
-              }
-            ],
-            "favorite_flips": false,
-            "p_a_wins_series": 0.5286072272327775,
-            "per_map": [
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Abyss",
-                "n_games_backing": 3,
-                "p_a_wins_map": 0.5337694285793919,
-                "p_overtime": 0.10421510684800289,
-                "probabilities": [
-                  0.4879748619493733,
-                  0.04579456663001863,
-                  0.05842054021798426,
-                  0.4078100312026238
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Summit",
-                "n_games_backing": 5,
-                "p_a_wins_map": 0.5300534089238064,
-                "p_overtime": 0.10433415810969399,
-                "probabilities": [
-                  0.48424652274753904,
-                  0.045806886176267325,
-                  0.05852727193342666,
-                  0.41141931914276697
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Split",
-                "n_games_backing": 6,
-                "p_a_wins_map": 0.5009062023507794,
-                "p_overtime": 0.10487206693281692,
-                "probabilities": [
-                  0.4551784723403012,
-                  0.04572773001047825,
-                  0.05914433692233867,
-                  0.4399494607268819
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
-                "map_name": "Lotus",
-                "n_games_backing": 10,
-                "p_a_wins_map": 0.5090241389118453,
-                "p_overtime": 0.10479289479357279,
-                "probabilities": [
-                  0.46324317559890715,
-                  0.04578096331293813,
-                  0.05901193148063466,
-                  0.43196392960752006
-                ]
-              },
-              {
-                "interval_high": null,
-                "interval_low": null,
                 "map_name": "Haven",
                 "n_games_backing": 10,
                 "p_a_wins_map": 0.5025525325127339,
@@ -1421,16 +1198,16 @@
                 ]
               }
             ],
-            "rank": 8,
+            "rank": 6,
             "series_probabilities": [
-              0.14171954108177703,
-              0.19884678768557118,
-              0.18804089846542926,
-              0.18613072798173147,
-              0.17590886301566952,
-              0.10935318176982152
+              0.14786163124649176,
+              0.20122312676071857,
+              0.18764411811146792,
+              0.18573797823029772,
+              0.17293651436540394,
+              0.10459663128562002
             ],
-            "veto_probability": 0.0008531417518296261
+            "veto_probability": 0.0010482782728077425
           },
           {
             "actions": [
@@ -1445,8 +1222,8 @@
                 "action": "ban",
                 "map_name": "Haven",
                 "step_index": 1,
-                "team": "2059",
-                "team_name": "Team Vitality"
+                "team": "6961",
+                "team_name": "LOUD"
               },
               {
                 "action": "pick",
@@ -1457,7 +1234,7 @@
               },
               {
                 "action": "pick",
-                "map_name": "Lotus",
+                "map_name": "Summit",
                 "step_index": 3,
                 "team": "2059",
                 "team_name": "Team Vitality"
@@ -1471,7 +1248,7 @@
               },
               {
                 "action": "pick",
-                "map_name": "Summit",
+                "map_name": "Lotus",
                 "step_index": 5,
                 "team": "2059",
                 "team_name": "Team Vitality"
@@ -1504,6 +1281,34 @@
               {
                 "interval_high": null,
                 "interval_low": null,
+                "map_name": "Summit",
+                "n_games_backing": 5,
+                "p_a_wins_map": 0.5300534089238064,
+                "p_overtime": 0.10433415810969399,
+                "probabilities": [
+                  0.48424652274753904,
+                  0.045806886176267325,
+                  0.05852727193342666,
+                  0.41141931914276697
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Sunset",
+                "n_games_backing": 2,
+                "p_a_wins_map": 0.5226153543521116,
+                "p_overtime": 0.10453820069634479,
+                "probabilities": [
+                  0.4767990953335549,
+                  0.04581625901855668,
+                  0.0587219416777881,
+                  0.4186627039701003
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
                 "map_name": "Lotus",
                 "n_games_backing": 10,
                 "p_a_wins_map": 0.5090241389118453,
@@ -1515,6 +1320,87 @@
                   0.43196392960752006
                 ]
               },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Split",
+                "n_games_backing": 6,
+                "p_a_wins_map": 0.5009062023507794,
+                "p_overtime": 0.10487206693281692,
+                "probabilities": [
+                  0.4551784723403012,
+                  0.04572773001047825,
+                  0.05914433692233867,
+                  0.4399494607268819
+                ]
+              }
+            ],
+            "rank": 7,
+            "series_probabilities": [
+              0.14786163124649176,
+              0.20122312676071857,
+              0.1870294079043267,
+              0.186352688437439,
+              0.17293651436540394,
+              0.10459663128562002
+            ],
+            "veto_probability": 0.0010436531794296834
+          },
+          {
+            "actions": [
+              {
+                "action": "ban",
+                "map_name": "Lotus",
+                "step_index": 0,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "ban",
+                "map_name": "Ascent",
+                "step_index": 1,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Sunset",
+                "step_index": 2,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Summit",
+                "step_index": 3,
+                "team": "2059",
+                "team_name": "Team Vitality"
+              },
+              {
+                "action": "pick",
+                "map_name": "Abyss",
+                "step_index": 4,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Split",
+                "step_index": 5,
+                "team": "2059",
+                "team_name": "Team Vitality"
+              },
+              {
+                "action": "decider",
+                "map_name": "Haven",
+                "step_index": 6,
+                "team": null,
+                "team_name": null
+              }
+            ],
+            "favorite_flips": false,
+            "p_a_wins_series": 0.5336955206200715,
+            "per_map": [
               {
                 "interval_high": null,
                 "interval_low": null,
@@ -1546,6 +1432,20 @@
               {
                 "interval_high": null,
                 "interval_low": null,
+                "map_name": "Abyss",
+                "n_games_backing": 3,
+                "p_a_wins_map": 0.5337694285793919,
+                "p_overtime": 0.10421510684800289,
+                "probabilities": [
+                  0.4879748619493733,
+                  0.04579456663001863,
+                  0.05842054021798426,
+                  0.4078100312026238
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
                 "map_name": "Split",
                 "n_games_backing": 6,
                 "p_a_wins_map": 0.5009062023507794,
@@ -1556,18 +1456,32 @@
                   0.05914433692233867,
                   0.4399494607268819
                 ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Haven",
+                "n_games_backing": 10,
+                "p_a_wins_map": 0.5025525325127339,
+                "p_overtime": 0.10486042583761013,
+                "probabilities": [
+                  0.4568120700892009,
+                  0.045740462423533024,
+                  0.059119963414077104,
+                  0.438327504073189
+                ]
               }
             ],
-            "rank": 9,
+            "rank": 8,
             "series_probabilities": [
-              0.1419953881178895,
-              0.20708936988932086,
-              0.18702940790432665,
-              0.18635268843743896,
-              0.16825600206163407,
-              0.1092771435893899
+              0.14786163124649176,
+              0.19801401258952264,
+              0.1878198767840571,
+              0.18591195149858725,
+              0.17579589659572123,
+              0.10459663128562002
             ],
-            "veto_probability": 0.0008414154374422181
+            "veto_probability": 0.001033086769922937
           },
           {
             "actions": [
@@ -1580,10 +1494,10 @@
               },
               {
                 "action": "ban",
-                "map_name": "Haven",
+                "map_name": "Ascent",
                 "step_index": 1,
-                "team": "2059",
-                "team_name": "Team Vitality"
+                "team": "6961",
+                "team_name": "LOUD"
               },
               {
                 "action": "pick",
@@ -1615,14 +1529,14 @@
               },
               {
                 "action": "decider",
-                "map_name": "Ascent",
+                "map_name": "Haven",
                 "step_index": 6,
                 "team": null,
                 "team_name": null
               }
             ],
             "favorite_flips": false,
-            "p_a_wins_series": 0.5325978727835374,
+            "p_a_wins_series": 0.5367288761186783,
             "per_map": [
               {
                 "interval_high": null,
@@ -1683,15 +1597,152 @@
               {
                 "interval_high": null,
                 "interval_low": null,
-                "map_name": "Ascent",
-                "n_games_backing": 3,
-                "p_a_wins_map": 0.49148879010083313,
-                "p_overtime": 0.10489544007361185,
+                "map_name": "Haven",
+                "n_games_backing": 10,
+                "p_a_wins_map": 0.5025525325127339,
+                "p_overtime": 0.10486042583761013,
                 "probabilities": [
-                  0.445852770591741,
-                  0.04563601950909213,
-                  0.059259420564519716,
-                  0.44925178933464716
+                  0.4568120700892009,
+                  0.045740462423533024,
+                  0.059119963414077104,
+                  0.438327504073189
+                ]
+              }
+            ],
+            "rank": 9,
+            "series_probabilities": [
+              0.14786163124649176,
+              0.20122312676071857,
+              0.18764411811146794,
+              0.18573797823029772,
+              0.17293651436540394,
+              0.10459663128562002
+            ],
+            "veto_probability": 0.001029572081946209
+          },
+          {
+            "actions": [
+              {
+                "action": "ban",
+                "map_name": "Ascent",
+                "step_index": 0,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "ban",
+                "map_name": "Haven",
+                "step_index": 1,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Sunset",
+                "step_index": 2,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Summit",
+                "step_index": 3,
+                "team": "2059",
+                "team_name": "Team Vitality"
+              },
+              {
+                "action": "pick",
+                "map_name": "Abyss",
+                "step_index": 4,
+                "team": "6961",
+                "team_name": "LOUD"
+              },
+              {
+                "action": "pick",
+                "map_name": "Lotus",
+                "step_index": 5,
+                "team": "2059",
+                "team_name": "Team Vitality"
+              },
+              {
+                "action": "decider",
+                "map_name": "Split",
+                "step_index": 6,
+                "team": null,
+                "team_name": null
+              }
+            ],
+            "favorite_flips": false,
+            "p_a_wins_series": 0.536114165911537,
+            "per_map": [
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Sunset",
+                "n_games_backing": 2,
+                "p_a_wins_map": 0.5226153543521116,
+                "p_overtime": 0.10453820069634479,
+                "probabilities": [
+                  0.4767990953335549,
+                  0.04581625901855668,
+                  0.0587219416777881,
+                  0.4186627039701003
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Summit",
+                "n_games_backing": 5,
+                "p_a_wins_map": 0.5300534089238064,
+                "p_overtime": 0.10433415810969399,
+                "probabilities": [
+                  0.48424652274753904,
+                  0.045806886176267325,
+                  0.05852727193342666,
+                  0.41141931914276697
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Abyss",
+                "n_games_backing": 3,
+                "p_a_wins_map": 0.5337694285793919,
+                "p_overtime": 0.10421510684800289,
+                "probabilities": [
+                  0.4879748619493733,
+                  0.04579456663001863,
+                  0.05842054021798426,
+                  0.4078100312026238
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Lotus",
+                "n_games_backing": 10,
+                "p_a_wins_map": 0.5090241389118453,
+                "p_overtime": 0.10479289479357279,
+                "probabilities": [
+                  0.46324317559890715,
+                  0.04578096331293813,
+                  0.05901193148063466,
+                  0.43196392960752006
+                ]
+              },
+              {
+                "interval_high": null,
+                "interval_low": null,
+                "map_name": "Split",
+                "n_games_backing": 6,
+                "p_a_wins_map": 0.5009062023507794,
+                "p_overtime": 0.10487206693281692,
+                "probabilities": [
+                  0.4551784723403012,
+                  0.04572773001047825,
+                  0.05914433692233867,
+                  0.4399494607268819
                 ]
               }
             ],
@@ -1699,12 +1750,12 @@
             "series_probabilities": [
               0.14786163124649176,
               0.20122312676071857,
-              0.18351311477632715,
-              0.18986898156543855,
+              0.1870294079043267,
+              0.18635268843743896,
               0.17293651436540394,
               0.10459663128562002
             ],
-            "veto_probability": 0.0008400660593617768
+            "veto_probability": 0.0010262162333423833
           }
         ]
       },
@@ -1947,8 +1998,68 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 0,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 1,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 3,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "pick",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 5,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "decider",
+            "map_name": "Sunset",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "veto_step_swapped": [
           false,
           false,
           false,
@@ -3799,17 +3910,77 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 1,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 0,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 3,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 5,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
           false,
-          false,
+          true,
           false,
           false,
           false,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -5286,6 +5457,57 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 0,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 1,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "pick",
+            "map_name": "Sunset",
+            "step_index": 3,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 4,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 5,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -5294,6 +5516,15 @@
           false,
           false,
           true,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
           false
         ],
         "veto_steps_matched": 2
@@ -6746,17 +6977,77 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 1,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 0,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 3,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 2,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 5,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 4,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "decider",
+            "map_name": "Sunset",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
+          true,
           false,
-          false,
-          false,
-          false,
+          true,
+          true,
           false,
           false,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 3
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -8181,6 +8472,57 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 1,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "ban",
+            "map_name": "Abyss",
+            "step_index": 0,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 3,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 5,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "decider",
+            "map_name": "Haven",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -8188,10 +8530,19 @@
           false,
           false,
           false,
-          false,
+          true,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -9587,11 +9938,71 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 0,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 1,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 2,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 3,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 5,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "decider",
+            "map_name": "Lotus",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
           false,
           true,
+          false,
+          false,
+          false,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
           false,
           false,
           false,
@@ -11037,8 +11448,68 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 0,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 1,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 3,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 5,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "decider",
+            "map_name": "Lotus",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "veto_step_swapped": [
           false,
           false,
           false,
@@ -12493,6 +12964,57 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 0,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 1,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 2,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 3,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 5,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "decider",
+            "map_name": "Summit",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -12501,6 +13023,15 @@
           false,
           true,
           true,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
           false
         ],
         "veto_steps_matched": 3
@@ -13967,12 +14498,72 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 0,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 1,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 2,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 3,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 5,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
           false,
           true,
           true,
+          false,
+          false,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
+          false,
           false,
           false,
           false
@@ -15431,9 +16022,60 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 1,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 0,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "pick",
+            "map_name": "Sunset",
+            "step_index": 3,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 5,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 4,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
-          false,
+          true,
           false,
           false,
           false,
@@ -15441,7 +16083,16 @@
           false,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -16847,17 +17498,77 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 1,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 0,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "pick",
+            "map_name": "Sunset",
+            "step_index": 3,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 5,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
-          false,
+          true,
           false,
           false,
           false,
           false,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -18295,6 +19006,57 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 0,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 1,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 3,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 4,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 5,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "decider",
+            "map_name": "Lotus",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -18302,6 +19064,15 @@
           false,
           false,
           true,
+          false,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
+          false,
+          false,
           false,
           false
         ],
@@ -19743,17 +20514,77 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 1,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 0,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 3,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 5,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Abyss",
+            "step_index": 4,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "decider",
+            "map_name": "Haven",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
-          false,
-          false,
-          false,
-          false,
+          true,
+          true,
+          true,
+          true,
           false,
           false,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 4
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -21177,17 +22008,77 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 1,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 0,
+            "team": "1184",
+            "team_name": "FUT Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 3,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "pick",
+            "map_name": "Haven",
+            "step_index": 2,
+            "team": "1184",
+            "team_name": "FUT Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 5,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "1184",
+            "team_name": "FUT Esports"
+          },
+          {
+            "action": "decider",
+            "map_name": "Sunset",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
-          false,
+          true,
           false,
           false,
           false,
           false,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -22620,6 +23511,57 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 1,
+            "team": "918",
+            "team_name": "Global Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 0,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 3,
+            "team": "918",
+            "team_name": "Global Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 2,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 5,
+            "team": "918",
+            "team_name": "Global Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "decider",
+            "map_name": "Summit",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -22628,6 +23570,15 @@
           false,
           false,
           false,
+          false
+        ],
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
           false
         ],
         "veto_steps_matched": 0
@@ -24079,10 +25030,70 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 0,
+            "team": "8877",
+            "team_name": "Karmine Corp"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 1,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 2,
+            "team": "8877",
+            "team_name": "Karmine Corp"
+          },
+          {
+            "action": "pick",
+            "map_name": "Sunset",
+            "step_index": 3,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "8877",
+            "team_name": "Karmine Corp"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 5,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
           true,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
           false,
           false,
           false,
@@ -25519,17 +26530,77 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 1,
+            "team": "474",
+            "team_name": "Team Liquid"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 0,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Split",
+            "step_index": 3,
+            "team": "474",
+            "team_name": "Team Liquid"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 2,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 5,
+            "team": "474",
+            "team_name": "Team Liquid"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 4,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "decider",
+            "map_name": "Lotus",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
           false,
-          false,
-          false,
+          true,
+          true,
           false,
           false,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -26965,6 +28036,57 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 0,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 1,
+            "team": "13576",
+            "team_name": "JD Gaming"
+          },
+          {
+            "action": "pick",
+            "map_name": "Haven",
+            "step_index": 2,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 3,
+            "team": "13576",
+            "team_name": "JD Gaming"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 4,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 5,
+            "team": "13576",
+            "team_name": "JD Gaming"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           true,
@@ -26973,6 +28095,15 @@
           false,
           false,
           true,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
           false
         ],
         "veto_steps_matched": 2
@@ -28395,8 +29526,68 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 0,
+            "team": "918",
+            "team_name": "Global Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 1,
+            "team": "1120",
+            "team_name": "EDward Gaming"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 2,
+            "team": "918",
+            "team_name": "Global Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Split",
+            "step_index": 3,
+            "team": "1120",
+            "team_name": "EDward Gaming"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 4,
+            "team": "918",
+            "team_name": "Global Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 5,
+            "team": "1120",
+            "team_name": "EDward Gaming"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "veto_step_swapped": [
           false,
           false,
           false,
@@ -29834,6 +31025,57 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Abyss",
+            "step_index": 0,
+            "team": "13581",
+            "team_name": "Xi Lai Gaming"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 1,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "13581",
+            "team_name": "Xi Lai Gaming"
+          },
+          {
+            "action": "pick",
+            "map_name": "Sunset",
+            "step_index": 3,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 4,
+            "team": "13581",
+            "team_name": "Xi Lai Gaming"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 5,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "decider",
+            "map_name": "Ascent",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -29842,6 +31084,15 @@
           true,
           false,
           true,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
           false
         ],
         "veto_steps_matched": 4
@@ -31284,17 +32535,77 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 1,
+            "team": "474",
+            "team_name": "Team Liquid"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 0,
+            "team": "731",
+            "team_name": "TYLOO"
+          },
+          {
+            "action": "pick",
+            "map_name": "Split",
+            "step_index": 3,
+            "team": "474",
+            "team_name": "Team Liquid"
+          },
+          {
+            "action": "pick",
+            "map_name": "Sunset",
+            "step_index": 2,
+            "team": "731",
+            "team_name": "TYLOO"
+          },
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 5,
+            "team": "474",
+            "team_name": "Team Liquid"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 4,
+            "team": "731",
+            "team_name": "TYLOO"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
           false,
-          false,
+          true,
           false,
           false,
           false,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -32723,6 +34034,57 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 1,
+            "team": "1184",
+            "team_name": "FUT Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 0,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "pick",
+            "map_name": "Haven",
+            "step_index": 3,
+            "team": "1184",
+            "team_name": "FUT Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 2,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "ban",
+            "map_name": "Abyss",
+            "step_index": 5,
+            "team": "1184",
+            "team_name": "FUT Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "decider",
+            "map_name": "Summit",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -32731,6 +34093,15 @@
           false,
           false,
           false,
+          false
+        ],
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
           false
         ],
         "veto_steps_matched": 0
@@ -34157,10 +35528,70 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 0,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 1,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "pick",
+            "map_name": "Sunset",
+            "step_index": 3,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 4,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 5,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
           true,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
           false,
           false,
           false,
@@ -35603,6 +37034,57 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 0,
+            "team": "8877",
+            "team_name": "Karmine Corp"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 1,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "pick",
+            "map_name": "Haven",
+            "step_index": 2,
+            "team": "8877",
+            "team_name": "Karmine Corp"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 3,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "8877",
+            "team_name": "Karmine Corp"
+          },
+          {
+            "action": "ban",
+            "map_name": "Abyss",
+            "step_index": 5,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "decider",
+            "map_name": "Ascent",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -35611,6 +37093,15 @@
           false,
           false,
           true,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
           false
         ],
         "veto_steps_matched": 2
@@ -37063,6 +38554,57 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 1,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 0,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 3,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 2,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 5,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "decider",
+            "map_name": "Lotus",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -37072,6 +38614,15 @@
           false,
           false,
           true
+        ],
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
         ],
         "veto_steps_matched": 1
       },
@@ -38512,6 +40063,57 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 1,
+            "team": "1184",
+            "team_name": "FUT Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 0,
+            "team": "13576",
+            "team_name": "JD Gaming"
+          },
+          {
+            "action": "pick",
+            "map_name": "Haven",
+            "step_index": 3,
+            "team": "1184",
+            "team_name": "FUT Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 2,
+            "team": "13576",
+            "team_name": "JD Gaming"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 5,
+            "team": "1184",
+            "team_name": "FUT Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 4,
+            "team": "13576",
+            "team_name": "JD Gaming"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -38520,6 +40122,15 @@
           false,
           false,
           false,
+          false
+        ],
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
           false
         ],
         "veto_steps_matched": 0
@@ -39960,9 +41571,60 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 1,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 0,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 3,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "pick",
+            "map_name": "Haven",
+            "step_index": 2,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 5,
+            "team": "14",
+            "team_name": "T1"
+          },
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 4,
+            "team": "120",
+            "team_name": "100 Thieves"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
-          false,
+          true,
           false,
           false,
           false,
@@ -39970,7 +41632,16 @@
           false,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -41403,6 +43074,57 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 1,
+            "team": "1120",
+            "team_name": "EDward Gaming"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 0,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "pick",
+            "map_name": "Split",
+            "step_index": 3,
+            "team": "1120",
+            "team_name": "EDward Gaming"
+          },
+          {
+            "action": "pick",
+            "map_name": "Sunset",
+            "step_index": 2,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 5,
+            "team": "1120",
+            "team_name": "EDward Gaming"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 4,
+            "team": "6961",
+            "team_name": "LOUD"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -41411,6 +43133,15 @@
           false,
           false,
           false,
+          false
+        ],
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
           false
         ],
         "veto_steps_matched": 0
@@ -42853,6 +44584,57 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 1,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 0,
+            "team": "918",
+            "team_name": "Global Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Lotus",
+            "step_index": 3,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "pick",
+            "map_name": "Summit",
+            "step_index": 2,
+            "team": "918",
+            "team_name": "Global Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 5,
+            "team": "2059",
+            "team_name": "Team Vitality"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 4,
+            "team": "918",
+            "team_name": "Global Esports"
+          },
+          {
+            "action": "decider",
+            "map_name": "Abyss",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -42861,6 +44643,15 @@
           false,
           false,
           false,
+          false
+        ],
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
           false
         ],
         "veto_steps_matched": 0
@@ -44288,6 +46079,57 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 0,
+            "team": "8877",
+            "team_name": "Karmine Corp"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 1,
+            "team": "13581",
+            "team_name": "Xi Lai Gaming"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 2,
+            "team": "8877",
+            "team_name": "Karmine Corp"
+          },
+          {
+            "action": "pick",
+            "map_name": "Split",
+            "step_index": 3,
+            "team": "13581",
+            "team_name": "Xi Lai Gaming"
+          },
+          {
+            "action": "ban",
+            "map_name": "Abyss",
+            "step_index": 4,
+            "team": "8877",
+            "team_name": "Karmine Corp"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 5,
+            "team": "13581",
+            "team_name": "Xi Lai Gaming"
+          },
+          {
+            "action": "decider",
+            "map_name": "Sunset",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -44296,6 +46138,15 @@
           false,
           false,
           true,
+          false
+        ],
+        "veto_step_swapped": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
           false
         ],
         "veto_steps_matched": 2
@@ -45708,6 +47559,57 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": true,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 1,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 0,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "pick",
+            "map_name": "Haven",
+            "step_index": 3,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 2,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 5,
+            "team": "1034",
+            "team_name": "NRG"
+          },
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 4,
+            "team": "11060",
+            "team_name": "Nongshim RedForce"
+          },
+          {
+            "action": "decider",
+            "map_name": "Summit",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
@@ -45716,6 +47618,15 @@
           false,
           false,
           false,
+          false
+        ],
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
           false
         ],
         "veto_steps_matched": 0
@@ -47156,17 +49067,77 @@
         ],
         "predicted_winner": "a",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Ascent",
+            "step_index": 1,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Lotus",
+            "step_index": 0,
+            "team": "731",
+            "team_name": "TYLOO"
+          },
+          {
+            "action": "pick",
+            "map_name": "Abyss",
+            "step_index": 3,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "pick",
+            "map_name": "Sunset",
+            "step_index": 2,
+            "team": "731",
+            "team_name": "TYLOO"
+          },
+          {
+            "action": "ban",
+            "map_name": "Split",
+            "step_index": 5,
+            "team": "11058",
+            "team_name": "G2 Esports"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 4,
+            "team": "731",
+            "team_name": "TYLOO"
+          },
+          {
+            "action": "decider",
+            "map_name": "Summit",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
           false,
           false,
-          false,
-          false,
+          true,
+          true,
           false,
           false
         ],
-        "veto_steps_matched": 0
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
       "forecast": {
@@ -48606,17 +50577,77 @@
         ],
         "predicted_winner": "b",
         "series_score_correct": false,
+        "veto_aligned_actions": [
+          {
+            "action": "ban",
+            "map_name": "Sunset",
+            "step_index": 1,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "ban",
+            "map_name": "Summit",
+            "step_index": 0,
+            "team": "474",
+            "team_name": "Team Liquid"
+          },
+          {
+            "action": "pick",
+            "map_name": "Ascent",
+            "step_index": 3,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "pick",
+            "map_name": "Split",
+            "step_index": 2,
+            "team": "474",
+            "team_name": "Team Liquid"
+          },
+          {
+            "action": "ban",
+            "map_name": "Abyss",
+            "step_index": 5,
+            "team": "624",
+            "team_name": "Paper Rex"
+          },
+          {
+            "action": "ban",
+            "map_name": "Haven",
+            "step_index": 4,
+            "team": "474",
+            "team_name": "Team Liquid"
+          },
+          {
+            "action": "decider",
+            "map_name": "Lotus",
+            "step_index": 6,
+            "team": null,
+            "team_name": null
+          }
+        ],
         "veto_reference": "top_veto",
         "veto_step_matches": [
           false,
           false,
-          false,
+          true,
           false,
           false,
           false,
           true
         ],
-        "veto_steps_matched": 1
+        "veto_step_swapped": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          false
+        ],
+        "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
       "forecast": {
