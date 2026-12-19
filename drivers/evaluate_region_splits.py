@@ -119,6 +119,23 @@ _CAVEATS = (
         "used to select M48 (sequential selection); 2027 events are "
         "the true out-of-sample test."
     ),
+    (
+        "M48c cross temperature is fitted on OOF cross rows only; "
+        "Santiago is in the warm-up block from window 2, so London "
+        "windows rely mostly on the prior (0/9/28 OOF cross rows) and "
+        "Champions windows on London plus earlier Champions rows."
+    ),
+    (
+        "M48c arms are selected on the same 2026 eval weeks already "
+        "used for M48/M48b (sequential selection); 2027 events are "
+        "the true out-of-sample test."
+    ),
+    (
+        "region_strength_diff is zero on same-region rows, so arm (b) "
+        "is feature-specific L2, not a new interaction column; wider "
+        "tau was not run because z-scoring makes theta's overall "
+        "scale irrelevant."
+    ),
 )
 
 
@@ -141,7 +158,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ``bootstrap_draws`` (int, default 2000), ``seed`` (int,
         default 0), ``report_path`` (str or ``None``), ``m48`` (bool),
         ``m48_arms`` (str, default the four M48 arms), ``m48b`` (bool),
-        ``m48b_arms`` (str, default the three M48b arms) and
+        ``m48b_arms`` (str, default the three M48b arms), ``m48c``
+        (bool), ``m48c_arms`` (str, default the four M48c arms),
+        ``watch_matches`` (str, default ``"753454"``) and
         ``dump_predictions`` (str or ``None``).
 
     Raises:
@@ -149,7 +168,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             non-numeric ``--sd-grid``/``--baseline-sd``, a baseline SD
             absent from the SD grid, non-integer numeric flags,
             ``--report-path`` ending in ``_model.json``, or an unknown
-            ``--m48-arms``/``--m48b-arms`` arm).
+            ``--m48-arms``/``--m48b-arms``/``--m48c-arms`` arm).
     """
     parser = argparse.ArgumentParser(
         description=(
@@ -264,6 +283,30 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--m48c",
+        action="store_true",
+        help=(
+            "also run the M48c cross-region scale-correction arms "
+            "(auto-adds m48_sep_wide as baseline if absent)"
+        ),
+    )
+    parser.add_argument(
+        "--m48c-arms",
+        default="m48c_xtemp,m48c_rsw,m48c_rsw_xtemp,m48c_lam03",
+        help=(
+            "comma-separated M48c arms to append when --m48c is set "
+            "(default: m48c_xtemp,m48c_rsw,m48c_rsw_xtemp,m48c_lam03)"
+        ),
+    )
+    parser.add_argument(
+        "--watch-matches",
+        default="753454",
+        help=(
+            "comma-separated match ids for the per-map watch table "
+            "(default: 753454)"
+        ),
+    )
+    parser.add_argument(
         "--dump-predictions",
         default=None,
         help=(
@@ -299,6 +342,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error(str(exc))
     try:
         _parse_m48b_arms(args.m48b_arms)
+    except ValueError as exc:
+        parser.error(str(exc))
+    try:
+        _parse_m48c_arms(args.m48c_arms)
     except ValueError as exc:
         parser.error(str(exc))
     return args
@@ -397,6 +444,41 @@ def _parse_m48b_arms(text: str) -> tuple[str, ...]:
     if unknown:
         raise ValueError(
             "unknown --m48b-arms item(s): " + ", ".join(unknown)
+        )
+    return tuple(parts)
+
+
+def _parse_m48c_arms(text: str) -> tuple[str, ...]:
+    """Parse and validate a comma-separated M48c arm list.
+
+    Args:
+        text: The raw comma-separated arm names (for example
+            ``"m48c_xtemp,m48c_rsw"``).
+
+    Returns:
+        A tuple of arm names in the given order, each a key of
+        ``models._shared.MODEL_FORM_SPECS`` other than
+        ``"m48_sep_wide"`` (the fixed baseline).
+
+    Raises:
+        ValueError: If the string is empty, has an empty item, or names
+            an arm that is not a non-baseline key of
+            ``models._shared.MODEL_FORM_SPECS``.
+    """
+    parts = [part.strip() for part in text.split(",")]
+    if not parts or any(part == "" for part in parts):
+        raise ValueError(
+            "--m48c-arms must be a comma-separated arm list"
+        )
+    unknown = [
+        part
+        for part in parts
+        if part not in _shared.MODEL_FORM_SPECS
+        or part == "m48_sep_wide"
+    ]
+    if unknown:
+        raise ValueError(
+            "unknown --m48c-arms item(s): " + ", ".join(unknown)
         )
     return tuple(parts)
 
@@ -937,16 +1019,97 @@ def make_opponent_adjusted_config(
     )
 
 
+def make_model_form_config(
+    name: str,
+    form: _shared.ModelFormSpec,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    pms_df: pd.DataFrame,
+) -> region_splits.ModelConfig:
+    """Build one M48c model-form config preset.
+
+    Args:
+        name: The config name (a key of
+            ``models._shared.MODEL_FORM_SPECS``).
+        form: The :class:`models._shared.ModelFormSpec` describing the
+            feature set, L2 strength, per-feature penalty weights and
+            cross-temperature prior SD.
+        matches_df: The materialised matches table.
+        maps_df: The materialised maps table.
+        pms_df: The materialised player_map_stats table.
+
+    Returns:
+        A :class:`evaluation.region_splits.ModelConfig` whose
+        ``feature_fn`` calls
+        ``models._shared.build_region_feature_matrix`` for the form's
+        feature set, with ``l2_penalty_weights`` (a tuple or ``None``)
+        and ``cross_temperature_prior_sd`` threaded from the form, and
+        ``meta`` combining ``model_form_to_dict(name)`` with the
+        region spec's ``fold_prior_sd``, ``tau_all`` and
+        ``tau_season``.
+
+    Raises:
+        ValueError: If the form's penalty weights name an unknown
+            feature or are invalid (propagated from
+            :func:`models._shared.model_form_penalty_vector`).
+        KeyError: If ``form.feature_set`` is not a key of
+            ``models._shared.M48_FEATURE_SPECS``.
+    """
+    region = _shared.M48_FEATURE_SPECS[form.feature_set]
+    feature_names = _shared.region_feature_names(region)
+    penalty_vector = _shared.model_form_penalty_vector(
+        form, feature_names
+    )
+    penalty_weights = (
+        None
+        if penalty_vector is None
+        else tuple(float(value) for value in penalty_vector)
+    )
+
+    def feature_fn(rows: pd.DataFrame) -> np.ndarray:
+        """Build the extended as-of design matrix for ``rows``.
+
+        Args:
+            rows: The feature-row table.
+
+        Returns:
+            The raw ``(n, p)`` float design matrix.
+
+        Raises:
+            KeyError / ValueError / ConfigError: Propagated from
+                ``models._shared.build_region_feature_matrix``.
+        """
+        return _shared.build_region_feature_matrix(
+            rows, matches_df, maps_df, pms_df, region
+        )
+
+    meta = {
+        **_shared.model_form_to_dict(name),
+        "fold_prior_sd": float(region.fold_prior_sd),
+        "tau_all": float(region.tau_all),
+        "tau_season": float(region.tau_season),
+    }
+    return region_splits.ModelConfig(
+        name=name,
+        feature_fn=feature_fn,
+        l2_lambda=float(form.l2_lambda),
+        meta=meta,
+        feature_names=feature_names,
+        l2_penalty_weights=penalty_weights,
+        cross_temperature_prior_sd=form.cross_temperature_prior_sd,
+    )
+
+
 def build_configs(
     args: argparse.Namespace, tables: tuple
 ) -> list[region_splits.ModelConfig]:
-    """Build the SD-grid configs plus optional lambda/M48/M48b arms.
+    """Build the SD-grid configs plus optional lambda/M48/M48b/M48c arms.
 
     Args:
         args: The parsed CLI namespace (uses ``sd_grid``,
             ``lambda_diagnostic`` and, via ``getattr`` so
             namespace-based tests keep working, ``m48``, ``m48_arms``,
-            ``m48b`` and ``m48b_arms``).
+            ``m48b``, ``m48b_arms``, ``m48c`` and ``m48c_arms``).
         tables: The 5-tuple from :func:`load_tables`.
 
     Returns:
@@ -955,14 +1118,15 @@ def build_configs(
         the D8 diagnostic configs (SD in ``{0, 50, 200}`` times
         ``l2_lambda`` in ``{0.3, 0.1}``) when
         ``--lambda-diagnostic`` is set, plus the requested M48 arms
-        when ``--m48`` is set and the requested M48b arms when
-        ``--m48b`` is set (adding ``m48_sep_wide`` once if absent).
+        when ``--m48`` is set, the requested M48b arms when
+        ``--m48b`` is set and the requested M48c arms when ``--m48c``
+        is set (each group adds ``m48_sep_wide`` once if absent).
 
     Raises:
         ValueError: If ``--sd-grid`` is malformed (propagated from
-            :func:`_parse_sd_grid`) or an M48/M48b arm name is unknown
-            (propagated from :func:`_parse_m48_arms` /
-            :func:`_parse_m48b_arms`).
+            :func:`_parse_sd_grid`) or an M48/M48b/M48c arm name is
+            unknown (propagated from :func:`_parse_m48_arms` /
+            :func:`_parse_m48b_arms` / :func:`_parse_m48c_arms`).
     """
     matches_df, maps_df, _labels_df, pms_df, _veto_df = tables
     grid = _parse_sd_grid(args.sd_grid)
@@ -1018,6 +1182,36 @@ def build_configs(
             configs.append(
                 make_opponent_adjusted_config(
                     arm, spec, matches_df, maps_df, pms_df
+                )
+            )
+    if getattr(args, "m48c", False):
+        m48c_arms = _parse_m48c_arms(
+            getattr(
+                args,
+                "m48c_arms",
+                "m48c_xtemp,m48c_rsw,m48c_rsw_xtemp,m48c_lam03",
+            )
+        )
+        if not any(
+            config.name == "m48_sep_wide" for config in configs
+        ):
+            configs.append(
+                make_region_feature_config(
+                    "m48_sep_wide",
+                    _shared.M48_FEATURE_SPECS["m48_sep_wide"],
+                    matches_df,
+                    maps_df,
+                    pms_df,
+                )
+            )
+        for arm in m48c_arms:
+            configs.append(
+                make_model_form_config(
+                    arm,
+                    _shared.MODEL_FORM_SPECS[arm],
+                    matches_df,
+                    maps_df,
+                    pms_df,
                 )
             )
     return configs
@@ -1179,9 +1373,11 @@ def evaluate_config(
         ``fit_seconds_total``, ``temperatures``, ``map`` (kind ->
         subset -> metrics), ``series`` (kind -> subset -> metrics),
         ``per_event`` (event -> ``{"all", "cross"}``), ``region_side``
-        when ``team_regions`` was given, plus the in-memory-only keys
-        ``_windows``, ``_row_losses``, ``_merged`` and
-        ``_series_temp``.
+        when ``team_regions`` was given, ``cross_temperatures`` (a
+        list of per-window ``T_c``) when
+        ``config.cross_temperature_prior_sd`` is not ``None``, plus the
+        in-memory-only keys ``_windows``, ``_row_losses``, ``_merged``
+        and ``_series_temp``.
 
     Raises:
         ValueError: If predictions cannot be aligned or any metric /
@@ -1331,6 +1527,10 @@ def evaluate_config(
             y_values < 2,
             team_regions,
         )
+    if config.cross_temperature_prior_sd is not None:
+        result["cross_temperatures"] = [
+            float(item["cross_temperature"]) for item in windows_out
+        ]
     return result
 
 
@@ -1874,6 +2074,162 @@ def m48b_decision_block(
     return decision
 
 
+def watch_match_block(
+    results: Mapping[str, dict], match_ids: Sequence[str]
+) -> dict:
+    """Collect per-map watch predictions for specific matches.
+
+    For every config and watched match id, extracts the played eval
+    rows of ``result["_merged"]`` whose ``match_id`` matches (compared
+    as ``str``) and reports each map's side-A win probability
+    ``p_team1 = tmp_p0 + tmp_p1`` (temperature kind).
+
+    Args:
+        results: Mapping config name -> :func:`evaluate_config`
+            result (must carry ``_merged``).
+        match_ids: The match ids to watch (compared as strings; an
+            integer id in the data still matches its string form).
+
+    Returns:
+        A dict ``{config_name: {match_id_str: [row, ...]}}`` where each
+        row is ``{"map_index", "map_name", "team1_id", "team2_id",
+        "p_team1", "outcome_ordinal"}`` in the merged table's order; a
+        match with no played eval rows maps to ``[]``.
+
+    Raises:
+        KeyError: If ``_merged`` or a required column is missing.
+    """
+    watch: dict[str, dict[str, list[dict]]] = {}
+    for name, result in results.items():
+        merged = result.get("_merged")
+        per_match: dict[str, list[dict]] = {
+            str(match_id): [] for match_id in match_ids
+        }
+        if merged is not None and len(merged) > 0:
+            merged_ids = merged["match_id"].astype(str).to_numpy()
+            for match_id in match_ids:
+                mask = merged_ids == str(match_id)
+                if not bool(mask.any()):
+                    continue
+                frame = merged.loc[mask]
+                rows: list[dict] = []
+                for item in frame.itertuples(index=False):
+                    p_team1 = float(item.tmp_p0) + float(item.tmp_p1)
+                    rows.append(
+                        {
+                            "map_index": int(item.map_index),
+                            "map_name": item.map_name,
+                            "team1_id": item.team1_id,
+                            "team2_id": item.team2_id,
+                            "p_team1": p_team1,
+                            "outcome_ordinal": int(
+                                item.outcome_ordinal
+                            ),
+                        }
+                    )
+                per_match[str(match_id)] = rows
+        watch[name] = per_match
+    return watch
+
+
+def m48c_decision_block(
+    results: Mapping[str, dict],
+    bootstrap_m48c: Mapping[str, dict],
+    arms: Sequence[str],
+    watch_ids: Sequence[str],
+) -> dict:
+    """Assemble the M48c adoption decision block against m48_sep_wide.
+
+    Applies :func:`m48b_decision_block` (which inherits the task-113
+    R1-R6 rule with the R1 cross-or-all branch and the N3 R5
+    skip/vacuous handling) with baseline ``"m48_sep_wide"``, then adds
+    the calibration table, the per-window cross-temperature table, the
+    watch-match table and the adopted model-form name.
+
+    Args:
+        results: Mapping config name -> :func:`evaluate_config`
+            result (must include ``m48_sep_wide`` and every arm).
+        bootstrap_m48c: The dedicated bootstrap block built with
+            baseline ``"m48_sep_wide"`` over the baseline plus arms.
+        arms: The M48c arm names in candidate tie-break order.
+        watch_ids: Match ids to report in the watch-match table.
+
+    Returns:
+        The decision dict from :func:`m48b_decision_block` plus:
+        ``calibration`` (config -> subset in ``("within_region",
+        "cross_region", "international")`` -> ``{"slope", "ece",
+        "log_loss"}`` for ``sd50``, the baseline and every arm present);
+        ``cross_temperatures`` (cross arms only: arm -> list of
+        per-window ``{"index", "temperature", "cross_temperature",
+        "n_cross_oof", "cross_log_offset",
+        "cross_log_offset_by_prior_sd"}``); ``watch_matches`` (config ->
+        match id -> per-map rows for ``sd50``, the baseline and every
+        arm present); and ``adopted_model_form`` (``adopted``, or
+        ``"m48_sep_wide"`` when ``adopted`` is ``None``).
+
+    Raises:
+        ValueError: If the candidate list is invalid or a bootstrap
+            input is malformed (propagated from
+            ``decide_region_feature``).
+        KeyError: If a required result key is missing.
+    """
+    baseline_name = "m48_sep_wide"
+    decision = m48b_decision_block(results, bootstrap_m48c, arms)
+    calibration: dict[str, dict[str, dict[str, object]]] = {}
+    for name in ("sd50", baseline_name, *arms):
+        if name not in results:
+            continue
+        map_temp = results[name]["map"]["temperature"]
+        calibration[name] = {
+            subset: {
+                "slope": map_temp[subset]["calibration_slope"],
+                "ece": map_temp[subset]["ece"],
+                "log_loss": map_temp[subset]["log_loss"],
+            }
+            for subset in (
+                "within_region",
+                "cross_region",
+                "international",
+            )
+        }
+    cross_temperatures: dict[str, list[dict]] = {}
+    for arm in arms:
+        windows = results[arm].get("_windows", [])
+        if not windows or "cross_temperature" not in windows[0]:
+            continue
+        cross_temperatures[arm] = [
+            {
+                "index": int(item["index"]),
+                "temperature": float(item["temperature"]),
+                "cross_temperature": float(
+                    item["cross_temperature"]
+                ),
+                "n_cross_oof": int(item["n_cross_oof"]),
+                "cross_log_offset": float(item["cross_log_offset"]),
+                "cross_log_offset_by_prior_sd": dict(
+                    item["cross_log_offset_by_prior_sd"]
+                ),
+            }
+            for item in windows
+        ]
+    watched_results = {
+        name: results[name]
+        for name in ("sd50", baseline_name, *arms)
+        if name in results
+    }
+    decision["calibration"] = calibration
+    decision["cross_temperatures"] = cross_temperatures
+    decision["watch_matches"] = watch_match_block(
+        watched_results, watch_ids
+    )
+    decision["adopted_model_form"] = (
+        decision["adopted"]
+        if decision.get("adopted") is not None
+        else baseline_name
+    )
+    return decision
+
+
 def _lambda_diagnostic_block(
     results: Mapping[str, dict],
     configs: Sequence[region_splits.ModelConfig],
@@ -2141,7 +2497,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     Raises:
         ValueError: If ``--bootstrap-draws`` is not positive, the
             report path is invalid, a dump directory resolves inside
-            ``data/v1``, an M48/M48b arm is unknown, a league row is
+            ``data/v1``, an M48/M48b/M48c arm is unknown, a league row is
             tagged cross, or any feature/model/metric step fails
             (propagated).
         KeyError: If a required table column is missing (propagated).
@@ -2172,6 +2528,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     m48b_arms = (
         _parse_m48b_arms(args.m48b_arms) if args.m48b else ()
     )
+    m48c_arms = (
+        _parse_m48c_arms(args.m48c_arms) if args.m48c else ()
+    )
+    watch_ids = [
+        part.strip()
+        for part in str(args.watch_matches).split(",")
+        if part.strip()
+    ]
     tables = load_tables(output_dir, args.version)
     matches_df = tables[0]
     maps_df = tables[1]
@@ -2251,7 +2615,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if (
             name in m48_arms
             or name in m48b_arms
+            or name in m48c_arms
             or (args.m48b and name == "m48_sep_wide")
+            or (args.m48c and name == "m48_sep_wide")
         ):
             config_entry["windows"] = result["_windows"]
         configs_report[name] = config_entry
@@ -2323,6 +2689,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         report["m48b_decision"] = m48b_decision_block(
             results, bootstrap_m48b, m48b_arms
         )
+    adopted_model_form: str | None = None
+    if args.m48c:
+        bootstrap_m48c = bootstrap_block(
+            {
+                name: results[name]
+                for name in ("m48_sep_wide", *m48c_arms)
+            },
+            feature_eval_rows,
+            series_eval_rows,
+            "m48_sep_wide",
+            args.bootstrap_draws,
+            args.seed,
+        )
+        report["bootstrap_m48c"] = bootstrap_m48c
+        m48c_decision = m48c_decision_block(
+            results, bootstrap_m48c, m48c_arms, watch_ids
+        )
+        report["m48c_decision"] = m48c_decision
+        adopted_model_form = m48c_decision["adopted_model_form"]
     if args.lambda_diagnostic:
         report["lambda_diagnostic"] = _lambda_diagnostic_block(
             results, configs, bootstrap, baseline_name
@@ -2348,6 +2733,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         len(series_eval_rows),
         report_path,
     )
+    if adopted_model_form is not None:
+        logger.info(
+            "M48c adopted model form: %s", adopted_model_form
+        )
     return 0
 
 
