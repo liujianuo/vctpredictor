@@ -177,7 +177,9 @@ milestones):
    the right model of a real veto's turn order beyond the Bo5 Grand
    Final change; it inherits the same assumption for the same reason
    (every real Bo3/Bo5 veto note observed to date matches strict
-   alternation except one documented Bo5 outlier).
+   alternation except the Bo5 Grand Final advantage order — the former
+   660386/731401 outlier — which is now modelled via
+   :mod:`utils.veto_format`).
 9. **Exact enumeration is the deterministic sibling of the sampler
    (M39.2), colocated here, not a new module or dataclass set.**
    :func:`enumerate_veto_sequences` walks the *same* fixed action
@@ -366,7 +368,7 @@ class SampledVetoSequence:
     Attributes:
         team_a_id: The stable id of side A (acts first; GF Bo5 order
             A A A B A B).
-        team_b_id: The stable id of side B..
+        team_b_id: The stable id of side B.
         best_of: The veto format (one of :data:`ACTION_SEQUENCES`'s
             keys).
         date: The as-of date the walk used.

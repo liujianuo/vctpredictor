@@ -36,10 +36,10 @@ Design decisions (recorded here, do not re-derive in later milestones):
    (``utils.veto_format.GRAND_FINAL_BO5_ACTORS``), with ``team_a`` as
    A. Alternation matches every real Bo3/Bo5 veto note in the fixture
    suite (``tests/test_veto_fixtures.py``) and in
-   ``data/v1/veto_actions.parquet`` except one Bo5 outlier (match
-   660386, where one team bans twice in a row) — that outlier is a
-   real-world deviation the simulator is not expected to reproduce; it
-   is exactly the kind of gap M26 measures. ``team_a`` is whichever
+   ``data/v1/veto_actions.parquet`` except the Bo5 Grand Final
+   advantage order — the former outlier (match 660386, and likewise
+   731401, where one team bans twice in a row) — which is now modelled
+   via :mod:`utils.veto_format`. ``team_a`` is whichever
    team the caller passes first — the simulator does not know or guess
    who really won a real coin toss.
 3. **Per-format action sequences (7-map pool only)**, taken from the
