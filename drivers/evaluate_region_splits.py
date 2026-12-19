@@ -1,0 +1,1580 @@
+"""Region-split evaluation driver (roadmap M49).
+
+Scores named model configurations on a multi-region corpus with an
+expanding weekly as-of evaluation across 2026, reports map-level and
+known-veto series-level metrics on the within-region, cross-region and
+international splits, and applies the pre-registered region-offset
+prior-SD decision rule.
+
+Design
+------
+- Windows are ``[eval_start + k*refit_days, eval_start +
+  (k+1)*refit_days)`` built by
+  ``evaluation.region_splits.build_windows`` (default start
+  ``2026-04-13``, weekly).
+- Each config's feature matrix is built once over all feature rows
+  (played maps plus unplayed known-veto maps) and reused by every
+  window and every OOF fold.
+- Every window fits the production map recipe: unweighted
+  ``ordinal_logit.fit`` plus an out-of-fold temperature, and reports
+  both the ``ordinal`` and ``temperature`` probability arms.
+- Known-veto series are scored from the valid veto sequence's pick
+  maps then decider, with unplayed sequence positions added as
+  ``is_played=False`` feature rows.
+- Split tags (``event_kind`` and ``pair_kind``) and the subset
+  definitions live in ``evaluation.region_splits``; a league row
+  tagged ``cross`` raises ``ValueError``.
+- The paired match-level bootstrap compares every config against the
+  baseline SD config plus the baseline minus ``sd0``.
+
+Exit codes
+----------
+- ``0`` on success (a one-line summary is logged).
+- Any hard failure raises and propagates (drivers doctrine): missing
+  tables, invalid flags, an invalid report path, a league cross row,
+  a bad feature-matrix shape, or any downstream feature/model/metric
+  error.
+
+Report
+------
+The JSON report is written to
+``<output_dir>/<version>/region_split_evaluation_report.json`` unless
+``--report-path`` is given (which must not end in ``_model.json``: this
+driver writes no model artifacts).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from drivers import evaluate
+from evaluation import harness, region_splits
+from features import elo
+from models import _shared
+from utils import asof, series_paths, splits
+
+logger = logging.getLogger(__name__)
+
+# The default lambda-diagnostic SD and lambda grids (D8).
+_DIAGNOSTIC_SDS = (0.0, 50.0, 200.0)
+_DIAGNOSTIC_LAMBDAS = (0.3, 0.1)
+
+# Reason labels for known-veto series exclusions (D5).
+_EXCLUSION_REASONS = (
+    "no_veto",
+    "sequence_length",
+    "map_mismatch",
+    "score",
+)
+
+# Caveats recorded in every report.
+_CAVEATS = (
+    (
+        "No Kickoff event is in the corpus, so Masters Santiago (the "
+        "first event) cannot be evaluated."
+    ),
+    "M45, M43.5, M46 and M46.5 were not built for this harness.",
+    (
+        "Known-veto series scores are optimistic compared with "
+        "production because the real maps are known; the full veto "
+        "chain is deferred to M50b or later."
+    ),
+    (
+        "There is no untouched 2026 holdout once the SD is selected on "
+        "all of 2026; 2027 events are the true out-of-sample test."
+    ),
+    (
+        "team_league_regions uses each team's 2026 league region from "
+        "the whole table (static membership)."
+    ),
+)
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse the evaluate_region_splits.py command line.
+
+    Args:
+        argv: The argument list to parse; ``None`` (default) uses
+            ``sys.argv[1:]``. Passed explicitly so tests can exercise
+            the flags without touching ``sys.argv``.
+
+    Returns:
+        An ``argparse.Namespace`` with ``version`` (str, default
+        ``"world2026"``), ``output_dir`` (str, default ``"data"``),
+        ``eval_start`` (str, default ``"2026-04-13"``), ``eval_end``
+        (str or ``None``), ``refit_days`` (int, default 7), ``sd_grid``
+        (str, default ``"0,12.5,25,50,100,200,400"``), ``baseline_sd``
+        (float, default 50.0), ``lambda_diagnostic`` (bool),
+        ``no_series`` (bool), ``max_windows`` (int or ``None``),
+        ``bootstrap_draws`` (int, default 2000), ``seed`` (int,
+        default 0) and ``report_path`` (str or ``None``).
+
+    Raises:
+        SystemExit: On invalid argparse input (unknown flag,
+            non-numeric ``--sd-grid``/``--baseline-sd``, a baseline SD
+            absent from the SD grid, non-integer numeric flags, or
+            ``--report-path`` ending in ``_model.json``).
+    """
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run the M49 region-split evaluation harness and write a "
+            "JSON report."
+        )
+    )
+    parser.add_argument(
+        "--version",
+        default="world2026",
+        help="input subdirectory name under --output-dir "
+        "(default: world2026)",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default="data",
+        help="parent directory the version subdirectory lives under "
+        "(default: data)",
+    )
+    parser.add_argument(
+        "--eval-start",
+        default=region_splits.DEFAULT_EVAL_START,
+        help="first window start date (default: 2026-04-13)",
+    )
+    parser.add_argument(
+        "--eval-end",
+        default=None,
+        help="optional exclusive upper bound date on the windows",
+    )
+    parser.add_argument(
+        "--refit-days",
+        type=int,
+        default=region_splits.DEFAULT_REFIT_DAYS,
+        help="window length in days (default: 7)",
+    )
+    parser.add_argument(
+        "--sd-grid",
+        default="0,12.5,25,50,100,200,400",
+        help="comma-separated prior-SD grid (default: "
+        "0,12.5,25,50,100,200,400)",
+    )
+    parser.add_argument(
+        "--baseline-sd",
+        type=float,
+        default=50.0,
+        help="baseline prior SD (default: 50.0)",
+    )
+    parser.add_argument(
+        "--lambda-diagnostic",
+        action="store_true",
+        help="also run the SD x l2_lambda diagnostic configs",
+    )
+    parser.add_argument(
+        "--no-series",
+        action="store_true",
+        help="skip the known-veto series evaluation",
+    )
+    parser.add_argument(
+        "--max-windows",
+        type=int,
+        default=None,
+        help="keep only the first N windows (for smoke runs)",
+    )
+    parser.add_argument(
+        "--bootstrap-draws",
+        type=int,
+        default=2000,
+        help="bootstrap draw count (default: 2000)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="bootstrap RNG seed (default: 0)",
+    )
+    parser.add_argument(
+        "--report-path",
+        default=None,
+        help=(
+            "output JSON report path (default: "
+            "<output-dir>/<version>/region_split_evaluation_report.json; "
+            "must not end in _model.json)"
+        ),
+    )
+    args = parser.parse_args(argv)
+    try:
+        grid = _parse_sd_grid(args.sd_grid)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not any(
+        abs(float(args.baseline_sd) - sd) <= 1e-12 for sd in grid
+    ):
+        parser.error(
+            f"--baseline-sd {args.baseline_sd} is not in --sd-grid "
+            f"{args.sd_grid!r}"
+        )
+    if args.max_windows is not None and args.max_windows < 1:
+        parser.error("--max-windows must be at least 1")
+    if args.report_path is not None and Path(
+        args.report_path
+    ).name.endswith("_model.json"):
+        parser.error(
+            "--report-path must not end in '_model.json' (this "
+            "driver writes no model artifacts)"
+        )
+    return args
+
+
+def _parse_sd_grid(text: str) -> tuple[float, ...]:
+    """Parse a comma-separated prior-SD grid string.
+
+    Args:
+        text: The raw comma-separated string (e.g.
+            ``"0,12.5,50"``).
+
+    Returns:
+        A tuple of floats in the given order.
+
+    Raises:
+        ValueError: If the string is empty or any item is not a finite
+            number.
+    """
+    parts = [part.strip() for part in text.split(",")]
+    if not parts or any(part == "" for part in parts):
+        raise ValueError("--sd-grid must be a comma-separated number list")
+    values: list[float] = []
+    for part in parts:
+        try:
+            value = float(part)
+        except ValueError as exc:
+            raise ValueError(
+                f"--sd-grid item {part!r} is not a number"
+            ) from exc
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError(
+                f"--sd-grid item {part!r} must be finite and >= 0"
+            )
+        values.append(value)
+    return tuple(values)
+
+
+def load_tables(
+    output_dir: Path, version: str
+) -> tuple[
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.DataFrame,
+]:
+    """Load the five materialised tables the evaluation needs.
+
+    Uses the same loaders as ``drivers.evaluate``, including the
+    identity-re-keyed matches table the feature builders require.
+
+    Args:
+        output_dir: The parent directory the version subdirectory
+            lives under.
+        version: The dataset version subdirectory name.
+
+    Returns:
+        A ``(matches_df, maps_df, labels_df, player_map_stats_df,
+        veto_df)`` 5-tuple.
+
+    Raises:
+        FileNotFoundError: If any table is missing (propagated from
+            the ``drivers.evaluate`` loaders).
+        ValueError / KeyError: On a stale or malformed identity table
+            or a missing table column (propagated).
+    """
+    matches_df = evaluate.load_feature_matches_table(output_dir, version)
+    maps_df = evaluate.load_maps_table(output_dir, version)
+    labels_df = evaluate.load_labels_table(output_dir, version)
+    pms_df = evaluate.load_player_map_stats_table(output_dir, version)
+    veto_df = evaluate.load_veto_actions_table(output_dir, version)
+    return matches_df, maps_df, labels_df, pms_df, veto_df
+
+
+def _parse_best_of(best_of: str) -> int:
+    """Parse a ``"Bo<N>"`` string into a positive odd map count.
+
+    Args:
+        best_of: The series-length string (e.g. ``"Bo3"``).
+
+    Returns:
+        The map count as an ``int``.
+
+    Raises:
+        ValueError: If the string is not of the form ``"Bo<N>"`` with
+            ``N`` a positive odd integer.
+    """
+    if not isinstance(best_of, str) or not best_of.startswith("Bo"):
+        raise ValueError(f"invalid best_of value {best_of!r}")
+    digits = best_of[2:]
+    if not digits.isdigit():
+        raise ValueError(f"invalid best_of value {best_of!r}")
+    value = int(digits)
+    if value < 1 or value % 2 == 0:
+        raise ValueError(
+            f"best_of must be a positive odd map count, got {best_of!r}"
+        )
+    return value
+
+
+def _match_metadata(
+    matches_df: pd.DataFrame,
+) -> tuple[dict[object, str], dict[object, str]]:
+    """Build per-match event-name and event-kind lookup dicts.
+
+    Args:
+        matches_df: The materialised matches table (needs
+            ``match_id``, ``event_name`` and optionally ``region``).
+
+    Returns:
+        An ``(event_by_match, event_kind_by_match)`` pair of dicts
+        keyed by ``match_id``; event kind is ``"international"`` when
+        the match ``region`` equals ``"international"``, else
+        ``"league"``.
+
+    Raises:
+        KeyError: If ``match_id`` or ``event_name`` is missing.
+    """
+    has_region = "region" in matches_df.columns
+    event_by_match: dict[object, str] = {}
+    kind_by_match: dict[object, str] = {}
+    for row in matches_df.itertuples(index=False):
+        event_by_match[row.match_id] = row.event_name
+        region = row.region if has_region else None
+        if has_region and not pd.isna(region) and (
+            region == "international"
+        ):
+            kind_by_match[row.match_id] = "international"
+        else:
+            kind_by_match[row.match_id] = "league"
+    return event_by_match, kind_by_match
+
+
+def _empty_exclusions() -> dict:
+    """Return the zeroed series-exclusion structure.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A dict mapping each reason in :data:`_EXCLUSION_REASONS` to
+        ``{"count": 0, "match_ids": []}``.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        reason: {"count": 0, "match_ids": []}
+        for reason in _EXCLUSION_REASONS
+    }
+
+
+def build_feature_rows(
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    labels_df: pd.DataFrame,
+    veto_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """Assemble map feature rows and known-veto series rows (D5/D6).
+
+    Played rows come from ``evaluation.harness.build_held_out_maps``
+    with a synthetic all-``"train"`` splits frame, then each row is
+    tagged with ``is_played=True``, ``event_name``, ``event_kind`` and
+    ``pair_kind``. Every match is checked against its veto rows: the
+    sequence is the ``pick`` rows in ``step_index`` order followed by
+    the single decider; its length must equal ``best_of``, the played
+    map names (ordered by ``map_index``) must equal its prefix, and
+    the series score must be a legal terminal scoreline with
+    ``n_played == team1_score + team2_score``. Valid matches yield a
+    series row and unplayed sequence positions become feature rows
+    with ``is_played=False``, ``map_index`` equal to the sequence
+    position and ``outcome_ordinal = -1``. Invalid matches are
+    excluded from series only (their played rows remain) and counted
+    by reason.
+
+    Args:
+        matches_df: The materialised matches table.
+        maps_df: The materialised maps table.
+        labels_df: The materialised labels table.
+        veto_df: The materialised veto_actions table (needs
+            ``match_id``, ``step_index``, ``action`` and ``map_name``).
+
+    Returns:
+        A ``(feature_rows, series_rows, exclusions)`` 3-tuple.
+        ``feature_rows`` has :data:`FEATURE_ROW_COLUMNS`,
+        ``series_rows`` has :data:`SERIES_ROW_COLUMNS`, and
+        ``exclusions`` maps each reason to ``{"count", "match_ids"}``.
+
+    Raises:
+        ValueError: If any league row is tagged ``cross``; if a
+            ``best_of`` value is malformed; or if the played-map
+            table is empty (propagated from the harness).
+        KeyError: If a required table column is missing (propagated
+            from the harness or pandas).
+    """
+    split_rows = matches_df[["match_id", "date"]].copy()
+    split_rows["split"] = "train"
+    split_rows = split_rows[list(splits.SPLITS_COLUMNS)].astype(
+        splits.SPLITS_DTYPES
+    )
+    played = harness.build_held_out_maps(
+        matches_df, maps_df, labels_df, split_rows, split="train"
+    )
+    event_by_match, kind_by_match = _match_metadata(matches_df)
+    pair_regions = elo.team_league_regions(matches_df)
+    played = played.copy()
+    played["is_played"] = True
+    played["event_name"] = played["match_id"].map(event_by_match)
+    played["event_kind"] = played["match_id"].map(kind_by_match)
+    played["pair_kind"] = region_splits.tag_pair_kind(
+        played["team1_id"], played["team2_id"], pair_regions
+    )
+    league_cross = (
+        (played["event_kind"] == "league")
+        & (played["pair_kind"] == "cross")
+    )
+    if bool(league_cross.any()):
+        offending = played.loc[
+            league_cross, "match_id"
+        ].unique().tolist()
+        raise ValueError(
+            "league row tagged cross (D6 invariant violated) for "
+            f"match ids {offending[:5]}"
+        )
+    info: dict[object, object] = {}
+    for row in matches_df.itertuples(index=False):
+        info[row.match_id] = row
+    veto_groups: dict[object, pd.DataFrame] = {}
+    if len(veto_df) > 0:
+        for match_id, group in veto_df.groupby("match_id", sort=False):
+            veto_groups[match_id] = group
+    exclusions = _empty_exclusions()
+    series_rows: list[dict] = []
+    unplayed_rows: list[dict] = []
+    for match_id, group in played.groupby("match_id", sort=False):
+        group = group.sort_values("map_index")
+        played_names = group["map_name"].tolist()
+        n_played = len(played_names)
+        match_row = info[match_id]
+        best_of_int = _parse_best_of(match_row.best_of)
+        veto_group = veto_groups.get(match_id)
+        if veto_group is None or len(veto_group) == 0:
+            _record_exclusion(exclusions, "no_veto", match_id)
+            continue
+        picks = (
+            veto_group.loc[veto_group["action"] == "pick"]
+            .sort_values("step_index")["map_name"]
+            .tolist()
+        )
+        deciders = veto_group.loc[
+            veto_group["action"] == "decider", "map_name"
+        ].tolist()
+        if len(deciders) == 0:
+            _record_exclusion(exclusions, "no_veto", match_id)
+            continue
+        if len(deciders) > 1:
+            _record_exclusion(exclusions, "sequence_length", match_id)
+            continue
+        sequence = picks + [deciders[0]]
+        if len(sequence) != best_of_int:
+            _record_exclusion(exclusions, "sequence_length", match_id)
+            continue
+        if played_names != sequence[:n_played]:
+            _record_exclusion(exclusions, "map_mismatch", match_id)
+            continue
+        raw_t1 = match_row.team1_score
+        raw_t2 = match_row.team2_score
+        if pd.isna(raw_t1) or pd.isna(raw_t2):
+            _record_exclusion(exclusions, "score", match_id)
+            continue
+        score1 = int(raw_t1)
+        score2 = int(raw_t2)
+        order = series_paths.series_outcome_order(best_of_int)
+        if (score1, score2) not in order or n_played != (
+            score1 + score2
+        ):
+            _record_exclusion(exclusions, "score", match_id)
+            continue
+        true_index = order.index((score1, score2))
+        series_rows.append(
+            {
+                "match_id": match_id,
+                "date": match_row.date,
+                "best_of": best_of_int,
+                "true_index": int(true_index),
+                "event_name": event_by_match[match_id],
+                "event_kind": kind_by_match[match_id],
+                "pair_kind": group["pair_kind"].iloc[0],
+            }
+        )
+        for position in range(n_played, best_of_int):
+            unplayed_rows.append(
+                {
+                    "match_id": match_id,
+                    "map_index": int(position),
+                    "date": match_row.date,
+                    "team1_id": match_row.team1_id,
+                    "team2_id": match_row.team2_id,
+                    "map_name": sequence[position],
+                    "outcome_ordinal": -1,
+                    "is_played": False,
+                    "event_name": event_by_match[match_id],
+                    "event_kind": kind_by_match[match_id],
+                    "pair_kind": group["pair_kind"].iloc[0],
+                }
+            )
+    unplayed_df = pd.DataFrame(
+        unplayed_rows, columns=list(region_splits.FEATURE_ROW_COLUMNS)
+    )
+    played_out = played[list(region_splits.FEATURE_ROW_COLUMNS)]
+    feature_rows = pd.concat(
+        [played_out, unplayed_df], ignore_index=True
+    )
+    feature_rows["map_index"] = feature_rows["map_index"].astype(int)
+    feature_rows["outcome_ordinal"] = feature_rows[
+        "outcome_ordinal"
+    ].astype(int)
+    feature_rows["is_played"] = feature_rows["is_played"].astype(bool)
+    series_out = pd.DataFrame(
+        series_rows, columns=list(region_splits.SERIES_ROW_COLUMNS)
+    )
+    league_cross_final = (
+        (feature_rows["event_kind"] == "league")
+        & (feature_rows["pair_kind"] == "cross")
+    )
+    if bool(league_cross_final.any()):
+        offending = feature_rows.loc[
+            league_cross_final, "match_id"
+        ].unique().tolist()
+        raise ValueError(
+            "league row tagged cross (D6 invariant violated) for "
+            f"match ids {offending[:5]}"
+        )
+    return feature_rows, series_out, exclusions
+
+
+def _record_exclusion(
+    exclusions: dict, reason: str, match_id: object
+) -> None:
+    """Increment one exclusion bucket and append the match id.
+
+    Args:
+        exclusions: The exclusion dict built by
+            :func:`_empty_exclusions`; mutated in place.
+        reason: One of :data:`_EXCLUSION_REASONS`.
+        match_id: The excluded match id.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        KeyError: If ``reason`` is not a known exclusion reason.
+    """
+    bucket = exclusions[reason]
+    bucket["count"] = int(bucket["count"]) + 1
+    bucket["match_ids"].append(match_id)
+
+
+def config_name(sd: float, l2_lambda: float = 1.0) -> str:
+    """Return the canonical config name for one SD/lambda pair.
+
+    Args:
+        sd: The region-offset prior SD.
+        l2_lambda: The L2 regularization strength (default 1.0).
+
+    Returns:
+        ``f"sd{sd:g}"`` when ``l2_lambda == 1.0``, else
+        ``f"sd{sd:g}_l{l2_lambda:g}"``.
+    """
+    base = f"sd{float(sd):g}"
+    if float(l2_lambda) == 1.0:
+        return base
+    return f"{base}_l{float(l2_lambda):g}"
+
+
+def make_sd_config(
+    sd: float,
+    l2_lambda: float,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    pms_df: pd.DataFrame,
+) -> region_splits.ModelConfig:
+    """Build the prior-SD model configuration preset.
+
+    M48 and M48b add their own presets next to this one (a feature
+    function plus a name) without changing the harness.
+
+    Args:
+        sd: The region-offset prior SD passed to
+            ``models._shared.build_feature_matrix``.
+        l2_lambda: The L2 regularization strength.
+        matches_df: The materialised matches table.
+        maps_df: The materialised maps table.
+        pms_df: The materialised player_map_stats table.
+
+    Returns:
+        A :class:`evaluation.region_splits.ModelConfig` whose
+        ``feature_fn`` calls the batched
+        ``build_feature_matrix(..., region_offset_prior_sd=sd)`` and
+        whose ``meta`` records both hyperparameters.
+
+    Raises:
+        Nothing directly; feature_fn propagates
+        ``build_feature_matrix``'s errors when called.
+    """
+
+    def feature_fn(rows: pd.DataFrame) -> np.ndarray:
+        """Build the ``(n, 13)`` as-of design matrix for ``rows``.
+
+        Args:
+            rows: The feature-row table.
+
+        Returns:
+            The raw ``(n, 13)`` float design matrix.
+
+        Raises:
+            KeyError / ValueError / ConfigError: Propagated from
+                ``models._shared.build_feature_matrix``.
+        """
+        return _shared.build_feature_matrix(
+            rows,
+            matches_df,
+            maps_df,
+            pms_df,
+            region_offset_prior_sd=sd,
+        )
+
+    return region_splits.ModelConfig(
+        name=config_name(sd, l2_lambda),
+        feature_fn=feature_fn,
+        l2_lambda=float(l2_lambda),
+        meta={
+            "region_offset_prior_sd": float(sd),
+            "l2_lambda": float(l2_lambda),
+        },
+    )
+
+
+def build_configs(
+    args: argparse.Namespace, tables: tuple
+) -> list[region_splits.ModelConfig]:
+    """Build the SD-grid configs plus optional lambda diagnostics.
+
+    Args:
+        args: The parsed CLI namespace (uses ``sd_grid`` and
+            ``lambda_diagnostic``).
+        tables: The 5-tuple from :func:`load_tables`.
+
+    Returns:
+        The list of :class:`evaluation.region_splits.ModelConfig`
+        presets: one per SD-grid entry at ``l2_lambda = 1.0``, plus
+        the D8 diagnostic configs (SD in ``{0, 50, 200}`` times
+        ``l2_lambda`` in ``{0.3, 0.1}``) when
+        ``--lambda-diagnostic`` is set.
+
+    Raises:
+        ValueError: If ``--sd-grid`` is malformed (propagated from
+            :func:`_parse_sd_grid`).
+    """
+    matches_df, maps_df, _labels_df, pms_df, _veto_df = tables
+    grid = _parse_sd_grid(args.sd_grid)
+    configs = [
+        make_sd_config(sd, 1.0, matches_df, maps_df, pms_df)
+        for sd in grid
+    ]
+    if args.lambda_diagnostic:
+        for sd in _DIAGNOSTIC_SDS:
+            for l2_lambda in _DIAGNOSTIC_LAMBDAS:
+                configs.append(
+                    make_sd_config(
+                        sd, l2_lambda, matches_df, maps_df, pms_df
+                    )
+                )
+    return configs
+
+
+def _window_mask(
+    parsed_dates: pd.Series, windows: Sequence[region_splits.EvalWindow]
+) -> np.ndarray:
+    """Return a boolean mask of rows dated inside any window.
+
+    Args:
+        parsed_dates: The parsed date Series (from
+            ``utils.asof.parse_date_column``).
+        windows: The evaluation windows.
+
+    Returns:
+        A boolean numpy array aligned to ``parsed_dates``, true when
+        the date falls in ``[start, end)`` of at least one window.
+
+    Raises:
+        Nothing (total for aligned inputs).
+    """
+    mask = np.zeros(len(parsed_dates), dtype=bool)
+    for window in windows:
+        mask |= (
+            (parsed_dates >= window.start)
+            & (parsed_dates < window.end)
+        ).to_numpy()
+    return mask
+
+
+def _subset_counts(frame: pd.DataFrame, count_key: str) -> dict:
+    """Count rows and matches for every named subset in ``SUBSETS``.
+
+    Args:
+        frame: The row table to count (needs ``match_id`` and the
+            subset tag columns).
+        count_key: The row-count key name (``"n_maps"`` or
+            ``"n_series"``).
+
+    Returns:
+        A dict mapping each subset name in
+        ``evaluation.region_splits.SUBSETS`` to
+        ``{count_key: int, "n_matches": int}``.
+
+    Raises:
+        ValueError: If a subset name is unknown (cannot occur for the
+            constant names).
+    """
+    out: dict = {}
+    for subset in region_splits.SUBSETS:
+        mask = region_splits.subset_mask(frame, subset)
+        n_rows = int(mask.sum())
+        n_matches = (
+            int(frame.loc[mask, "match_id"].nunique())
+            if n_rows > 0
+            else 0
+        )
+        out[subset] = {count_key: n_rows, "n_matches": n_matches}
+    return out
+
+
+def _delta(value: float | None, base: float | None) -> float | None:
+    """Return ``value - base`` or ``None`` when either side is None.
+
+    Args:
+        value: The candidate metric value.
+        base: The baseline metric value.
+
+    Returns:
+        The float difference, or ``None`` if either input is ``None``.
+
+    Raises:
+        Nothing.
+    """
+    if value is None or base is None:
+        return None
+    return float(value) - float(base)
+
+
+def _align_map_predictions(
+    predictions: pd.DataFrame, eval_map_rows: pd.DataFrame
+) -> pd.DataFrame:
+    """Align map predictions to the canonical eval-row order.
+
+    Args:
+        predictions: The full predictions table from
+            ``run_rolling_evaluation`` (played and unplayed rows).
+        eval_map_rows: The played eval rows in canonical order.
+
+    Returns:
+        ``eval_map_rows`` with the eight probability columns
+        (``ord_p0..3``, ``tmp_p0..3``) attached.
+
+    Raises:
+        ValueError: If a played eval row has no matching prediction or
+            the merged row count differs from ``len(eval_map_rows)``.
+        KeyError: If a required column is missing.
+    """
+    prob_columns = [
+        *(f"ord_p{i}" for i in range(4)),
+        *(f"tmp_p{i}" for i in range(4)),
+    ]
+    played_preds = predictions.loc[
+        predictions["is_played"].to_numpy(dtype=bool),
+        ["match_id", "map_index", *prob_columns],
+    ]
+    merged = eval_map_rows.merge(
+        played_preds,
+        on=["match_id", "map_index"],
+        how="left",
+        validate="one_to_one",
+    )
+    if len(merged) != len(eval_map_rows):
+        raise ValueError(
+            "played prediction alignment changed the row count: "
+            f"{len(merged)} != {len(eval_map_rows)}"
+        )
+    if bool(merged[prob_columns].isna().any().any()):
+        raise ValueError(
+            "some played eval rows have no matching map prediction"
+        )
+    return merged
+
+
+def evaluate_config(
+    config: region_splits.ModelConfig,
+    feature_rows: pd.DataFrame,
+    series_rows: pd.DataFrame,
+    train_matches_df: pd.DataFrame,
+    windows: Sequence[region_splits.EvalWindow],
+    with_series: bool,
+) -> dict:
+    """Evaluate one config over all windows, splits and levels.
+
+    Scores both probability kinds at map level on every subset in
+    ``SUBSETS``, at series level (known-veto series) on the same
+    subsets when ``with_series`` is true, and reports the temperature
+    arm's per-international-event ``all`` and ``cross`` map metrics.
+    Also returns the per-row loss arrays used by the paired bootstrap.
+
+    Args:
+        config: The config preset to score.
+        feature_rows: The full feature-row table (training rows plus
+            eval rows).
+        series_rows: The known-veto series rows to score (already
+            restricted to the eval windows; may be empty).
+        train_matches_df: The match table used to build each window's
+            training matches.
+        windows: The evaluation windows.
+        with_series: Whether to score the series level.
+
+    Returns:
+        A dict with ``meta``, ``l2_lambda``, ``feature_seconds``,
+        ``fit_seconds_total``, ``temperatures``, ``map`` (kind ->
+        subset -> metrics), ``series`` (kind -> subset -> metrics),
+        ``per_event`` (event -> ``{"all", "cross"}``), plus the
+        in-memory-only keys ``_windows`` and ``_row_losses``.
+
+    Raises:
+        ValueError: If predictions cannot be aligned or any metric /
+            feature step fails (propagated from
+            ``evaluation.region_splits``).
+        KeyError: If a required column is missing.
+    """
+    run = region_splits.run_rolling_evaluation(
+        feature_rows, train_matches_df, windows, config
+    )
+    predictions = run["predictions"]
+    parsed_dates = asof.parse_date_column(feature_rows["date"])
+    in_window = _window_mask(parsed_dates, windows)
+    is_played = feature_rows["is_played"].to_numpy(dtype=bool)
+    eval_map_rows = feature_rows[is_played & in_window].reset_index(
+        drop=True
+    )
+    merged = _align_map_predictions(predictions, eval_map_rows)
+    y_values = merged["outcome_ordinal"].to_numpy(dtype=int)
+    match_ids = merged["match_id"].to_numpy()
+    map_block: dict = {}
+    prob_by_kind: dict = {}
+    for kind in region_splits.PROB_KINDS:
+        prefix = "ord" if kind == "ordinal" else "tmp"
+        prob_columns = [f"{prefix}_p{i}" for i in range(4)]
+        probs = merged[prob_columns].to_numpy(dtype=float)
+        prob_by_kind[kind] = probs
+        per_subset: dict = {}
+        for subset in region_splits.SUBSETS:
+            mask = region_splits.subset_mask(merged, subset)
+            per_subset[subset] = region_splits.map_metrics(
+                probs[mask], y_values[mask], match_ids[mask]
+            )
+        map_block[kind] = per_subset
+    events = sorted(
+        merged.loc[
+            merged["event_kind"] == "international", "event_name"
+        ].unique().tolist()
+    )
+    temp_probs = prob_by_kind["temperature"]
+    per_event: dict = {}
+    for event in events:
+        event_mask = region_splits.subset_mask(
+            merged, f"event:{event}"
+        )
+        cross_mask = event_mask & (
+            merged["pair_kind"].to_numpy() == "cross"
+        )
+        per_event[event] = {
+            "all": region_splits.map_metrics(
+                temp_probs[event_mask],
+                y_values[event_mask],
+                match_ids[event_mask],
+            ),
+            "cross": region_splits.map_metrics(
+                temp_probs[cross_mask],
+                y_values[cross_mask],
+                match_ids[cross_mask],
+            ),
+        }
+    series_block: dict = {}
+    series_temp_df = pd.DataFrame(
+        columns=[
+            "match_id",
+            "best_of",
+            "true_index",
+            "p_a_series",
+            "probs",
+        ]
+    )
+    for kind in region_splits.PROB_KINDS:
+        if with_series and len(series_rows) > 0:
+            series_preds = region_splits.build_series_predictions(
+                predictions, series_rows, kind
+            )
+            filtered_rows = series_rows[
+                series_rows["match_id"].isin(series_preds["match_id"])
+            ].reset_index(drop=True)
+            if (
+                filtered_rows["match_id"].tolist()
+                != series_preds["match_id"].tolist()
+            ):
+                raise ValueError(
+                    "series prediction rows are not aligned to "
+                    "series_rows order"
+                )
+            if kind == "temperature":
+                series_temp_df = series_preds
+        else:
+            series_preds = pd.DataFrame(
+                columns=[
+                    "match_id",
+                    "best_of",
+                    "true_index",
+                    "p_a_series",
+                    "probs",
+                ]
+            )
+            filtered_rows = series_rows.iloc[0:0].reset_index(
+                drop=True
+            )
+        per_subset: dict = {}
+        for subset in region_splits.SUBSETS:
+            if len(filtered_rows) == 0:
+                mask = np.zeros(0, dtype=bool)
+            else:
+                mask = region_splits.subset_mask(
+                    filtered_rows, subset
+                )
+            per_subset[subset] = region_splits.series_metrics(
+                series_preds.loc[mask].reset_index(drop=True)
+            )
+        series_block[kind] = per_subset
+    row_losses = {
+        "map": region_splits.map_row_losses(
+            temp_probs, y_values
+        ),
+        "series": region_splits.series_row_losses(series_temp_df),
+    }
+    windows_out = run["windows"]
+    fit_seconds_total = float(
+        sum(
+            float(item["fit_seconds"])
+            for item in windows_out
+        )
+    )
+    return {
+        "meta": dict(config.meta),
+        "l2_lambda": float(config.l2_lambda),
+        "feature_seconds": float(run["feature_seconds"]),
+        "fit_seconds_total": fit_seconds_total,
+        "temperatures": [
+            float(item["temperature"]) for item in windows_out
+        ],
+        "map": map_block,
+        "series": series_block,
+        "per_event": per_event,
+        "_windows": windows_out,
+        "_row_losses": row_losses,
+    }
+
+
+def bootstrap_block(
+    results: Mapping[str, dict],
+    feature_eval_rows: pd.DataFrame,
+    series_eval_rows: pd.DataFrame,
+    baseline_name: str,
+    draws: int,
+    seed: int,
+) -> dict:
+    """Build the paired, match-level bootstrap block (D10).
+
+    Comparisons are every config minus ``baseline_name`` plus
+    ``<baseline>_minus_sd0`` when ``sd0`` is among the results. Each
+    ``(subset, level)`` cell reuses one draw matrix (common random
+    numbers) with seed ``seed + position + (1000 for series)``, where
+    ``position`` is the subset's index in ``BOOTSTRAP_SUBSETS``.
+
+    Args:
+        results: Mapping config name -> :func:`evaluate_config`
+            result (must carry ``_row_losses`` aligned to the eval
+            row tables).
+        feature_eval_rows: The played eval map rows in canonical
+            order.
+        series_eval_rows: The series eval rows in canonical order.
+        baseline_name: The baseline config name.
+        draws: The bootstrap draw count.
+        seed: The base RNG seed.
+
+    Returns:
+        A dict ``{comparison_label: {"map": {subset: metrics},
+        "series": {subset: metrics}}}`` where each cell holds
+        ``n_rows``, ``n_clusters``, ``n_draws`` and one bootstrap
+        result dict per metric (``null`` fields when the subset is
+        empty).
+
+    Raises:
+        ValueError: If ``draws`` is not positive or row-loss arrays
+            are misaligned (propagated from
+            ``evaluation.region_splits``).
+        KeyError: If a comparison references a missing result.
+    """
+    comparisons: dict[str, tuple[str, str]] = {}
+    for name in results:
+        if name != baseline_name:
+            comparisons[f"{name}_minus_{baseline_name}"] = (
+                name,
+                baseline_name,
+            )
+    if "sd0" in results and baseline_name != "sd0":
+        comparisons[f"{baseline_name}_minus_sd0"] = (
+            baseline_name,
+            "sd0",
+        )
+    bootstrap: dict = {
+        label: {"map": {}, "series": {}}
+        for label in comparisons
+    }
+    level_specs = (
+        (
+            "map",
+            feature_eval_rows,
+            ("map_log_loss", "map_rps", "map_binary_log_loss"),
+            0,
+        ),
+        (
+            "series",
+            series_eval_rows,
+            ("series_log_loss", "series_rps"),
+            1000,
+        ),
+    )
+    for level, frame, metric_names, seed_offset in level_specs:
+        for position, subset in enumerate(
+            region_splits.BOOTSTRAP_SUBSETS
+        ):
+            if len(frame) > 0:
+                subset_bool = region_splits.subset_mask(frame, subset)
+                match_ids = frame.loc[
+                    subset_bool, "match_id"
+                ].to_numpy()
+                n_rows = int(subset_bool.sum())
+            else:
+                subset_bool = np.zeros(0, dtype=bool)
+                match_ids = np.zeros(0, dtype=object)
+                n_rows = 0
+            if n_rows == 0:
+                for label in comparisons:
+                    entry: dict = {
+                        "n_rows": 0,
+                        "n_clusters": 0,
+                        "n_draws": int(draws),
+                    }
+                    for metric in metric_names:
+                        entry[metric] = {
+                            "point": None,
+                            "mean": None,
+                            "ci95_low": None,
+                            "ci95_high": None,
+                            "p_delta_lt_0": None,
+                        }
+                    bootstrap[label][level][subset] = entry
+                continue
+            inverse, counts, idx = (
+                region_splits.make_cluster_draws(
+                    match_ids,
+                    draws,
+                    int(seed) + seed_offset + position,
+                )
+            )
+            for label, (name_a, name_b) in comparisons.items():
+                entry = {
+                    "n_rows": n_rows,
+                    "n_clusters": len(counts),
+                    "n_draws": int(draws),
+                }
+                for metric in metric_names:
+                    losses_a = results[name_a]["_row_losses"][level][
+                        metric
+                    ]
+                    losses_b = results[name_b]["_row_losses"][level][
+                        metric
+                    ]
+                    entry[metric] = (
+                        region_splits.paired_bootstrap_delta(
+                            losses_a[subset_bool],
+                            losses_b[subset_bool],
+                            inverse,
+                            counts,
+                            idx,
+                        )
+                    )
+                bootstrap[label][level][subset] = entry
+    return bootstrap
+
+
+def sd_decision_block(
+    results: Mapping[str, dict],
+    bootstrap: Mapping[str, dict],
+    args: argparse.Namespace,
+) -> dict:
+    """Assemble the D7 prior-SD decision block.
+
+    Uses only the ``l2_lambda = 1.0`` SD-grid configs. Builds the
+    cross-region temperature log loss per SD, the bootstrap delta dict
+    vs the baseline, per-international-event cross point deltas, the
+    within-region log loss delta and the cross-region RPS delta, calls
+    ``evaluation.region_splits.decide_prior_sd``, and adds the
+    leave-one-event-out stability view and the ``sd50 - sd0`` sanity
+    anchor.
+
+    Args:
+        results: Mapping config name -> :func:`evaluate_config`
+            result.
+        bootstrap: The block from :func:`bootstrap_block`.
+        args: The parsed CLI namespace (uses ``sd_grid`` and
+            ``baseline_sd``).
+
+    Returns:
+        The decision dict from ``decide_prior_sd`` plus
+        ``baseline_sd``, ``leave_one_event_out`` and (when available)
+        ``sanity_anchor``. If no cross-region rows exist, returns a
+        ``None``-valued block with reason ``"no_cross_region_rows"``.
+
+    Raises:
+        ValueError: If the baseline config/metrics are missing
+            (propagated from ``decide_prior_sd`` or explicit).
+        KeyError: If a required result key is missing.
+    """
+    grid = _parse_sd_grid(args.sd_grid)
+    baseline_sd = float(args.baseline_sd)
+    baseline_name = config_name(baseline_sd)
+    baseline = results[baseline_name]
+    baseline_map = baseline["map"]["temperature"]
+    events = sorted(baseline["per_event"].keys())
+    cross_ll: dict[float, float | None] = {}
+    within_delta: dict[float, float | None] = {}
+    cross_rps_delta: dict[float, float | None] = {}
+    event_cross_delta: dict[float, dict[str, float | None]] = {}
+    bootstrap_vs_50: dict[float, dict] = {}
+    for sd in grid:
+        sd_key = float(sd)
+        name = config_name(sd_key)
+        res = results[name]
+        map_temp = res["map"]["temperature"]
+        cross_ll[sd_key] = map_temp["cross_region"]["log_loss"]
+        within_delta[sd_key] = _delta(
+            map_temp["within_region"]["log_loss"],
+            baseline_map["within_region"]["log_loss"],
+        )
+        cross_rps_delta[sd_key] = _delta(
+            map_temp["cross_region"]["rps"],
+            baseline_map["cross_region"]["rps"],
+        )
+        event_deltas: dict[str, float | None] = {}
+        for event in events:
+            event_deltas[event] = _delta(
+                res["per_event"][event]["cross"]["log_loss"],
+                baseline["per_event"][event]["cross"]["log_loss"],
+            )
+        event_cross_delta[sd_key] = event_deltas
+        if name != baseline_name:
+            label = f"{name}_minus_{baseline_name}"
+            bootstrap_vs_50[sd_key] = (
+                bootstrap.get(label, {})
+                .get("map", {})
+                .get("cross_region", {})
+                .get("map_log_loss", {})
+            )
+    if any(value is None for value in cross_ll.values()):
+        check_names = (
+            "different_from_baseline",
+            "cross_ci95_high_lt_0",
+            "event_cross_point_le_0",
+            "within_region_delta_le_tolerance",
+            "cross_rps_delta_le_0",
+        )
+        return {
+            "baseline_sd": baseline_sd,
+            "best_observed_sd": None,
+            "recommended_sd": baseline_sd,
+            "change_default": False,
+            "checks": {
+                name: {"value": None, "pass": False}
+                for name in check_names
+            },
+            "reason": "no_cross_region_rows",
+            "leave_one_event_out": {},
+        }
+    leave_one_event_out: dict[str, float | None] = {}
+    for event in events:
+        event_values: dict[float, float] = {}
+        for sd in grid:
+            sd_key = float(sd)
+            value = results[config_name(sd_key)]["per_event"][event][
+                "cross"
+            ]["log_loss"]
+            if value is not None:
+                event_values[sd_key] = float(value)
+        if event_values:
+            min_value = min(event_values.values())
+            tied = [
+                sd
+                for sd, value in event_values.items()
+                if value <= min_value + 1e-12
+            ]
+            leave_one_event_out[event] = float(min(tied))
+        else:
+            leave_one_event_out[event] = None
+    decision = region_splits.decide_prior_sd(
+        cross_ll,
+        bootstrap_vs_50,
+        event_cross_delta,
+        within_delta,
+        cross_rps_delta,
+        baseline_sd=baseline_sd,
+    )
+    decision["baseline_sd"] = baseline_sd
+    decision["leave_one_event_out"] = leave_one_event_out
+    sanity_label = f"{baseline_name}_minus_sd0"
+    if sanity_label in bootstrap:
+        sanity = bootstrap[sanity_label]["map"]["cross_region"]
+        decision["sanity_anchor"] = {
+            "label": sanity_label,
+            "map_cross_region": {
+                "log_loss": sanity["map_log_loss"],
+                "rps": sanity["map_rps"],
+            },
+        }
+    return decision
+
+
+def _lambda_diagnostic_block(
+    results: Mapping[str, dict],
+    configs: Sequence[region_splits.ModelConfig],
+    bootstrap: Mapping[str, dict],
+    baseline_name: str,
+) -> dict:
+    """Build the D8 lambda-diagnostic comparison table.
+
+    Args:
+        results: Mapping config name -> :func:`evaluate_config`
+            result.
+        configs: The configs built by :func:`build_configs`.
+        bootstrap: The block from :func:`bootstrap_block`.
+        baseline_name: The baseline config name (e.g. ``"sd50"``).
+
+    Returns:
+        A dict ``{"diagnostic_only": True, "baseline": baseline_name,
+        "configs": {name: {"region_offset_prior_sd", "l2_lambda",
+        "log_loss": {...}, "delta_vs_baseline": {...}}}}`` covering
+        the ``l2_lambda != 1.0`` configs.
+
+    Raises:
+        KeyError: If a diagnostic config result is missing.
+    """
+    baseline_map = results[baseline_name]["map"]["temperature"]
+    table: dict = {}
+    for config in configs:
+        if float(config.l2_lambda) == 1.0:
+            continue
+        name = config.name
+        map_temp = results[name]["map"]["temperature"]
+        losses = {
+            subset: map_temp[subset]["log_loss"]
+            for subset in ("cross_region", "within_region", "all")
+        }
+        label = f"{name}_minus_{baseline_name}"
+        deltas: dict = {}
+        for subset in ("cross_region", "within_region", "all"):
+            point = _delta(
+                losses[subset],
+                baseline_map[subset]["log_loss"],
+            )
+            boot = (
+                bootstrap.get(label, {})
+                .get("map", {})
+                .get(subset, {})
+                .get("map_log_loss", {})
+            )
+            deltas[subset] = {
+                "point": point,
+                "ci95_low": boot.get("ci95_low"),
+                "ci95_high": boot.get("ci95_high"),
+            }
+        table[name] = {
+            "region_offset_prior_sd": float(
+                config.meta["region_offset_prior_sd"]
+            ),
+            "l2_lambda": float(config.l2_lambda),
+            "log_loss": losses,
+            "delta_vs_baseline": deltas,
+        }
+    return {
+        "diagnostic_only": True,
+        "baseline": baseline_name,
+        "configs": table,
+    }
+
+
+def _sanitize_json(value: object) -> object:
+    """Convert a report value into strict finite JSON-safe data.
+
+    Recursively converts mappings, lists/tuples, numpy scalars and
+    arrays, ``pandas.Timestamp`` values, and replaces any non-finite
+    float (NaN/inf) with ``None``.
+
+    Args:
+        value: The value to sanitize.
+
+    Returns:
+        A plain Python JSON-serializable value (dict/list/str/int/
+        float/bool/None).
+
+    Raises:
+        Nothing (unknown objects fall back to ``str``).
+    """
+    if isinstance(value, Mapping):
+        return {
+            str(key): _sanitize_json(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json(item) for item in value]
+    if isinstance(value, np.ndarray):
+        return [_sanitize_json(item) for item in value.tolist()]
+    if isinstance(value, np.generic):
+        return _sanitize_json(value.item())
+    if isinstance(value, pd.Timestamp):
+        return value.isoformat()
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value):
+            return float(value)
+        return None
+    if isinstance(value, (int, str)) or value is None:
+        return value
+    return str(value)
+
+
+def _resolve_report_path(
+    args: argparse.Namespace, output_dir: Path
+) -> Path:
+    """Resolve and validate the JSON report output path.
+
+    Args:
+        args: The parsed CLI namespace.
+        output_dir: The resolved output directory.
+
+    Returns:
+        The report path as a ``Path``.
+
+    Raises:
+        ValueError: If the filename ends in ``_model.json`` (a model
+            artifact name; this driver writes no model artifacts).
+    """
+    if args.report_path is None:
+        path = (
+            output_dir
+            / args.version
+            / "region_split_evaluation_report.json"
+        )
+    else:
+        path = Path(args.report_path)
+    if path.name.endswith("_model.json"):
+        raise ValueError(
+            f"report path {str(path)!r} must not end in '_model.json' "
+            "(this driver writes no model artifacts)"
+        )
+    return path
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the region-split evaluation end to end and write the report.
+
+    Args:
+        argv: The argument list to parse (``None`` means
+            ``sys.argv[1:]``).
+
+    Returns:
+        ``0`` on success.
+
+    Raises:
+        ValueError: If ``--bootstrap-draws`` is not positive, the
+            report path is invalid, a league row is tagged cross, or
+            any feature/model/metric step fails (propagated).
+        KeyError: If a required table column is missing (propagated).
+        FileNotFoundError: If an input table is missing (propagated).
+        OSError: If the report cannot be written.
+    """
+    start_time = time.perf_counter()
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    if args.bootstrap_draws < 1:
+        raise ValueError(
+            "--bootstrap-draws must be positive, got "
+            f"{args.bootstrap_draws}"
+        )
+    output_dir = Path(args.output_dir)
+    report_path = _resolve_report_path(args, output_dir)
+    tables = load_tables(output_dir, args.version)
+    matches_df = tables[0]
+    maps_df = tables[1]
+    labels_df = tables[2]
+    veto_df = tables[4]
+    feature_rows, series_rows, exclusions = build_feature_rows(
+        matches_df, maps_df, labels_df, veto_df
+    )
+    match_dates = matches_df[["match_id", "date"]].reset_index(drop=True)
+    windows = region_splits.build_windows(
+        match_dates,
+        args.eval_start,
+        args.refit_days,
+        args.eval_end,
+    )
+    if args.max_windows is not None:
+        windows = windows[: args.max_windows]
+    parsed_feature_dates = asof.parse_date_column(feature_rows["date"])
+    in_window_feature = _window_mask(parsed_feature_dates, windows)
+    is_played = feature_rows["is_played"].to_numpy(dtype=bool)
+    feature_eval_rows = feature_rows[
+        is_played & in_window_feature
+    ].reset_index(drop=True)
+    if args.no_series or len(series_rows) == 0:
+        series_eval_rows = series_rows.iloc[0:0].reset_index(drop=True)
+    else:
+        parsed_series_dates = asof.parse_date_column(series_rows["date"])
+        in_window_series = _window_mask(parsed_series_dates, windows)
+        series_eval_rows = series_rows[
+            in_window_series
+        ].reset_index(drop=True)
+    configs = build_configs(args, tables)
+    baseline_name = config_name(
+        float(args.baseline_sd)
+    )
+    results: dict[str, dict] = {}
+    for config in configs:
+        results[config.name] = evaluate_config(
+            config,
+            feature_rows,
+            series_eval_rows,
+            match_dates,
+            windows,
+            not args.no_series,
+        )
+    bootstrap = bootstrap_block(
+        results,
+        feature_eval_rows,
+        series_eval_rows,
+        baseline_name,
+        args.bootstrap_draws,
+        args.seed,
+    )
+    sd_decision = sd_decision_block(results, bootstrap, args)
+    configs_report: dict = {}
+    runtime_configs: dict = {}
+    for name, result in results.items():
+        configs_report[name] = {
+            "meta": result["meta"],
+            "l2_lambda": result["l2_lambda"],
+            "feature_seconds": result["feature_seconds"],
+            "fit_seconds_total": result["fit_seconds_total"],
+            "temperatures": result["temperatures"],
+            "map": result["map"],
+            "series": result["series"],
+            "per_event": result["per_event"],
+        }
+        runtime_configs[name] = {
+            "feature_seconds": result["feature_seconds"],
+            "fit_seconds_total": result["fit_seconds_total"],
+        }
+    n_unplayed = int(
+        (~feature_rows["is_played"].to_numpy(dtype=bool)).sum()
+    )
+    report: dict = {
+        "version": args.version,
+        "generated_by": "drivers.evaluate_region_splits",
+        "design": {
+            "eval_start": args.eval_start,
+            "eval_end": args.eval_end,
+            "refit_days": int(args.refit_days),
+            "n_windows": len(windows),
+            "n_folds": int(splits.DEFAULT_N_FOLDS),
+            "min_fold_block": int(splits.MIN_FOLD_BLOCK_MATCHES),
+            "bootstrap_draws": int(args.bootstrap_draws),
+            "seed": int(args.seed),
+            "subsets": list(region_splits.SUBSETS),
+            "caveats": list(_CAVEATS),
+        },
+        "data": {
+            "n_feature_rows": len(feature_rows),
+            "n_unplayed_rows": n_unplayed,
+            "n_eval_maps": len(feature_eval_rows),
+            "n_series_eval": len(series_eval_rows),
+            "series_exclusions": exclusions,
+            "subset_counts": {
+                "map": _subset_counts(
+                    feature_eval_rows, "n_maps"
+                ),
+                "series": _subset_counts(
+                    series_eval_rows, "n_series"
+                ),
+            },
+        },
+        "windows": results[baseline_name]["_windows"],
+        "configs": configs_report,
+        "bootstrap": bootstrap,
+        "sd_decision": sd_decision,
+        "runtime": {
+            "total_seconds": float(
+                time.perf_counter() - start_time
+            ),
+            "configs": runtime_configs,
+        },
+    }
+    if args.lambda_diagnostic:
+        report["lambda_diagnostic"] = _lambda_diagnostic_block(
+            results, configs, bootstrap, baseline_name
+        )
+    safe_report = _sanitize_json(report)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(
+        json.dumps(safe_report, indent=2, sort_keys=True) + "\n"
+    )
+    logger.info(
+        "region split evaluation complete: recommended_sd=%s "
+        "change_default=%s n_eval_maps=%d n_series=%d report=%s",
+        sd_decision.get("recommended_sd"),
+        sd_decision.get("change_default"),
+        len(feature_eval_rows),
+        len(series_eval_rows),
+        report_path,
+    )
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

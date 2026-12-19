@@ -1,0 +1,806 @@
+"""Tests for drivers.evaluate_region_splits (M49)."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from drivers import evaluate_cross_region, training_data
+from drivers import evaluate_region_splits as driver
+from evaluation import harness, region_splits
+from models import _shared, ordinal_logit, temperature_scaling
+from utils import asof, splits
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _base_tables():
+    """Build minimal synthetic tables for the known-veto sequence tests.
+
+    Two league matches (one EMEA, one Americas) establish static team
+    regions with no map rows. One international cross-region Bo3 won
+    2-0 has two played maps (Haven, Pearl) and a valid veto (picks
+    Haven and Pearl, decider Abyss).
+
+    Args:
+        Nothing.
+
+    Returns:
+        A ``(matches_df, maps_df, labels_df, pms_df, veto_df)``
+        5-tuple.
+
+    Raises:
+        Nothing.
+    """
+    matches_df = pd.DataFrame(
+        [
+            {
+                "match_id": "L1",
+                "date": "2026-01-10",
+                "event_name": "League EMEA",
+                "team1_id": "A",
+                "team2_id": "B",
+                "team1_score": 2,
+                "team2_score": 1,
+                "best_of": "Bo3",
+                "status": "completed",
+                "region": "emea",
+            },
+            {
+                "match_id": "L2",
+                "date": "2026-01-11",
+                "event_name": "League NA",
+                "team1_id": "C",
+                "team2_id": "D",
+                "team1_score": 2,
+                "team2_score": 1,
+                "best_of": "Bo3",
+                "status": "completed",
+                "region": "americas",
+            },
+            {
+                "match_id": "I1",
+                "date": "2026-02-01",
+                "event_name": "Valorant Masters London 2026",
+                "team1_id": "A",
+                "team2_id": "C",
+                "team1_score": 2,
+                "team2_score": 0,
+                "best_of": "Bo3",
+                "status": "completed",
+                "region": "international",
+            },
+        ]
+    )
+    maps_df = pd.DataFrame(
+        [
+            {"match_id": "I1", "map_index": 0, "map_name": "Haven"},
+            {"match_id": "I1", "map_index": 1, "map_name": "Pearl"},
+        ]
+    )
+    labels_df = pd.DataFrame(
+        [
+            {"match_id": "I1", "map_index": 0, "outcome_ordinal": 0},
+            {"match_id": "I1", "map_index": 1, "outcome_ordinal": 0},
+        ]
+    )
+    veto_df = pd.DataFrame(
+        [
+            {
+                "match_id": "I1",
+                "step_index": 1,
+                "team": "A",
+                "action": "pick",
+                "map_name": "Haven",
+            },
+            {
+                "match_id": "I1",
+                "step_index": 2,
+                "team": "C",
+                "action": "pick",
+                "map_name": "Pearl",
+            },
+            {
+                "match_id": "I1",
+                "step_index": 4,
+                "team": "A",
+                "action": "decider",
+                "map_name": "Abyss",
+            },
+        ]
+    )
+    return matches_df, maps_df, labels_df, pd.DataFrame(), veto_df
+
+
+def _add_match(tables, match_id, date, played_maps, veto_rows):
+    """Append one international 2-0 match to a synthetic table set.
+
+    Args:
+        tables: The 5-tuple from ``_base_tables`` (not mutated).
+        match_id: The new match id.
+        date: The match date string.
+        played_maps: List of played map names in ``map_index`` order.
+        veto_rows: List of ``(step_index, action, map_name)`` tuples.
+
+    Returns:
+        A new ``(matches_df, maps_df, labels_df, pms_df, veto_df)``
+        5-tuple with the match, its maps/labels and its veto rows
+        appended.
+
+    Raises:
+        ValueError: If ``played_maps`` is empty.
+    """
+    if not played_maps:
+        raise ValueError("played_maps must not be empty")
+    matches_df, maps_df, labels_df, pms_df, veto_df = tables
+    new_match = pd.DataFrame(
+        [
+            {
+                "match_id": match_id,
+                "date": date,
+                "event_name": "Valorant Masters London 2026",
+                "team1_id": "A",
+                "team2_id": "C",
+                "team1_score": 2,
+                "team2_score": 0,
+                "best_of": "Bo3",
+                "status": "completed",
+                "region": "international",
+            }
+        ]
+    )
+    new_maps = pd.DataFrame(
+        [
+            {
+                "match_id": match_id,
+                "map_index": index,
+                "map_name": map_name,
+            }
+            for index, map_name in enumerate(played_maps)
+        ]
+    )
+    new_labels = pd.DataFrame(
+        [
+            {
+                "match_id": match_id,
+                "map_index": index,
+                "outcome_ordinal": 0,
+            }
+            for index in range(len(played_maps))
+        ]
+    )
+    new_veto = pd.DataFrame(
+        [
+            {
+                "match_id": match_id,
+                "step_index": step,
+                "team": "A",
+                "action": action,
+                "map_name": map_name,
+            }
+            for step, action, map_name in veto_rows
+        ],
+        columns=["match_id", "step_index", "team", "action", "map_name"],
+    )
+    return (
+        pd.concat([matches_df, new_match], ignore_index=True),
+        pd.concat([maps_df, new_maps], ignore_index=True),
+        pd.concat([labels_df, new_labels], ignore_index=True),
+        pms_df,
+        pd.concat([veto_df, new_veto], ignore_index=True),
+    )
+
+
+def _e2e_tables():
+    """Build a synthetic table set large enough for an end-to-end run.
+
+    Twenty-five pre-eval matches establish team regions and a training
+    set above ``MIN_TRAIN_MATCHES``; nine eval matches sit in the first
+    three weekly windows after 2026-04-13 (three per week, including
+    cross-region international rows). Every match is a valid 2-0 Bo3
+    with a known-veto sequence and cycling outcomes 0..3.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A ``(matches_df, maps_df, labels_df, pms_df, veto_df)``
+        5-tuple.
+
+    Raises:
+        Nothing.
+    """
+    pre_dates = pd.date_range("2026-03-01", periods=25, freq="D")
+    eval_dates = pd.to_datetime(
+        [
+            "2026-04-14",
+            "2026-04-15",
+            "2026-04-16",
+            "2026-04-21",
+            "2026-04-22",
+            "2026-04-23",
+            "2026-04-28",
+            "2026-04-29",
+            "2026-04-30",
+        ]
+    )
+    dates = list(pre_dates) + list(eval_dates)
+    match_rows = []
+    map_rows = []
+    label_rows = []
+    veto_rows = []
+    for index, date in enumerate(dates):
+        match_id = f"m{index:03d}"
+        if index >= 25 and index % 2 == 0:
+            team1, team2 = "t0", "t4"
+            region = "international"
+            event_name = "Valorant Masters London 2026"
+        elif index % 2 == 0:
+            team1 = f"t{index % 4}"
+            team2 = f"t{(index + 1) % 4}"
+            region = "emea"
+            event_name = "League EMEA"
+        else:
+            team1 = f"t{4 + index % 4}"
+            team2 = f"t{4 + (index + 1) % 4}"
+            region = "americas"
+            event_name = "League NA"
+        match_rows.append(
+            {
+                "match_id": match_id,
+                "date": date.strftime("%Y-%m-%d"),
+                "event_name": event_name,
+                "team1_id": team1,
+                "team2_id": team2,
+                "team1_score": 2,
+                "team2_score": 0,
+                "best_of": "Bo3",
+                "status": "completed",
+                "region": region,
+            }
+        )
+        for map_index, map_name in enumerate(("Haven", "Pearl")):
+            map_rows.append(
+                {
+                    "match_id": match_id,
+                    "map_index": map_index,
+                    "map_name": map_name,
+                }
+            )
+            label_rows.append(
+                {
+                    "match_id": match_id,
+                    "map_index": map_index,
+                    "outcome_ordinal": (index * 2 + map_index) % 4,
+                }
+            )
+        for step, action, map_name in (
+            (1, "pick", "Haven"),
+            (2, "pick", "Pearl"),
+            (4, "decider", "Abyss"),
+        ):
+            veto_rows.append(
+                {
+                    "match_id": match_id,
+                    "step_index": step,
+                    "team": team1,
+                    "action": action,
+                    "map_name": map_name,
+                }
+            )
+    return (
+        pd.DataFrame(match_rows),
+        pd.DataFrame(map_rows),
+        pd.DataFrame(label_rows),
+        pd.DataFrame(),
+        pd.DataFrame(veto_rows),
+    )
+
+
+def _world2026_available() -> bool:
+    """Report whether the real world2026 tables exist on disk.
+
+    Args:
+        Nothing.
+
+    Returns:
+        ``True`` when
+        ``data/world2026/matches.parquet`` exists under the repo root,
+        else ``False``.
+
+    Raises:
+        Nothing.
+    """
+    return (_REPO_ROOT / "data" / "world2026" / "matches.parquet").exists()
+
+
+def _assert_finite_or_none(value, path="root"):
+    """Assert every float in a nested JSON value is finite or None.
+
+    Args:
+        value: The nested value to inspect.
+        path: The dotted-ish path used in failure messages.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        AssertionError: If a float is NaN/inf, or an unexpected
+            non-JSON type is encountered.
+    """
+    if value is None or isinstance(value, (str, bool, int)):
+        return
+    if isinstance(value, float):
+        assert math.isfinite(value), f"non-finite float at {path}"
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _assert_finite_or_none(item, f"{path}.{key}")
+        return
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            _assert_finite_or_none(item, f"{path}[{index}]")
+        return
+    raise AssertionError(
+        f"unexpected JSON value type {type(value)!r} at {path}"
+    )
+
+
+# parse_args defaults and the baseline-in-grid and report-path checks.
+def test_parse_args_defaults_and_baseline_in_grid():
+    args = driver.parse_args([])
+    assert args.version == "world2026"
+    assert args.output_dir == "data"
+    assert args.eval_start == "2026-04-13"
+    assert args.eval_end is None
+    assert args.refit_days == 7
+    assert args.sd_grid == "0,12.5,25,50,100,200,400"
+    assert args.baseline_sd == 50.0
+    assert args.lambda_diagnostic is False
+    assert args.no_series is False
+    assert args.max_windows is None
+    assert args.bootstrap_draws == 2000
+    assert args.seed == 0
+    assert args.report_path is None
+    with pytest.raises(SystemExit):
+        driver.parse_args(
+            ["--sd-grid", "0,25", "--baseline-sd", "50"]
+        )
+    with pytest.raises(SystemExit):
+        driver.parse_args(["--report-path", "bad_model.json"])
+
+
+# build_feature_rows appends unplayed decider rows and true_index 0.
+def test_build_feature_rows_known_veto_sequence():
+    matches_df, maps_df, labels_df, _pms, veto_df = _base_tables()
+    feature_rows, series_rows, exclusions = (
+        driver.build_feature_rows(
+            matches_df, maps_df, labels_df, veto_df
+        )
+    )
+    assert len(feature_rows) == 3
+    played = feature_rows[feature_rows["is_played"]]
+    unplayed = feature_rows[~feature_rows["is_played"]]
+    assert len(played) == 2
+    assert len(unplayed) == 1
+    row = unplayed.iloc[0]
+    assert int(row["map_index"]) == 2
+    assert row["map_name"] == "Abyss"
+    assert int(row["outcome_ordinal"]) == -1
+    assert len(series_rows) == 1
+    assert int(series_rows.iloc[0]["true_index"]) == 0
+    assert set(feature_rows["event_kind"]) == {"international"}
+    assert set(feature_rows["pair_kind"]) == {"cross"}
+    assert series_rows.iloc[0]["pair_kind"] == "cross"
+    assert exclusions["no_veto"]["count"] == 0
+    assert exclusions["map_mismatch"]["count"] == 0
+
+
+# Excluded series are counted by reason while their played rows remain.
+def test_build_feature_rows_exclusions_counted():
+    tables = _base_tables()
+    tables = _add_match(
+        tables,
+        "I2",
+        "2026-02-02",
+        ["Haven", "Pearl"],
+        [],
+    )
+    tables = _add_match(
+        tables,
+        "I3",
+        "2026-02-03",
+        ["Haven", "Split"],
+        [
+            (1, "pick", "Haven"),
+            (2, "pick", "Pearl"),
+            (4, "decider", "Abyss"),
+        ],
+    )
+    matches_df, maps_df, labels_df, _pms, veto_df = tables
+    feature_rows, series_rows, exclusions = (
+        driver.build_feature_rows(
+            matches_df, maps_df, labels_df, veto_df
+        )
+    )
+    assert series_rows["match_id"].tolist() == ["I1"]
+    assert exclusions["no_veto"] == {
+        "count": 1,
+        "match_ids": ["I2"],
+    }
+    assert exclusions["map_mismatch"] == {
+        "count": 1,
+        "match_ids": ["I3"],
+    }
+    assert exclusions["score"]["count"] == 0
+    assert exclusions["sequence_length"]["count"] == 0
+    played_ids = set(
+        feature_rows.loc[feature_rows["is_played"], "match_id"]
+    )
+    assert {"I1", "I2", "I3"}.issubset(played_ids)
+    assert (
+        feature_rows.loc[
+            feature_rows["match_id"] == "I2", "is_played"
+        ].sum()
+        == 2
+    )
+
+
+# A league row whose teams come from different regions raises ValueError.
+def test_build_feature_rows_league_cross_raises():
+    matches_df = pd.DataFrame(
+        [
+            {
+                "match_id": "L_EMEA",
+                "date": "2026-01-01",
+                "event_name": "League EMEA",
+                "team1_id": "A",
+                "team2_id": "X",
+                "team1_score": 2,
+                "team2_score": 0,
+                "best_of": "Bo3",
+                "status": "completed",
+                "region": "emea",
+            },
+            {
+                "match_id": "L_NA",
+                "date": "2026-01-02",
+                "event_name": "League NA",
+                "team1_id": "B",
+                "team2_id": "Y",
+                "team1_score": 2,
+                "team2_score": 0,
+                "best_of": "Bo3",
+                "status": "completed",
+                "region": "americas",
+            },
+            {
+                "match_id": "BAD",
+                "date": "2026-01-03",
+                "event_name": "League EMEA",
+                "team1_id": "A",
+                "team2_id": "B",
+                "team1_score": 2,
+                "team2_score": 0,
+                "best_of": "Bo3",
+                "status": "completed",
+                "region": "emea",
+            },
+        ]
+    )
+    maps_df = pd.DataFrame(
+        [
+            {"match_id": "BAD", "map_index": 0, "map_name": "Haven"},
+            {"match_id": "BAD", "map_index": 1, "map_name": "Pearl"},
+        ]
+    )
+    labels_df = pd.DataFrame(
+        [
+            {"match_id": "BAD", "map_index": 0, "outcome_ordinal": 0},
+            {"match_id": "BAD", "map_index": 1, "outcome_ordinal": 0},
+        ]
+    )
+    veto_df = pd.DataFrame(
+        columns=["match_id", "step_index", "team", "action", "map_name"]
+    )
+    with pytest.raises(ValueError):
+        driver.build_feature_rows(
+            matches_df, maps_df, labels_df, veto_df
+        )
+
+
+# config_name formats integer, decimal and lambda-suffixed names.
+def test_config_name_formatting():
+    assert driver.config_name(50) == "sd50"
+    assert driver.config_name(12.5) == "sd12.5"
+    assert driver.config_name(50, 0.3) == "sd50_l0.3"
+    assert driver.config_name(0.0) == "sd0"
+
+
+# _resolve_report_path rejects *_model.json paths.
+def test_report_path_rejects_model_json(tmp_path):
+    import argparse
+
+    args = argparse.Namespace(
+        report_path=str(tmp_path / "x_model.json"),
+        version="world2026",
+    )
+    with pytest.raises(ValueError):
+        driver._resolve_report_path(args, tmp_path)
+    good = argparse.Namespace(
+        report_path=None, version="world2026"
+    )
+    resolved = driver._resolve_report_path(good, tmp_path)
+    assert resolved.name == "region_split_evaluation_report.json"
+
+
+# main runs end to end with stub features and emits a clean report.
+def test_main_end_to_end_with_stub_features(tmp_path, monkeypatch):
+    tables = _e2e_tables()
+    monkeypatch.setattr(
+        driver,
+        "load_tables",
+        lambda output_dir, version: tables,
+    )
+
+    # Stub config builder returning deterministic SD-dependent features.
+    def stub_make_sd_config(
+        sd, l2_lambda, matches_df, maps_df, pms_df
+    ):
+        """Build a stub SD config with deterministic features.
+
+        Args:
+            sd: The region-offset prior SD.
+            l2_lambda: The L2 regularization strength.
+            matches_df: Unused synthetic matches table.
+            maps_df: Unused synthetic maps table.
+            pms_df: Unused synthetic player-map-stats table.
+
+        Returns:
+            A ``region_splits.ModelConfig`` with a deterministic
+            ``(n, 13)`` feature function that depends on ``sd``.
+
+        Raises:
+            Nothing.
+        """
+
+        # Deterministic SD-dependent feature matrix for stub tests.
+        def feature_fn(rows):
+            """Return a deterministic SD-dependent design matrix.
+
+            Args:
+                rows: The feature-row table.
+
+            Returns:
+                An ``(n, 13)`` float design matrix.
+
+            Raises:
+                Nothing.
+            """
+            n_rows = len(rows)
+            matrix = np.zeros((n_rows, 13), dtype=float)
+            outcomes = rows["outcome_ordinal"].to_numpy(dtype=float)
+            matrix[:, 0] = (
+                np.clip(outcomes, 0.0, None) - 1.5
+            ) + 0.01 * float(sd)
+            base = np.arange(n_rows, dtype=float)
+            for column in range(1, 13):
+                matrix[:, column] = 0.05 * np.sin(
+                    base + column + float(sd)
+                )
+            return matrix
+
+        return region_splits.ModelConfig(
+            name=driver.config_name(sd, l2_lambda),
+            feature_fn=feature_fn,
+            l2_lambda=float(l2_lambda),
+            meta={
+                "region_offset_prior_sd": float(sd),
+                "l2_lambda": float(l2_lambda),
+            },
+        )
+
+    monkeypatch.setattr(
+        driver, "make_sd_config", stub_make_sd_config
+    )
+    report_path = tmp_path / "report.json"
+    exit_code = driver.main(
+        [
+            "--version",
+            "world2026",
+            "--output-dir",
+            str(tmp_path),
+            "--sd-grid",
+            "0,50,200",
+            "--max-windows",
+            "3",
+            "--bootstrap-draws",
+            "50",
+            "--report-path",
+            str(report_path),
+        ]
+    )
+    assert exit_code == 0
+    assert report_path.exists()
+    report = json.loads(report_path.read_text())
+    for key in (
+        "version",
+        "generated_by",
+        "design",
+        "data",
+        "windows",
+        "configs",
+        "bootstrap",
+        "sd_decision",
+        "runtime",
+    ):
+        assert key in report
+    _assert_finite_or_none(report)
+    assert report["sd_decision"]["recommended_sd"] in {
+        0.0,
+        50.0,
+        200.0,
+    }
+    for label in (
+        "sd0_minus_sd50",
+        "sd200_minus_sd50",
+        "sd50_minus_sd0",
+    ):
+        assert label in report["bootstrap"]
+    assert report["data"]["n_series_eval"] > 0
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not _world2026_available(),
+    reason="world2026 data not present",
+)
+# Real-data parity with the evaluate_cross_region recipe and OOF T.
+def test_real_world2026_window_parity():
+    matches_df, maps_df, labels_df, pms_df, veto_df = (
+        driver.load_tables(_REPO_ROOT / "data", "world2026")
+    )
+    feature_rows, _series_rows, _exclusions = (
+        driver.build_feature_rows(
+            matches_df, maps_df, labels_df, veto_df
+        )
+    )
+    X_all = _shared.build_feature_matrix(
+        feature_rows,
+        matches_df,
+        maps_df,
+        pms_df,
+        region_offset_prior_sd=50.0,
+    )
+    split_df = splits.split_matches_before(
+        matches_df, "2026-09-24"
+    )
+    train_ids = set(
+        split_df.loc[split_df["split"] == "train", "match_id"]
+    )
+    train_rows_harness = harness.build_held_out_maps(
+        matches_df,
+        maps_df,
+        labels_df,
+        split_df,
+        split="train",
+    )
+    X_harness = _shared.build_feature_matrix(
+        train_rows_harness,
+        matches_df,
+        maps_df,
+        pms_df,
+        region_offset_prior_sd=50.0,
+    )
+    is_played = feature_rows["is_played"].to_numpy(dtype=bool)
+    train_row_mask = is_played & feature_rows["match_id"].isin(
+        train_ids
+    ).to_numpy()
+    assert X_all[train_row_mask].shape == X_harness.shape
+    assert np.array_equal(X_all[train_row_mask], X_harness)
+
+    match_dates = matches_df[
+        ["match_id", "date"]
+    ].reset_index(drop=True)
+    windows = region_splits.build_windows(
+        match_dates, "2026-04-13", 7
+    )
+    window = next(
+        (
+            item
+            for item in windows
+            if item.start == pd.Timestamp("2026-09-21")
+        ),
+        None,
+    )
+    assert window is not None
+    assert window.n_train_matches == 468
+
+    parsed_dates = asof.parse_date_column(feature_rows["date"])
+    match_dates_parsed = asof.parse_date_column(match_dates["date"])
+    y_all = feature_rows["outcome_ordinal"].to_numpy(dtype=int)
+    row_ids = feature_rows["match_id"].to_numpy()
+    train_window_mask = (
+        is_played
+        & (parsed_dates < window.start).to_numpy()
+        & (y_all >= 0)
+    )
+    window_train_matches = match_dates.loc[
+        match_dates_parsed < window.start
+    ].reset_index(drop=True)
+    fit = region_splits.fit_window(
+        X_all,
+        y_all,
+        row_ids,
+        train_window_mask,
+        window_train_matches,
+        1.0,
+    )
+    oof_df, _coverage = training_data.assemble_out_of_fold_eta_rows(
+        matches_df,
+        maps_df,
+        labels_df,
+        split_df,
+        pms_df,
+    )
+    reference_temp = temperature_scaling.fit_temperature(
+        oof_df["eta"].to_numpy(dtype=float),
+        oof_df[["theta1", "theta2", "theta3"]].to_numpy(
+            dtype=float
+        ),
+        oof_df["outcome_ordinal"].to_numpy(dtype=int),
+    )
+    assert (
+        abs(fit.temperature - reference_temp["temperature"])
+        <= 1e-9
+    )
+    assert abs(fit.temperature - 0.562584) <= 1e-4
+
+    champions_mask = (
+        is_played
+        & (parsed_dates >= window.start).to_numpy()
+        & (parsed_dates < window.end).to_numpy()
+        & (
+            feature_rows["event_name"]
+            == "Valorant Champions 2026"
+        ).to_numpy()
+    )
+    champions_rows = feature_rows.loc[champions_mask].reset_index(
+        drop=True
+    )
+    y_train = train_rows_harness[
+        "outcome_ordinal"
+    ].to_numpy(dtype=int)
+    recipe_model = ordinal_logit.fit(X_harness, y_train)
+    X_eval = _shared.build_feature_matrix(
+        champions_rows,
+        matches_df,
+        maps_df,
+        pms_df,
+        region_offset_prior_sd=50.0,
+    )
+    etas = evaluate_cross_region._eval_etas(
+        recipe_model, X_eval
+    )
+    recipe_probs = np.asarray(
+        [
+            temperature_scaling.predict_proba_with_temperature(
+                float(eta),
+                recipe_model.thresholds,
+                fit.temperature,
+            )
+            for eta in etas
+        ],
+        dtype=float,
+    )
+    _ordinal_probs, temperature_probs = (
+        region_splits.predict_rows(fit, X_all[champions_mask])
+    )
+    assert (
+        np.max(np.abs(temperature_probs - recipe_probs)) <= 1e-12
+    )
