@@ -84,6 +84,19 @@ part of :data:`FEATURE_NAMES`; the default builders, drivers and v1
 artifacts are untouched. Only explicit callers (the M49 harness and
 later P37/P38) opt in via :func:`region_feature_names` and
 :data:`M48_FEATURE_SPECS`.
+
+**Opponent-adjusted extended feature set (M48b).** After
+:func:`build_region_feature_matrix`, :func:`build_opponent_adjusted_matrix`
+assembles a further opt-in wider matrix described by an
+:class:`OpponentAdjustedSpec`: the M48 base columns with the raw
+``map_win_rate_diff``/``signed_margin_diff`` columns either replaced in
+place (``"replace"``) or kept and extended (``"append"``) by the
+as-of expectation residuals from :mod:`features.opponent_adjusted`, and
+optionally a recent-residual-form column. Expected probabilities come
+from ``features.elo.batched_expected_win_probability`` (tau taken from
+the spec's base region spec). These names are never part of
+:data:`FEATURE_NAMES`; default builders, drivers and v1 artifacts stay
+byte-identical. Presets live in :data:`M48B_FEATURE_SPECS`.
 """
 
 from __future__ import annotations
@@ -103,6 +116,7 @@ from features import (
     first_blood,
     h2h_context,
     map_win_rate,
+    opponent_adjusted,
     player_form,
     side_win_rate,
     signed_margin,
@@ -1375,3 +1389,253 @@ def build_region_feature_matrix(
         cross_elo = np.where(cross_mask, base[:, 1], 0.0)
         columns.append(cross_elo)
     return np.column_stack(columns).astype(float)
+
+
+@dataclass(frozen=True)
+class OpponentAdjustedSpec:
+    """Specification of one M48b opponent-adjusted feature set.
+
+    Args:
+        region: The base :class:`RegionFeatureSpec` whose columns (and
+            taus) the adjusted matrix starts from.
+        mode: ``"replace"`` to overwrite the raw map-win-rate and
+            signed-margin columns in place, or ``"append"`` to keep the
+            raw columns and append the residual columns at the end.
+        include_resid_form: Whether to append the recent residual-form
+            column at the very end.
+
+    Attributes:
+        region: The base region-feature spec.
+        mode: ``"replace"`` or ``"append"``.
+        include_resid_form: Whether the ``resid_form_diff`` column is
+            included.
+
+    Returns:
+        Nothing (a frozen dataclass constructed by callers).
+
+    Raises:
+        Nothing (a frozen dataclass with no validation; mode is
+        validated by :func:`opponent_adjusted_feature_names`).
+    """
+
+    region: RegionFeatureSpec
+    mode: str
+    include_resid_form: bool = False
+
+
+M48B_FEATURE_SPECS: dict[str, OpponentAdjustedSpec] = {
+    "m48b_resid": OpponentAdjustedSpec(
+        M48_FEATURE_SPECS["m48_sep_wide"], "replace"
+    ),
+    "m48b_resid_form": OpponentAdjustedSpec(
+        M48_FEATURE_SPECS["m48_sep_wide"], "replace", True
+    ),
+    "m48b_resid_both": OpponentAdjustedSpec(
+        M48_FEATURE_SPECS["m48_sep_wide"], "append"
+    ),
+}
+
+
+def _validate_mode(mode: str) -> str:
+    """Validate an M48b composition mode and return it.
+
+    Args:
+        mode: The proposed mode; must be ``"replace"`` or ``"append"``.
+
+    Returns:
+        ``mode`` unchanged when valid.
+
+    Raises:
+        ValueError: If ``mode`` is neither ``"replace"`` nor
+            ``"append"``.
+    """
+    if mode not in ("replace", "append"):
+        raise ValueError(
+            f"mode must be 'replace' or 'append', got {mode!r}"
+        )
+    return mode
+
+
+def opponent_adjusted_feature_names(
+    spec: OpponentAdjustedSpec,
+) -> tuple[str, ...]:
+    """Return the ordered feature names for one M48b spec.
+
+    Starts from :func:`region_feature_names` of ``spec.region``. In
+    ``"replace"`` mode the raw ``map_win_rate_diff`` and
+    ``signed_margin_diff`` positions (indices in
+    :data:`FEATURE_NAMES`) are replaced in place by
+    ``map_win_rate_resid_diff`` and ``signed_margin_resid_diff``; in
+    ``"append"`` mode those two residual names are appended after the
+    base columns. When ``spec.include_resid_form`` is true,
+    ``resid_form_diff`` is appended at the very end.
+
+    Args:
+        spec: The :class:`OpponentAdjustedSpec` to name.
+
+    Returns:
+        The ordered tuple of feature names.
+
+    Raises:
+        ValueError: If ``spec.mode`` is not ``"replace"`` or
+            ``"append"``.
+    """
+    mode = _validate_mode(spec.mode)
+    names = list(region_feature_names(spec.region))
+    if mode == "replace":
+        mwr_index = FEATURE_NAMES.index("map_win_rate_diff")
+        smr_index = FEATURE_NAMES.index("signed_margin_diff")
+        names[mwr_index] = opponent_adjusted.MAP_WIN_RATE_RESID
+        names[smr_index] = opponent_adjusted.SIGNED_MARGIN_RESID
+    else:
+        names.extend(
+            (
+                opponent_adjusted.MAP_WIN_RATE_RESID,
+                opponent_adjusted.SIGNED_MARGIN_RESID,
+            )
+        )
+    if spec.include_resid_form:
+        names.append(opponent_adjusted.RESID_FORM)
+    return tuple(names)
+
+
+def opponent_adjusted_columns(
+    rows_df: pd.DataFrame,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    *,
+    tau_all: float,
+    tau_season: float,
+) -> dict[str, np.ndarray]:
+    """Compute the three M48b residual columns for every query row.
+
+    Builds the chronological finished-map table with
+    :func:`features.opponent_adjusted.past_map_table`, scores each past
+    map with the as-of Elo + region-strength expectation
+    :func:`features.elo.batched_expected_win_probability` (taus passed
+    through from the caller's adopted spec), and aggregates the
+    expectation residuals per row with
+    :func:`features.opponent_adjusted.batched_residual_features`. An
+    empty past table short-circuits to zero columns.
+
+    Args:
+        rows_df: The query row table (one row per held-out map).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        tau_all: All-time region prior SD used for the expectation.
+        tau_season: Region-season deviation prior SD used for the
+            expectation.
+
+    Returns:
+        A dict mapping ``map_win_rate_resid_diff``,
+        ``signed_margin_resid_diff`` and ``resid_form_diff`` to
+        ``(len(rows_df),)`` float numpy arrays.
+
+    Raises:
+        KeyError: If a table lacks a required column (propagated).
+        ValueError: If a date is unparseable, a map score is null/tied,
+            or a tau/parameter is invalid (propagated).
+        ConfigError: If a map name is not a string (propagated).
+    """
+    past = opponent_adjusted.past_map_table(matches_df, maps_df)
+    if len(past) == 0:
+        zeros = np.zeros(len(rows_df), dtype=float)
+        return {
+            opponent_adjusted.MAP_WIN_RATE_RESID: zeros.copy(),
+            opponent_adjusted.SIGNED_MARGIN_RESID: zeros.copy(),
+            opponent_adjusted.RESID_FORM: zeros.copy(),
+        }
+    expected = elo.batched_expected_win_probability(
+        past,
+        matches_df,
+        maps_df,
+        tau_all=tau_all,
+        tau_season=tau_season,
+    )
+    return opponent_adjusted.batched_residual_features(
+        rows_df, past, expected
+    )
+
+
+def build_opponent_adjusted_matrix(
+    rows_df: pd.DataFrame,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    player_map_stats_df: pd.DataFrame,
+    spec: OpponentAdjustedSpec,
+) -> np.ndarray:
+    """Build an M48b opponent-adjusted design matrix for a row table.
+
+    Calls :func:`build_region_feature_matrix` for the base columns and
+    :func:`opponent_adjusted_columns` for the three residual columns
+    (with the taus taken from ``spec.region``). In ``"replace"`` mode
+    the raw ``map_win_rate_diff`` and ``signed_margin_diff`` columns
+    (located via :data:`FEATURE_NAMES` indices) are overwritten in
+    place; in ``"append"`` mode the two residual columns are appended
+    after the base matrix. ``resid_form_diff`` is appended last when
+    ``spec.include_resid_form`` is true.
+
+    Args:
+        rows_df: The row table (one row per held-out map).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        player_map_stats_df: The materialised ``player_map_stats``
+            table.
+        spec: The :class:`OpponentAdjustedSpec` to build.
+
+    Returns:
+        An ``(n, p)`` float numpy array whose width equals
+        ``len(opponent_adjusted_feature_names(spec))``.
+
+    Raises:
+        ValueError: If ``spec.mode`` is invalid, the assembled width
+            disagrees with the feature-name tuple, or a feature/Tau
+            computation fails (propagated).
+        KeyError: If a table lacks a required column (propagated).
+        ConfigError: If a map name is not a string (propagated).
+    """
+    mode = _validate_mode(spec.mode)
+    names = opponent_adjusted_feature_names(spec)
+    base = build_region_feature_matrix(
+        rows_df,
+        matches_df,
+        maps_df,
+        player_map_stats_df,
+        spec.region,
+    )
+    columns = opponent_adjusted_columns(
+        rows_df,
+        matches_df,
+        maps_df,
+        tau_all=spec.region.tau_all,
+        tau_season=spec.region.tau_season,
+    )
+    mwr_index = FEATURE_NAMES.index("map_win_rate_diff")
+    smr_index = FEATURE_NAMES.index("signed_margin_diff")
+    if mode == "replace":
+        out = base.copy()
+        out[:, mwr_index] = columns[
+            opponent_adjusted.MAP_WIN_RATE_RESID
+        ]
+        out[:, smr_index] = columns[
+            opponent_adjusted.SIGNED_MARGIN_RESID
+        ]
+    else:
+        out = np.column_stack(
+            [
+                base,
+                columns[opponent_adjusted.MAP_WIN_RATE_RESID],
+                columns[opponent_adjusted.SIGNED_MARGIN_RESID],
+            ]
+        )
+    if spec.include_resid_form:
+        out = np.column_stack(
+            [out, columns[opponent_adjusted.RESID_FORM]]
+        )
+    out = out.astype(float)
+    if out.shape[1] != len(names):
+        raise ValueError(
+            f"assembled matrix width {out.shape[1]} does not match "
+            f"{len(names)} feature names for mode {mode!r}"
+        )
+    return out
