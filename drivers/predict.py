@@ -479,6 +479,22 @@ M39.4 fold of the exact top-veto listing into ``predict()``.**
   persists across calls (D6 idempotence is unchanged), and outside a
   scope the builders behave exactly as before.
 
+**P35b — model-form serving path (task 117).** The Stage-2 map model
+is still :data:`drivers.evaluate.MODEL_REGISTRY`'s
+``"ordinal_logit_temperature"`` factory (D3), so this module's
+``predict()`` signature, result dataclasses, field order and per-map
+vector order are unchanged. The factory itself reads the optional
+``<output_dir>/<version>/model_form.json`` sidecar: when present it
+serves the extended region feature set recorded in the sidecar
+(``models._shared.build_region_feature_vector``) and routes cross-region
+rows through ``models.temperature_scaling.select_temperature``; when
+absent (every v1 artifact) the historical 13-feature path is untouched.
+Because the persisted bootstrap replicates are 13-feature raw ordinal
+models and would be inconsistent with an extended point model,
+``make_predictor`` raises ``ValueError`` when a ``model_form.json``
+sidecar is present **and** the resolved ``bootstrap_models`` is
+non-empty (a guard that never fires for v1).
+
 **Probability order.** Every per-map 4-vector and every interval band
 in this module is in :data:`models._shared.OUTCOME_LABELS` order —
 ``("A-regulation", "A-OT", "B-OT", "B-regulation")``; every scoreline
@@ -1347,8 +1363,12 @@ def make_predictor(
         ValueError: If ``ci_level`` is not in ``(0, 1)``; if the
             temperature-scaling artifact was calibrated against a
             different base ordinal artifact (the staleness guard in
-            the registry factory); or if any artifact dict is malformed
-            (propagated from the ``from_dict`` calls).
+            the registry factory); if a ``model_form.json`` sidecar is
+            present together with a non-empty resolved
+            ``bootstrap_models`` (bootstrap replicate intervals are
+            not supported for a model-form artifact); or if any
+            artifact dict is malformed (propagated from the
+            ``from_dict`` calls).
         KeyError: If any artifact dict lacks a required key (propagated
             from the ``from_dict`` calls).
         TypeError: If an input type is invalid (propagated from the
@@ -1449,6 +1469,19 @@ def make_predictor(
                 ordinal_logit.from_dict(entry)
                 for entry in replicate_artifact["replicates"]
             ]
+
+    # P35b (D9): the persisted bootstrap replicates are 13-feature raw
+    # ordinal models and would be inconsistent with an extended
+    # model-form point model, so reject any non-empty resolved
+    # bootstrap_models when a model_form.json sidecar is present. This
+    # guard never fires for v1 (no sidecar).
+    if bootstrap_models and (
+        evaluate.load_model_form_artifact(output_dir, version) is not None
+    ):
+        raise ValueError(
+            "bootstrap replicate intervals are not supported for a "
+            "model-form artifact (model_form.json present)"
+        )
 
     def _predict_impl(
         team_a: str,
@@ -2620,8 +2653,10 @@ class Predictor:
             FileNotFoundError: If any required table/artifact does not
                 exist for the requested version (propagated unchanged
                 from :func:`make_predictor`).
-            ValueError: If ``ci_level`` is not in ``(0, 1)`` or the
-                temperature/base staleness guard fires (propagated
+            ValueError: If ``ci_level`` is not in ``(0, 1)``, the
+                temperature/base staleness guard fires, or a
+                ``model_form.json`` sidecar is combined with a
+                non-empty ``bootstrap_models`` (all propagated
                 unchanged from :func:`make_predictor`).
             KeyError / TypeError: Propagated unchanged from
                 :func:`make_predictor` for malformed artifacts or

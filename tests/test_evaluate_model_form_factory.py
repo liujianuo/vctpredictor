@@ -325,3 +325,65 @@ def test_load_model_form_artifact_validation(tmp_path):
 # v1 carries no model_form.json sidecar.
 def test_v1_has_no_model_form_artifact():
     assert not (_REPO_ROOT / "data" / "v1" / "model_form.json").exists()
+
+
+# make_predictor rejects a non-empty bootstrap_models sequence when a
+# model_form.json sidecar is present, and accepts the empty sequence.
+def test_make_predictor_rejects_replicates_with_model_form(
+    tmp_path, monkeypatch
+):
+    import pandas as pd
+
+    from drivers import predict
+
+    _write_model(tmp_path / "mtest", 14)
+    _stub_pms(monkeypatch)
+    empty = pd.DataFrame()
+    monkeypatch.setattr(
+        evaluate,
+        "load_feature_matches_table",
+        lambda output_dir, version: empty,
+    )
+    monkeypatch.setattr(
+        evaluate, "load_maps_table", lambda output_dir, version: empty
+    )
+    monkeypatch.setattr(
+        evaluate, "load_matches_table", lambda output_dir, version: empty
+    )
+    monkeypatch.setattr(
+        evaluate,
+        "load_identities_table",
+        lambda output_dir, version: empty,
+    )
+    monkeypatch.setattr(
+        predict.identity_keys,
+        "build_page_key_lookup",
+        lambda raw_matches_df, identities_df: {},
+    )
+    monkeypatch.setattr(
+        predict,
+        "_load_veto_models",
+        lambda output_dir, version: (None, None),
+    )
+    tiny = ordinal_logit.OrdinalLogitModel(
+        coefficients=np.zeros(14, dtype=float),
+        thresholds=_THRESHOLDS,
+        standardizer_means=_MEANS_14,
+        standardizer_stds=_STDS_14,
+        feature_names=_shared.region_feature_names(
+            _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+        ),
+        converged=True,
+        n_iter=1,
+        final_loss=1.0,
+        n_train=10,
+        l2_lambda=1.0,
+    )
+    with pytest.raises(ValueError, match="model_form"):
+        predict.make_predictor(
+            tmp_path, "mtest", bootstrap_models=[tiny]
+        )
+    factory = predict.make_predictor(
+        tmp_path, "mtest", bootstrap_models=()
+    )
+    assert callable(factory)
