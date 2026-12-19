@@ -159,6 +159,7 @@ PRESENTATION_MODULES = (
     "narrative.py",
     "reshape.py",
     "results.py",
+    "results_archive.py",
 )
 
 # The exact permitted surface presentation/ may import from

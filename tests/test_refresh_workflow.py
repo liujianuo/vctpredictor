@@ -618,3 +618,16 @@ def test_git_check_ignore_behaviour():
         check=False,
     )
     assert ignored_parquet.returncode == 0
+
+
+def test_results_archive_not_gitignored():
+    # P32: the committed results archive must be trackable (the negation
+    # next to forecast_log.jsonl), while sibling world tables stay ignored.
+    archive = subprocess.run(
+        ["git", "check-ignore", "data/v1/results_archive.json"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert archive.returncode == 1

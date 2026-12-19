@@ -15,6 +15,7 @@ data/*/*
 !data/*/model_provenance.json
 !data/*/predictions.json
 !data/*/forecast_log.jsonl
+!data/*/results_archive.json
 !data/*/training_set.json
 !data/*/promotion_rejected.json
 !data/*/metrics_summary.json
