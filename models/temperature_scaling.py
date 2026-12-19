@@ -79,6 +79,26 @@ test split is an empirical question that
 :func:`evaluation.temperature_calibration.build_calibration_comparison_report`
 measures and reports; this module only fits ``T`` against NLL and makes
 no claim about accuracy/RPS invariance.
+
+**Decision G: cross-region temperature (M48c).** Cross-region predictions
+are compressed toward 50% (calibration slope ~3.2), and within-region
+predictions are overconfident in the opposite direction, so a single
+temperature cannot fix both. The within temperature ``T_w`` stays the
+existing :func:`fit_temperature` over *all* OOF rows (so same-region
+predictions are unchanged). A separate cross temperature is parametrised
+as ``T_c = T_w * exp(delta)`` and fit by MAP over the OOF *cross* rows
+only: ``J(delta) = sum_{i in C} -log P_{y_i}(eta_i, theta_i,
+T_w * exp(delta)) + delta^2 / (2 * sigma^2)``, where the NLL is a *sum*
+over rows (not a mean, so the data outweigh the prior as ``|C|`` grows)
+and ``sigma`` is a pre-registered prior SD on ``delta`` (M48c uses
+``sigma = 0.5``; ``sigma = inf`` is MLE, allowed for reported
+sensitivity only). The grid is ``np.arange(-600, 601) * 0.005``
+restricted to temperatures inside ``[t_min, t_max]`` (it contains 0.0
+exactly, so ``delta* = 0`` is always reachable); ties go to the first
+index. With no cross rows ``delta* = 0`` and ``T_c`` is *exactly*
+``T_w``. At prediction time :func:`select_temperature` picks ``T_c`` for
+cross rows and ``T_w`` otherwise; the harness applies it now and P35b
+will apply the same helper on the serving path.
 """
 
 from __future__ import annotations
@@ -94,6 +114,13 @@ from models._shared import _PROB_CLIP_EPS, _sigmoid
 # ``models._shared.OUTCOME_LABELS`` (kept in sync, deliberately not
 # imported as a name from a sibling models/ module beyond _shared).
 _N_CATEGORIES = 4
+
+# Decision G (M48c): the log-offset grid for the cross-region
+# temperature, ``np.arange(-HALF, HALF + 1) * STEP`` (contains 0.0
+# exactly), and the prior SDs reported in the sensitivity table.
+CROSS_LOG_OFFSET_STEP = 0.005
+CROSS_LOG_OFFSET_HALF_STEPS = 600
+CROSS_SENSITIVITY_PRIOR_SDS = (0.25, 0.5, 1.0, math.inf)
 
 # Decision F's documented grid defaults, recorded verbatim (do not
 # re-derive): the coarse grid spans geomspace(0.05, 20.0, 97) plus an
@@ -423,6 +450,488 @@ def fit_temperature(
         "calibration_nll_at_t1": calibration_nll_at_t1,
         "calibration_nll_at_t_star": calibration_nll_at_t_star,
     }
+
+
+def _row_nll_matrix(
+    etas: np.ndarray,
+    thresholds_per_row: np.ndarray,
+    y: np.ndarray,
+    temperatures: np.ndarray,
+) -> np.ndarray:
+    """Return the per-row NLL of every candidate temperature.
+
+    Vectorised form of :func:`_nll_at_temperature` over a grid of ``G``
+    temperatures at once. For each temperature ``T`` it computes
+    ``scaled = eta / T``, the three cumulative logits
+    ``C_j = sigmoid(theta_j + scaled)`` (stable branch), turns them into
+    the four clipped category probabilities ``[C1, C2 - C1, C3 - C2,
+    1 - C3]`` and returns ``-log P_y`` per row, so a row's sum over the
+    grid equals the scalar path.
+
+    Args:
+        etas: The OOF linear predictors, ``(n,)`` floats.
+        thresholds_per_row: The per-row thresholds, ``(n, 3)`` floats
+            (each row's own fold model's thresholds).
+        y: The true outcome ordinals, ``(n,)`` ints in ``{0, 1, 2, 3}``.
+        temperatures: The candidate temperatures, ``(G,)`` positive
+            floats.
+
+    Returns:
+        An ``(G, n)`` float ``ndarray`` of per-row negative
+        log-likelihoods (each entry finite because the probabilities
+        are clipped into ``[_PROB_CLIP_EPS, 1 - _PROB_CLIP_EPS]``).
+
+    Raises:
+        ValueError: If ``y`` contains a value outside ``{0, 1, 2, 3}``,
+            or if the input arrays have inconsistent shapes.
+    """
+    eta_arr = np.asarray(etas, dtype=float).ravel()
+    thresh_arr = np.asarray(thresholds_per_row, dtype=float)
+    y_arr = np.asarray(y, dtype=int).ravel()
+    temps = np.asarray(temperatures, dtype=float).ravel()
+    if y_arr.shape[0] != eta_arr.shape[0]:
+        raise ValueError(
+            f"y has {y_arr.shape[0]} entries but etas has "
+            f"{eta_arr.shape[0]}; they must match"
+        )
+    if (
+        thresh_arr.ndim != 2
+        or thresh_arr.shape[1] != 3
+        or thresh_arr.shape[0] != eta_arr.shape[0]
+    ):
+        raise ValueError(
+            "thresholds_per_row must be an (n, 3) array matching etas, "
+            f"got shape {thresh_arr.shape}"
+        )
+    if set(np.unique(y_arr).tolist()) - set(range(_N_CATEGORIES)):
+        raise ValueError(
+            f"y must contain only outcome ordinals 0..{_N_CATEGORIES - 1}"
+        )
+    scaled = eta_arr[None, :] / temps[:, None]
+    with np.errstate(over="ignore"):
+        cs = []
+        for j in range(3):
+            x = thresh_arr[None, :, j] + scaled
+            cs.append(
+                np.where(
+                    x >= 0.0,
+                    1.0 / (1.0 + np.exp(-x)),
+                    np.exp(x) / (1.0 + np.exp(x)),
+                )
+            )
+    probs = np.stack(
+        [cs[0], cs[1] - cs[0], cs[2] - cs[1], 1.0 - cs[2]], axis=-1
+    )
+    probs = np.clip(probs, _PROB_CLIP_EPS, 1.0 - _PROB_CLIP_EPS)
+    n_temp = temps.shape[0]
+    chosen = probs[
+        np.arange(n_temp)[:, None],
+        np.arange(eta_arr.shape[0])[None, :],
+        y_arr[None, :],
+    ]
+    return -np.log(chosen)
+
+
+def _validate_cross_inputs(
+    etas: np.ndarray,
+    thresholds_per_row: np.ndarray,
+    y: np.ndarray,
+    is_cross,
+    base_temperature: float,
+    t_min: float,
+    t_max: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+    """Validate the shared inputs of the cross-temperature helpers.
+
+    Runs the same array/shape/value checks as :func:`fit_temperature`
+    (except that an empty vector is allowed, so ``n = 0`` is valid — a
+    corpus with no cross rows must still yield ``T_c = T_w``), plus
+    checks that ``is_cross`` is a 1-D bool-coercible flag vector of
+    length ``n`` and that ``base_temperature`` is finite and inside
+    ``[t_min, t_max]``.
+
+    Args:
+        etas: The OOF linear predictors, ``(n,)`` floats.
+        thresholds_per_row: The per-row thresholds, ``(n, 3)`` floats.
+        y: The true outcome ordinals, ``(n,)`` ints in ``{0, 1, 2, 3}``.
+        is_cross: Per-row cross-region flags, ``(n,)`` bool-coercible.
+        base_temperature: The within-region temperature ``T_w`` that
+            the cross temperature is anchored to.
+        t_min: The lower temperature bound (strictly positive).
+        t_max: The upper temperature bound (greater than ``t_min``).
+
+    Returns:
+        An ``(etas, thresholds, y, is_cross, base)`` tuple of validated
+        arrays (etas/thresholds/y/is_cross as ``ndarray``, base as
+        ``float``).
+
+    Raises:
+        ValueError: If any shape, value or range check fails: mismatched
+            row counts, thresholds not ``(n, 3)``, ``y`` outside
+            ``{0, 1, 2, 3}``, ``is_cross`` not a 1-D vector of length
+            ``n``, ``t_min``/``t_max`` not finite with
+            ``0 < t_min < t_max``, or ``base_temperature`` not finite or
+            outside ``[t_min, t_max]``.
+    """
+    etas_arr = np.asarray(etas, dtype=float).ravel()
+    thresh_arr = np.asarray(thresholds_per_row, dtype=float)
+    y_arr = np.asarray(y, dtype=int).ravel()
+    if thresh_arr.ndim != 2 or thresh_arr.shape[1] != 3:
+        raise ValueError(
+            "thresholds_per_row must be an (n, 3) array of per-row "
+            f"thresholds, got shape {thresh_arr.shape}"
+        )
+    if (
+        thresh_arr.shape[0] != etas_arr.shape[0]
+        or y_arr.shape[0] != etas_arr.shape[0]
+    ):
+        raise ValueError(
+            f"etas ({etas_arr.shape[0]}), thresholds_per_row "
+            f"({thresh_arr.shape[0]}) and y ({y_arr.shape[0]}) must all "
+            "have the same row count"
+        )
+    if set(np.unique(y_arr).tolist()) - set(range(_N_CATEGORIES)):
+        raise ValueError(
+            f"y must contain only outcome ordinals 0..{_N_CATEGORIES - 1}, "
+            f"got values {sorted(set(np.unique(y_arr).tolist()))}"
+        )
+    cross_raw = np.asarray(is_cross)
+    if cross_raw.ndim != 1:
+        raise ValueError(
+            "is_cross must be a 1-D flag vector, got "
+            f"{cross_raw.ndim} dimension(s)"
+        )
+    if cross_raw.shape[0] != etas_arr.shape[0]:
+        raise ValueError(
+            f"is_cross has {cross_raw.shape[0]} entries but etas has "
+            f"{etas_arr.shape[0]}; they must match"
+        )
+    is_cross_arr = cross_raw.astype(bool)
+    try:
+        t_min_f = float(t_min)
+        t_max_f = float(t_max)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"t_min/t_max must be real numbers, got t_min={t_min!r}, "
+            f"t_max={t_max!r}"
+        ) from exc
+    if (
+        not math.isfinite(t_min_f)
+        or not math.isfinite(t_max_f)
+        or not (0.0 < t_min_f < t_max_f)
+    ):
+        raise ValueError(
+            f"t_min/t_max must be finite with 0 < t_min < t_max, got "
+            f"t_min={t_min_f!r}, t_max={t_max_f!r}"
+        )
+    if isinstance(base_temperature, bool):
+        raise ValueError(  # noqa: TRY004 — D2: ValueError contract
+            "base_temperature must be a positive float, got "
+            f"{base_temperature!r}"
+        )
+    try:
+        base = float(base_temperature)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "base_temperature must be a positive float, got "
+            f"{base_temperature!r}"
+        ) from exc
+    if (
+        not math.isfinite(base)
+        or base < t_min_f
+        or base > t_max_f
+    ):
+        raise ValueError(
+            "base_temperature must be finite and inside "
+            f"[{t_min_f}, {t_max_f}], got {base!r}"
+        )
+    return etas_arr, thresh_arr, y_arr, is_cross_arr, base
+
+
+def _cross_offset_grid(
+    base: float,
+    t_min: float,
+    t_max: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build the admissible log-offset grid and its temperatures.
+
+    The grid is ``np.arange(-600, 601) * 0.005`` (which contains 0.0
+    exactly), restricted to the offsets whose implied temperature
+    ``base * exp(delta)`` lies inside ``[t_min, t_max]``.
+
+    Args:
+        base: The validated base (within-region) temperature.
+        t_min: The lower admissible temperature.
+        t_max: The upper admissible temperature.
+
+    Returns:
+        An ``(offsets, temperatures)`` tuple of ``(G,)`` float arrays;
+        ``offsets`` always contains ``0.0`` (since ``base`` is inside
+        ``[t_min, t_max]``).
+    """
+    grid = (
+        np.arange(
+            -CROSS_LOG_OFFSET_HALF_STEPS,
+            CROSS_LOG_OFFSET_HALF_STEPS + 1,
+            dtype=float,
+        )
+        * CROSS_LOG_OFFSET_STEP
+    )
+    temps = base * np.exp(grid)
+    keep = (temps >= t_min) & (temps <= t_max)
+    return grid[keep], temps[keep]
+
+
+def _validate_prior_sd(prior_sd) -> float:
+    """Validate the Gaussian prior SD on the cross log-offset.
+
+    Args:
+        prior_sd: The proposed prior SD; must be a positive float, or
+            ``math.inf`` for the unpenalised (MLE) fit. Booleans, NaN,
+            non-positive values and non-numeric values are rejected.
+
+    Returns:
+        The validated prior SD as a ``float`` (possibly ``math.inf``).
+
+    Raises:
+        ValueError: If ``prior_sd`` is a bool, cannot be coerced to a
+            float, is NaN, or is not strictly positive (``inf`` is
+            accepted).
+    """
+    if isinstance(prior_sd, bool):
+        raise ValueError(  # noqa: TRY004 — D2: ValueError contract
+            "prior_sd must be a positive float or math.inf, got "
+            f"{prior_sd!r}"
+        )
+    try:
+        value = float(prior_sd)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "prior_sd must be a positive float or math.inf, got "
+            f"{prior_sd!r}"
+        ) from exc
+    if math.isnan(value) or value <= 0.0:
+        raise ValueError(
+            "prior_sd must be a positive float or math.inf, got "
+            f"{prior_sd!r}"
+        )
+    return value
+
+
+def _prior_sd_label(sigma: float) -> str:
+    """Return the JSON-friendly dict key for a prior SD.
+
+    Args:
+        sigma: A positive prior SD (possibly ``math.inf``).
+
+    Returns:
+        ``"inf"`` for an infinite SD, else the shortest decimal string
+        (``0.25`` -> ``"0.25"``, ``0.5`` -> ``"0.5"``, ``1.0`` ->
+        ``"1"``).
+
+    Raises:
+        Nothing.
+    """
+    if math.isinf(sigma):
+        return "inf"
+    text = str(sigma)
+    if text.endswith(".0"):
+        return text[:-2]
+    return text
+
+
+def fit_cross_temperature(
+    etas: np.ndarray,
+    thresholds_per_row: np.ndarray,
+    y: np.ndarray,
+    is_cross,
+    base_temperature: float,
+    prior_sd: float,
+    t_min: float = _DEFAULT_T_MIN,
+    t_max: float = _DEFAULT_T_MAX,
+) -> dict:
+    """Fit the shrunk cross-region temperature around ``T_w``.
+
+    Decision G (M48c): parametrise ``T_c = base * exp(delta)`` and
+    minimise the MAP objective ``J(delta) = sum_{i in C} -log
+    P_{y_i}(eta_i, theta_i, base * exp(delta)) + delta^2 / (2 * sigma^2)``
+    over the OOF *cross* rows only, with the NLL summed (not averaged)
+    and ``sigma = prior_sd``. The search is an exhaustive grid over
+    ``np.arange(-600, 601) * 0.005`` restricted to temperatures inside
+    ``[t_min, t_max]``; the first index wins ties (``np.argmin``). With
+    ``n_cross == 0`` the offset is exactly ``0.0`` and the returned
+    ``cross_temperature`` is *exactly* ``base_temperature`` (no
+    ``exp(0)`` rounding). ``sigma = math.inf`` means no prior (MLE).
+
+    Args:
+        etas: The OOF linear predictors, ``(n,)`` floats (may be empty).
+        thresholds_per_row: The per-row thresholds, ``(n, 3)`` floats.
+        y: The true outcome ordinals, ``(n,)`` ints in ``{0, 1, 2, 3}``.
+        is_cross: Per-row cross-region flags, ``(n,)`` bool-coercible;
+            non-cross rows are ignored by the objective.
+        base_temperature: The within-region temperature ``T_w`` the
+            cross temperature is anchored to; finite and inside
+            ``[t_min, t_max]``.
+        prior_sd: The prior SD of ``delta``; a positive float, or
+            ``math.inf`` for MLE.
+        t_min: The lower admissible temperature (default 0.05).
+        t_max: The upper admissible temperature (default 20.0).
+
+    Returns:
+        A JSON-serializable dict with keys ``cross_temperature``
+        (``base * exp(delta*)``, or exactly ``base`` when there are no
+        cross rows), ``base_temperature``, ``log_offset`` (``delta*``),
+        ``n_cross`` (cross row count), ``prior_sd`` (float, or the
+        string ``"inf"`` for an infinite prior SD),
+        ``nll_cross_at_base`` (data NLL at ``delta = 0``, 0.0 when no
+        cross rows) and ``nll_cross_at_fit`` (data NLL at ``delta*``,
+        0.0 when no cross rows).
+
+    Raises:
+        ValueError: If the shared input validation fails (shapes,
+            ``y`` values, ``is_cross`` length, ``t_min``/``t_max``
+            range, or ``base_temperature`` outside ``[t_min, t_max]``),
+            or if ``prior_sd`` is not a positive float (booleans and
+            NaN included; ``math.inf`` is allowed).
+    """
+    etas_arr, thresh_arr, y_arr, cross_arr, base = _validate_cross_inputs(
+        etas, thresholds_per_row, y, is_cross, base_temperature,
+        t_min, t_max,
+    )
+    t_min_f = float(t_min)
+    t_max_f = float(t_max)
+    sigma = _validate_prior_sd(prior_sd)
+    n_cross = int(cross_arr.sum())
+    prior_out = "inf" if math.isinf(sigma) else sigma
+    if n_cross == 0:
+        return {
+            "cross_temperature": base,
+            "base_temperature": base,
+            "log_offset": 0.0,
+            "n_cross": 0,
+            "prior_sd": prior_out,
+            "nll_cross_at_base": 0.0,
+            "nll_cross_at_fit": 0.0,
+        }
+    offsets, temps = _cross_offset_grid(base, t_min_f, t_max_f)
+    data = _row_nll_matrix(
+        etas_arr[cross_arr],
+        thresh_arr[cross_arr],
+        y_arr[cross_arr],
+        temps,
+    ).sum(axis=1)
+    if math.isinf(sigma):
+        pen = np.zeros_like(offsets)
+    else:
+        pen = offsets**2 / (2.0 * sigma**2)
+    best_idx = int(np.argmin(data + pen))
+    delta_star = float(offsets[best_idx])
+    t_cross = base * math.exp(delta_star)
+    zero_idx = int(np.where(offsets == 0.0)[0][0])
+    return {
+        "cross_temperature": float(t_cross),
+        "base_temperature": float(base),
+        "log_offset": delta_star,
+        "n_cross": n_cross,
+        "prior_sd": prior_out,
+        "nll_cross_at_base": float(data[zero_idx]),
+        "nll_cross_at_fit": float(data[best_idx]),
+    }
+
+
+def cross_temperature_sensitivity(
+    etas: np.ndarray,
+    thresholds_per_row: np.ndarray,
+    y: np.ndarray,
+    is_cross,
+    base_temperature: float,
+    t_min: float = _DEFAULT_T_MIN,
+    t_max: float = _DEFAULT_T_MAX,
+) -> dict[str, float]:
+    """Report the fitted cross log-offset for each sensitivity prior SD.
+
+    Recomputes :func:`fit_cross_temperature` for every ``sigma`` in
+    ``CROSS_SENSITIVITY_PRIOR_SDS`` (``0.25, 0.5, 1.0, math.inf``)
+    reusing one data-NLL grid, so the sensitivity table is measured
+    rather than gating (only ``sigma = 0.5`` enters the decision rule).
+
+    Args:
+        etas: The OOF linear predictors, ``(n,)`` floats (may be empty).
+        thresholds_per_row: The per-row thresholds, ``(n, 3)`` floats.
+        y: The true outcome ordinals, ``(n,)`` ints in ``{0, 1, 2, 3}``.
+        is_cross: Per-row cross-region flags, ``(n,)`` bool-coercible.
+        base_temperature: The within-region temperature ``T_w``; finite
+            and inside ``[t_min, t_max]``.
+        t_min: The lower admissible temperature (default 0.05).
+        t_max: The upper admissible temperature (default 20.0).
+
+    Returns:
+        A dict mapping the label ``"0.25"``, ``"0.5"``, ``"1"`` and
+        ``"inf"`` to the fitted ``log_offset`` (``delta*``) under that
+        prior SD; every value is ``0.0`` when there are no cross rows.
+
+    Raises:
+        ValueError: If any input validation in
+            :func:`_validate_cross_inputs` fails (shapes, ``y`` values,
+            ``is_cross`` length, temperature range or
+            ``base_temperature`` outside it).
+    """
+    etas_arr, thresh_arr, y_arr, cross_arr, base = _validate_cross_inputs(
+        etas, thresholds_per_row, y, is_cross, base_temperature,
+        t_min, t_max,
+    )
+    t_min_f = float(t_min)
+    t_max_f = float(t_max)
+    result: dict[str, float] = {}
+    if int(cross_arr.sum()) == 0:
+        for sigma in CROSS_SENSITIVITY_PRIOR_SDS:
+            result[_prior_sd_label(sigma)] = 0.0
+        return result
+    offsets, temps = _cross_offset_grid(base, t_min_f, t_max_f)
+    data = _row_nll_matrix(
+        etas_arr[cross_arr],
+        thresh_arr[cross_arr],
+        y_arr[cross_arr],
+        temps,
+    ).sum(axis=1)
+    for sigma in CROSS_SENSITIVITY_PRIOR_SDS:
+        if math.isinf(sigma):
+            pen = np.zeros_like(offsets)
+        else:
+            pen = offsets**2 / (2.0 * sigma**2)
+        best_idx = int(np.argmin(data + pen))
+        result[_prior_sd_label(sigma)] = float(offsets[best_idx])
+    return result
+
+
+def select_temperature(
+    is_cross,
+    temperature: float,
+    cross_temperature: float | None,
+) -> float:
+    """Pick the cross or within temperature for one row.
+
+    Decision G (M48c) prediction-time routing: a cross-region row uses
+    ``cross_temperature`` when one was fitted, and every other row (or
+    any row when no cross temperature exists) uses ``temperature``.
+
+    Args:
+        is_cross: Whether the row is a cross-region match (any truthy
+            value).
+        temperature: The within-region ``T_w``.
+        cross_temperature: The fitted cross-region ``T_c``, or ``None``
+            when cross scaling is not in use.
+
+    Returns:
+        ``cross_temperature`` when ``bool(is_cross)`` is true and
+        ``cross_temperature`` is not ``None``, else ``temperature``.
+
+    Raises:
+        Nothing.
+    """
+    if bool(is_cross) and cross_temperature is not None:
+        return cross_temperature
+    return temperature
 
 
 def to_dict(model: TemperatureScaledModel) -> dict:
