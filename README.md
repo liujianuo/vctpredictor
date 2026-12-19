@@ -2045,6 +2045,32 @@ python -m drivers.retrospective_forecasts \
   Example: the 2026-10-18 Champions Grand Final (754737) was re-forecast
   for the M47.1d advantage veto format with
   `--reforecast --days 2026-10-18`.
+- **P35b model-form re-forecast.** `--model-form NAME` trains and predicts
+  with a named `MODEL_FORM_SPECS` form (`adopted` resolves to
+  `ADOPTED_MODEL_FORM`, currently `m48_sep_wide`). The per-day pipeline
+  becomes `splits` -> `drivers.train_model_form --model-form <resolved>` ->
+  ban/pick (each `--multi-region`): `drivers/train_model_form.py` fits the
+  extended region feature matrix with the exact `region_splits.fit_window`
+  procedure the M49/M50b evaluations used and writes `ordinal_logit_model.json`,
+  `temperature_scaling_model.json` and the `model_form.json` sidecar. The
+  sidecar is what switches the serving path: when `model_form.json` is present
+  the map-model factory serves the extended features recorded in it (and routes
+  cross-region rows through `select_temperature` when the temperature artifact
+  carries a cross temperature); when absent (all v1 artifacts) the historical
+  13-feature path is unchanged and `predict()`'s frozen signature is untouched.
+  In form mode the day's `model_version` prefix is `retro-<form>-...`, the
+  provenance carries `model_form`, resume is form-specific (only entries whose
+  `provenance.model_form.name` matches count as logged, and a day marker is
+  reused only when its `model_form` matches), and the results archive is
+  unchanged. A future arm is enabled by changing `ADOPTED_MODEL_FORM` only.
+  The Champions 2026 re-forecast was run with:
+
+  ```bash
+  W=~/.cache/vctpredictor/p35b-work; mkdir -p "$W"
+  python -m drivers.retrospective_forecasts --model-form adopted \
+      --work-dir "$W" --target-dir data
+  ```
+
 - **Log schema 2.** Retrospective entries carry `log_schema: 2` plus
   `forecast_kind: "retrospective"`, `cutoff` and `provenance` (generator,
   train cutoff, source table hashes, code commit/dirty flag, model hashes,
@@ -2065,8 +2091,9 @@ python -m drivers.retrospective_forecasts \
 
 Exit codes: `0` when every event match has a retrospective entry (or for
 `--dry-run`), `1` when at least one match lacks one, `64` for usage errors
-(including `--reforecast` without `--days`), a dirty tree without
-`--allow-dirty`, a work dir inside the repo, or a bad `--days` value.
+(including `--reforecast` without `--days` and an unknown `--model-form`
+name), a dirty tree without `--allow-dirty`, a work dir inside the repo, or a
+bad `--days` value.
 
 ### 14.6 Tests
 
