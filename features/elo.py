@@ -2393,8 +2393,9 @@ def batched_region_strength_diff(
     the table is single-region (v1). Otherwise it builds the
     cross-region table once, computes the shared core once per distinct
     row date among the cross-region pairs (cached inside the call), and
-    writes ``theta[r1] - theta[r2]`` per row. Same-region, unknown and
-    gated rows are exactly ``0.0``.
+    writes ``theta[r1] - theta[r2]`` per row, where a gated region's
+    ``theta`` is exactly ``0.0``. Same-region and unknown rows are
+    exactly ``0.0``.
 
     Args:
         rows_df: The row table; needs ``team1_id``, ``team2_id`` and
@@ -2468,11 +2469,7 @@ def batched_region_strength_diff(
                 tau_all_value,
                 tau_season_value,
             )
-        strength = fits[row_date]
-        gated = strength.gated_regions
-        if r1 in gated or r2 in gated:
-            continue
-        offsets = strength.offsets
+        offsets = fits[row_date].offsets
         out[i] = offsets[r1] - offsets[r2]
     return out
 

@@ -577,16 +577,12 @@ def test_batched_matches_single_row():
         )
         r1 = regions.get(row.team1_id)
         r2 = regions.get(row.team2_id)
-        if r1 is None or r2 is None or r1 == r2 or (
-            r1 in strength.gated_regions
-            or r2 in strength.gated_regions
-        ):
+        if r1 is None or r2 is None or r1 == r2:
             expected = 0.0
         else:
             expected = strength.offsets[r1] - strength.offsets[r2]
         assert got[i] == expected
     assert got[2] == 0.0
-    assert got[3] == 0.0
     assert got[4] == 0.0
     assert got[5] == 0.0
 
