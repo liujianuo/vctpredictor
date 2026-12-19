@@ -577,8 +577,12 @@ def compare(
     veto on every step. Per-map probabilities look first in
     ``overall.per_map`` (greedy) then in each ``top_vetos`` entry's
     ``per_map`` in rank order (top_veto), recording ``None`` fields when
-    no hit is found. All series scalars follow D12; every nullable
-    value is ``None`` when not computable, never zero.
+    no hit is found and copying the matched entry's ``probabilities``,
+    ``p_a_wins_map`` and ``n_games_backing`` onto the wire row. The
+    series comparison also records ``predicted_score_index``, the index
+    of the first maximum of ``series_probabilities``. All series scalars
+    follow D12; every nullable value is ``None`` when not computable,
+    never zero.
 
     Args:
         forecast: The :class:`presentation.contract.Forecast` block.
@@ -668,6 +672,9 @@ def compare(
             p_actual_outcome = None
             p_actual_map_winner = None
             map_winner_correct = None
+            probabilities = None
+            p_a_wins_map_value = None
+            n_games_backing = None
         else:
             outcome_index = int(actual_map["outcome_index"])
             p_actual_outcome = float(
@@ -685,6 +692,11 @@ def compare(
                 map_winner_correct = predicted_a == (
                     actual_map["winner"] == "a"
                 )
+            probabilities = [
+                float(v) for v in probabilities_entry["probabilities"]
+            ]
+            p_a_wins_map_value = p_a_wins_map
+            n_games_backing = int(probabilities_entry["n_games_backing"])
         map_comparisons.append(
             {
                 "map_index": int(actual_map["map_index"]),
@@ -693,6 +705,9 @@ def compare(
                 "p_actual_outcome": p_actual_outcome,
                 "p_actual_map_winner": p_actual_map_winner,
                 "map_winner_correct": map_winner_correct,
+                "probabilities": probabilities,
+                "p_a_wins_map": p_a_wins_map_value,
+                "n_games_backing": n_games_backing,
             }
         )
     compared = [
@@ -747,6 +762,7 @@ def compare(
         "p_actual_winner": p_actual_winner,
         "correct_winner": correct_winner,
         "predicted_series_score": list(predicted_series_score),
+        "predicted_score_index": best_index,
         "actual_score_index": actual_score_index,
         "p_actual_series_score": p_actual_series_score,
         "series_score_correct": series_score_correct,

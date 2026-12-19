@@ -43,7 +43,7 @@ kept in lockstep with the Python side by a drift-guard test
   :func:`validate_completed_fixture` in Python, because draft-07 JSON
   Schema cannot express cross-field length parity;
 - the artifact is versioned by the required top-level
-  ``contract_version`` (:data:`CONTRACT_VERSION` = 2; the unversioned
+  ``contract_version`` (:data:`CONTRACT_VERSION` = 3; the unversioned
   original artifact counts as version 1), carries upcoming fixtures
   (each tagged ``status: "upcoming"``) and completed results (each
   tagged ``status: "completed"``), and no ``match_id`` may appear more
@@ -90,7 +90,7 @@ _SCHEMA_PATH = Path(__file__).with_name("contract.schema.json")
 
 # The current wire contract version (P33/D2). The unversioned original
 # artifact counts as version 1; build_artifact always writes this.
-CONTRACT_VERSION = 2
+CONTRACT_VERSION = 3
 
 
 class Knobs(TypedDict):
@@ -485,6 +485,14 @@ class MapComparison(TypedDict):
         map_winner_correct: Whether the forecast favourite won the map,
             or ``None`` when no probabilities were found or
             ``p_a_wins_map`` is exactly 0.5.
+        probabilities: The four ``OUTCOME_LABELS``-order probabilities
+            (oriented to team A) of the ``per_map`` entry the comparison
+            used, or ``None`` exactly when ``forecast_source`` is
+            ``None``.
+        p_a_wins_map: That entry's ``p_a_wins_map``, or ``None`` exactly
+            when ``forecast_source`` is ``None``.
+        n_games_backing: That entry's ``n_games_backing``, or ``None``
+            exactly when ``forecast_source`` is ``None``.
     """
 
     map_index: int
@@ -493,6 +501,9 @@ class MapComparison(TypedDict):
     p_actual_outcome: float | None
     p_actual_map_winner: float | None
     map_winner_correct: bool | None
+    probabilities: list[float] | None
+    p_a_wins_map: float | None
+    n_games_backing: int | None
 
 
 class Comparison(TypedDict):
@@ -526,6 +537,9 @@ class Comparison(TypedDict):
         series_score_correct: Whether ``predicted_series_score``
             equals the actual series score, or ``None`` when
             ``actual_score_index`` is null.
+        predicted_score_index: Index of ``predicted_series_score`` in
+            ``outcome_order`` (the first maximum of
+            ``overall.series_probabilities``).
         maps: Per-map comparison rows, parallel to ``result.maps``.
         n_maps_compared: Number of map comparisons with non-null
             ``map_winner_correct``.
@@ -543,6 +557,7 @@ class Comparison(TypedDict):
     actual_score_index: int | None
     p_actual_series_score: float | None
     series_score_correct: bool | None
+    predicted_score_index: int
     maps: list[MapComparison]
     n_maps_compared: int
     n_map_winners_correct: int
@@ -604,7 +619,7 @@ class Artifact(TypedDict):
 
     Attributes:
         contract_version: The wire contract version
-            (:data:`CONTRACT_VERSION` = 2; the unversioned original
+            (:data:`CONTRACT_VERSION` = 3; the unversioned original
             artifact counts as version 1).
         generated_at: ISO-8601 export run time (equal to the as-of
             date used for every prediction in the artifact).
@@ -820,7 +835,12 @@ def _check_completed_fixture_consistency(record: dict) -> None:
     - ``len(comparison["maps"]) == len(result["maps"])`` when a
       comparison is present;
     - ``len(comparison["veto_step_matches"]) == len(result["veto"])``
-      when both are present (non-null).
+      when both are present (non-null);
+    - for each ``comparison["maps"][i]``, ``forecast_source``,
+      ``probabilities``, ``p_a_wins_map`` and ``n_games_backing`` are
+      either all ``None`` or all non-``None``;
+    - ``0 <= predicted_score_index < len(outcome_order)`` and
+      ``outcome_order[predicted_score_index] == predicted_series_score``.
 
     Args:
         record: One ``CompletedFixture`` dict that has passed schema
@@ -832,7 +852,8 @@ def _check_completed_fixture_consistency(record: dict) -> None:
     Raises:
         jsonschema.exceptions.ValidationError: On the first violated
             coupling rule, with a message naming the record and the
-            mismatched fields.
+            mismatched fields (and the ``map_index`` for the per-map
+            null-coupling rule).
     """
     match_id = record.get("match_id")
     forecast = record["forecast"]
@@ -867,6 +888,39 @@ def _check_completed_fixture_consistency(record: dict) -> None:
             f"comparison.veto_step_matches has {len(step_matches)} "
             f"entries but result.veto has {len(veto)}; they must be "
             "parallel"
+        )
+    for map_comparison in comparison["maps"]:
+        source = map_comparison["forecast_source"]
+        probabilities = map_comparison["probabilities"]
+        p_a_wins_map = map_comparison["p_a_wins_map"]
+        n_games_backing = map_comparison["n_games_backing"]
+        flags = (
+            source is not None,
+            probabilities is not None,
+            p_a_wins_map is not None,
+            n_games_backing is not None,
+        )
+        if len(set(flags)) != 1:
+            raise ValidationError(
+                f"completed record {match_id!r}: map_index "
+                f"{map_comparison['map_index']} must have "
+                "forecast_source, probabilities, p_a_wins_map and "
+                "n_games_backing all null or all non-null"
+            )
+    score_index = comparison["predicted_score_index"]
+    order = record["outcome_order"]
+    if not 0 <= score_index < len(order):
+        raise ValidationError(
+            f"completed record {match_id!r}: predicted_score_index "
+            f"{score_index} is out of range for outcome_order of "
+            f"length {len(order)}"
+        )
+    if order[score_index] != comparison["predicted_series_score"]:
+        raise ValidationError(
+            f"completed record {match_id!r}: "
+            f"outcome_order[predicted_score_index] is "
+            f"{order[score_index]!r} but predicted_series_score is "
+            f"{comparison['predicted_series_score']!r}"
         )
 
 

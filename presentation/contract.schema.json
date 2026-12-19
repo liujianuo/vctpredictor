@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Presentation artifact wire contract",
-  "description": "The wire data contract for a generated presentation artifact (presentation_layer.md §6), complete on day one per decision D: narrative and metrics are typed here and stubbed by the export driver (P5), not added at P20/P21a. Versioned by the required top-level contract_version (2; the unversioned original artifact counts as version 1) and carrying both the upcoming fixtures array and the completed-match results array (P33). Contract rules encoded mechanically: floats are always JSON numbers, never formatted strings; null means \"not computed\", never zero; structurally-constant fields are omitted, never shipped null (RankedVeto declares neither veto_sensitivity nor top_vetos and closes additionalProperties so a reshaping bug that re-includes either fails validation).",
+  "description": "The wire data contract for a generated presentation artifact (presentation_layer.md §6), complete on day one per decision D: narrative and metrics are typed here and stubbed by the export driver (P5), not added at P20/P21a. Versioned by the required top-level contract_version (3; the unversioned original artifact counts as version 1, and v3 adds the per-map probabilities/p_a_wins_map/n_games_backing fields plus predicted_score_index) and carrying both the upcoming fixtures array and the completed-match results array (P33). Contract rules encoded mechanically: floats are always JSON numbers, never formatted strings; null means \"not computed\", never zero; structurally-constant fields are omitted, never shipped null (RankedVeto declares neither veto_sensitivity nor top_vetos and closes additionalProperties so a reshaping bug that re-includes either fails validation).",
   "$ref": "#/definitions/Artifact",
   "definitions": {
     "Artifact": {
@@ -23,7 +23,7 @@
         "contract_version": {
           "type": "integer",
           "minimum": 1,
-          "description": "Wire contract version (2 for this schema; the unversioned original artifact counts as version 1)."
+          "description": "Wire contract version (3 for this schema; the unversioned original artifact counts as version 1)."
         },
         "generated_at": {
           "type": "string",
@@ -829,6 +829,7 @@
         "actual_score_index",
         "p_actual_series_score",
         "series_score_correct",
+        "predicted_score_index",
         "maps",
         "n_maps_compared",
         "n_map_winners_correct"
@@ -886,6 +887,11 @@
           "type": ["boolean", "null"],
           "description": "Whether predicted_series_score equals the actual series score; null when actual_score_index is null."
         },
+        "predicted_score_index": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Index of predicted_series_score in outcome_order (first maximum of overall.series_probabilities)."
+        },
         "maps": {
           "type": "array",
           "description": "Per-map comparison rows, parallel to result.maps.",
@@ -910,7 +916,10 @@
         "forecast_source",
         "p_actual_outcome",
         "p_actual_map_winner",
-        "map_winner_correct"
+        "map_winner_correct",
+        "probabilities",
+        "p_a_wins_map",
+        "n_games_backing"
       ],
       "additionalProperties": false,
       "properties": {
@@ -932,6 +941,22 @@
         "map_winner_correct": {
           "type": ["boolean", "null"],
           "description": "Whether the forecast favourite won the map; null when no probabilities were found or p_a_wins_map is exactly 0.5."
+        },
+        "probabilities": {
+          "type": ["array", "null"],
+          "minItems": 4,
+          "maxItems": 4,
+          "items": { "type": "number" },
+          "description": "The four OUTCOME_LABELS-order probabilities (oriented to team_a) of the per_map entry the comparison used; null exactly when forecast_source is null."
+        },
+        "p_a_wins_map": {
+          "type": ["number", "null"],
+          "description": "That entry's p_a_wins_map; null exactly when forecast_source is null."
+        },
+        "n_games_backing": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "That entry's n_games_backing; null exactly when forecast_source is null."
         }
       }
     }

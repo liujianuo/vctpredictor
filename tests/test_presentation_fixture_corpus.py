@@ -324,11 +324,12 @@ def test_metrics_block_populated_only_in_dev_artifact():
             assert artifact["metrics"] == {}
 
 
-def test_every_artifact_has_contract_version_2():
-    # P33: every committed corpus artifact carries contract_version 2.
+def test_every_artifact_has_contract_version_3():
+    # P34: every committed corpus artifact carries contract_version 3.
+    assert contract.CONTRACT_VERSION == 3
     for name in _ARTIFACT_NAMES:
         artifact = _load_artifact(name)
-        assert artifact["contract_version"] == 2
+        assert artifact["contract_version"] == contract.CONTRACT_VERSION
 
 
 def test_every_fixture_has_upcoming_status():

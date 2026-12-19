@@ -393,6 +393,9 @@ def _completed_comparison(result=None):
             "p_actual_outcome": 0.5,
             "p_actual_map_winner": 0.6,
             "map_winner_correct": m["winner"] == "a",
+            "probabilities": [0.5, 0.1, 0.1, 0.3],
+            "p_a_wins_map": 0.6,
+            "n_games_backing": 0,
         }
         for m in result["maps"]
     ]
@@ -408,6 +411,7 @@ def _completed_comparison(result=None):
         "p_actual_winner": 0.7,
         "correct_winner": True,
         "predicted_series_score": [2, 0],
+        "predicted_score_index": 0,
         "actual_score_index": 0,
         "p_actual_series_score": 0.4,
         "series_score_correct": True,
@@ -908,6 +912,49 @@ def test_completed_comparison_maps_length_mismatch_rejected():
     artifact = _maximal_artifact()
     record = artifact["results"][0]
     record["comparison"]["maps"] = record["comparison"]["maps"][:1]
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_map_comparison_null_coupling_rejected():
+    # forecast_source and the three probability fields must be all
+    # null or all non-null; a lone null is rejected.
+    artifact = _maximal_artifact()
+    record = artifact["results"][0]
+    record["comparison"]["maps"][0]["probabilities"] = None
+    with pytest.raises(ValidationError, match="map_index 0"):
+        contract.validate_artifact(artifact)
+    artifact = _maximal_artifact()
+    record = artifact["results"][0]
+    record["comparison"]["maps"][0]["forecast_source"] = None
+    with pytest.raises(ValidationError, match="map_index 0"):
+        contract.validate_artifact(artifact)
+
+
+def test_predicted_score_index_out_of_range_rejected():
+    # predicted_score_index must index into outcome_order.
+    artifact = _maximal_artifact()
+    record = artifact["results"][0]
+    record["comparison"]["predicted_score_index"] = 4
+    with pytest.raises(ValidationError, match="out of range"):
+        contract.validate_artifact(artifact)
+
+
+def test_predicted_score_index_mismatch_rejected():
+    # outcome_order[predicted_score_index] must equal the predicted
+    # series score.
+    artifact = _maximal_artifact()
+    record = artifact["results"][0]
+    record["comparison"]["predicted_score_index"] = 1
+    with pytest.raises(ValidationError, match="predicted_series_score"):
+        contract.validate_artifact(artifact)
+
+
+def test_map_comparison_probabilities_length_rejected():
+    # probabilities must hold exactly four numbers.
+    artifact = _maximal_artifact()
+    record = artifact["results"][0]
+    record["comparison"]["maps"][0]["probabilities"] = [0.4, 0.3, 0.3]
     with pytest.raises(ValidationError):
         contract.validate_artifact(artifact)
 

@@ -766,9 +766,30 @@ def test_compare_winner_and_series_score():
     assert comparison["p_actual_winner"] == 0.7
     assert comparison["correct_winner"] is True
     assert comparison["predicted_series_score"] == [2, 0]
+    score_index = comparison["predicted_score_index"]
+    assert score_index == 0
+    assert [[2, 0], [2, 1], [1, 2], [0, 2]][score_index] == (
+        comparison["predicted_series_score"]
+    )
     assert comparison["actual_score_index"] == 1
     assert comparison["p_actual_series_score"] == 0.3
     assert comparison["series_score_correct"] is False
+
+
+def test_compare_predicted_score_index_first_max_on_tie():
+    # On a tie for the largest series probability, the first maximum
+    # is chosen as predicted_score_index.
+    order = [[2, 0], [2, 1], [1, 2], [0, 2]]
+    forecast = _compare_forecast(
+        series_probabilities=(0.1, 0.4, 0.4, 0.1),
+    )
+    result = _actual_result(series_score=(2, 1), winner="a")
+    comparison = results.compare(forecast, result, order)
+    assert comparison["predicted_score_index"] == 1
+    assert comparison["predicted_series_score"] == [2, 1]
+    assert order[comparison["predicted_score_index"]] == (
+        comparison["predicted_series_score"]
+    )
 
 
 def test_compare_series_score_not_in_outcome_order_is_null():
@@ -909,22 +930,37 @@ def test_compare_map_lookup_greedy_then_top_veto_then_null():
         forecast, result, [[2, 0], [2, 1], [1, 2], [0, 2]]
     )
     maps = comparison["maps"]
+    ascent = greedy_per_map[0]
+    haven = greedy_per_map[1]
+    lotus = top_entry["per_map"][0]
     assert maps[0]["forecast_source"] == "greedy"
     assert maps[0]["p_actual_outcome"] == 0.5
     assert maps[0]["p_actual_map_winner"] == 0.6
     assert maps[0]["map_winner_correct"] is True
+    assert maps[0]["probabilities"] == ascent["probabilities"]
+    assert maps[0]["p_a_wins_map"] == ascent["p_a_wins_map"]
+    assert maps[0]["n_games_backing"] == ascent["n_games_backing"]
     assert maps[1]["forecast_source"] == "greedy"
     assert maps[1]["p_actual_outcome"] == 0.3
     assert maps[1]["p_actual_map_winner"] == 0.5
     assert maps[1]["map_winner_correct"] is None
+    assert maps[1]["probabilities"] == haven["probabilities"]
+    assert maps[1]["p_a_wins_map"] == haven["p_a_wins_map"]
+    assert maps[1]["n_games_backing"] == haven["n_games_backing"]
     assert maps[2]["forecast_source"] == "top_veto"
     assert maps[2]["p_actual_outcome"] == 0.6
     assert maps[2]["p_actual_map_winner"] == 0.7
     assert maps[2]["map_winner_correct"] is True
+    assert maps[2]["probabilities"] == lotus["probabilities"]
+    assert maps[2]["p_a_wins_map"] == lotus["p_a_wins_map"]
+    assert maps[2]["n_games_backing"] == lotus["n_games_backing"]
     assert maps[3]["forecast_source"] is None
     assert maps[3]["p_actual_outcome"] is None
     assert maps[3]["p_actual_map_winner"] is None
     assert maps[3]["map_winner_correct"] is None
+    assert maps[3]["probabilities"] is None
+    assert maps[3]["p_a_wins_map"] is None
+    assert maps[3]["n_games_backing"] is None
     assert comparison["n_maps_compared"] == 2
     assert comparison["n_map_winners_correct"] == 2
 

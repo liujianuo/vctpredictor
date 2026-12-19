@@ -734,7 +734,8 @@ def test_full_artifact_validates_and_round_trips_json():
         "results",
         "metrics",
     }
-    assert artifact["contract_version"] == 2
+    assert artifact["contract_version"] == contract.CONTRACT_VERSION
+    assert contract.CONTRACT_VERSION == 3
     assert artifact["results"] == []
 
 
