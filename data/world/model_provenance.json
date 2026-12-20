@@ -4,6 +4,6 @@
     "train_conditional_logit_ban.py",
     "train_conditional_logit_pick.py"
   ],
-  "git_sha": "a74a65ef7a1b1d2fcf38ecadfa01874e6c1ee177",
-  "trained_at": "2026-12-20T05:08:23"
+  "git_sha": "5d72ef35fdbea8f2a38ad5228c143e5aa5bec3a5",
+  "trained_at": "2026-12-20T20:08:16"
 }

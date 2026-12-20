@@ -1,69 +1,69 @@
 {
   "coefficient_report": [
     {
-      "coefficient": 0.048714924811409925,
+      "coefficient": 0.04930656758408819,
       "direction": "favors A",
       "feature": "first_blood_diff"
     },
     {
-      "coefficient": 0.039439878997310614,
+      "coefficient": 0.0400366936625096,
       "direction": "favors A",
       "feature": "acs_form_diff"
     },
     {
-      "coefficient": 0.03823684858806531,
+      "coefficient": 0.03858111183375398,
       "direction": "favors A",
       "feature": "rating_form_diff"
     },
     {
-      "coefficient": 0.021429602913328977,
+      "coefficient": 0.03347187814581482,
+      "direction": "favors A",
+      "feature": "days_since_diff"
+    },
+    {
+      "coefficient": 0.021833959364955923,
       "direction": "favors A",
       "feature": "attack_side_win_rate_diff"
     },
     {
-      "coefficient": 0.021191370012653327,
+      "coefficient": 0.021543577104645238,
       "direction": "favors A",
       "feature": "signed_margin_diff"
     },
     {
-      "coefficient": 0.0182789831365811,
+      "coefficient": 0.019134611465964575,
       "direction": "favors A",
       "feature": "elo_differential"
     },
     {
-      "coefficient": 0.01549060785124026,
+      "coefficient": 0.01571940764787512,
       "direction": "favors A",
       "feature": "region_strength_diff"
     },
     {
-      "coefficient": 0.011662589301459783,
+      "coefficient": 0.012269965918381795,
       "direction": "favors A",
       "feature": "map_win_rate_diff"
     },
     {
-      "coefficient": 0.006457298959770346,
+      "coefficient": 0.006550346035395368,
       "direction": "favors A",
       "feature": "ot_rate_diff"
     },
     {
-      "coefficient": -0.005828930099042417,
+      "coefficient": -0.006162807047032484,
       "direction": "favors B",
       "feature": "event_stage"
     },
     {
-      "coefficient": 0.0045385784154974365,
+      "coefficient": 0.004901998197957512,
       "direction": "favors A",
       "feature": "map_round_margin_variance"
     },
     {
-      "coefficient": 0.002970079074867292,
+      "coefficient": 0.0032447492278141754,
       "direction": "favors A",
       "feature": "h2h_win_rate_centered"
-    },
-    {
-      "coefficient": 0.0,
-      "direction": "favors neither",
-      "feature": "days_since_diff"
     },
     {
       "coefficient": 0.0,
@@ -72,20 +72,20 @@
     }
   ],
   "coefficients": [
-    0.011662589301459783,
-    0.0182789831365811,
-    0.006457298959770346,
-    0.0045385784154974365,
-    0.039439878997310614,
-    0.03823684858806531,
-    0.002970079074867292,
-    -0.005828930099042417,
+    0.012269965918381795,
+    0.019134611465964575,
+    0.006550346035395368,
+    0.004901998197957512,
+    0.0400366936625096,
+    0.03858111183375398,
+    0.0032447492278141754,
+    -0.006162807047032484,
+    0.03347187814581482,
     0.0,
-    0.0,
-    0.021429602913328977,
-    0.021191370012653327,
-    0.048714924811409925,
-    0.01549060785124026
+    0.021833959364955923,
+    0.021543577104645238,
+    0.04930656758408819,
+    0.01571940764787512
   ],
   "converged": true,
   "feature_names": [
@@ -104,9 +104,9 @@
     "first_blood_diff",
     "region_strength_diff"
   ],
-  "final_loss": 1.0339018747380175,
+  "final_loss": 1.0331865155328592,
   "l2_lambda": 1.0,
-  "n_iter": 59,
+  "n_iter": 92,
   "n_train": 1071,
   "standardizer_means": [
     0.010857309809871622,
@@ -117,7 +117,7 @@
     -0.002484881975992127,
     0.0028016714825411294,
     1.5294117647058822,
-    0.0,
+    1.061624649859944,
     0.0,
     -0.0005188538733972584,
     0.023182844187182743,
@@ -133,7 +133,7 @@
     0.10822965334220398,
     0.02118768796243226,
     0.46924411216234785,
-    1.0,
+    10.726022388444548,
     1.0,
     0.05407859088489455,
     1.9685955159578203,
@@ -141,8 +141,8 @@
     41.53301465498749
   ],
   "thresholds": [
-    -0.24237714624658216,
-    -0.044967543934507664,
-    0.20920509182002409
+    -0.24281525929331674,
+    -0.04500170000217782,
+    0.20962558076277724
   ]
 }
