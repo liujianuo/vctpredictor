@@ -2126,7 +2126,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "failed=%d intervals_present=%s model_version=%s "
         "dataset_version=%s null_interval_maps=%d/%d "
         "predict_seconds=%.1f elapsed_seconds=%.1f "
-        "results=%d results_no_forecast=%d results_failed=%d",
+        "results=%d results_no_forecast=%d results_failed=%d "
+        "cold_start=%d excluded_unknown_team=%d",
         len(fixtures),
         artifact_path,
         output_dir,
@@ -2143,6 +2144,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         result_counts["results"],
         result_counts["results_no_forecast"],
         result_counts["results_failed"],
+        counts["cold_start"],
+        counts["excluded_unknown_team"],
     )
     return 0
 
