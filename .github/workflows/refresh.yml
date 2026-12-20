@@ -15,12 +15,15 @@
 #             fitted artifacts, then gates the fresh
 #             data/v1/predictions.json before committing it, so git
 #             history is the prediction log. The gates, in order:
-#               1. pipeline       scrape -> reparse_cache -> materialize
+#               1. pipeline       discover_events -> scrape ->
+#                                 reparse_cache -> materialize
 #                                 -> resolve_identities -> labels ->
 #                                 scrape_fixtures -> export_predictions ->
-#                                 append_forecast_log (8 steps; stops at
+#                                 append_forecast_log (9 steps; stops at
 #                                 the first nonzero exit and propagates
-#                                 its code).
+#                                 its code). discover_events updates the
+#                                 committed tracked_events.json registry
+#                                 inside pipeline.sh (no new network step).
 #               2. tracked-guard  the refresh chain must not modify any
 #                                 tracked path other than
 #                                 data/v1/predictions.json and
@@ -32,8 +35,10 @@
 #                                 command Vercel runs (hard gate, P24).
 #
 # Only when every gate passes does `commit` stage and push
-# data/v1/predictions.json and (when present)
-# data/v1/forecast_log.jsonl (D14). `notify-alert` and `notify-failure`
+# data/v1/predictions.json, (when present) data/v1/forecast_log.jsonl
+# and tracked_events.json (D14). The registry file is written only by
+# the bot (like predictions.json) so a rebase cannot conflict.
+# `notify-alert` and `notify-failure`
 # file GitHub issues through `gh`; `close-recovered` (P25) closes those
 # issues again once a later run succeeds. robots exit 3 is deliberately
 # not special-cased in control flow — it fails the job like any nonzero
@@ -256,7 +261,9 @@ jobs:
         run: |
           allowed="data/${DATASET_VERSION}/predictions.json"
           allowed_log="data/${DATASET_VERSION}/forecast_log.jsonl"
-          allowed_args=(-e "$allowed" -e "$allowed_log")
+          allowed_args=(
+            -e "$allowed" -e "$allowed_log" -e "tracked_events.json"
+          )
           if [[ "$TRIGGER" == "daily-retrain" ]]; then
             allowed_args+=(
               -e "data/${DATASET_VERSION}/ordinal_logit_model.json"
@@ -310,8 +317,9 @@ jobs:
           npm ci
           npm run build:live
 
-      # D14: commit only data/v1/predictions.json (the .gitignore negation
-      # makes it addable). A no-op when nothing is staged.
+      # D14: commit only data/v1/predictions.json, forecast_log.jsonl and
+      # tracked_events.json (the .gitignore negation makes them addable).
+      # A no-op when nothing is staged.
       - name: Commit the fresh predictions.json
         id: commit
         env:
@@ -347,6 +355,9 @@ jobs:
               git add -A -- "$rejected_path"
             fi
           fi
+          if [[ -f tracked_events.json ]]; then
+            git add tracked_events.json
+          fi
           if git diff --cached --quiet; then
             echo "no staged changes; skipping commit" >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -373,8 +384,9 @@ jobs:
             git commit -m "refresh: predictions ${generated_at} (${DELTA_STATUS})"
           fi
           # D14: only the bot writes predictions.json,
-          # forecast_log.jsonl, the fitted artifacts and the rejection
-          # record, so a rebase cannot conflict; it only absorbs commits
+          # forecast_log.jsonl, tracked_events.json, the fitted
+          # artifacts and the rejection record, so a rebase cannot
+          # conflict; it only absorbs commits
           # that landed on master while this multi-minute run was in
           # flight.
           git pull --rebase origin master
@@ -516,7 +528,7 @@ jobs:
             else
               case "${PIPELINE_RC}" in
                 1) rc_label="driver error" ;;
-                2) rc_label="usage/config error: robots fetch, delta, overrides or empty cache — see FAILED line in run log" ;;
+                2) rc_label="usage/config error: robots fetch, delta, overrides, empty cache or invalid event registry/policy — see FAILED line in run log" ;;
                 3) rc_label="robots.txt disallowed or unresolved team identities — see FAILED line in run log" ;;
                 4) rc_label="promotion gate rejected on convergence (previous models kept)" ;;
                 5) rc_label="vlr.gg blocked or rate-limited the scrape (403/429 or repeated 5xx) — do not retry; notify" ;;

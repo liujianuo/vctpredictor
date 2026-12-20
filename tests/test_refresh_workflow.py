@@ -252,6 +252,7 @@ def test_rc_labels_name_resolver_and_reparse_sources():
     )
     assert "overrides" in rc2
     assert "empty cache" in rc2
+    assert "invalid event registry/policy" in rc2
     assert "identities" in rc3
 
 
@@ -268,19 +269,22 @@ def test_pipeline_has_step_level_timeout():
 
 
 def test_guard_allows_exactly_two_paths():
-    # D10: the tracked-guard step allows only predictions.json and
-    # forecast_log.jsonl (via two -e patterns), nothing else.
+    # D10: the tracked-guard step allows only predictions.json,
+    # forecast_log.jsonl and tracked_events.json (via -e patterns),
+    # nothing else.
     text = _load()
     block = _step_block_by_id(text, "tracked-guard")
     assert "grep -vxF" in block
     assert '-e "$allowed"' in block
     assert '-e "$allowed_log"' in block
+    assert '-e "tracked_events.json"' in block
     assert 'allowed_log="data/${DATASET_VERSION}/forecast_log.jsonl"' in block
 
 
 def test_commit_step_adds_log_conditionally():
-    # D10: commit stages predictions.json always and forecast_log.jsonl
-    # only when the file exists, keeping the cached-diff skip logic.
+    # D10/P36: commit stages predictions.json always,
+    # forecast_log.jsonl and tracked_events.json only when the file
+    # exists, keeping the cached-diff skip logic.
     text = _load()
     block = _step_block_by_id(text, "commit")
     assert 'git add "data/${DATASET_VERSION}/predictions.json"' in block
@@ -289,6 +293,8 @@ def test_commit_step_adds_log_conditionally():
         in block
     )
     assert 'git add "data/${DATASET_VERSION}/forecast_log.jsonl"' in block
+    assert "if [[ -f tracked_events.json ]]; then" in block
+    assert "git add tracked_events.json" in block
     assert "git diff --cached --quiet" in block
 
 
