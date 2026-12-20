@@ -53,12 +53,22 @@ during a partial run; the summary counts and exit code use the
 form-specific set. Without ``--model-form`` the driver behaves exactly
 as before.
 
+Task 123 ``--run-tag TAG``: an optional lowercase alphanumeric tag
+(valid only together with ``--model-form``). When set, the day's
+``model_version`` becomes
+``retro-<form>-<tag>-<source-version>-<day>-<hash>``, the provenance
+records ``run_tag``, resume/done matching requires both the form name
+and the tag, and the day marker records and matches the tag too. The
+results archive is still built from the generic retrospective set, so
+it stays byte-identical. Without ``--run-tag`` behaviour is unchanged.
+
 Exit codes: ``0`` when every event match has a retrospective entry (or
 for ``--dry-run``); ``1`` when at least one event match was not logged
 (errors are recorded as no-forecast notes and the archive is still
 written); ``64`` for usage errors, ``--reforecast`` without ``--days``,
-an unknown ``--model-form`` name, a dirty tree without ``--allow-dirty``,
-a work dir inside the repo, or a bad ``--days`` value. Corrupt
+an unknown ``--model-form`` name, ``--run-tag`` without ``--model-form``
+or with an invalid value, a dirty tree without ``--allow-dirty``, a
+work dir inside the repo, or a bad ``--days`` value. Corrupt
 logs/archives and missing source tables raise.
 """
 
@@ -69,6 +79,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -609,11 +620,14 @@ def _check_leakage_guard(
     return n_train_matches, train_max_date
 
 
-def train_day(day, day_dir, source_version, *, model_form=None) -> dict:
+def train_day(
+    day, day_dir, source_version, *, model_form=None, run_tag=None
+) -> dict:
     """Train (or reuse) one day's fitted artifacts.
 
     If ``<day_dir>/train_done.json`` exists, its ``model_form`` key
-    matches the requested mode and all recorded model files still exist
+    matches the requested mode, its ``run_tag`` key (absent = ``None``)
+    matches the requested tag and all recorded model files still exist
     with the recorded sha256, the recorded info dict is returned without
     retraining. Otherwise the pipeline steps run in order, the leakage
     guard and convergence guard are enforced, and a fresh
@@ -621,7 +635,8 @@ def train_day(day, day_dir, source_version, *, model_form=None) -> dict:
     this is exactly the historical four-model P32 pipeline; with a
     resolved form name it is the P35b five-file pipeline
     (:data:`MODEL_FORM_TRAIN_STEPS`, :data:`MODEL_FORM_MODEL_FILES`) and
-    the marker gains a ``model_form`` key.
+    the marker gains a ``model_form`` key. A non-``None`` ``run_tag``
+    adds a ``run_tag`` marker key.
 
     Args:
         day: The match day ISO string (also the ``--train-before``
@@ -630,11 +645,14 @@ def train_day(day, day_dir, source_version, *, model_form=None) -> dict:
         source_version: The source dataset version directory name.
         model_form: Optional resolved model-form name (keyword-only);
             ``None`` keeps the default mode.
+        run_tag: Optional run discriminator tag (keyword-only); when
+            set the marker records and must match it.
 
     Returns:
         The train-done info dict with ``day``, ``n_train_matches``,
         ``train_max_date``, ``model_sha256``, ``converged`` and
-        ``step_seconds`` (plus ``model_form`` in form mode).
+        ``step_seconds`` (plus ``model_form`` in form mode and
+        ``run_tag`` when a tag is set).
 
     Raises:
         StepFailedError: If a training step exits nonzero (propagated
@@ -662,6 +680,7 @@ def train_day(day, day_dir, source_version, *, model_form=None) -> dict:
         all_match = (
             isinstance(recorded, dict)
             and recorded.get("model_form") == model_form
+            and recorded.get("run_tag") == run_tag
         )
         if all_match:
             for name, filename in model_files.items():
@@ -732,6 +751,8 @@ def train_day(day, day_dir, source_version, *, model_form=None) -> dict:
     }
     if model_form is not None:
         info["model_form"] = model_form
+    if run_tag is not None:
+        info["run_tag"] = run_tag
     _write_json_atomic(marker, info)
     return info
 
@@ -796,7 +817,8 @@ def git_state(repo_root, ignore_paths) -> tuple[str, bool]:
 
 
 def model_version_for(
-    source_version, day, model_sha256: dict, model_form=None
+    source_version, day, model_sha256: dict, model_form=None,
+    run_tag=None
 ) -> str:
     """Build the deterministic retrospective model version string.
 
@@ -807,19 +829,32 @@ def model_version_for(
             day.
         model_form: Optional resolved model-form name; when set the
             returned prefix becomes ``retro-<model_form>-...``.
+        run_tag: Optional run discriminator tag (requires
+            ``model_form``); when set it is inserted after the form
+            name.
 
     Returns:
-        ``f"retro-{source_version}-{day}-{h[:12]}"`` in default mode, or
+        ``f"retro-{source_version}-{day}-{h[:12]}"`` in default mode,
         ``f"retro-{model_form}-{source_version}-{day}-{h[:12]}"`` in
-        model-form mode, where ``h`` is the sha256 of the sorted-key
-        JSON of ``model_sha256``.
+        model-form mode, or
+        ``f"retro-{model_form}-{run_tag}-{source_version}-{day}-{h[:12]}"``
+        when a run tag is set, where ``h`` is the sha256 of the
+        sorted-key JSON of ``model_sha256``.
 
     Raises:
         TypeError: If ``model_sha256`` is not JSON-serializable.
+        ValueError: If ``run_tag`` is set without ``model_form``.
     """
     digest = hashlib.sha256(
         json.dumps(model_sha256, sort_keys=True).encode("utf-8")
     ).hexdigest()
+    if run_tag is not None:
+        if model_form is None:
+            raise ValueError("run_tag requires model_form")
+        return (
+            f"retro-{model_form}-{run_tag}-{source_version}-{day}-"
+            f"{digest[:12]}"
+        )
     if model_form is not None:
         return (
             f"retro-{model_form}-{source_version}-{day}-{digest[:12]}"
@@ -827,17 +862,24 @@ def model_version_for(
     return f"retro-{source_version}-{day}-{digest[:12]}"
 
 
-def form_retrospective_match_ids(entries, model_form) -> set[str]:
-    """Return match ids with a retrospective entry for one model form.
+def form_retrospective_match_ids(
+    entries, model_form, run_tag=None
+) -> set[str]:
+    """Return match ids with a retrospective entry for one form/tag.
 
     A match counts when the log holds a schema-2 retrospective entry
     whose ``provenance["model_form"]["name"]`` equals ``model_form``
     (P35b form-specific resume/done set), so the older default-mode
-    entries do not count and a killed form-mode run resumes.
+    entries do not count and a killed form-mode run resumes. When
+    ``run_tag`` is set, the entry's ``provenance["run_tag"]`` must also
+    equal it (tag-specific resume/done set), so untagged or
+    differently-tagged entries do not count.
 
     Args:
         entries: The parsed forecast-log entries in file order.
         model_form: The resolved model-form name to match.
+        run_tag: Optional run discriminator tag; ``None`` keeps the
+            historical form-only matching.
 
     Returns:
         The set of matching ``match_id`` strings.
@@ -855,8 +897,11 @@ def form_retrospective_match_ids(entries, model_form) -> set[str]:
         ):
             provenance = entry.get("provenance") or {}
             form_info = provenance.get("model_form") or {}
-            if form_info.get("name") == model_form:
-                ids.add(str(entry["match_id"]))
+            if form_info.get("name") != model_form:
+                continue
+            if run_tag is not None and provenance.get("run_tag") != run_tag:
+                continue
+            ids.add(str(entry["match_id"]))
     return ids
 
 
@@ -875,6 +920,7 @@ def predict_day(
     code_dirty,
     logged_at,
     model_form=None,
+    run_tag=None,
 ) -> tuple[list[dict], dict[str, str]]:
     """Predict one day's matches and build retrospective log entries.
 
@@ -906,6 +952,9 @@ def predict_day(
         model_form: Optional resolved model-form name (keyword-only);
             when set the model_version uses the form prefix and the
             provenance gains a ``model_form`` key.
+        run_tag: Optional run discriminator tag (keyword-only, requires
+            ``model_form``); when set the model_version carries the tag
+            and the provenance gains a ``run_tag`` key.
 
     Returns:
         A ``(entries, failures)`` tuple: the schema-2 entry dicts in
@@ -915,7 +964,8 @@ def predict_day(
 
     Raises:
         ValueError: If the ``Predictor`` constructor rejects the day's
-            artifacts.
+            artifacts, or if ``run_tag`` is set without ``model_form``
+            (propagated from :func:`model_version_for`).
         TypeError / AttributeError: Programming errors propagate.
     """
     day_dir = Path(day_dir)
@@ -932,6 +982,7 @@ def predict_day(
         day,
         train_info["model_sha256"],
         model_form=model_form,
+        run_tag=run_tag,
     )
     provenance = {
         "generator": "drivers.retrospective_forecasts",
@@ -949,6 +1000,8 @@ def predict_day(
     }
     if model_form is not None:
         provenance["model_form"] = _shared.model_form_to_dict(model_form)
+    if run_tag is not None:
+        provenance["run_tag"] = run_tag
     entries: list[dict] = []
     failures: dict[str, str] = {}
     for match in matches:
@@ -1072,8 +1125,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         An ``argparse.Namespace`` carrying ``source_version``,
         ``source_dir``, ``event_name``, ``target_version``,
         ``target_dir``, ``work_dir``, ``days``, ``dry_run``,
-        ``reforecast``, ``allow_dirty``, ``model_form``, ``n_samples``,
-        ``seed``, ``ci_level`` and ``top_n``.
+        ``reforecast``, ``allow_dirty``, ``model_form``, ``run_tag``,
+        ``n_samples``, ``seed``, ``ci_level`` and ``top_n``.
 
     Raises:
         SystemExit: On invalid arguments (argparse behavior).
@@ -1172,6 +1225,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--run-tag",
+        default=None,
+        help=(
+            "lowercase alphanumeric run tag; form-mode only, inserts "
+            "the tag into model_version and provenance and scopes "
+            "resume to the tag"
+        ),
+    )
+    parser.add_argument(
         "--n-samples",
         type=int,
         default=predict.DEFAULT_N_SAMPLES,
@@ -1223,7 +1285,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ``content_hash`` as the latest retrospective entry) are dropped, so
     the appended log keeps the old lines and the newest entry wins. With
     ``--model-form`` the model-form pipeline is used and the done/exit
-    sets are form-specific while the archive notes stay generic.
+    sets are form-specific while the archive notes stay generic. With
+    ``--run-tag`` (requires ``--model-form``) the tag scopes the
+    done/exit set, model_version and provenance as well.
 
     Args:
         argv: The argument list to parse; ``None`` means
@@ -1232,7 +1296,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         ``0`` when every event match has a retrospective entry (or for
         ``--dry-run``); ``1`` when at least one event match still has
-        no entry; ``64`` for a usage/dirty-tree/bad-days/work-dir error.
+        no entry; ``64`` for a usage/dirty-tree/bad-days/work-dir error
+        or an invalid ``--run-tag``/``--model-form`` combination.
 
     Raises:
         ValueError: If the forecast log or archive is malformed.
@@ -1258,6 +1323,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         except ValueError as exc:
             logger.error("%s", exc)
+            return 64
+    if args.run_tag is not None:
+        if model_form is None:
+            logger.error("--run-tag requires --model-form")
+            return 64
+        if re.fullmatch(r"[a-z0-9]+", args.run_tag) is None:
+            logger.error(
+                "--run-tag must match ^[a-z0-9]+$, got %r", args.run_tag
+            )
             return 64
     repo_root = REPO_ROOT
     work_dir = Path(args.work_dir).resolve()
@@ -1333,7 +1407,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     entries = forecast_log.read_log(log_path)
     if model_form is not None:
-        done = form_retrospective_match_ids(entries, model_form)
+        done = form_retrospective_match_ids(
+            entries, model_form, run_tag=args.run_tag
+        )
     else:
         done = forecast_log.retrospective_match_ids(entries)
     if args.dry_run:
@@ -1412,6 +1488,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 day_dir,
                 args.source_version,
                 model_form=model_form,
+                run_tag=args.run_tag,
             )
         except (StepFailedError, ValueError) as exc:
             reason = f"training failed for {day}: {exc}"
@@ -1447,6 +1524,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             code_dirty=bool(code_dirty),
             logged_at=logged_at,
             model_form=model_form,
+            run_tag=args.run_tag,
         )
         if args.reforecast:
             new_entries = drop_unchanged_reforecasts(
@@ -1461,7 +1539,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             entries = forecast_log.read_log(log_path)
             if model_form is not None:
-                done = form_retrospective_match_ids(entries, model_form)
+                done = form_retrospective_match_ids(
+                    entries, model_form, run_tag=args.run_tag
+                )
             else:
                 done = forecast_log.retrospective_match_ids(entries)
             logged_this_run += len(new_entries)
@@ -1482,7 +1562,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     final_done = forecast_log.retrospective_match_ids(final_entries)
     if model_form is not None:
         count_done = form_retrospective_match_ids(
-            final_entries, model_form
+            final_entries, model_form, run_tag=args.run_tag
         )
     else:
         count_done = final_done
@@ -1519,7 +1599,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logger.info(
         "retrospective forecasts: days=%d skipped=%d trained=%d "
         "failed_days=%d logged=%d total_logged=%d/%d "
-        "no_forecast=%d model_form=%s elapsed=%.0fs",
+        "no_forecast=%d model_form=%s run_tag=%s elapsed=%.0fs",
         len(selected_days),
         skipped_days,
         trained_days,
@@ -1529,6 +1609,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         len(all_event_ids),
         no_forecast,
         model_form,
+        args.run_tag,
         elapsed,
     )
     return 1 if no_forecast > 0 else 0

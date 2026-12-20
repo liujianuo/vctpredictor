@@ -269,8 +269,10 @@ def parse_date_column(dates: pd.Series) -> pd.Series:
             M8's matches table).
 
     Returns:
-        The parsed column as a ``pandas.Series`` of ``datetime64[ns]``
-        values, aligned to the input index.
+        The parsed column as a ``pandas.Series`` of datetime64 values
+        aligned to the input index. The unit is pandas-version dependent
+        (``ns`` on pandas 2, ``us`` on pandas 3), so callers must not
+        assume a fixed unit.
 
     Raises:
         ValueError: If any value cannot be parsed (propagated from
@@ -339,8 +341,10 @@ def cached_parsed_date_column(matches_df: pd.DataFrame) -> pd.Series:
             ``date`` column itself is read only on a miss.
 
     Returns:
-        The parsed ``date`` column as a ``pandas.Series`` of
-        ``datetime64[ns]`` values aligned to ``matches_df``'s index.
+        The parsed ``date`` column as a ``pandas.Series`` of datetime64
+        values aligned to ``matches_df``'s index; the unit is
+        pandas-version dependent (``ns`` on pandas 2, ``us`` on pandas
+        3), so callers must not assume a fixed unit.
         Repeat calls with the same (unmutated) ``matches_df`` object
         return the exact same cached Series object; a different
         ``matches_df`` (even one with identical contents) or a length-

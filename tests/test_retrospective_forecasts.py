@@ -1145,3 +1145,126 @@ def test_unknown_model_form_rejected(tmp_path, monkeypatch):
     assert trainer.calls == []
     assert stub.calls == []
     assert not (target_parent / "v1").exists()
+
+
+# --run-tag requires --model-form and a lowercase alphanumeric value.
+def test_run_tag_requires_model_form_and_valid_value(
+    tmp_path, monkeypatch
+):
+    argv, trainer, stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv + ["--run-tag", "r2"]) == 64
+    assert (
+        rf.main(
+            argv
+            + ["--model-form", "adopted", "--run-tag", "Bad-Tag"]
+        )
+        == 64
+    )
+    assert trainer.calls == []
+    assert stub.calls == []
+    assert not (target_parent / "v1").exists()
+
+
+# a tagged form run appends after untagged form entries, keeping the
+# earlier lines byte-identical and the archive bytes unchanged.
+def test_run_tag_appends_after_untagged_form_entries(
+    tmp_path, monkeypatch
+):
+    from models import _shared
+
+    argv, _trainer, _stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert rf.main(argv + ["--model-form", "adopted"]) == 0
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    archive_path = target_parent / "v1" / "results_archive.json"
+    old_bytes = log_path.read_bytes()
+    archive_before = archive_path.read_bytes()
+    assert rf.main(
+        argv + ["--model-form", "adopted", "--run-tag", "r2"]
+    ) == 0
+    new_bytes = log_path.read_bytes()
+    assert new_bytes.startswith(old_bytes)
+    old_lines = old_bytes.decode("utf-8").splitlines()
+    new_lines = new_bytes.decode("utf-8").splitlines()
+    assert len(new_lines) == len(old_lines) + 3
+    added = [json.loads(line) for line in new_lines[len(old_lines):]]
+    expected_keys = _DEFAULT_PROVENANCE_KEYS | {
+        "model_form",
+        "run_tag",
+    }
+    for entry in added:
+        assert entry["model_version"].startswith(
+            "retro-m48_sep_wide-r2-world2026-"
+        )
+        provenance = entry["provenance"]
+        assert set(provenance) == expected_keys
+        assert provenance["run_tag"] == "r2"
+        assert provenance["model_form"] == _shared.model_form_to_dict(
+            "m48_sep_wide"
+        )
+    latest = {}
+    for line in new_lines:
+        entry = json.loads(line)
+        if entry["forecast_kind"] == "retrospective":
+            latest[entry["match_id"]] = entry
+    for entry in latest.values():
+        assert entry["provenance"].get("run_tag") == "r2"
+    assert archive_path.read_bytes() == archive_before
+
+
+# a second identical tagged run trains nothing and leaves log/archive
+# bytes unchanged.
+def test_run_tag_resume_is_byte_stable(tmp_path, monkeypatch):
+    argv, trainer, _stub, target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    tagged = argv + ["--model-form", "adopted", "--run-tag", "r2"]
+    assert rf.main(tagged) == 0
+    log_path = target_parent / "v1" / "forecast_log.jsonl"
+    archive_path = target_parent / "v1" / "results_archive.json"
+    log_bytes = log_path.read_bytes()
+    archive_bytes = archive_path.read_bytes()
+    calls_before = len(trainer.calls)
+    assert rf.main(tagged) == 0
+    assert len(trainer.calls) == calls_before
+    assert log_path.read_bytes() == log_bytes
+    assert archive_path.read_bytes() == archive_bytes
+
+
+# an untagged form marker is not reused by a tagged run.
+def test_run_tag_marker_mismatch_retrains(tmp_path, monkeypatch):
+    argv, trainer, _stub, _target_parent = _setup_run(
+        tmp_path, monkeypatch
+    )
+    assert (
+        rf.main(
+            argv + ["--model-form", "adopted", "--days", "2026-09-24"]
+        )
+        == 1
+    )
+    calls_after_untagged = len(trainer.calls)
+    assert (
+        rf.main(
+            argv
+            + [
+                "--model-form",
+                "adopted",
+                "--run-tag",
+                "r2",
+                "--days",
+                "2026-09-24",
+            ]
+        )
+        == 1
+    )
+    assert len(trainer.calls) > calls_after_untagged
+    marker = json.loads(
+        (tmp_path / "work" / "2026-09-24" / "train_done.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert marker["model_form"] == "m48_sep_wide"
+    assert marker["run_tag"] == "r2"

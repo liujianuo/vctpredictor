@@ -1105,7 +1105,10 @@ P35b. **Recorded milestone only:** no model file, production artifact,
   thresholds [-0.228651, -0.045748, 0.191384]; full multinomial and
   binary also converged (n_train 1268). `days_since_diff` and
   `roster_decay_diff` are exact-0 coefficients (constant columns on
-  world2026); no model file is written.
+  world2026) in that report; the columns were constant because of a
+  pandas-3 `datetime64[us]` unit bug in the batched feature builders,
+  fixed in task 123 (CI on Python 3.10 / pandas 2 was never affected);
+  no model file is written.
 - **Final model form for P35b.** Unchanged and confirmed:
   `ADOPTED_MODEL_FORM = "m48_sep_wide"`, `ordinal_logit` lambda 1.0
   with uniform penalty, one OOF temperature refit at every retrain, no
@@ -2096,6 +2099,23 @@ python -m drivers.retrospective_forecasts \
   W=~/.cache/vctpredictor/p35b-work; mkdir -p "$W"
   python -m drivers.retrospective_forecasts --model-form adopted \
       --work-dir "$W" --target-dir data
+  ```
+
+- **Run tag (`--run-tag TAG`).** Form-mode only (it requires
+  `--model-form`) and the value must be lowercase alphanumeric
+  (`^[a-z0-9]+$`); otherwise the driver exits `64`. When set, the day's
+  `model_version` becomes `retro-<form>-<tag>-<source-version>-<day>-<hash>`,
+  the provenance gains a `run_tag` key, resume/done matching counts only
+  entries with both the same form name and the same `run_tag`, and a day
+  marker is reused only when its recorded `run_tag` matches. The results
+  archive is still built from the generic retrospective set, so it stays
+  byte-identical. Example (task 123 re-forecast of Champions 2026 with
+  the fixed `days_since_diff` feature):
+
+  ```bash
+  W=~/.cache/vctpredictor/t123-work; mkdir -p "$W"
+  python -m drivers.retrospective_forecasts --model-form adopted \
+      --run-tag r2 --work-dir "$W" --target-dir data
   ```
 
 - **Log schema 2.** Retrospective entries carry `log_schema: 2` plus

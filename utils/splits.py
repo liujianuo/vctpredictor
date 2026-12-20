@@ -269,8 +269,10 @@ def _parse_split_dates(dates: pd.Series) -> pd.Series:
             column of ISO-8601 strings).
 
     Returns:
-        The parsed date column as a ``pandas.Series`` of
-        ``datetime64[ns]`` values aligned to the input index.
+        The parsed date column as a ``pandas.Series`` of datetime64
+        values aligned to the input index; the unit is pandas-version
+        dependent (``ns`` on pandas 2, ``us`` on pandas 3), so callers
+        must not assume a fixed unit.
 
     Raises:
         ValueError: If any value cannot be parsed, or if any parsed
