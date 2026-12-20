@@ -404,6 +404,13 @@ def default_fixtures_path(output_dir, version) -> Path:
 # unknown teams in a fixture list still produce an artifact).
 DEFAULT_MAX_FAILURE_FRACTION = 0.5
 
+# Task 124 D3: the two --unknown-team-policy choices.
+UNKNOWN_TEAM_POLICIES = ("cold_start", "exclude")
+
+# Task 124 D4: the all-unknown scraper guard fires when at least this
+# many distinct team ids appear and none of them is in the name map.
+ALL_UNKNOWN_GUARD_MIN_TEAMS = 4
+
 # D13: the one reviewable line holding the per-fixture failure policy —
 # ValueError (incl. UnknownTeamError) / KeyError / ConfigError are data
 # failures; TypeError / AttributeError and everything else are
@@ -1301,12 +1308,22 @@ def export_fixtures(
     top_n: int,
     timings: dict[str, float] | None = None,
     thresholds: narrative.NarrativeThresholds | None = None,
+    unknown_team_policy: str = "cold_start",
+    counts: dict | None = None,
 ) -> tuple[list[contract.Fixture], int, bool]:
     """Run the per-fixture predict → derive → reshape → assemble loop.
 
-    For each kept spec, in file order: pre-flights team membership (D7
-    — both ids must be in ``team_names`` before the ~45s ``predict``
-    call, else the fixture is excluded with a logged reason), calls
+    For each kept spec, in file order: pre-flights team membership
+    (task 124 D2/D3). Under ``exclude``, any fixture with an id
+    missing from ``team_names`` is dropped (INFO log, counted in
+    ``excluded_unknown_team``, not a failure). Under ``cold_start``
+    (the default), a missing id is forecast at cold start using the
+    fixture's scraped name for that side (one INFO log per fixture,
+    counted in ``cold_start`` after a successful append); an unknown
+    id without a scraped name raises :class:`UnknownTeamError`, which
+    the per-fixture handler counts as a failure (D27's protection for
+    that shape). The per-fixture names map is rebuilt for cold-start
+    fixtures and ``team_names`` is never mutated. Each fixture then calls
     ``predictor.predict(spec.team_a_id, spec.team_b_id, spec.best_of,
     None, as_of_iso, top_n=top_n, event_name=spec.event,
     series_stage=spec.series_stage)`` exactly once
@@ -1358,6 +1375,13 @@ def export_fixtures(
             :class:`presentation.narrative.NarrativeThresholds`
             forwarded to :func:`build_fixture`; ``None`` (the default)
             lets :func:`build_fixture` load them itself.
+        unknown_team_policy: ``"cold_start"`` (the default; task 124
+            D2) forecasts unknown-team fixtures using their scraped
+            side names, while ``"exclude"`` (D3) drops them as
+            non-failures (keyword-only).
+        counts: An optional mutable out-dict (keyword-only) that, when
+            not ``None``, is populated with ``cold_start`` and
+            ``excluded_unknown_team`` fixture counts (task 124 D5).
 
     Returns:
         A ``(fixtures, failures, intervals_present)`` tuple: the
@@ -1367,30 +1391,63 @@ def export_fixtures(
         (``False`` when nothing was exported).
 
     Raises:
+        ValueError: If ``unknown_team_policy`` is not one of
+            :data:`UNKNOWN_TEAM_POLICIES` (raised before the loop).
         TypeError / AttributeError / anything outside
             :data:`PER_FIXTURE_ERRORS`: Propagated unchanged from
             ``predictor.predict`` or :func:`build_fixture` (D13's
             "never caught" policy).
     """
+    if unknown_team_policy not in UNKNOWN_TEAM_POLICIES:
+        raise ValueError(
+            f"unknown_team_policy {unknown_team_policy!r} is not one "
+            f"of {list(UNKNOWN_TEAM_POLICIES)}"
+        )
     fixtures: list[contract.Fixture] = []
     failures = 0
+    cold_start = 0
+    excluded_unknown_team = 0
     intervals_present = False
     predict_seconds = 0.0
     assemble_seconds = 0.0
     for spec in specs:
         try:
-            if (
-                spec.team_a_id not in team_names
-                or spec.team_b_id not in team_names
-            ):
-                missing = [
-                    team_id
-                    for team_id in (spec.team_a_id, spec.team_b_id)
-                    if team_id not in team_names
-                ]
-                raise reshape.UnknownTeamError(
-                    f"team_id(s) {missing} have no display name in the "
-                    "matches table"
+            missing = [
+                team_id
+                for team_id in (spec.team_a_id, spec.team_b_id)
+                if team_id not in team_names
+            ]
+            if missing and unknown_team_policy == "exclude":
+                logger.info(
+                    "fixture %s excluded: unknown_team %s",
+                    spec.match_id,
+                    missing,
+                )
+                excluded_unknown_team += 1
+                continue
+            fixture_names: Mapping[str, str] = team_names
+            cold_start_pairs = []
+            if missing:
+                for team_id, scraped_name in (
+                    (spec.team_a_id, spec.team_a_name),
+                    (spec.team_b_id, spec.team_b_name),
+                ):
+                    if team_id not in missing:
+                        continue
+                    if scraped_name is None:
+                        raise reshape.UnknownTeamError(
+                            f"team_id(s) {missing} have no display name "
+                            "in the matches table"
+                        )
+                    cold_start_pairs.append((team_id, scraped_name))
+                cold_start_names = dict(cold_start_pairs)
+                fixture_names = {**team_names, **cold_start_names}
+                logger.info(
+                    "fixture %s: team_id(s) %s have no match history; "
+                    "forecasting cold-start with scraped name(s) %s",
+                    spec.match_id,
+                    missing,
+                    cold_start_names,
                 )
             predict_started = time.perf_counter()
             result = predictor.predict(
@@ -1406,7 +1463,7 @@ def export_fixtures(
             predict_elapsed = time.perf_counter() - predict_started
             assemble_started = time.perf_counter()
             fixture = build_fixture(
-                result, spec, team_names, thresholds=thresholds
+                result, spec, fixture_names, thresholds=thresholds
             )
             assemble_elapsed = time.perf_counter() - assemble_started
             predict_seconds += predict_elapsed
@@ -1414,6 +1471,8 @@ def export_fixtures(
             if derived.intervals_present(result.per_map):
                 intervals_present = True
             fixtures.append(fixture)
+            if missing:
+                cold_start += 1
             logger.info(
                 "fixture %s predicted in %.2fs, assembled in %.2fs",
                 spec.match_id,
@@ -1442,6 +1501,9 @@ def export_fixtures(
     if timings is not None:
         timings["predict_seconds"] = predict_seconds
         timings["assemble_seconds"] = assemble_seconds
+    if counts is not None:
+        counts["cold_start"] = cold_start
+        counts["excluded_unknown_team"] = excluded_unknown_team
     return fixtures, failures, intervals_present
 
 
