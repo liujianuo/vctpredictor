@@ -1,8 +1,10 @@
 """Tests for the P18 scraped-fixture default in the export driver.
 
 Covers, in plan order: the resolver-swap end-to-end run (a past fixture
-is still dropped, an exact-as-of fixture kept, the Bo5 flag and the
-unknown-team exclusion still apply), the explicit ``--fixtures``
+is still dropped, an exact-as-of fixture kept, the Bo5 flag still
+applies and a team missing from the name map is forecast cold-start
+with its scraped name under the task 124 default policy), the explicit
+``--fixtures``
 override winning over the default path, the missing-default
 ``FileNotFoundError`` hint naming ``drivers.scrape_fixtures``, the
 missing-explicit raise with no hint, the ``scraped_at`` INFO log in
@@ -139,8 +141,9 @@ def _install_stubs(monkeypatch, stub, matches_df=None):
 
 def test_resolver_swap_end_to_end(tmp_path, monkeypatch, caplog):
     # A P17-serialized file read from the default path keeps the
-    # past-drop, the exact-as-of keep, the Bo5 flag, and the
-    # unknown-team exclusion, and logs dropped_past=1 failed=1.
+    # past-drop, the exact-as-of keep, the Bo5 flag, and cold-starts
+    # the unknown team with its scraped name (task 124 D2), logging
+    # dropped_past=1 failed=0 cold_start=1 excluded_unknown_team=0.
     fixtures = [
         _upcoming_fixture("past", "2026-09-12T10:00:00", "Bo3", "P1", "P2"),
         _upcoming_fixture("exact", "2026-09-13T10:00:00", "Bo3", "A", "B"),
@@ -171,25 +174,28 @@ def test_resolver_swap_end_to_end(tmp_path, monkeypatch, caplog):
     assert "exact" in match_ids
     assert "bo3" in match_ids
     assert "bo5" in match_ids
-    assert "unknown" not in match_ids
+    assert "unknown" in match_ids
     by_id = {fixture["match_id"]: fixture for fixture in artifact["fixtures"]}
     assert by_id["bo5"]["bo5_unvalidated"] is True
     assert by_id["bo3"]["bo5_unvalidated"] is False
+    assert by_id["unknown"]["team_a"] == {"id": "Z", "name": "Team Z"}
 
-    # Exactly three predict calls — the three surviving known fixtures;
-    # none for the past-dropped or unknown-team records.
-    assert len(stub.calls) == 3
-    for team_a, team_b, *_rest in stub.calls:
-        assert team_a in {"A", "B"}
-        assert team_b in {"A", "B"}
-    assert any(
+    # Exactly four predict calls — the three known fixtures plus the
+    # cold-started unknown-team fixture; the past record is dropped.
+    assert len(stub.calls) == 4
+    called_pairs = {(team_a, team_b) for team_a, team_b, *_ in stub.calls}
+    assert ("Z", "A") in called_pairs
+    for team_a, team_b in called_pairs:
+        assert team_a in {"A", "B", "Z"}
+        assert team_b in {"A", "B", "Z"}
+    assert not any(
         record.levelno == logging.ERROR
-        and "unknown" in record.message
-        and "Z" in record.message
+        and "Z" in record.getMessage()
         for record in caplog.records
     )
     assert "dropped_past=1" in caplog.text
-    assert "failed=1" in caplog.text
+    assert "failed=0" in caplog.text
+    assert "cold_start=1 excluded_unknown_team=0" in caplog.text
 
 
 # --------------------------------------------------------------------------
