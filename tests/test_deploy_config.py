@@ -36,18 +36,18 @@ def _load_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _dataset_version_from_workflow():
-    """Extract the ``DATASET_VERSION`` value from ``refresh.yml``.
+def _site_version_from_workflow():
+    """Extract the ``SITE_VERSION`` value from ``refresh.yml``.
 
     Returns:
-        The version string (e.g. ``"v1"``).
+        The site directory name (e.g. ``"v1"``).
 
     Raises:
-        AssertionError: If no ``DATASET_VERSION:`` line is found.
+        AssertionError: If no ``SITE_VERSION:`` line is found.
     """
     text = REFRESH_YML.read_text(encoding="utf-8")
-    match = re.search(r"^\s*DATASET_VERSION:\s*(\S+)\s*$", text, re.MULTILINE)
-    assert match is not None, "DATASET_VERSION not found in refresh.yml"
+    match = re.search(r"^\s*SITE_VERSION:\s*(\S+)\s*$", text, re.MULTILINE)
+    assert match is not None, "SITE_VERSION not found in refresh.yml"
     return match.group(1)
 
 
@@ -89,15 +89,17 @@ def test_build_live_scripts_point_at_real_artifact():
 
 
 def test_build_live_version_matches_workflow():
-    # (c) The version hard-coded in build:live equals the workflow's
-    # DATASET_VERSION, so the scheduled gate and Vercel cannot drift.
+    # (c) P38 D1: the site directory hard-coded in build:live equals the
+    # workflow's SITE_VERSION (the dataset version is world, exported to
+    # the site directory v1), so the scheduled gate and Vercel cannot drift.
     pkg = _load_json(PACKAGE_JSON)
     build_live = pkg["scripts"]["build:live"]
     match = re.search(
         r"PRESENTATION_ARTIFACT_PATH=\.\./data/([^/]+)/", build_live
     )
     assert match is not None
-    assert match.group(1) == _dataset_version_from_workflow()
+    assert match.group(1) == _site_version_from_workflow()
+    assert _site_version_from_workflow() == "v1"
 
 
 def test_node_version_parity():
