@@ -1,0 +1,33 @@
+{
+  "artifact": "model_form",
+  "feature_names": [
+    "map_win_rate_diff",
+    "elo_differential",
+    "ot_rate_diff",
+    "map_round_margin_variance",
+    "acs_form_diff",
+    "rating_form_diff",
+    "h2h_win_rate_centered",
+    "event_stage",
+    "days_since_diff",
+    "roster_decay_diff",
+    "attack_side_win_rate_diff",
+    "signed_margin_diff",
+    "first_blood_diff",
+    "region_strength_diff"
+  ],
+  "model_form": {
+    "cross_temperature_prior_sd": null,
+    "feature_set": "m48_sep_wide",
+    "l2_lambda": 1.0,
+    "name": "m48_sep_wide",
+    "penalty_weights": {}
+  },
+  "region_spec": {
+    "fold_prior_sd": 0.0,
+    "include_cross_elo": false,
+    "tau_all": 160.0,
+    "tau_season": 120.0
+  },
+  "schema": 1
+}

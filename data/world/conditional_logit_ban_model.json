@@ -1,0 +1,62 @@
+{
+  "coefficient_report": [
+    {
+      "coefficient": -0.1686395919168323,
+      "direction": "favors less bannable",
+      "feature": "acting_map_specialization"
+    },
+    {
+      "coefficient": -0.04292341298901854,
+      "direction": "favors less bannable",
+      "feature": "acting_map_win_rate"
+    },
+    {
+      "coefficient": 0.031231520030995684,
+      "direction": "favors more bannable",
+      "feature": "opponent_map_win_rate"
+    },
+    {
+      "coefficient": -0.018614936690532668,
+      "direction": "favors less bannable",
+      "feature": "map_round_margin_variance"
+    },
+    {
+      "coefficient": -0.004037576411648352,
+      "direction": "favors less bannable",
+      "feature": "map_ot_rate"
+    }
+  ],
+  "coefficients": [
+    -0.04292341298901854,
+    0.031231520030995684,
+    -0.1686395919168323,
+    -0.018614936690532668,
+    -0.004037576411648352
+  ],
+  "converged": true,
+  "feature_names": [
+    "acting_map_win_rate",
+    "opponent_map_win_rate",
+    "acting_map_specialization",
+    "map_round_margin_variance",
+    "map_ot_rate"
+  ],
+  "final_loss": 1.3612674131287372,
+  "l2_lambda": 1.0,
+  "n_iter": 51,
+  "n_train": 1666,
+  "standardizer_means": [
+    0.4921909954562716,
+    0.4950244763712152,
+    -0.0019005911914690321,
+    7.437341289939668,
+    0.10286391615981219
+  ],
+  "standardizer_stds": [
+    0.1906525910638885,
+    0.19042536190134657,
+    0.04852632653248815,
+    2.448435685389505,
+    0.014472573213236846
+  ]
+}
