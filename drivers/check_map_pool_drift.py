@@ -17,13 +17,15 @@ incomplete vetoes are ignored.
 Exit codes:
 
 - ``0`` — the tables loaded (whether or not any drift was found).
-- ``2`` — an input table is missing or lacks a required column, or the
-  config cannot be loaded; nothing was checked.
+- ``2`` — an input table is missing or lacks a required column, the
+  config cannot be loaded, or ``ignore_through`` is not a valid date;
+  nothing was checked.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -33,6 +35,7 @@ from pathlib import Path
 import pandas as pd
 
 from drivers.derive_map_pools import build_match_pools
+from utils import asof
 from utils import config as config_module
 from utils.config import normalize_map_name
 from utils.table_io import DEFAULT_OUTPUT_DIR
@@ -53,9 +56,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     Returns:
         An ``argparse.Namespace`` with ``version`` (dataset
         subdirectory, default ``"v1"``), ``output_dir`` (parent
-        directory, default ``"data"``) and ``summary`` (path of a
-        markdown summary file to append to, defaulting to the
-        ``GITHUB_STEP_SUMMARY`` environment variable or ``None``).
+        directory, default ``"data"``), ``automation`` (path to
+        ``automation.json``, default ``"automation.json"``) and
+        ``summary`` (path of a markdown summary file to append to,
+        defaulting to the ``GITHUB_STEP_SUMMARY`` environment variable
+        or ``None``).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard
@@ -81,6 +86,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--automation",
+        default="automation.json",
+        help=(
+            "automation config JSON supplying map_pool_drift."
+            "ignore_through (default: automation.json; missing file or "
+            "section means no ignore)"
+        ),
+    )
+    parser.add_argument(
         "--summary",
         default=os.environ.get("GITHUB_STEP_SUMMARY"),
         help=(
@@ -89,6 +103,54 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     return parser.parse_args(argv)
+
+
+def _load_ignore_through(path: str):
+    """Load the optional ``map_pool_drift.ignore_through`` date.
+
+    Args:
+        path: Path to the automation config JSON.
+
+    Returns:
+        The parsed cutoff as a :class:`datetime.date`, or ``None`` when
+        the file is missing, lacks the ``map_pool_drift`` section, or
+        the section lacks ``ignore_through``.
+
+    Raises:
+        ValueError: If the file is unreadable or invalid JSON, the
+            section is not an object, or ``ignore_through`` is not a
+            valid naive ISO-8601 date (propagated from
+            :func:`utils.asof.parse_query_date` or raised locally).
+    TypeError: If the parsed root is not a JSON object.
+    """
+    config_path = Path(path)
+    if not config_path.is_file():
+        return None
+    try:
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"cannot read {config_path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise TypeError(
+            f"{config_path} root must be an object, got "
+            f"{type(raw).__name__}"
+        )
+    section = raw.get("map_pool_drift")
+    if section is None:
+        return None
+    if not isinstance(section, dict):
+        raise TypeError(
+            f"{config_path}: 'map_pool_drift' must be an object"
+        )
+    if "ignore_through" not in section:
+        return None
+    value = section["ignore_through"]
+    if not isinstance(value, str) or not value:
+        raise ValueError(
+            "map_pool_drift.ignore_through must be a non-empty date "
+            f"string, got {value!r}"
+        )
+    return asof.parse_query_date(value).date()
 
 
 def _read_table(output_dir: Path, version: str, name: str) -> pd.DataFrame:
@@ -188,10 +250,14 @@ def main(
     """Run the soft map-pool drift check end to end.
 
     Loads the version's ``matches`` and ``veto_actions`` tables, runs
-    :func:`find_pool_drift`, logs the count and up to
-    :data:`MATCH_IDS_LOG_CAP` match ids at WARNING when drift is found
-    (INFO when clean), and appends a one-line summary to ``--summary``
-    (or ``$GITHUB_STEP_SUMMARY``) when a summary path is configured.
+    :func:`find_pool_drift`, splits its matches into known (dated on or
+    before ``--automation``'s ``map_pool_drift.ignore_through``) and
+    unignored, logs the unignored count and up to
+    :data:`MATCH_IDS_LOG_CAP` ids at WARNING when any remain (INFO
+    when clean), appends a one-line summary to ``--summary`` (or
+    ``$GITHUB_STEP_SUMMARY``) when a summary path is configured, and
+    appends ``drift_count=N`` to ``$GITHUB_OUTPUT`` when that variable
+    is set (N counts unignored matches only).
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -201,8 +267,8 @@ def main(
 
     Returns:
         ``0`` when the tables loaded (even with drift); ``2`` when an
-        input table is missing/lacks a required column or the config
-        cannot be loaded.
+        input table is missing/lacks a required column, the config
+        cannot be loaded, or ``ignore_through`` is invalid.
 
     Raises:
         Nothing; expected input/config failures return ``2``.
@@ -219,6 +285,11 @@ def main(
         except config_module.ConfigError as exc:
             logger.error("input error: %s", exc)
             return 2
+    try:
+        ignore_through = _load_ignore_through(args.automation)
+    except (OSError, ValueError, TypeError) as exc:
+        logger.error("input error: invalid --automation config: %s", exc)
+        return 2
     output_dir = Path(args.output_dir)
     try:
         matches_df = _read_table(
@@ -232,10 +303,19 @@ def main(
         return 2
 
     drift = find_pool_drift(matches_df, veto_df, config)
-    count = len(drift)
+    known = []
+    unignored = []
+    for item in drift:
+        if ignore_through is not None:
+            item_date = asof.parse_query_date(str(item["date"])).date()
+            if item_date <= ignore_through:
+                known.append(item)
+                continue
+        unignored.append(item)
+    count = len(unignored)
     if count:
         shown = ", ".join(
-            item["match_id"] for item in drift[:MATCH_IDS_LOG_CAP]
+            item["match_id"] for item in unignored[:MATCH_IDS_LOG_CAP]
         )
         logger.warning(
             "map-pool drift: %d match(es) use a pool differing from the "
@@ -246,9 +326,14 @@ def main(
     else:
         logger.info("map-pool drift: 0 matches")
     summary_line = f"map-pool drift: {count} match(es)"
+    if ignore_through is not None:
+        summary_line += (
+            f" ({len(known)} known through "
+            f"{ignore_through.isoformat()} ignored)"
+        )
     if count:
         summary_line += " (" + ", ".join(
-            item["match_id"] for item in drift[:MATCH_IDS_LOG_CAP]
+            item["match_id"] for item in unignored[:MATCH_IDS_LOG_CAP]
         ) + ")"
     if args.summary:
         summary_path = Path(args.summary)
@@ -257,6 +342,12 @@ def main(
             handle.write(summary_line + "\n")
     else:
         logger.info("%s", summary_line)
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        out_path = Path(github_output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("a", encoding="utf-8") as handle:
+            handle.write(f"drift_count={count}\n")
     return 0
 
 
