@@ -36,19 +36,34 @@ def _load_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _site_version_from_workflow():
-    """Extract the ``SITE_VERSION`` value from ``refresh.yml``.
+def _site_version_from_workflow(path=None):
+    """Extract the ``SITE_VERSION`` value from a workflow file.
+
+    Falls back to the ``DATASET_VERSION`` value when the workflow has no
+    ``SITE_VERSION`` line, so the check also passes on the pre-switch v1
+    workflow restored by the documented rollback.
+
+    Args:
+        path: Optional workflow path; defaults to ``REFRESH_YML``.
 
     Returns:
         The site directory name (e.g. ``"v1"``).
 
     Raises:
-        AssertionError: If no ``SITE_VERSION:`` line is found.
+        FileNotFoundError: If the workflow file is missing.
+        AssertionError: If neither a ``SITE_VERSION:`` nor a
+            ``DATASET_VERSION:`` line is found.
     """
-    text = REFRESH_YML.read_text(encoding="utf-8")
-    match = re.search(r"^\s*SITE_VERSION:\s*(\S+)\s*$", text, re.MULTILINE)
-    assert match is not None, "SITE_VERSION not found in refresh.yml"
-    return match.group(1)
+    workflow_path = REFRESH_YML if path is None else path
+    text = workflow_path.read_text(encoding="utf-8")
+    for key in ("SITE_VERSION", "DATASET_VERSION"):
+        pattern = rf"^\s*{key}:\s*(\S+)\s*$"
+        match = re.search(pattern, text, re.MULTILINE)
+        if match is not None:
+            return match.group(1)
+    raise AssertionError(
+        "SITE_VERSION and DATASET_VERSION not found in refresh.yml"
+    )
 
 
 def test_vercel_json_shape():
@@ -100,6 +115,16 @@ def test_build_live_version_matches_workflow():
     assert match is not None
     assert match.group(1) == _site_version_from_workflow()
     assert _site_version_from_workflow() == "v1"
+
+
+def test_site_version_falls_back_to_dataset_version(tmp_path):
+    # Rollback (D11) restores the v1 workflow, which has DATASET_VERSION v1
+    # and no SITE_VERSION line; the fallback must still return "v1".
+    workflow = tmp_path / "refresh.yml"
+    workflow.write_text(
+        "env:\n  DATASET_VERSION: v1\n", encoding="utf-8"
+    )
+    assert _site_version_from_workflow(workflow) == "v1"
 
 
 def test_node_version_parity():
