@@ -579,6 +579,83 @@ def test_get_matches_from_event_refetches_listing_on_cached_run(
     assert cache.get_cached_page(EVENT_URL) == new_listing
 
 
+# refresh_listing=False serves a cached listing with no HTTP call.
+def test_get_matches_from_event_refresh_listing_false_uses_cached_listing(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(cache, "DEFAULT_DB_PATH", tmp_path / "c.sqlite3")
+    monkeypatch.setattr(vlr, "POLITE_DELAY_SECONDS", 0)
+    a_url = "https://www.vlr.gg/111111/team-a-vs-team-b"
+    listing = (
+        '<a class="wf-module-item match-item" '
+        'href="/111111/team-a-vs-team-b">A</a>'
+    )
+    cache.set_cached_page(EVENT_URL, listing)
+    cache.set_cached_match(vlr.parse_match(MATCH_HTML, a_url))
+
+    def fake_get(url, **kwargs):
+        raise AssertionError("no HTTP call expected on a cached listing")
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    matches = vlr.get_matches_from_event(
+        EVENT_URL, refresh_listing=False
+    )
+    assert [m.match_id for m in matches] == ["111111"]
+
+
+# refresh_listing=False with a listing cache miss fetches exactly once.
+def test_get_matches_from_event_refresh_listing_false_fetches_on_miss(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(cache, "DEFAULT_DB_PATH", tmp_path / "c.sqlite3")
+    monkeypatch.setattr(vlr, "POLITE_DELAY_SECONDS", 0)
+    a_url = "https://www.vlr.gg/111111/team-a-vs-team-b"
+    listing = (
+        '<a class="wf-module-item match-item" '
+        'href="/111111/team-a-vs-team-b">A</a>'
+    )
+    cache.set_cached_match(vlr.parse_match(MATCH_HTML, a_url))
+    calls = {"n": 0}
+
+    def fake_get(url, **kwargs):
+        calls["n"] += 1
+        assert "event/matches" in url
+        return _FakeResponse(listing)
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    matches = vlr.get_matches_from_event(
+        EVENT_URL, refresh_listing=False
+    )
+    assert [m.match_id for m in matches] == ["111111"]
+    assert calls["n"] == 1
+    assert cache.get_cached_page(EVENT_URL) == listing
+
+
+# The default still force-refreshes the listing over the cached copy.
+def test_get_matches_from_event_default_still_refreshes_listing(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(cache, "DEFAULT_DB_PATH", tmp_path / "c.sqlite3")
+    monkeypatch.setattr(vlr, "POLITE_DELAY_SECONDS", 0)
+    a_url = "https://www.vlr.gg/111111/team-a-vs-team-b"
+    listing = (
+        '<a class="wf-module-item match-item" '
+        'href="/111111/team-a-vs-team-b">A</a>'
+    )
+    cache.set_cached_page(EVENT_URL, "<html>stale</html>")
+    cache.set_cached_match(vlr.parse_match(MATCH_HTML, a_url))
+    calls = {"n": 0}
+
+    def fake_get(url, **kwargs):
+        calls["n"] += 1
+        return _FakeResponse(listing)
+
+    monkeypatch.setattr(vlr.requests, "get", fake_get)
+    vlr.get_matches_from_event(EVENT_URL)
+    assert calls["n"] == 1
+    assert cache.get_cached_page(EVENT_URL) == listing
+
+
 # --------------------------------------------------------------------------
 # robots.txt (fetch_robots_parser / assert_allowed)
 # --------------------------------------------------------------------------

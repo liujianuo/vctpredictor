@@ -1521,6 +1521,7 @@ def get_matches_from_event(
     *,
     db_path: str | Path | None = None,
     delay_seconds: float | None = None,
+    refresh_listing: bool = True,
 ) -> List[Match]:
     """Fetch (or load from cache) every match listed on an event page.
 
@@ -1610,6 +1611,12 @@ def get_matches_from_event(
             (the default) uses :data:`POLITE_DELAY_SECONDS`; the
             scrape driver passes ``--delay`` here so a scope scrape can
             be more polite without changing the default daily run.
+        refresh_listing: When ``True`` (the default), the event listing
+            page is force-refreshed over HTTP on every cached call.
+            When ``False`` and ``use_cache`` is ``True``, the listing
+            is served from the page cache when present and fetched
+            only on a cache miss (``force_refresh=False``). Has no
+            effect when ``use_cache`` is ``False`` (always fetches).
 
     Returns:
         A list of parsed :class:`scraper.models.Match` objects, one
@@ -1652,7 +1659,7 @@ def get_matches_from_event(
     html = fetch_page(
         event_url,
         use_cache=use_cache,
-        force_refresh=use_cache,
+        force_refresh=use_cache and refresh_listing,
         **db,
     )
     links = parse_event_match_links(html)
