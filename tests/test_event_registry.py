@@ -276,3 +276,278 @@ def test_missing_file_and_bad_json_rejected(tmp_path):
     with pytest.raises(er.EventRegistryError) as excinfo:
         er.load_policy(bad)
     assert str(bad) in str(excinfo.value)
+
+
+# --------------------------------------------------------------------------
+# Registry model, classification, merge, write and selection
+# --------------------------------------------------------------------------
+
+_HUB = Path(__file__).resolve().parent / "fixtures" / (
+    "vlr_season_hub_2027.html"
+)
+
+
+def _hub_cards():
+    """Parse the recorded 2027 hub fixture into event cards.
+
+    Args:
+        Nothing.
+
+    Returns:
+        The list of parsed :class:`scraper.events.EventCard` records.
+
+    Raises:
+        OSError: If the fixture cannot be read.
+    """
+    from scraper import events as scraper_events
+
+    return scraper_events.parse_season_event_cards(
+        _HUB.read_text(encoding="utf-8")
+    )
+
+
+def _tracked(event_id, *, season=2027, status="upcoming",
+             source="discovered", region="emea", kind="regional",
+             slug=None, name=None):
+    """Build a :class:`TrackedEvent` for merge/selection tests.
+
+    Args:
+        event_id: The numeric event id.
+        season: The VCT season year.
+        status: The event status string or ``None``.
+        source: The event source tag.
+        region: The event region.
+        kind: The event kind.
+        slug: Optional slug override (defaults to ``f"event-{id}"``).
+        name: Optional display name override.
+
+    Returns:
+        A :class:`TrackedEvent` with the given fields.
+
+    Raises:
+        Nothing.
+    """
+    return er.TrackedEvent(
+        id=event_id,
+        slug=slug or f"event-{event_id}",
+        name=name or f"Event {event_id}",
+        region=region,
+        kind=kind,
+        season=season,
+        status=status,
+        source=source,
+    )
+
+
+def test_classify_2027_hub_tracks_only_expected_events():
+    # With the committed policy the 2027 hub tracks the four Kickoff
+    # events, both Masters and Champions, and nothing else.
+    policy = er.load_policy()
+    classified = {}
+    for card in _hub_cards():
+        event = er.classify_card(card, policy, 2027)
+        if event is not None:
+            classified[event.id] = (event.region, event.kind, event.source)
+    assert classified == {
+        3176: ("emea", "regional", "discovered"),
+        3178: ("americas", "regional", "discovered"),
+        3181: ("pacific", "regional", "discovered"),
+        3182: ("china", "regional", "discovered"),
+        3161: ("international", "masters", "discovered"),
+        3162: ("international", "masters", "discovered"),
+        3163: ("international", "champions", "discovered"),
+    }
+
+
+def test_classify_skips_junk_and_unclassified_cups():
+    # Qualifier junk and 2026 events are not tracked; VCT 2027-prefixed
+    # untracked cards (qualifiers, Pacific Cups) are reported as
+    # unclassified, while non-VCT-looking titles are not.
+    policy = er.load_policy()
+    cards = {card.id: card for card in _hub_cards()}
+    for event_id in (3233, 3236, 3219, 3166):
+        assert er.classify_card(cards[event_id], policy, 2027) is None
+    for event_id in (3192, 3193, 3233, 3236):
+        assert er.is_unclassified(cards[event_id], 2027, policy)
+    for event_id in (3219, 3166):
+        assert not er.is_unclassified(cards[event_id], 2027, policy)
+
+
+def test_deny_id_always_wins(tmp_path):
+    # A denied id is untracked even if a rule would match it.
+    policy = er.load_policy()
+    card = next(c for c in _hub_cards() if c.id == 3176)
+    assert er.classify_card(card, policy, 2027) is not None
+    raw = _fresh()
+    raw["deny_ids"].append(3176)
+    denied = er.load_policy(_write_raw(tmp_path, raw))
+    assert er.classify_card(card, denied, 2027) is None
+    assert not er.is_unclassified(card, 2027, denied)
+
+
+def test_allow_id_tracks_card_with_override(tmp_path):
+    # An allow_ids entry tracks an otherwise-unmatched card with the
+    # policy's region and kind.
+    card = next(c for c in _hub_cards() if c.id == 3192)
+    raw = _fresh()
+    raw["allow_ids"].append(
+        {"id": 3192, "region": "pacific", "kind": "other"}
+    )
+    allow_policy = er.load_policy(_write_raw(tmp_path, raw))
+    event = er.classify_card(card, allow_policy, 2027)
+    assert event is not None
+    assert event.id == 3192
+    assert event.region == "pacific"
+    assert event.kind == "other"
+    assert event.source == "allow_id"
+    assert event.name == card.title
+    assert not er.is_unclassified(card, 2027, allow_policy)
+
+
+def test_tracked_event_url_shapes_match_legacy_config():
+    # completed_url/upcoming_url reproduce the exact config.json shape.
+    from utils import config
+
+    event = _tracked(
+        2976,
+        season=2026,
+        slug="vct-2026-emea-stage-2",
+        status="completed",
+        source="pinned",
+    )
+    assert event.completed_url() in config.ACTIVE.event_urls
+    assert event.upcoming_url() in config.ACTIVE.fixture_event_urls
+
+
+def test_merge_deny_keeps_absent_updates_status_and_forces_pinned(
+    tmp_path,
+):
+    # Deny removes a tracked id; an absent id stays; a discovered entry
+    # updates status/name; pinned overrides a same-id discovered entry;
+    # output is sorted by (season, id).
+    policy = er.load_policy()
+    existing = [
+        _tracked(10, season=2027, status="upcoming"),
+        _tracked(11, season=2027, status="upcoming"),
+        _tracked(2863, season=2026, status="upcoming"),
+    ]
+    discovered = [
+        _tracked(11, season=2027, status="completed", name="Renamed"),
+        _tracked(12, season=2027, status="upcoming"),
+    ]
+    merged = er.merge_registry(existing, discovered, policy)
+    by_id = {event.id: event for event in merged}
+    assert 10 in by_id
+    assert by_id[11].status == "completed"
+    assert by_id[11].name == "Renamed"
+    assert by_id[12].source == "discovered"
+    pinned_2863 = by_id[2863]
+    assert pinned_2863.source == "pinned"
+    assert pinned_2863.status == "completed"
+    assert pinned_2863.name == "VCT 2026: EMEA Stage 1"
+    assert [event.id for event in merged] == [2863, 2976, 10, 11, 12]
+
+    raw = _fresh()
+    raw["deny_ids"].append(10)
+    deny_policy = er.load_policy(_write_raw(tmp_path, raw))
+    merged2 = er.merge_registry(existing, discovered, deny_policy)
+    assert 10 not in {event.id for event in merged2}
+
+
+def test_write_registry_twice_is_idempotent(tmp_path):
+    # The first write changes the file; the second returns False and
+    # leaves the bytes identical.
+    path = tmp_path / "tracked.json"
+    events = [
+        _tracked(12, season=2027),
+        _tracked(2863, season=2026, status="completed", source="pinned"),
+    ]
+    assert er.write_registry_if_changed(path, events) is True
+    first = path.read_bytes()
+    assert er.write_registry_if_changed(path, events) is False
+    assert path.read_bytes() == first
+    loaded = er.load_registry(path)
+    assert [event.id for event in loaded] == [2863, 12]
+
+
+def test_registry_to_json_is_deterministic_and_timestamp_free():
+    # Sorted output, sorted keys and no timestamp fields.
+    events = [_tracked(2, season=2027), _tracked(1, season=2026)]
+    text = er.registry_to_json(events)
+    assert text == er.registry_to_json(list(reversed(events)))
+    payload = json.loads(text)
+    assert payload["schema_version"] == 1
+    assert [event["id"] for event in payload["events"]] == [1, 2]
+    names = set(payload["events"][0])
+    assert names == {
+        "id", "slug", "name", "region", "kind", "season", "status",
+        "source",
+    }
+    assert "generated_at" not in text
+    assert "last_seen" not in text
+
+
+def test_load_registry_validates_fields_and_duplicates(tmp_path):
+    # Invalid fields and duplicate ids raise EventRegistryError with the
+    # file path.
+    path = tmp_path / "tracked.json"
+    good = {
+        "id": 1,
+        "slug": "event-1",
+        "name": "Event 1",
+        "region": "emea",
+        "kind": "regional",
+        "season": 2027,
+        "status": "upcoming",
+        "source": "discovered",
+    }
+    cases = [
+        {**good, "region": "mars"},
+        {**good, "source": "manual"},
+        {**good, "status": "cancelled"},
+        {**good, "id": True},
+        {**good, "unknown": 1},
+    ]
+    for event in cases:
+        path.write_text(
+            json.dumps({"schema_version": 1, "events": [event]}),
+            encoding="utf-8",
+        )
+        with pytest.raises(er.EventRegistryError) as excinfo:
+            er.load_registry(path)
+        assert str(path) in str(excinfo.value)
+    dup = {"schema_version": 1, "events": [good, good]}
+    path.write_text(json.dumps(dup), encoding="utf-8")
+    with pytest.raises(er.EventRegistryError):
+        er.load_registry(path)
+
+
+def test_select_events_filters_by_version_and_rejects_unknown():
+    # v1 keeps only EMEA events; an unknown version raises.
+    policy = er.load_policy()
+    events = [
+        _tracked(1, region="emea", status="completed"),
+        _tracked(2, region="international", status="upcoming"),
+        _tracked(3, region="emea", status="upcoming"),
+    ]
+    selected = er.select_events(events, policy, "v1")
+    assert [event.id for event in selected] == [1, 3]
+    with pytest.raises(er.EventRegistryError):
+        er.select_events(events, policy, "v9")
+
+
+def test_scrape_url_helpers_filter_by_status():
+    # Completed URLs skip upcoming events; fixture URLs skip completed
+    # events; both preserve order.
+    events = [
+        _tracked(1, status="completed"),
+        _tracked(2, status="upcoming"),
+        _tracked(3, status="ongoing"),
+        _tracked(4, status=None),
+    ]
+    completed = er.completed_scrape_urls(events)
+    assert [url.split("/")[5] for url in completed] == ["1", "3", "4"]
+    fixtures = er.fixture_scrape_urls(events)
+    assert [url.split("/")[5] for url in fixtures] == ["2", "3", "4"]
+    assert all("?group=completed" in url for url in completed)
+    assert all("?group=upcoming" in url for url in fixtures)
