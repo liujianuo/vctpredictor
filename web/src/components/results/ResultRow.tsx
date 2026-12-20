@@ -3,7 +3,7 @@
  *
  * Mirrors FixtureRow's flat bordered-row shape (not a card) and A/B
  * position channel. The only interactive element is the team-line link to
- * `/match/<id>/`; the result, forecast kind and verdict are plain text so a
+ * `/match/<id>/`; the result, model line and verdict are plain text so a
  * row can be scanned without confusing which part is clickable.
  */
 
@@ -14,7 +14,6 @@ import { FixtureTimestamp } from "@/components/fixtures";
 import type { CompletedFixture, Forecast } from "@/data/loadArtifact";
 import { matchHref } from "@/routes";
 
-import { ForecastKindBadge } from "./ForecastKindBadge";
 import { formatPercent, formatSeriesScore } from "./resultFormat";
 
 /**
@@ -54,8 +53,8 @@ export interface ResultRowProps {
  * @param props.result - The completed match record to render.
  * @returns An `<li>` (inside `ResultsList`'s `<ul>`) with the team line
  *   link, best-of and timestamp, the final series score and winner, and
- *   either "No forecast" or the forecast kind badge, model favourite line
- *   and correctness verdict.
+ *   either "No forecast" or the model favourite line and correctness
+ *   verdict.
  * @throws Nothing — the formatting helpers used here are total for valid
  *   wire records.
  */
@@ -97,7 +96,6 @@ export function ResultRow({ result }: ResultRowProps): JSX.Element {
           <p className="text-sm text-muted">No forecast</p>
         ) : (
           <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
-            <ForecastKindBadge kind={forecast.forecast_kind} />
             <span>{modelFavouriteLine(result, forecast)}</span>
             {verdict === true ? (
               <span data-verdict>

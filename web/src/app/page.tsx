@@ -1,9 +1,6 @@
 import { ArtifactStateNotices } from "@/components/artifact-state";
 import { FixtureList } from "@/components/fixtures";
-import {
-  ForecastKindBadge,
-  ResultsList,
-} from "@/components/results";
+import { ResultsList } from "@/components/results";
 import { getArtifact } from "@/data/loadArtifact";
 import Link from "next/link";
 import { METHODOLOGY_HREF, PAST_FORECASTS_HREF } from "@/routes";
@@ -15,8 +12,8 @@ import { METHODOLOGY_HREF, PAST_FORECASTS_HREF } from "@/routes";
  * The `<h1>` is "VCT Predictor". Below it are two fixed-order sections:
  * "Upcoming fixtures" (the existing `FixtureList`, or the designed
  * off-season `EmptyState` when the artifact schedules none) and "Results"
- * (the intro copy, the Live/Retrospective legend, a link to the
- * past-forecasts methodology anchor, and the event-grouped `ResultsList`).
+ * (the intro copy, a link to the past-forecasts methodology anchor, and
+ * the event-grouped `ResultsList`).
  *
  * `getArtifact()` is still called from this Server Component's top-level
  * render, which `next build --output export` evaluates during static
@@ -67,12 +64,6 @@ export default async function Home() {
         <p className="text-sm text-muted">
           Finished matches, each shown with the forecast the model made
           before it was played.
-        </p>
-        <p>
-          <ForecastKindBadge kind="live" showExplanation />
-        </p>
-        <p>
-          <ForecastKindBadge kind="retrospective" showExplanation />
         </p>
         <p className="text-sm text-muted">
           <Link href={PAST_FORECASTS_HREF} className="hover:underline">

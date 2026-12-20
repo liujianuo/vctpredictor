@@ -25,7 +25,6 @@ import {
   FourWayDistributionBar,
   ScorelineDistributionBar,
 } from "../charts";
-import { ForecastKindBadge } from "./ForecastKindBadge";
 import {
   formatPercent,
   formatSeriesScore,
@@ -286,9 +285,7 @@ function PredictionBlock({
   const provenance =
     `Forecast made ${formatUtc(forecast.logged_at)} · data cutoff ` +
     `${cutoffUtc} · model ${forecast.model_version}` +
-    (forecast.forecast_kind === "retrospective"
-      ? ` — trained only on matches before ${cutoffUtc.slice(0, 10)}`
-      : "");
+    ` — trained only on matches before ${cutoffUtc.slice(0, 10)}`;
 
   return (
     <section aria-labelledby="result-prediction">
@@ -296,10 +293,6 @@ function PredictionBlock({
         id="result-prediction"
         label="Prediction vs result"
         headings={headings}
-      />
-      <ForecastKindBadge
-        kind={forecast.forecast_kind}
-        showExplanation
       />
       <p>
         {favouriteSentence}
