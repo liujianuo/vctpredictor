@@ -1642,6 +1642,10 @@ python -m drivers.splits     --version v1     # chronological train/test split
 These steps are the data head of `scripts/pipeline.sh refresh` and
 `retrain` (see §14.7). The weekly GitHub Actions workflow that runs the
 `refresh` chain end to end, gates the result and commits it is §14.8.
+By default the chains scrape the tracked-events registry (see §14.8a);
+plain `drivers.scrape` with no flags still reads the legacy `config.json`
+`event_urls` key, and `scripts/pipeline.sh --config-events` restores that
+config-driven path.
 
 `player_map_stats` carries an additive `player_id` column (the player's
 numeric vlr.gg id from its `/player/<id>/` link, or null when the link is
@@ -1951,8 +1955,11 @@ python -m drivers.scrape_fixtures \
 ```
 
 Resolves the scheduled (not yet played) matches for the configured
-`fixture_event_urls` (the `?group=upcoming` variants in `config.json`) and
-writes them to `data/<version>/upcoming_fixtures.json`:
+`fixture_event_urls` (the legacy `?group=upcoming` variants in `config.json`),
+or for the registry-selected events with
+`--tracked-events tracked_events.json --event-policy PATH` (the refresh
+default; see §14.8a), and writes them to
+`data/<version>/upcoming_fixtures.json`:
 
 ```json
 {"fixtures": [{"match_id": "...", "event": "...", "scheduled_at": "...",
@@ -2111,21 +2118,29 @@ four entry points. It reimplements no driver logic: it threads one
 the first nonzero exit, propagating that driver's code.
 
 ```bash
-scripts/pipeline.sh refresh                 # scheduled chain, 8 steps
-scripts/pipeline.sh retrain                 # triggered refit, 15 steps
+scripts/pipeline.sh refresh                 # scheduled chain, 9 steps
+scripts/pipeline.sh retrain                 # triggered refit, 16 steps
 scripts/pipeline.sh daily                   # P31 daily retrain (gated)
 scripts/pipeline.sh report                  # reproducible-results chain, 19 steps
+scripts/pipeline.sh refresh --config-events # legacy config-driven path, 8 steps
 ```
 
-**`refresh`** runs `scrape` → `reparse_cache` → `materialize` →
-`resolve_identities` → `labels` → `scrape_fixtures` → `export_predictions` →
-`append_forecast_log`, against the already-fitted artifacts. The fixture scrape runs immediately
+**`refresh`** runs `discover_events` → `scrape` → `reparse_cache` →
+`materialize` → `resolve_identities` → `labels` → `scrape_fixtures` →
+`export_predictions` → `append_forecast_log`, against the already-fitted
+artifacts. `discover_events` runs without `--version`/`--output-dir`;
+`scrape` receives `--tracked-events tracked_events.json --tracked-version
+"$VERSION"` and `scrape_fixtures` receives `--tracked-events
+tracked_events.json` (see §14.8a). `--config-events` restores the legacy
+8/15/18-step config-driven chains with no discovery step and no registry
+flags. The fixture scrape runs immediately
 before the export so the export reads the file this run wrote; the resolver
 runs right after `materialize` so an unresolved side stops the chain before
 labels/training/export.
 
-**`retrain`** runs the data head first (`scrape`, `reparse_cache`,
-`materialize`, `resolve_identities`, `labels`), then `splits`, then the five
+**`retrain`** runs `discover_events` and the data head first (`scrape`,
+`reparse_cache`, `materialize`, `resolve_identities`, `labels`), then
+`splits`, then the five
 export-consumed trainers in dependency order (`train_ordinal_logit`,
 `train_temperature_scaling`, `train_conditional_logit_ban`,
 `train_conditional_logit_pick`, `train_bootstrap_replicates`), then
@@ -2174,9 +2189,14 @@ Contract and options:
 - `--version V` (default `v1`) and `--output-dir D` (default `data`) thread
   through every versioned driver. A relative `--output-dir` resolves against the
   repo root, not the caller's working directory.
+- `--config-events` (refresh/retrain/daily only; usage error `64` with
+  `report`) uses the legacy `config.json` `event_urls`/`fixture_event_urls`
+  path instead of the event registry and skips discovery.
 - `PYTHON=` overrides the interpreter (`python` by default).
 - Exit codes: `0` success, `64` usage error, otherwise the failing driver's own
-  code. A nonzero exit from any driver stops the chain — including
+  code (including `2` for robots fetch failure or invalid event
+  registry/policy, and `5` for a vlr.gg block — never retried). A nonzero exit
+  from any driver stops the chain — including `discover_events`' `5`,
   `scrape`/`scrape_fixtures` exit `3` (robots-disallowed only), the resolver's
   `2` (invalid overrides) and `3` (unresolved team identities), and
   `reparse_cache`'s `2` (empty cache) — so nothing downstream runs on stale
@@ -2276,8 +2296,9 @@ The steps and gates, in order:
    plus `--force-promote` when the dispatch input is true); the driver's
    exit code is captured and propagated.
 3. **tracked-guard** — the refresh chain must not modify any tracked path other
-   than `data/v1/predictions.json` and `data/v1/forecast_log.jsonl`; a
-   daily-retrain run additionally allows the five fitted model files,
+   than `data/v1/predictions.json`, `data/v1/forecast_log.jsonl` and
+   `tracked_events.json`; a daily-retrain run additionally allows the five
+   fitted model files,
    `model_provenance.json`, `training_set.json` and
    `promotion_rejected.json`.
 4. **delta** — `python -m drivers.check_artifact_delta` classifies the
@@ -2287,7 +2308,8 @@ The steps and gates, in order:
    in the npm script), so the static export validates the fresh artifact with
    the exact command Vercel runs (see §14.9).
 6. **commit** — stage `data/v1/predictions.json` and (when present)
-   `data/v1/forecast_log.jsonl`; a daily-retrain run additionally stages the
+   `data/v1/forecast_log.jsonl` and `tracked_events.json`; a daily-retrain
+   run additionally stages the
    five fitted model files, `model_provenance.json` and `training_set.json`
    (each only when present), and stages an add/modify or a deletion of
    `promotion_rejected.json`. It commits as
@@ -2385,8 +2407,9 @@ the step comments on an existing open issue of that label rather than opening a
 duplicate. The failure body names the run URL, the trigger (`weekly`,
 `event-window` or `manual`, from the gate job), the first failed step, and the
 pipeline exit code with its label: `1` driver error, `2` usage/config error
-(robots fetch, delta, overrides or an empty cache — see the run log's
-`FAILED at [k/n]` line), `3` robots.txt disallowed or unresolved team
+(robots fetch, delta, overrides, an empty cache or an invalid event
+registry/policy — see the run log's `FAILED at [k/n]` line), `3` robots.txt
+disallowed or unresolved team
 identities (see the run log's `FAILED at [k/n]` line), `64` pipeline usage
 error. Robots exit `3` and an unresolved identity are **not** special-cased
 in the control flow — they fail the job like any other nonzero code; the
@@ -2399,11 +2422,94 @@ issue — and every open `refresh-alert` issue, unless this run is itself an
 step emits a `::warning::` rather than turning a good refresh into a failure
 issue.
 
-**Commit scope.** The workflow commits `data/v1/predictions.json` and nothing
-else (the `.gitignore` negation `!data/*/predictions.json` makes it addable).
-The frontend build gate reads the fresh artifact through `build:live`'s
+**Commit scope.** The workflow commits `data/v1/predictions.json`,
+`data/v1/forecast_log.jsonl` and `tracked_events.json` (the `.gitignore`
+negation `!data/*/predictions.json` makes the artifact addable; the two root
+files are not ignored), and nothing else. The frontend build gate reads the
+fresh artifact through `build:live`'s
 `PRESENTATION_ARTIFACT_PATH`, not by overwriting a committed placeholder; the
 deploy reads the same path (see §14.9).
+
+### 14.8a Event discovery and tracking (P36)
+
+Each refresh/retrain/daily chain starts with
+`python -m drivers.discover_events`, which discovers the current season's VCT
+events on vlr.gg's per-season hub
+`https://www.vlr.gg/vct-{season}` (Kickoff and Stages per region, Masters,
+Champions) and merges them into the committed registry
+`tracked_events.json`. Discovery is filtered by the human-edited policy
+`event_discovery.json`, so the two files have separate owners: a human edits
+the policy, and only the refresh bot writes the registry.
+
+**Seasons scanned.** `range(max(min_season, today.year), today.year + 2)` with
+`min_season = 2027`: on 2026-12-19 only `/vct-2027`; from 2027-01-01,
+`/vct-2027` and `/vct-2028`. Each run makes one robots.txt GET and at most
+two hub GETs (one `POLITE_DELAY_SECONDS` delay before every hub fetch but the
+first). `/vct-{season}` is allowed by vlr.gg's robots.txt.
+
+**Policy (`event_discovery.json`).**
+
+- `rules`: strict anchored regexes on the whitespace-normalised hub title
+  with `{season}` substituted. The defaults track
+  `^VCT {season}: (?P<region>EMEA|Americas|Pacific|China) (?:Kickoff|Stage [12])$`
+  as `regional` via `region_map` (`EMEA`→`emea`, `Americas`→`americas`,
+  `Pacific`→`pacific`, `China`→`china`), `Valorant Masters <City> {season}`
+  as `masters`/`international`, and `Valorant Champions {season}` as
+  `champions`/`international`. Anything else is not tracked.
+- `allow_ids`: explicit `{"id", "region", "kind"}` entries that track a
+  hub card no rule matches (the title still comes from the hub). The run
+  summary lists VCT-looking untracked cards as **unclassified** with their
+  ids; add an `allow_ids` entry to track one (e.g. the 2027 Pacific Cups 1/2
+  are currently reported but not tracked, pending a human decision).
+- `deny_ids`: ids that are never tracked. Deny always wins and removes a
+  previously tracked event on the next run; a deny id may not also be pinned.
+- `pinned`: events copied into every registry regardless of discovery. The
+  two 2026 EMEA events (`2863`, `2976`) are pinned so a cold CI cache can
+  still rebuild v1.
+- `versions`: per-version region selection. `{"v1": {"regions": ["emea"]}}`
+  means the v1 refresh scrapes only EMEA events; other regions and
+  Masters/Champions are recorded for P37 but not scraped for v1. On bootstrap
+  the v1 completed-scrape URL set equals the legacy `config.json`
+  `event_urls` exactly, so v1 data and `predictions.json` stay byte-identical
+  until 2027 EMEA matches complete.
+
+**Registry semantics (`tracked_events.json`).** Bot-written and committed by
+the refresh workflow, so git history shows when each event started being
+tracked. It is cumulative (an event absent from a later hub stays until a
+human adds it to `deny_ids`), deterministic and timestamp-free (events sorted
+by `(season, id)`, JSON `sort_keys=True`, no `last_seen`/`generated_at`), and
+rewritten atomically only when its content changes.
+
+**Fail-soft vs hard stops.** A hub fetch error (404 for a season with no page
+yet, timeout, other non-2xx) or a hub with zero event cards logs a WARNING,
+leaves that season's registry entries untouched and still exits `0`, so a hub
+hiccup never costs a pre-match forecast window (the registry is cumulative, so
+a stale run is safe). Hard stops: exit `2` for an invalid policy/registry or
+a robots.txt fetch failure (nothing fetched or written), `3` if a hub URL is
+disallowed by robots.txt (other seasons are still processed; the registry is
+updated with their results), and `5` if vlr.gg blocks or rate-limits a request
+(403/429 or repeated 5xx — stop immediately, do not retry, registry not
+written). `python -m drivers.discover_events --dry-run` logs the diff and
+writes nothing; `--hub-html SEASON=PATH` (repeatable) runs offline from a
+recorded hub page and makes no HTTP requests.
+
+**v1 refresh and the legacy path.** `drivers/scrape.py --tracked-events
+tracked_events.json --tracked-version v1` scrapes
+`completed_scrape_urls(select_events(..., "v1"))` (events not `upcoming`);
+`drivers/scrape_fixtures.py --tracked-events tracked_events.json` uses
+`fixture_scrape_urls` for its existing `--version` (events not `completed`).
+`--event-policy PATH` overrides the policy path. `scripts/pipeline.sh
+--config-events` restores the legacy config-driven chains (no discovery step,
+no registry flags; 8/15/18 steps), and plain `scrape`/`scrape_fixtures` with
+no `--tracked-events` keep reading the legacy `config.json` `event_urls` and
+`fixture_event_urls` keys.
+
+**Notes for P37/P38.** Before using the registry as a materialisation
+allowlist for the all-region dataset, re-verify that each 2027 hub title
+equals the match-page header `event_name` used by `event_scopes` (the pinned
+2026 titles already do). The 2027 map-pool era is not guessed: a human adds
+it to `config.json` once the pool is known (`drivers/derive_map_pools.py`
+produces the evidence runs).
 
 ### 14.9 Deployment (Vercel)
 
