@@ -551,3 +551,41 @@ def test_scrape_url_helpers_filter_by_status():
     assert [url.split("/")[5] for url in fixtures] == ["2", "3", "4"]
     assert all("?group=completed" in url for url in completed)
     assert all("?group=upcoming" in url for url in fixtures)
+
+
+def test_committed_registry_contents():
+    # The committed registry has the two pinned 2026 events and the
+    # seven discovered 2027 events, sorted by (season, id).
+    events = er.load_registry()
+    assert len(events) == 9
+    assert [event.id for event in events] == [
+        2863, 2976, 3161, 3162, 3163, 3176, 3178, 3181, 3182,
+    ]
+    pinned = [event for event in events if event.source == "pinned"]
+    discovered = [
+        event for event in events if event.source == "discovered"
+    ]
+    assert [event.id for event in pinned] == [2863, 2976]
+    assert len(discovered) == 7
+
+
+def test_v1_completed_urls_match_legacy_config():
+    # v1 selected completed-scrape URLs equal today's config
+    # event_urls as a set, so v1 data stays byte-identical.
+    from utils import config
+
+    selected = er.select_events(
+        er.load_registry(), er.load_policy(), "v1"
+    )
+    urls = set(er.completed_scrape_urls(selected))
+    assert urls == set(config.ACTIVE.event_urls)
+
+
+def test_v1_fixture_urls_bootstrap():
+    # v1 fixture URLs bootstrap to just the 2027 EMEA Kickoff.
+    selected = er.select_events(
+        er.load_registry(), er.load_policy(), "v1"
+    )
+    urls = er.fixture_scrape_urls(selected)
+    kickoff = next(e for e in selected if e.id == 3176)
+    assert urls == (kickoff.upcoming_url(),)

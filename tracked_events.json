@@ -1,0 +1,95 @@
+{
+  "events": [
+    {
+      "id": 2863,
+      "kind": "regional",
+      "name": "VCT 2026: EMEA Stage 1",
+      "region": "emea",
+      "season": 2026,
+      "slug": "vct-2026-emea-stage-1",
+      "source": "pinned",
+      "status": "completed"
+    },
+    {
+      "id": 2976,
+      "kind": "regional",
+      "name": "VCT 2026: EMEA Stage 2",
+      "region": "emea",
+      "season": 2026,
+      "slug": "vct-2026-emea-stage-2",
+      "source": "pinned",
+      "status": "completed"
+    },
+    {
+      "id": 3161,
+      "kind": "masters",
+      "name": "Valorant Masters Seoul 2027",
+      "region": "international",
+      "season": 2027,
+      "slug": "valorant-masters-seoul-2027",
+      "source": "discovered",
+      "status": "upcoming"
+    },
+    {
+      "id": 3162,
+      "kind": "masters",
+      "name": "Valorant Masters Valencia 2027",
+      "region": "international",
+      "season": 2027,
+      "slug": "valorant-masters-valencia-2027",
+      "source": "discovered",
+      "status": "upcoming"
+    },
+    {
+      "id": 3163,
+      "kind": "champions",
+      "name": "Valorant Champions 2027",
+      "region": "international",
+      "season": 2027,
+      "slug": "valorant-champions-2027",
+      "source": "discovered",
+      "status": "upcoming"
+    },
+    {
+      "id": 3176,
+      "kind": "regional",
+      "name": "VCT 2027: EMEA Kickoff",
+      "region": "emea",
+      "season": 2027,
+      "slug": "vct-2027-emea-kickoff",
+      "source": "discovered",
+      "status": "upcoming"
+    },
+    {
+      "id": 3178,
+      "kind": "regional",
+      "name": "VCT 2027: Americas Kickoff",
+      "region": "americas",
+      "season": 2027,
+      "slug": "vct-2027-americas-kickoff",
+      "source": "discovered",
+      "status": "upcoming"
+    },
+    {
+      "id": 3181,
+      "kind": "regional",
+      "name": "VCT 2027: Pacific Kickoff",
+      "region": "pacific",
+      "season": 2027,
+      "slug": "vct-2027-pacific-kickoff",
+      "source": "discovered",
+      "status": "upcoming"
+    },
+    {
+      "id": 3182,
+      "kind": "regional",
+      "name": "VCT 2027: China Kickoff",
+      "region": "china",
+      "season": 2027,
+      "slug": "vct-2027-china-kickoff",
+      "source": "discovered",
+      "status": "upcoming"
+    }
+  ],
+  "schema_version": 1
+}
