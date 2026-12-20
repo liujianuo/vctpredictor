@@ -32,6 +32,7 @@ import sys
 from collections.abc import Sequence
 
 from scraper import vlr
+from utils import config
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +44,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         argv: The argument list to parse; ``None`` uses ``sys.argv[1:]``.
 
     Returns:
-        An ``argparse.Namespace`` with ``db_path`` (``str | None``,
-        the cache database path; ``None`` means ``scraper.cache``'s own
-        default).
+        An ``argparse.Namespace`` with ``db_path`` (``str | None``, the
+        cache database path; ``None`` means ``scraper.cache``'s own
+        default) and ``scope`` (``str | None``, a
+        ``config.event_scopes`` name whose configured ``cache_db`` is
+        used; mutually exclusive with ``--db-path``).
 
     Raises:
-        SystemExit: On invalid arguments (argparse's standard behaviour).
+        SystemExit: On invalid arguments (argparse's standard behaviour,
+            including passing both ``--db-path`` and ``--scope``).
     """
     parser = argparse.ArgumentParser(
         description=(
@@ -57,12 +61,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "touching the network."
         )
     )
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
         "--db-path",
         default=None,
         help=(
             "path to the cache SQLite database (default: scraper.cache's "
             "own default)"
+        ),
+    )
+    source.add_argument(
+        "--scope",
+        default=None,
+        help=(
+            "resolve the cache database path from this "
+            "config.event_scopes entry; mutually exclusive with "
+            "--db-path"
         ),
     )
     return parser.parse_args(argv)
@@ -73,11 +87,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     exit code.
 
     Args:
-        argv: The argument list; ``None`` uses ``sys.argv[1:]``.
+        argv: The argument list; ``None`` uses ``sys.argv[1:]``. When
+            ``--scope`` is given, the cache path is the configured
+            ``cache_db`` of that ``config.event_scopes`` entry.
 
     Returns:
         ``0`` on success (``missing_page`` alone is a warning), ``1``
-        when any re-parse failed, ``2`` when the cache is empty.
+        when any re-parse failed, ``2`` when the cache is empty or
+        ``--scope`` names an unknown scope (nothing was reparsed).
 
     Raises:
         sqlite3.OperationalError: If the cache database cannot be
@@ -89,7 +106,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=logging.INFO, format="%(levelname)s: %(message)s"
     )
 
-    summary = vlr.reparse_cached_matches(db_path=args.db_path)
+    db_path = args.db_path
+    if args.scope is not None:
+        scopes = config.ACTIVE.event_scopes
+        scope = scopes.get(args.scope)
+        if scope is None:
+            logger.error(
+                "unknown --scope %r; known scopes: %s",
+                args.scope,
+                ", ".join(sorted(scopes)) or "(none configured)",
+            )
+            return 2
+        db_path = str(scope.cache_db)
+    summary = vlr.reparse_cached_matches(db_path=db_path)
     logger.info(
         "reparse summary: reparsed=%d missing_page=%d failed=%d",
         summary.reparsed,

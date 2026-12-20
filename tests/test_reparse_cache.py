@@ -144,3 +144,81 @@ def test_driver_logs_summary(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     assert reparse_cache.main(["--db-path", db_path]) == 0
     assert "reparsed=1" in caplog.text
+
+
+def test_scope_resolves_configured_cache_db(tmp_path, monkeypatch):
+    # --scope world passes the configured cache path to the reparse.
+    from utils import config
+
+    calls = []
+
+    def fake_reparse(db_path=None):
+        """Record the db_path and return a clean summary.
+
+        Args:
+            db_path: The cache database path forwarded by the driver.
+
+        Returns:
+            A :class:`vlr.ReparseSummary` with zero counts.
+
+        Raises:
+            Nothing.
+        """
+        calls.append(db_path)
+        return vlr.ReparseSummary(
+            reparsed=0, missing_page=0, failed=0, failed_ids=()
+        )
+
+    monkeypatch.setattr(vlr, "reparse_cached_matches", fake_reparse)
+    code = reparse_cache.main(["--scope", "world"])
+    scope = config.load_config().event_scopes["world"]
+    assert code == 2  # zero matches in the fake summary
+    assert calls == [str(scope.cache_db)]
+
+
+def test_scope_and_db_path_are_mutually_exclusive():
+    # Passing both flags is an argparse error.
+    import pytest
+
+    with pytest.raises(SystemExit):
+        reparse_cache.parse_args(
+            ["--db-path", "a.sqlite3", "--scope", "world"]
+        )
+
+
+def test_unknown_scope_returns_2_and_does_not_reparse(caplog):
+    # An unknown scope logs an error, returns 2 and calls no reparse.
+    import logging
+
+    from utils import config
+
+    calls = []
+
+    def fake_reparse(db_path=None):
+        """Fail if called; the driver must reject the scope first.
+
+        Args:
+            db_path: Unused; the test expects no call.
+
+        Returns:
+            Never returns.
+
+        Raises:
+            AssertionError: Always, when called.
+        """
+        calls.append(db_path)
+        raise AssertionError("reparse must not be called")
+
+    caplog.set_level(logging.ERROR)
+    import drivers.reparse_cache as mod
+
+    old = mod.vlr.reparse_cached_matches
+    mod.vlr.reparse_cached_matches = fake_reparse
+    try:
+        scope_names = set(config.ACTIVE.event_scopes)
+        assert "nope" not in scope_names
+        assert reparse_cache.main(["--scope", "nope"]) == 2
+    finally:
+        mod.vlr.reparse_cached_matches = old
+    assert calls == []
+    assert "unknown --scope" in caplog.text
