@@ -24,7 +24,10 @@
 #            retrained=rejected; --force-promote overrides a
 #            metric-only rejection), re-stamps, then runs the refresh
 #            tail; otherwise it runs the refresh tail only
-#            (retrained=no).
+#            (retrained=no). With --all-region (P37) daily runs the
+#            shadow all-region chain instead: 15 steps ending at
+#            model_provenance with no refresh tail (8 steps when up to
+#            date, 14 on a rejection).
 #   report   the reproducible-results chain (M42), run after `retrain`:
 #            refits the two comparison-only trainers, then runs every
 #            evaluation/diagnostic driver and summarize_metrics last
@@ -67,6 +70,12 @@ Sequence the existing python -m drivers.* CLIs end to end.
            promotion records it, restores the old models and runs the
            refresh tail (retrained=rejected; --force-promote overrides
            a metric-only rejection)
+  --all-region     daily only: run the P37 all-region shadow chain
+                   (discover, scope scrape/reparse, materialize,
+                   identities, labels, drift check, retrain with
+                   train_model_form + multi-region veto trainers,
+                   promotion gate, stamp, provenance; 15 steps, no
+                   refresh tail; 8/14 when up to date/rejected)
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
            (19 steps); run after retrain
@@ -80,7 +89,8 @@ Options:
                    the sticky rejection record
   --config-events  refresh/retrain/daily only: use the legacy
                    config.json event_urls/fixture_event_urls path (no
-                   discovery step, no registry flags; 8/15/18 steps)
+                   discovery step, no registry flags; 8/15/18 steps);
+                   mutually exclusive with --all-region
   -h, --help       print this help and exit 0
 
 Exit codes:
@@ -127,6 +137,7 @@ VERSION="v1"
 OUTPUT_DIR="data"
 FORCE_PROMOTE="no"
 CONFIG_EVENTS="no"
+ALL_REGION="no"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -140,6 +151,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --config-events)
       CONFIG_EVENTS="yes"
+      shift
+      ;;
+    --all-region)
+      ALL_REGION="yes"
       shift
       ;;
     --version)
@@ -199,6 +214,16 @@ if [[ "$FORCE_PROMOTE" == "yes" && "$SUBCOMMAND" != "daily" ]]; then
 fi
 if [[ "$CONFIG_EVENTS" == "yes" && "$SUBCOMMAND" == "report" ]]; then
   printf 'pipeline: --config-events is only valid with refresh, retrain or daily\n' >&2
+  usage >&2
+  exit 64
+fi
+if [[ "$ALL_REGION" == "yes" && "$SUBCOMMAND" != "daily" ]]; then
+  printf 'pipeline: --all-region is only valid with the daily subcommand\n' >&2
+  usage >&2
+  exit 64
+fi
+if [[ "$ALL_REGION" == "yes" && "$CONFIG_EVENTS" == "yes" ]]; then
+  printf 'pipeline: --all-region and --config-events are mutually exclusive\n' >&2
   usage >&2
   exit 64
 fi
@@ -433,6 +458,133 @@ run_daily() {
   printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
 }
 
+run_daily_all_region() {
+  local -a head=(
+    discover_events scrape reparse_cache materialize resolve_identities
+    labels check_map_pool_drift
+  )
+  local retrained="no"
+  local index=0
+  local total=15
+  local step
+
+  for step in "${head[@]}"; do
+    index=$((index + 1))
+    case "$step" in
+      discover_events)
+        run_step "$index" "$total" "$step"
+        ;;
+      scrape)
+        run_step "$index" "$total" "$step"           --scope "$VERSION"           --tracked-events tracked_events.json --delay 3
+        ;;
+      reparse_cache)
+        run_step "$index" "$total" "$step" --scope "$VERSION"
+        ;;
+      resolve_identities)
+        run_step "$index" "$total" "$step"           --version "$VERSION" --output-dir "$OUTPUT_DIR"           --overrides "team_identity_overrides.$VERSION.json"
+        ;;
+      *)
+        run_step "$index" "$total" "$step"           --version "$VERSION" --output-dir "$OUTPUT_DIR"
+        ;;
+    esac
+  done
+
+  # check_training_set check: exit 10 means unchanged training set.
+  index=$((index + 1))
+  local check_label="check"
+  local -a check_args=(--version "$VERSION" --output-dir "$OUTPUT_DIR")
+  if [[ "$FORCE_PROMOTE" == "yes" ]]; then
+    check_args+=(--ignore-rejected)
+    check_label="check --ignore-rejected"
+  fi
+  printf 'pipeline: [%s/%s] check_training_set %s --version %s --output-dir %s\n'     "$index" "$total" "$check_label" "$VERSION" "$OUTPUT_DIR" >&2
+  local check_rc=0
+  "$PY" -m drivers.check_training_set check     "${check_args[@]}" || check_rc=$?
+  if (( check_rc == 10 )); then
+    printf 'pipeline: daily: no new completed matches; all-region models unchanged\n' >&2
+    printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
+    return 0
+  fi
+  if (( check_rc != 0 )); then
+    printf 'pipeline: FAILED at [%s/%s] check_training_set %s --version %s --output-dir %s (exit %s)\n'       "$index" "$total" "$check_label" "$VERSION" "$OUTPUT_DIR" "$check_rc" >&2
+    exit "$check_rc"
+  fi
+
+  retrained="yes"
+
+  daily_snapshot="$(mktemp -d "${TMPDIR:-/tmp}/pipeline-baseline.XXXXXX")"
+  daily_fitted_files=(
+    ordinal_logit_model.json temperature_scaling_model.json
+    model_form.json
+    conditional_logit_ban_model.json conditional_logit_pick_model.json
+    model_provenance.json
+  )
+  local f
+  for f in "${daily_fitted_files[@]}"; do
+    if [[ -f "$OUTPUT_DIR/$VERSION/$f" ]]; then
+      cp -- "$OUTPUT_DIR/$VERSION/$f" "$daily_snapshot/$f"
+    fi
+  done
+  daily_restore_pending="yes"
+
+  # Step 9: splits; steps 10-12: model-form and multi-region veto
+  # trainers.
+  index=$((index + 1))
+  run_step "$index" "$total" splits     --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  index=$((index + 1))
+  rm_stale_stamp
+  run_step "$index" "$total" train_model_form     --model-form adopted --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  index=$((index + 1))
+  run_step "$index" "$total" train_conditional_logit_ban     --multi-region --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  index=$((index + 1))
+  run_step "$index" "$total" train_conditional_logit_pick     --multi-region --version "$VERSION" --output-dir "$OUTPUT_DIR"
+
+  # Step 13: promotion gate.
+  index=$((index + 1))
+  local promo_label=""
+  local -a promo_args=(
+    --baseline-dir "$daily_snapshot"
+    --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  )
+  if [[ "$FORCE_PROMOTE" == "yes" ]]; then
+    promo_args+=(--force)
+    promo_label=" --force"
+    printf 'pipeline: WARNING: --force-promote set; overriding metric-only rejection\n' >&2
+  fi
+  printf 'pipeline: [%s/%s] check_model_promotion --baseline-dir %s --version %s --output-dir %s%s\n'     "$index" "$total" "$daily_snapshot" "$VERSION" "$OUTPUT_DIR" "$promo_label" >&2
+  local promo_rc=0
+  "$PY" -m drivers.check_model_promotion     "${promo_args[@]}" || promo_rc=$?
+  if (( promo_rc == 4 )); then
+    for f in "${daily_fitted_files[@]}"; do
+      if [[ -f "$daily_snapshot/$f" ]]; then
+        cp -- "$daily_snapshot/$f" "$OUTPUT_DIR/$VERSION/$f"
+      else
+        rm -f -- "$OUTPUT_DIR/$VERSION/$f"
+      fi
+    done
+    daily_restore_pending="no"
+    retrained="rejected"
+    printf 'pipeline: daily: promotion rejected; previous models restored\n' >&2
+    index=$((index + 1))
+    run_step "$index" "$total" check_training_set reject       --version "$VERSION" --output-dir "$OUTPUT_DIR"
+    printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
+    return 0
+  fi
+  if (( promo_rc != 0 )); then
+    printf 'pipeline: FAILED at [%s/%s] check_model_promotion --baseline-dir %s (exit %s)\n'       "$index" "$total" "$daily_snapshot" "$promo_rc" >&2
+    exit "$promo_rc"
+  fi
+
+  # Step 14: stamp; step 15: provenance.
+  index=$((index + 1))
+  run_step "$index" "$total" check_training_set stamp     --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  daily_restore_pending="no"
+  index=$((index + 1))
+  run_step "$index" "$total" model_provenance     --drivers "train_model_form.py,train_conditional_logit_ban.py,train_conditional_logit_pick.py" \
+    --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
+}
+
 run_chain() {
   local subcommand="$1"
   shift
@@ -523,7 +675,11 @@ if [[ "$SUBCOMMAND" == "refresh" ]]; then
 elif [[ "$SUBCOMMAND" == "retrain" ]]; then
   run_chain "retrain" "${retrain_modules[@]}"
 elif [[ "$SUBCOMMAND" == "daily" ]]; then
-  run_daily
+  if [[ "$ALL_REGION" == "yes" ]]; then
+    run_daily_all_region
+  else
+    run_daily
+  fi
 else
   run_chain "report" "${report_steps[@]}"
 fi

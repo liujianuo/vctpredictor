@@ -1074,3 +1074,232 @@ def test_discover_events_exit_5_stops_chain_with_5(tmp_path):
     assert "do not retry" in proc.stderr
     modules = [_driver_argv(line)[0] for line in log]
     assert modules == ["drivers.discover_events"]
+
+
+# --------------------------------------------------------------------------
+# daily --all-region (P37)
+# --------------------------------------------------------------------------
+
+
+def test_all_region_check_exit_10_runs_head_only(tmp_path):
+    # check exit 10 = unchanged training set: 8 head steps, no trainers,
+    # and daily ok (8 steps, retrained=no).
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "daily", "--all-region", "--version", "world",
+            "--output-dir", str(out),
+        ],
+        tmp_path,
+        FAKE_FAIL_MODULE="check_training_set",
+        FAKE_FAIL_CODE="10",
+    )
+    assert proc.returncode == 0
+    expected = [
+        ["drivers.discover_events"],
+        [
+            "drivers.scrape",
+            "--scope", "world",
+            "--tracked-events", "tracked_events.json",
+            "--delay", "3",
+        ],
+        ["drivers.reparse_cache", "--scope", "world"],
+        ["drivers.materialize", "--version", "world",
+         "--output-dir", str(out)],
+        [
+            "drivers.resolve_identities",
+            "--version", "world",
+            "--output-dir", str(out),
+            "--overrides", "team_identity_overrides.world.json",
+        ],
+        ["drivers.labels", "--version", "world",
+         "--output-dir", str(out)],
+        ["drivers.check_map_pool_drift", "--version", "world",
+         "--output-dir", str(out)],
+        ["drivers.check_training_set", "check", "--version", "world",
+         "--output-dir", str(out)],
+    ]
+    assert [_driver_argv(line) for line in log] == expected
+    assert "daily ok (8 steps, retrained=no)" in proc.stderr
+
+
+def test_all_region_full_retrain_15_steps(tmp_path):
+    # Full retrain runs 15 steps with model-form and multi-region
+    # trainers and no refresh tail.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "daily", "--all-region", "--version", "world",
+            "--output-dir", str(out),
+        ],
+        tmp_path,
+    )
+    assert proc.returncode == 0
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules == [
+        "drivers.discover_events",
+        "drivers.scrape",
+        "drivers.reparse_cache",
+        "drivers.materialize",
+        "drivers.resolve_identities",
+        "drivers.labels",
+        "drivers.check_map_pool_drift",
+        "drivers.check_training_set",
+        "drivers.splits",
+        "drivers.train_model_form",
+        "drivers.train_conditional_logit_ban",
+        "drivers.train_conditional_logit_pick",
+        "drivers.check_model_promotion",
+        "drivers.check_training_set",
+        "drivers.model_provenance",
+    ]
+    assert "daily ok (15 steps, retrained=yes)" in proc.stderr
+    by_module = {
+        _driver_argv(line)[0]: _driver_argv(line) for line in log
+    }
+    assert by_module["drivers.train_model_form"] == [
+        "drivers.train_model_form",
+        "--model-form", "adopted",
+        "--version", "world",
+        "--output-dir", str(out),
+    ]
+    assert by_module["drivers.train_conditional_logit_ban"] == [
+        "drivers.train_conditional_logit_ban",
+        "--multi-region",
+        "--version", "world",
+        "--output-dir", str(out),
+    ]
+    assert by_module["drivers.train_conditional_logit_pick"] == [
+        "drivers.train_conditional_logit_pick",
+        "--multi-region",
+        "--version", "world",
+        "--output-dir", str(out),
+    ]
+    assert by_module["drivers.model_provenance"] == [
+        "drivers.model_provenance",
+        "--drivers",
+        "train_model_form.py,train_conditional_logit_ban.py,"
+        "train_conditional_logit_pick.py",
+        "--version", "world",
+        "--output-dir", str(out),
+    ]
+    for forbidden in (
+        "drivers.train_ordinal_logit",
+        "drivers.train_temperature_scaling",
+        "drivers.train_bootstrap_replicates",
+        "drivers.scrape_fixtures",
+        "drivers.export_predictions",
+        "drivers.append_forecast_log",
+    ):
+        assert forbidden not in modules
+
+
+def test_all_region_promotion_reject_restores_model_form(tmp_path):
+    # Promotion exit 4 restores the snapshot (including model_form.json),
+    # records the rejection, stops at 14 steps with retrained=rejected.
+    out = tmp_path / "out"
+    version_dir = out / "world"
+    version_dir.mkdir(parents=True)
+    model_form = version_dir / "model_form.json"
+    model_form.write_text("old_form")
+    shim = tmp_path / "custom_python.sh"
+    shim.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' \"$0 $*\" >> \"$FAKE_LOG\"\n"
+        "if [[ \"$2\" == \"drivers.train_model_form\" ]]; then\n"
+        "  printf 'changed' > \"$FAKE_OUT_DIR/world/model_form.json\"\n"
+        "fi\n"
+        "if [[ \"$2\" == \"drivers.check_model_promotion\" ]]; then\n"
+        "  exit 4\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    shim.chmod(0o755)
+    log_path = tmp_path / "calls.log"
+    full_env = dict(os.environ)
+    full_env.update(
+        {
+            "PYTHON": str(shim),
+            "FAKE_LOG": str(log_path),
+            "FAKE_OUT_DIR": str(out),
+        }
+    )
+    proc = subprocess.run(
+        [
+            "bash", str(_SCRIPT), "daily", "--all-region",
+            "--version", "world", "--output-dir", str(out),
+        ],
+        cwd=str(tmp_path),
+        env=full_env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert model_form.read_text() == "old_form"
+    assert "promotion rejected" in proc.stderr
+    assert "daily ok (14 steps, retrained=rejected)" in proc.stderr
+    modules = [line.split()[2] for line in log_path.read_text().splitlines()]
+    assert modules.count("drivers.check_training_set") == 2
+    assert "drivers.model_provenance" not in modules
+    assert "drivers.export_predictions" not in modules
+
+
+def test_all_region_force_promote_passes_flags(tmp_path):
+    # --force-promote threads --ignore-rejected and --force.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "daily", "--all-region", "--force-promote",
+            "--version", "world", "--output-dir", str(out),
+        ],
+        tmp_path,
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    check_argv = next(
+        argv for argv in argvs
+        if argv[0] == "drivers.check_training_set"
+        and "check" in argv
+    )
+    assert "--ignore-rejected" in check_argv
+    promo_argv = next(
+        argv for argv in argvs
+        if argv[0] == "drivers.check_model_promotion"
+    )
+    assert "--force" in promo_argv
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["refresh", "--all-region"],
+        ["retrain", "--all-region"],
+        ["report", "--all-region"],
+        ["daily", "--all-region", "--config-events"],
+    ],
+)
+def test_all_region_usage_errors_exit_64(args, tmp_path):
+    # --all-region is daily-only and mutually exclusive with
+    # --config-events.
+    proc, log = _run(args, tmp_path)
+    assert proc.returncode == 64
+    assert log == []
+
+
+def test_all_region_scrape_exit_5_stops_with_5(tmp_path):
+    # scrape exit 5 stops the all-region chain with 5.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "daily", "--all-region", "--version", "world",
+            "--output-dir", str(out),
+        ],
+        tmp_path,
+        FAKE_FAIL_MODULE="scrape",
+        FAKE_FAIL_CODE="5",
+    )
+    assert proc.returncode == 5
+    assert "pipeline: STOP:" in proc.stderr
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules == ["drivers.discover_events", "drivers.scrape"]
