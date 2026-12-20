@@ -786,6 +786,36 @@ def test_real_config_world2026_scope():
     ]
 
 
+def test_real_config_world_scope():
+    # The shipped config declares the rolling world scope with the same
+    # 11 seed events as world2026 and its own cache, plus the registry
+    # policy version; world2026 stays seed-only.
+    cfg = load_config()
+    world = cfg.event_scopes["world"]
+    world2026 = cfg.event_scopes["world2026"]
+    assert world.tracked_events_version == "world"
+    assert world2026.tracked_events_version is None
+    assert world.cache_db == REPO_ROOT / "cache" / "vlr_cache_world.sqlite3"
+    assert world.cache_db != world2026.cache_db
+    assert world.cache_db != (REPO_ROOT / "cache" / "vlr_cache.sqlite3")
+    assert world.events == world2026.events
+
+
+@pytest.mark.parametrize("bad", [1, "", "  ", ["world"]])
+def test_error_event_scope_bad_tracked_events_version(tmp_path, bad):
+    scope = _valid_scope()
+    scope["tracked_events_version"] = bad
+    with pytest.raises(ConfigError, match="tracked_events_version"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
+def test_error_event_scope_unknown_key(tmp_path):
+    scope = _valid_scope()
+    scope["mystery"] = True
+    with pytest.raises(ConfigError, match="unexpected"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
+
+
 def test_event_scopes_absent_defaults_empty(tmp_path):
     # The key is optional: configs written before M47.1a still load.
     cfg = load_config(write_json(tmp_path, base_config_data()))

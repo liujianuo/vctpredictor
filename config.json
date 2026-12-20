@@ -243,6 +243,78 @@
           "url": "https://www.vlr.gg/event/matches/2766/valorant-champions-2026/?group=completed"
         }
       ]
+    },
+    "world": {
+      "cache_db": "cache/vlr_cache_world.sqlite3",
+      "tracked_events_version": "world",
+      "events": [
+        {
+          "id": 2863,
+          "name": "VCT 2026: EMEA Stage 1",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2863/vct-2026-emea-stage-1/?group=completed"
+        },
+        {
+          "id": 2976,
+          "name": "VCT 2026: EMEA Stage 2",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2976/vct-2026-emea-stage-2/?group=completed"
+        },
+        {
+          "id": 2860,
+          "name": "VCT 2026: Americas Stage 1",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2860/vct-2026-americas-stage-1/?group=completed"
+        },
+        {
+          "id": 2977,
+          "name": "VCT 2026: Americas Stage 2",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2977/vct-2026-americas-stage-2/?group=completed"
+        },
+        {
+          "id": 2775,
+          "name": "VCT 2026: Pacific Stage 1",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2775/vct-2026-pacific-stage-1/?group=completed"
+        },
+        {
+          "id": 2776,
+          "name": "VCT 2026: Pacific Stage 2",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2776/vct-2026-pacific-stage-2/?group=completed"
+        },
+        {
+          "id": 2864,
+          "name": "VCT 2026: China Stage 1",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2864/vct-2026-china-stage-1/?group=completed"
+        },
+        {
+          "id": 2978,
+          "name": "VCT 2026: China Stage 2",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2978/vct-2026-china-stage-2/?group=completed"
+        },
+        {
+          "id": 2760,
+          "name": "Valorant Masters Santiago 2026",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2760/valorant-masters-santiago-2026/?group=completed"
+        },
+        {
+          "id": 2765,
+          "name": "Valorant Masters London 2026",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2765/valorant-masters-london-2026/?group=completed"
+        },
+        {
+          "id": 2766,
+          "name": "Valorant Champions 2026",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2766/valorant-champions-2026/?group=completed"
+        }
+      ]
     }
   }
 }
