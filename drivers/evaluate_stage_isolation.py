@@ -82,7 +82,7 @@ from pathlib import Path
 import numpy as np
 
 from drivers import evaluate
-from evaluation import stage_isolation
+from evaluation import stage_isolation, veto_marginalized_series
 from models import conditional_logit_ban, conditional_logit_pick, ordinal_logit
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
@@ -321,8 +321,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     (:func:`evaluation.stage_isolation.score_actual_played_maps`), Arm
     B's per-match predicted map identities are sampled
     (:func:`evaluation.stage_isolation.sample_predicted_map_identities`,
-    truncating each sample to the match's ``n_played`` positions) and
-    scored
+    truncating each sample to the match's ``n_played`` positions; each
+    series' ``series_stage`` is resolved from ``matches_df`` via
+    :func:`evaluation.veto_marginalized_series.lookup_series_stage`)
+    and scored
     (:func:`evaluation.stage_isolation.score_predicted_played_maps`),
     the two-arm report is built
     (:func:`evaluation.stage_isolation.build_stage_isolation_report`),
@@ -357,6 +359,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             degenerate all-zero-probability sample set or a sample
             with fewer than ``n_played`` maps (propagated from
             :func:`evaluation.stage_isolation.sample_predicted_map_identities`);
+            if a Bo5 series' stage lookup finds conflicting or
+            non-string stages (propagated from
+            :func:`evaluation.veto_marginalized_series.lookup_series_stage`);
             if a scored vector has the wrong length or fails the metric
             validation (from
             :func:`evaluation.stage_isolation.score_actual_played_maps`
@@ -432,6 +437,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.n_samples,
             rng,
             n_played=len(group),
+            series_stage=veto_marginalized_series.lookup_series_stage(
+                matches_df,
+                row0.team1_id,
+                row0.team2_id,
+                row0.date,
+                row0.best_of,
+            ),
         )
         for position, pairs in identities.items():
             predicted_by_position[(match_id, position)] = pairs

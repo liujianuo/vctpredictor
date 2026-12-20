@@ -136,6 +136,11 @@ milestones):
    varying ``K``), this task scores individual maps — always ``K=4`` —
    so there is no scale-mismatch reason to split the report by
    ``best_of``; a single overall report suffices.
+8. **Turn order: the caller passes the match's ``series_stage``; a
+   Bo5 Grand Final samples A A A B A B (M47.1e).**
+   ``sample_predicted_map_identities`` forwards its keyword-only
+   ``series_stage`` to the sampler unchanged; the default ``None``
+   keeps strict alternation for callers that do not supply a stage.
 
 The gap is ``m29_predicted_maps - actual_played_maps`` per metric
 (``mean_rps``, ``mean_log_loss``, ``marginal_binary_accuracy``): a
@@ -443,6 +448,8 @@ def sample_predicted_map_identities(
     rng,
     n_played,
     map_pool=None,
+    *,
+    series_stage: str | None = None,
 ) -> dict[int, list[tuple[str, float]]]:
     """Sample Stage-1's predicted map identities for one match's positions.
 
@@ -464,8 +471,9 @@ def sample_predicted_map_identities(
         match_id: The match being sampled, for error messages (the
             desync and degenerate-probability guards name it).
         team1_id: The queried team1's stable id ("A" in the scoreline
-            vocabulary and the even-step veto actor; passed to the
-            sampler as ``team_a_id``).
+            vocabulary and side A of the veto actor order
+            (``utils.veto_format.actor_order``); passed to the sampler
+            as ``team_a_id``).
         team2_id: The queried team2's stable id ("B"; passed to the
             sampler as ``team_b_id``).
         best_of: The series length as the ``"Bo<N>"`` string (e.g.
@@ -498,6 +506,11 @@ def sample_predicted_map_identities(
             ``None`` (the default) resolves the active era's pool from
             ``config.json`` on ``date``'s calendar date (passed
             through to the sampler unchanged).
+        series_stage: The match's raw ``series_stage`` label, or
+            ``None`` (the default, strict alternation), forwarded to
+            :func:`models.ancestral_veto_sampler.sample_veto_sequences`
+            as ``series_stage`` so a Bo5 Grand Final samples the
+            upper-bracket advantage order (M47.1e).
 
     Returns:
         A dict keyed by position index ``0 .. n_played-1``, each value
@@ -518,8 +531,8 @@ def sample_predicted_map_identities(
             exactly ``0.0`` (a degenerate all-zero-probability sample
             set); or if the sampler rejects any input (invalid
             ``n_samples``, missing predictor key, wrong-size or
-            duplicate pool, malformed predictor vector — all propagated
-            from
+            duplicate pool, malformed predictor vector, or a non-string
+            ``series_stage`` — all propagated from
             :func:`models.ancestral_veto_sampler.sample_veto_sequences`).
         TypeError: If ``rng`` is omitted or not a
             ``numpy.random.Generator`` (propagated from the sampler);
@@ -540,6 +553,7 @@ def sample_predicted_map_identities(
         n_samples,
         rng,
         map_pool,
+        series_stage=series_stage,
     )
 
     total_probability = sum(

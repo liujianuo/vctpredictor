@@ -89,11 +89,11 @@ plan's assumptions, restated for REVIEW):
    report in spirit); per-map structural spread is a future milestone.
 6. **Determinism / single sequential rng** (assumption 9, see the
    contrast note above).
-7. **Bo1/Bo5 sparsity is expected, not a bug** (assumption 10). v1's
-   held-out test split is 100% Bo3; the real artifact will legitimately
-   have no ``"Bo5"`` group. All per-``best_of`` aggregation and summary
-   logging is guarded with ``in`` / ``.get`` / ``setdefault`` checks,
-   never a bare key index.
+7. **Per-``best_of`` sparsity is expected, not a bug** (assumption
+   10). A ``best_of`` group can legitimately be absent (for example a
+   Bo5 group in a dataset whose held-out test split has no Bo5 rows);
+   all per-``best_of`` aggregation and summary logging is guarded with
+   ``in`` / ``.get`` / ``setdefault`` checks, never a bare key index.
 8. **Artifact scope: the test split only** (assumption 11). No general
    ``predict()``-callable "structural spread for one arbitrary future
    match" entry point is built here (that is M39's job); the reusable
@@ -478,9 +478,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     the whole run byte-identically). Each prediction's per-sample
     scoreline detail is summarized via :func:`_series_spread_record`
     and recorded per series alongside the identifying columns, the
-    ``outcome_order`` vocabulary, and the point estimate. An aggregate
+    ``outcome_order`` vocabulary, and the point estimate. Each series'
+    ``series_stage`` is resolved from ``matches_df`` via
+    :func:`evaluation.veto_marginalized_series.lookup_series_stage`
+    (M47.1e; a Bo5 Grand Final samples A A A B A B) and passed to the
+    M31 pipeline. An aggregate
     is computed per ``best_of`` group (guarded ``setdefault``, never a
-    bare key index — the real v1 report legitimately has no Bo5 group,
+    bare key index — a ``best_of`` group may legitimately be absent,
     assumption 10): the mean of that group's ``mean_band_width`` values
     (the headline "how much does the veto sequence move the series
     outcome" number per ``best_of``). The combined report
@@ -515,9 +519,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             :func:`evaluation.series_evaluation.build_held_out_series`);
             if the M31 pipeline rejects any input (propagated from
             :mod:`evaluation.veto_marginalized_series`, including a
-            degenerate all-zero-probability sample set); or if the
-            spread helpers reject malformed sample/weight collections
-            (from :mod:`evaluation.veto_conditional_variance`).
+            degenerate all-zero-probability sample set); if a Bo5
+            series' stage lookup finds conflicting or non-string stages
+            (from
+            :func:`evaluation.veto_marginalized_series.lookup_series_stage`);
+            or if the spread helpers reject malformed sample/weight
+            collections (from :mod:`evaluation.veto_conditional_variance`).
         KeyError: If any input table or model artifact lacks a required
             column/key (propagated from the pure functions /
             ``from_dict`` calls).
@@ -573,6 +580,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     per_series: list[dict] = []
     for row in held_out.itertuples(index=False):
+        series_stage = veto_marginalized_series.lookup_series_stage(
+            matches_df,
+            row.team1_id,
+            row.team2_id,
+            row.date,
+            row.best_of,
+        )
         prediction = (
             veto_marginalized_series.predict_series_outcome_via_veto_marginalization(
                 row.team1_id,
@@ -585,6 +599,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 predictor_fn_by_action,
                 n_samples=args.n_samples,
                 rng=rng,
+                series_stage=series_stage,
             )
         )
         spread = _series_spread_record(prediction, ci_level=args.ci_level)
@@ -608,8 +623,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     # Per-best_of aggregate (assumption 10: guarded setdefault, never a
-    # bare key index — the real v1 report legitimately has no Bo5
-    # group). The headline per group: the mean of that group's
+    # bare key index — a best_of group may legitimately be absent).
+    # The headline per group: the mean of that group's
     # mean_band_width values.
     group_widths: dict[str, list[float]] = {}
     for entry in per_series:
