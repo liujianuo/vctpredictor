@@ -20,6 +20,8 @@ from drivers.check_model_promotion import (
     compute_paired,
     decide,
     main,
+    required_candidate_filenames,
+    score_model_dir,
 )
 from tests._shared import _real_v1_available
 
@@ -307,3 +309,253 @@ def test_real_v1_force_overrides_metric_failure(tmp_path):
     assert report["forced"] is True
     assert report["passed"] is True
     assert report["reasons"]
+
+
+# --------------------------------------------------------------------------
+# model-form promotion gate (P37)
+# --------------------------------------------------------------------------
+
+
+def _write_model_form_files(tmp_path, converged, subdir=".", sidecar=True):
+    """Write a synthetic model-form directory for gate tests.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        converged: The boolean ``converged`` value in each fitted model.
+        subdir: Subdirectory of ``tmp_path`` to write into.
+        sidecar: Whether to write ``model_form.json``.
+
+    Returns:
+        The model directory path.
+
+    Raises:
+        OSError: If a file cannot be written.
+    """
+    from drivers import train_model_form
+
+    model_dir = tmp_path / subdir
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "ordinal_logit_model.json").write_text(
+        json.dumps({"converged": converged, "n_train": 10}),
+        encoding="utf-8",
+    )
+    for name in CONVERGED_NAMES[1:]:
+        (model_dir / name).write_text(
+            json.dumps({"converged": converged}), encoding="utf-8"
+        )
+    (model_dir / "temperature_scaling_model.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    if sidecar:
+        (model_dir / "model_form.json").write_text(
+            json.dumps(
+                train_model_form.model_form_artifact("m48_sep_wide")
+            ),
+            encoding="utf-8",
+        )
+    return model_dir
+
+
+def test_required_candidate_filenames_model_form_mode(tmp_path):
+    # Model-form directories require the sidecar instead of replicates.
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    assert "ordinal_bootstrap_replicates.json" in (
+        required_candidate_filenames(raw)
+    )
+    form_dir = _write_model_form_files(tmp_path, True, subdir="world")
+    names = required_candidate_filenames(form_dir)
+    assert "model_form.json" in names
+    assert "ordinal_bootstrap_replicates.json" not in names
+
+
+def test_check_convergence_model_form_skips_replicates(tmp_path):
+    # A model-form directory without replicates has no missing-file reason.
+    form_dir = _write_model_form_files(tmp_path, True, subdir="world")
+    assert check_convergence(form_dir) == []
+
+
+def test_main_model_form_without_replicates_is_not_exit_2(tmp_path):
+    # A non-converged model-form candidate (no replicates) exits 4, not 2,
+    # and the report carries model_form.
+    _write_model_form_files(tmp_path, False, subdir="world")
+    argv = [
+        "--version",
+        "world",
+        "--output-dir",
+        str(tmp_path),
+        "--baseline-dir",
+        str(tmp_path / "baseline"),
+    ]
+    assert main(argv) == 4
+    report = json.loads(
+        (tmp_path / "world" / "promotion_report.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert report["model_form"] == "m48_sep_wide"
+
+
+def test_main_missing_sidecar_treated_as_raw_needs_replicates(tmp_path):
+    # Without model_form.json the directory is a raw candidate and needs
+    # ordinal_bootstrap_replicates.json, so the missing replicates file
+    # returns exit 2.
+    model_dir = _write_model_form_files(
+        tmp_path, True, subdir="world", sidecar=False
+    )
+    assert not (model_dir / "ordinal_bootstrap_replicates.json").exists()
+    argv = [
+        "--version",
+        "world",
+        "--output-dir",
+        str(tmp_path),
+        "--baseline-dir",
+        str(tmp_path / "baseline"),
+    ]
+    assert main(argv) == 2
+
+
+def test_main_model_form_scores_both_dirs_through_helper(
+    tmp_path, monkeypatch
+):
+    # Both candidate and baseline model-form directories go through
+    # evaluate.model_form_model_fn_from_dir; the report records the form.
+    from drivers import evaluate
+    from evaluation import harness
+
+    candidate_dir = _write_model_form_files(
+        tmp_path, True, subdir="world"
+    )
+    baseline_dir = tmp_path / "baseline"
+    baseline_dir.mkdir()
+    for name in ("ordinal_logit_model.json",):
+        (baseline_dir / name).write_text(
+            json.dumps({"converged": True, "n_train": 9}),
+            encoding="utf-8",
+        )
+    (baseline_dir / "model_form.json").write_text(
+        (candidate_dir / "model_form.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    called = []
+
+    def fake_from_dir(model_dir, player_map_stats_df):
+        """Record the model directory and return a dummy model fn.
+
+        Args:
+            model_dir: The flat directory passed by the gate.
+            player_map_stats_df: Unused player-map-stats table.
+
+        Returns:
+            A callable dummy model function.
+
+        Raises:
+            Nothing.
+        """
+        called.append(Path(model_dir))
+        return lambda *args, **kwargs: (0.25, 0.25, 0.25, 0.25)
+
+    def fake_held_out(*args, **kwargs):
+        """Return a dummy held-out map table.
+
+        Args:
+            *args: Unused positional arguments.
+            **kwargs: Unused keyword arguments.
+
+        Returns:
+            An empty :class:`pandas.DataFrame`.
+
+        Raises:
+            Nothing.
+        """
+        return pd.DataFrame()
+
+    def fake_score(model_fn, held_out, matches_df, maps_df):
+        """Return a fixed per-map score frame.
+
+        Args:
+            model_fn: Unused model function.
+            held_out: Unused held-out frame.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+
+        Returns:
+            A one-row score :class:`pandas.DataFrame`.
+
+        Raises:
+            Nothing.
+        """
+        return _frame([("m1", 0, 0.5, 0.2)])
+
+    monkeypatch.setattr(
+        evaluate, "model_form_model_fn_from_dir", fake_from_dir
+    )
+    monkeypatch.setattr(harness, "build_held_out_maps", fake_held_out)
+    monkeypatch.setattr(harness, "score_held_out_maps", fake_score)
+    empty = pd.DataFrame()
+    for name in (
+        "load_feature_matches_table",
+        "load_maps_table",
+        "load_labels_table",
+        "load_splits_table",
+        "load_player_map_stats_table",
+    ):
+        monkeypatch.setattr(evaluate, name, lambda *a, **k: empty)
+    argv = [
+        "--version",
+        "world",
+        "--output-dir",
+        str(tmp_path),
+        "--baseline-dir",
+        str(baseline_dir),
+    ]
+    assert main(argv) == 0
+    assert Path(candidate_dir) in called
+    assert baseline_dir in called
+    report = json.loads(
+        (tmp_path / "world" / "promotion_report.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert report["model_form"] == "m48_sep_wide"
+    assert report["passed"] is True
+
+
+def test_score_model_dir_raw_dispatch(tmp_path, monkeypatch):
+    # A directory without the sidecar uses score_ordinal.
+    from drivers import check_model_promotion
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "ordinal_logit_model.json").write_text(
+        json.dumps({"converged": True, "n_train": 1}), encoding="utf-8"
+    )
+    sentinel = {
+        "log_loss": 0.5,
+        "rps": 0.2,
+        "n_test_maps": 1,
+        "frame": _frame([("m1", 0, 0.5, 0.2)]),
+    }
+    calls = []
+
+    def fake_score_ordinal(model_dict, tables):
+        """Record the raw dispatch and return the sentinel score.
+
+        Args:
+            model_dict: Parsed ordinal model dict.
+            tables: Unused tables tuple.
+
+        Returns:
+            The configured sentinel score dict.
+
+        Raises:
+            Nothing.
+        """
+        calls.append(model_dict)
+        return sentinel
+
+    monkeypatch.setattr(
+        check_model_promotion, "score_ordinal", fake_score_ordinal
+    )
+    assert score_model_dir(raw, None) == sentinel
+    assert len(calls) == 1

@@ -7,10 +7,14 @@ previously committed models, right after the trainers have run and before
 1. **Convergence.** Each of the three fitted models
    (``ordinal_logit_model.json``, ``conditional_logit_ban_model.json``,
    ``conditional_logit_pick_model.json``) must carry ``"converged":
-   true``; ``temperature_scaling_model.json`` and
-   ``ordinal_bootstrap_replicates.json`` must exist and parse as JSON.
+   true``; ``temperature_scaling_model.json`` must exist and parse as
+   JSON, and so must ``ordinal_bootstrap_replicates.json`` unless the
+   candidate is a model-form directory (it carries ``model_form.json``
+   and ships no replicates).
 2. **Paired, noise-aware held-out comparison.** Score the candidate and
-   baseline ordinal models on the current M10 **test** split, then join
+   baseline served models on the current M10 **test** split (model-form
+   directories through :func:`drivers.evaluate.model_form_model_fn_from_dir`,
+   raw directories through the ordinal path), then join
    the two per-map score frames on ``(match_id, map_index)`` and compare
    each map's two scores. For each metric (log loss, RPS) the candidate
    fails only when the mean per-map difference exceeds
@@ -87,6 +91,10 @@ CONVERGED_MODEL_FILENAMES = (
 TEMPERATURE_FILENAME = "temperature_scaling_model.json"
 REPLICATES_FILENAME = "ordinal_bootstrap_replicates.json"
 
+# The model-form sidecar; its presence switches the gate to model-form
+# mode (no replicates required; the served model-form closure is scored).
+MODEL_FORM_FILENAME = "model_form.json"
+
 # Every candidate artifact the promotion gate requires, in one tuple.
 REQUIRED_CANDIDATE_FILENAMES = (
     *CONVERGED_MODEL_FILENAMES,
@@ -95,17 +103,47 @@ REQUIRED_CANDIDATE_FILENAMES = (
 )
 
 
+def required_candidate_filenames(model_dir) -> tuple[str, ...]:
+    """Return the candidate filenames required for a model directory.
+
+    A directory carrying ``model_form.json`` is in model-form mode: it
+    needs the three converged-fit models, the temperature artifact and
+    the sidecar, and must not require bootstrap replicates. Every other
+    directory keeps the historical requirement list including
+    ``ordinal_bootstrap_replicates.json``.
+
+    Args:
+        model_dir: The candidate model directory (path-like).
+
+    Returns:
+        A tuple of required filenames for the directory's mode.
+
+    Raises:
+        Nothing.
+    """
+    model_dir = Path(model_dir)
+    if (model_dir / MODEL_FORM_FILENAME).exists():
+        return (
+            *CONVERGED_MODEL_FILENAMES,
+            TEMPERATURE_FILENAME,
+            MODEL_FORM_FILENAME,
+        )
+    return REQUIRED_CANDIDATE_FILENAMES
+
+
 def check_convergence(model_dir) -> list[str]:
     """Return the convergence-rule failure reasons for a model directory.
 
     Each of the three fitted models must parse as JSON and carry a true
-    ``converged`` flag; the temperature and replicates artifacts must
-    exist. Every failure contributes one human-readable reason string to
-    the returned list (empty means convergence passes). Missing files are
-    reported here so the function is self-contained and directly
-    testable; :func:`main` additionally returns exit 2 *before* calling
-    this when a required candidate file is missing, so in the pipeline a
-    missing file is a usage-style error rather than a promotion failure.
+    ``converged`` flag; the temperature artifact must exist, and so must
+    the replicates artifact in raw mode (skipped in model-form mode,
+    where ``model_form.json`` is present instead). Every failure
+    contributes one human-readable reason string to the returned list
+    (empty means convergence passes). Missing files are reported here so
+    the function is self-contained and directly testable; :func:`main`
+    additionally returns exit 2 *before* calling this when a required
+    candidate file is missing, so in the pipeline a missing file is a
+    usage-style error rather than a promotion failure.
 
     Args:
         model_dir: The directory holding the candidate model JSON files
@@ -129,7 +167,12 @@ def check_convergence(model_dir) -> list[str]:
         model = json.loads(path.read_text(encoding="utf-8"))
         if not model.get("converged", False):
             reasons.append(f"{name} has converged=false")
-    for name in (TEMPERATURE_FILENAME, REPLICATES_FILENAME):
+    extras = (
+        (TEMPERATURE_FILENAME, MODEL_FORM_FILENAME)
+        if (model_dir / MODEL_FORM_FILENAME).exists()
+        else (TEMPERATURE_FILENAME, REPLICATES_FILENAME)
+    )
+    for name in extras:
         if not (model_dir / name).exists():
             reasons.append(f"{name} is missing")
     return reasons
@@ -185,6 +228,64 @@ def score_ordinal(model_dict: dict, tables) -> dict:
         "n_test_maps": len(scored),
         "frame": scored,
     }
+
+
+def score_model_dir(model_dir, tables) -> dict:
+    """Score one model directory's served model on the M10 test split.
+
+    Dispatches on the presence of ``model_form.json`` in ``model_dir``.
+    A model-form directory scores the closure returned by
+    :func:`drivers.evaluate.model_form_model_fn_from_dir` (its served
+    extended-feature model, including the decision-E staleness check
+    and any cross temperature); any other directory uses the raw
+    ordinal path in :func:`score_ordinal`.
+
+    Args:
+        model_dir: The model directory holding the artifacts (path-like).
+        tables: A 5-tuple ``(matches_df, maps_df, labels_df, splits_df,
+            player_map_stats_df)`` loaded from the same version.
+
+    Returns:
+        A dict with ``log_loss``, ``rps``, ``n_test_maps`` and
+        ``frame`` — the same shape as :func:`score_ordinal`.
+
+    Raises:
+        FileNotFoundError: If the directory lacks the ordinal or
+            temperature artifact needed by its mode.
+        ValueError / KeyError: Propagated from model loading,
+            :func:`drivers.evaluate.model_form_model_fn_from_dir`,
+            :func:`score_ordinal` or the held-out scoring helpers.
+    """
+    model_dir = Path(model_dir)
+    if (model_dir / MODEL_FORM_FILENAME).exists():
+        (
+            matches_df,
+            maps_df,
+            labels_df,
+            splits_df,
+            player_map_stats_df,
+        ) = tables
+        model_fn = evaluate.model_form_model_fn_from_dir(
+            model_dir, player_map_stats_df
+        )
+        held_out = harness.build_held_out_maps(
+            matches_df, maps_df, labels_df, splits_df, split="test"
+        )
+        scored = harness.score_held_out_maps(
+            model_fn, held_out, matches_df, maps_df
+        )
+        return {
+            "log_loss": float(scored["log_loss"].mean()),
+            "rps": float(scored["rps"].mean()),
+            "n_test_maps": len(scored),
+            "frame": scored,
+        }
+    model_dict = json.loads(
+        (model_dir / "ordinal_logit_model.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    return score_ordinal(model_dict, tables)
 
 
 def compute_paired(baseline_frame, candidate_frame) -> dict:
@@ -383,16 +484,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the promotion gate end to end (D1/D2/D5).
 
-    Checks the required candidate files exist (exit 2 otherwise), parses
-    the temperature/replicates artifacts, collects convergence reasons,
-    and returns 4 immediately on a convergence failure (writing a report
-    with ``candidate``/``baseline`` null, ``paired`` null,
-    ``n_test_maps`` 0 and ``forced`` false — a non-converged model is
-    never scored, and ``--force`` never overrides convergence). Otherwise
-    it loads the five current tables, scores the candidate (and the
-    baseline when present) on the test split, applies the paired rule,
-    writes ``promotion_report.json``, logs one summary line, and returns
-    0 on pass (or a forced metric-only override) or 4 on fail.
+    Checks the mode-appropriate required candidate files exist (exit 2
+    otherwise; a directory with ``model_form.json`` needs no replicates),
+    validates the sidecar and parses the temperature (and replicates in
+    raw mode) artifacts, collects convergence reasons, and returns 4
+    immediately on a convergence failure (writing a report with
+    ``candidate``/``baseline`` null, ``paired`` null, ``n_test_maps`` 0,
+    ``forced`` false and ``model_form`` — a non-converged model is never
+    scored, and ``--force`` never overrides convergence). Otherwise it
+    loads the five current tables, scores the candidate (and the
+    baseline when present) on the test split via :func:`score_model_dir`,
+    applies the paired rule, writes ``promotion_report.json`` (with the
+    additive ``model_form`` name or null), logs one summary line, and
+    returns 0 on pass (or a forced metric-only override) or 4 on fail.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -419,9 +523,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     output_dir = Path(args.output_dir)
     model_dir = output_dir / args.version
 
+    required_names = required_candidate_filenames(model_dir)
     missing = [
         name
-        for name in REQUIRED_CANDIDATE_FILENAMES
+        for name in required_names
         if not (model_dir / name).exists()
     ]
     if missing:
@@ -432,9 +537,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
+    model_form_artifact = evaluate.load_model_form_artifact(
+        output_dir, args.version
+    )
+    model_form_name = (
+        model_form_artifact["model_form"]["name"]
+        if model_form_artifact is not None
+        else None
+    )
+
     # Enforce "temperature/replicates must parse as JSON" (the converge
-    # models are parsed inside check_convergence).
-    for name in (TEMPERATURE_FILENAME, REPLICATES_FILENAME):
+    # models are parsed inside check_convergence). Model-form mode has
+    # no replicates artifact.
+    json_checks = [TEMPERATURE_FILENAME]
+    if model_form_artifact is None:
+        json_checks.append(REPLICATES_FILENAME)
+    for name in json_checks:
         json.loads((model_dir / name).read_text(encoding="utf-8"))
 
     rule = {
@@ -455,6 +573,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "rule": rule,
             "paired": None,
             "forced": False,
+            "model_form": model_form_name,
         }
         write_report_atomic(model_dir / "promotion_report.json", report)
         logger.info(
@@ -476,19 +595,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     candidate_dict = json.loads(
         (model_dir / "ordinal_logit_model.json").read_text(encoding="utf-8")
     )
-    candidate_score = score_ordinal(candidate_dict, tables)
+    candidate_score = score_model_dir(model_dir, tables)
     candidate_block = {
         "log_loss": candidate_score["log_loss"],
         "rps": candidate_score["rps"],
         "n_train": candidate_dict["n_train"],
     }
 
-    baseline_path = Path(args.baseline_dir) / "ordinal_logit_model.json"
+    baseline_dir = Path(args.baseline_dir)
+    baseline_path = baseline_dir / "ordinal_logit_model.json"
     baseline_block = None
     paired = None
     if baseline_path.exists():
-        baseline_dict = json.loads(baseline_path.read_text(encoding="utf-8"))
-        baseline_score = score_ordinal(baseline_dict, tables)
+        baseline_dict = json.loads(
+            baseline_path.read_text(encoding="utf-8")
+        )
+        baseline_score = score_model_dir(baseline_dir, tables)
         baseline_block = {
             "log_loss": baseline_score["log_loss"],
             "rps": baseline_score["rps"],
@@ -516,6 +638,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "rule": rule,
         "paired": paired,
         "forced": forced,
+        "model_form": model_form_name,
     }
     write_report_atomic(model_dir / "promotion_report.json", report)
     logger.info(
