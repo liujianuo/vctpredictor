@@ -49,6 +49,15 @@
       "regions": [
         "emea"
       ]
+    },
+    "world": {
+      "regions": [
+        "emea",
+        "americas",
+        "pacific",
+        "china",
+        "international"
+      ]
     }
   }
 }

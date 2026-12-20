@@ -29,7 +29,7 @@ from typing import Any
 
 from scraper.events import EventCard, season_hub_url
 from scraper.vlr import BASE_URL
-from utils.config import SCOPE_REGIONS
+from utils.config import SCOPE_REGIONS, EventScope
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_POLICY_PATH = _REPO_ROOT / "event_discovery.json"
@@ -700,6 +700,106 @@ class TrackedEvent:
             f"{BASE_URL}/event/matches/{self.id}/{self.slug}/"
             "?group=upcoming"
         )
+
+
+@dataclass(frozen=True)
+class ScopeMember:
+    """One event belonging to a materialised dataset scope.
+
+    A scope member is either a static seed event from the scope's
+    ``config.json`` event list or a registry event selected for the
+    scope's ``tracked_events_version``. It carries everything the
+    scraper and materialiser need to fetch and filter the event.
+
+    Attributes:
+        id: The numeric vlr.gg event id.
+        name: The event display name (the match-page event header name).
+        region: One of :data:`utils.config.SCOPE_REGIONS`.
+        completed_url: The event's completed-matches listing URL.
+        required: Whether zero matches for this member is an error
+            (seed events and completed registry events are required).
+        refresh_listing: Whether the scraper should force-refresh this
+            event's listing page on every run (``False`` for the frozen
+            seed events, ``True`` for registry events).
+        scrape: Whether the scraper should fetch this event's listing
+            at all (``False`` for upcoming registry events).
+    """
+
+    id: int
+    name: str
+    region: str
+    completed_url: str
+    required: bool
+    refresh_listing: bool
+    scrape: bool
+
+
+def scope_members(
+    scope: EventScope,
+    registry: Sequence[TrackedEvent],
+    policy: DiscoveryPolicy,
+) -> tuple[ScopeMember, ...]:
+    """Build the ordered members of an event scope.
+
+    Seed events from the scope's ``config.json`` list come first, in
+    config order, always required and scraped with a cached listing. When
+    the scope names a ``tracked_events_version``, the registry events
+    selected for that policy version follow in registry order, skipping
+    any id already present in the seed (so pinned seed events are never
+    duplicated). Their ``required`` is true only when completed,
+    ``refresh_listing`` is always true, and ``scrape`` is false while
+    they are still upcoming.
+
+    Args:
+        scope: The validated event scope from :mod:`utils.config`.
+        registry: The tracked events in registry order.
+        policy: The validated discovery policy with ``versions``.
+
+    Returns:
+        The scope members in seed-then-registry order.
+
+    Raises:
+        EventRegistryError: If ``scope.tracked_events_version`` names a
+            version not defined in ``policy.versions`` (propagated from
+            :func:`select_events`).
+    """
+    seen_ids: set[int] = set()
+    members: list[ScopeMember] = []
+    for event in scope.events:
+        seen_ids.add(event.id)
+        members.append(
+            ScopeMember(
+                id=event.id,
+                name=event.name,
+                region=event.region,
+                completed_url=event.url,
+                required=True,
+                refresh_listing=False,
+                scrape=True,
+            )
+        )
+    if scope.tracked_events_version is None:
+        return tuple(members)
+    selected = select_events(
+        registry, policy, scope.tracked_events_version
+    )
+    for event in selected:
+        if event.id in seen_ids:
+            continue
+        seen_ids.add(event.id)
+        completed = event.status == "completed"
+        members.append(
+            ScopeMember(
+                id=event.id,
+                name=event.name,
+                region=event.region,
+                completed_url=event.completed_url(),
+                required=completed,
+                refresh_listing=True,
+                scrape=event.status != "upcoming",
+            )
+        )
+    return tuple(members)
 
 
 def classify_card(

@@ -93,7 +93,12 @@ def test_committed_policy_loads():
     assert policy.min_season == 2027
     assert policy.hub_url_template == "https://www.vlr.gg/vct-{season}"
     assert len(policy.rules) == 3
-    assert policy.versions == {"v1": ("emea",)}
+    assert policy.versions == {
+        "v1": ("emea",),
+        "world": (
+            "emea", "americas", "pacific", "china", "international",
+        ),
+    }
     assert [event.id for event in policy.pinned] == [2863, 2976]
     assert policy.deny_ids == ()
     assert policy.allow_ids == ()
@@ -589,3 +594,82 @@ def test_v1_fixture_urls_bootstrap():
     urls = er.fixture_scrape_urls(selected)
     kickoff = next(e for e in selected if e.id == 3176)
     assert urls == (kickoff.upcoming_url(),)
+
+
+def test_scope_members_world_committed_config():
+    # The world scope has the 11 seed events first (required, cached
+    # listings) followed by the 7 registry 2027 events (not required,
+    # upcoming so not scraped). The pinned 2863/2976 are de-duplicated.
+    from utils import config
+
+    scope = config.load_config().event_scopes["world"]
+    members = er.scope_members(
+        scope, er.load_registry(), er.load_policy()
+    )
+    seed_ids = [e.id for e in scope.events]
+    assert [m.id for m in members[:11]] == seed_ids
+    assert all(m.required for m in members[:11])
+    assert all(not m.refresh_listing for m in members[:11])
+    assert all(m.scrape for m in members[:11])
+    registry_2027 = [m for m in members[11:]]
+    assert len(registry_2027) == 7
+    assert 2863 not in [m.id for m in registry_2027]
+    assert 2976 not in [m.id for m in registry_2027]
+    assert all(not m.required for m in registry_2027)
+    assert all(m.refresh_listing for m in registry_2027)
+    assert all(not m.scrape for m in registry_2027)
+    assert all(m.region for m in members)
+
+
+def test_scope_members_registry_event_status():
+    # An ongoing 2027 event is scraped but not required; a completed
+    # one becomes required.
+    from dataclasses import replace
+
+    from utils import config
+
+    scope = config.load_config().event_scopes["world"]
+    registry = er.load_registry()
+    policy = er.load_policy()
+    idx = next(i for i, e in enumerate(registry) if e.id == 3176)
+    ongoing = list(registry)
+    ongoing[idx] = replace(registry[idx], status="ongoing")
+    members = er.scope_members(scope, tuple(ongoing), policy)
+    member = next(m for m in members if m.id == 3176)
+    assert member.scrape is True
+    assert member.required is False
+    assert member.refresh_listing is True
+    completed = list(registry)
+    completed[idx] = replace(registry[idx], status="completed")
+    members = er.scope_members(scope, tuple(completed), policy)
+    member = next(m for m in members if m.id == 3176)
+    assert member.required is True
+    assert member.scrape is True
+
+
+def test_scope_members_unknown_version_raises():
+    # An unknown tracked_events_version raises via select_events.
+    from dataclasses import replace
+
+    from utils import config
+
+    scope = replace(
+        config.load_config().event_scopes["world"],
+        tracked_events_version="nope",
+    )
+    with pytest.raises(er.EventRegistryError):
+        er.scope_members(scope, er.load_registry(), er.load_policy())
+
+
+def test_scope_members_seed_only_scope():
+    # A scope without tracked_events_version returns seed members only.
+    from utils import config
+
+    scope = config.load_config().event_scopes["world2026"]
+    members = er.scope_members(
+        scope, er.load_registry(), er.load_policy()
+    )
+    assert [m.id for m in members] == [e.id for e in scope.events]
+    assert all(m.required for m in members)
+    assert all(not m.refresh_listing for m in members)
+    assert all(m.scrape for m in members)
