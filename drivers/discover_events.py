@@ -279,7 +279,14 @@ def main(
         (do not retry; the registry was not written).
 
     Raises:
-        Nothing; expected failure modes are converted to exit codes.
+        OSError: If writing the registry
+            (``event_registry.write_registry_if_changed``) or appending
+            the summary block (``_write_summary``) fails. These are
+            real environment failures and are deliberately not turned
+            into exit codes.
+        SystemExit: On invalid arguments (propagated from
+            ``parse_args``). Expected failure modes are converted to
+            exit codes, not raised.
     """
     args = parse_args(argv)
     logging.basicConfig(

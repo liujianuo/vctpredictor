@@ -432,7 +432,7 @@ def filter_matches_by_members(
                     member.name,
                     match.event_name,
                 )
-        elif match.event_id is None:
+        else:
             member = member_by_name.get(match.event_name)
         if member is None:
             skipped_by_name[match.event_name] = (

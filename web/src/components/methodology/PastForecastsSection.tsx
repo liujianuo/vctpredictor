@@ -2,7 +2,7 @@
  * PastForecastsSection.tsx — the "How forecasts are made" and "The model
  * retrains daily" sections of the methodology page (P34, P38 copy).
  *
- * `PAST_FORECASTS_ID` is the anchor target the home Results legend and
+ * `PAST_FORECASTS_ID` is the anchor target the home Results link and
  * every result match page link to.
  */
 

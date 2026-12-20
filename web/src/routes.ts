@@ -38,6 +38,6 @@ export const METHODOLOGY_HREF = "/methodology/";
 
 /**
  * The absolute href of the methodology page's "past forecasts" anchor
- * (P34). Used by the results list legend and each result match page.
+ * (P34). Used by the home Results link and each result match page.
  */
 export const PAST_FORECASTS_HREF = "/methodology/#past-forecasts";
