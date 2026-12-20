@@ -104,6 +104,12 @@ milestones):
    library-only precedent; M31's only consumer today is M33b (not yet
    built), which is where the two-arm headline report and any
    artifact-writing CLI belong.
+8. **M47.1e: `make_series_model_fn` resolves each series' stage from
+   `matches_df` via `lookup_series_stage` (Bo5 only); `SeriesModelFn`
+   keeps its 6-argument signature.** The closure looks up the stage
+   from the same matches table it already receives, so the 6-argument
+   harness contract, `score_held_out_series`, the flat baseline and
+   their tests stay untouched.
 """
 
 from __future__ import annotations
@@ -121,7 +127,7 @@ from models.ancestral_veto_sampler import (
     sample_veto_sequences,
 )
 from models.flat_series_baseline import SeriesModelFn
-from utils import series_paths
+from utils import series_paths, veto_format
 
 # The generic Stage-2 four-way per-map model interface, locally
 # duplicated per decision 2: a callable taking the two team ids, the
@@ -137,6 +143,81 @@ MapOutcomeModelFn = Callable[
     [str, str, str, str, pd.DataFrame, pd.DataFrame],
     Sequence[float],
 ]
+
+
+def lookup_series_stage(
+    matches_df: pd.DataFrame,
+    team1_id: str,
+    team2_id: str,
+    date: str,
+    best_of: str,
+) -> str | None:
+    """Resolve one series' normalised ``series_stage`` from matches.
+
+    Implements the M47.1e stage lookup used by the veto-walk evaluation
+    paths so a held-out Bo5 Grand Final is replayed with the
+    upper-bracket advantage actor order. Non-Bo5 formats return
+    ``None`` immediately without touching ``matches_df`` (the advantage
+    applies only to Bo5, and skipping the lookup keeps Bo1/Bo3 paths
+    free of any new failure mode). When the table has no
+    ``series_stage`` column, returns ``None`` so synthetic and older
+    tables keep strict alternation. Otherwise selects the rows whose
+    ``team1_id``, ``team2_id``, ``date`` and ``best_of`` match exactly
+    (plain ``==`` on the column values; dates are not parsed), maps
+    each selected stage to ``None`` when null or to
+    :func:`utils.veto_format.normalize_series_stage` otherwise, and
+    requires at most one distinct result.
+
+    Args:
+        matches_df: The materialised matches table carrying ``team1_id``,
+            ``team2_id``, ``date`` and ``best_of`` columns, plus
+            optionally ``series_stage``.
+        team1_id: The queried team1's stable id (side A).
+        team2_id: The queried team2's stable id (side B).
+        date: The match's as-of date value (compared with plain ``==``).
+        best_of: The series-length string (e.g. ``"Bo3"``, ``"Bo5"``).
+
+    Returns:
+        ``None`` for a non-Bo5 format, a missing ``series_stage``
+        column, no matching row, or a matching row whose stage is
+        null; otherwise the normalised stage label (e.g.
+        ``"Playoffs: Grand Final"``) shared by every matching row.
+
+    Raises:
+        ValueError: If two or more matching rows carry conflicting
+            stages (the message names the teams, date and stages), or
+            if a selected stage is neither a string nor null (propagated
+            from :func:`utils.veto_format.normalize_series_stage`).
+        KeyError: If the ``series_stage`` column is present but a key
+            column (``team1_id``, ``team2_id``, ``date`` or
+            ``best_of``) is missing (propagated from pandas).
+    """
+    if best_of != "Bo5":
+        return None
+    if "series_stage" not in matches_df.columns:
+        return None
+    selected = matches_df[
+        (matches_df["team1_id"] == team1_id)
+        & (matches_df["team2_id"] == team2_id)
+        & (matches_df["date"] == date)
+        & (matches_df["best_of"] == best_of)
+    ]
+    distinct: list[str | None] = []
+    for value in selected["series_stage"].tolist():
+        if pd.isna(value):
+            stage = None
+        else:
+            stage = veto_format.normalize_series_stage(value)
+        if stage not in distinct:
+            distinct.append(stage)
+    if not distinct:
+        return None
+    if len(distinct) > 1:
+        raise ValueError(
+            f"conflicting series_stage values for {team1_id!r} vs "
+            f"{team2_id!r} on {date!r} ({best_of}): {distinct!r}"
+        )
+    return distinct[0]
 
 
 def _parse_best_of(best_of: str) -> int:
@@ -717,7 +798,9 @@ def make_series_model_fn(
         ValueError / KeyError / TypeError: Propagated from
             :func:`predict_series_outcome_via_veto_marginalization` on
             any call of the returned closure (see that function's
-            docstring).
+            docstring), or from :func:`lookup_series_stage` when the
+            closure resolves a Bo5 series' stage (conflicting stages,
+            a non-string stage, or a missing key column).
     """
 
     def series_model_fn(
@@ -743,7 +826,9 @@ def make_series_model_fn(
             team2_id: The queried team2's stable id ("B").
             best_of: The ``"Bo<N>"`` series-length string.
             date: The as-of cutoff.
-            matches_df: The full materialised ``matches`` table.
+            matches_df: The full materialised ``matches`` table; also
+                the source of the Bo5 series' ``series_stage`` via
+                :func:`lookup_series_stage`.
             maps_df: The full materialised ``maps`` table.
 
         Returns:
@@ -752,10 +837,21 @@ def make_series_model_fn(
             to 1 within float error.
 
         Raises:
-            ValueError / KeyError / TypeError: Propagated from
+            ValueError: Propagated from
                 :func:`predict_series_outcome_via_veto_marginalization`
-                (see its docstring).
+                (see its docstring), or from
+                :func:`lookup_series_stage` on conflicting or
+                non-string stages.
+            KeyError: Propagated from
+                :func:`predict_series_outcome_via_veto_marginalization`
+                or from :func:`lookup_series_stage` when a key column
+                is missing.
+            TypeError: Propagated from
+                :func:`predict_series_outcome_via_veto_marginalization`.
         """
+        stage = lookup_series_stage(
+            matches_df, team1_id, team2_id, date, best_of
+        )
         prediction = predict_series_outcome_via_veto_marginalization(
             team1_id,
             team2_id,
@@ -768,6 +864,7 @@ def make_series_model_fn(
             n_samples,
             rng,
             map_pool,
+            series_stage=stage,
         )
         return prediction.as_tuple()
 
