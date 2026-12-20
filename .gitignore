@@ -11,6 +11,7 @@ data/*
 !data/*/
 data/*/*
 !data/*/*_model.json
+!data/*/model_form.json
 !data/*/ordinal_bootstrap_replicates.json
 !data/*/model_provenance.json
 !data/*/predictions.json

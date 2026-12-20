@@ -778,3 +778,28 @@ def test_world_notify_labels_and_force_promote_input():
     assert "default: false" in following
     decide = _step_block_by_id(text, "decide")
     assert "WORLD_FORCE_PROMOTE_INPUT" in decide
+
+
+def test_model_form_sidecar_not_gitignored():
+    # P37 D9: data/*/model_form.json is committed with the model JSONs,
+    # so the negation makes it addable.
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git not available")
+    inside = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if inside.returncode != 0:
+        pytest.skip("not inside a git work tree")
+    result = subprocess.run(
+        ["git", "check-ignore", "-q", "data/world/model_form.json"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 1
