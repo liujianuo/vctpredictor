@@ -10,7 +10,6 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Artifact, CompletedFixture } from "@/data/loadArtifact";
 
-import { FORECAST_KIND_COPY } from "./ForecastKindBadge";
 import { ResultDetailView } from "./ResultDetailView";
 import { vetoStepText } from "./resultFormat";
 
@@ -208,19 +207,25 @@ describe("ResultDetailView — malformed or edge-case clones", () => {
     expect(container.textContent).toContain("#2 most likely");
   });
 
-  it("renders retrospective provenance and the badge explanation", () => {
-    const clone = cloneResult(RESULT_9201);
-    if (clone.forecast === null) {
-      throw new Error("expected 9201 to carry a forecast");
+  it("renders the training-cutoff suffix for both forecast kinds", () => {
+    for (const kind of ["live", "retrospective"] as const) {
+      const clone = cloneResult(RESULT_9201);
+      if (clone.forecast === null) {
+        throw new Error("expected 9201 to carry a forecast");
+      }
+      clone.forecast.forecast_kind = kind;
+      const { container, unmount } = render(
+        <ResultDetailView result={clone} headings />,
+      );
+      const text = container.textContent ?? "";
+      expect(text).toContain(
+        "trained only on matches before 2026-08-30",
+      );
+      expect(text).not.toContain("Retrospective");
+      expect(text).not.toContain("retrospective");
+      expect(text).not.toContain("Live");
+      unmount();
     }
-    clone.forecast.forecast_kind = "retrospective";
-    const { container } = render(
-      <ResultDetailView result={clone} headings />,
-    );
-    const text = container.textContent ?? "";
-    expect(text).toContain("Retrospective");
-    expect(text).toContain(FORECAST_KIND_COPY.retrospective.explanation);
-    expect(text).toContain("trained only on matches before 2026-08-30");
   });
 
   it("renders the predicted veto from veto_aligned_actions", () => {

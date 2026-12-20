@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // home.test.tsx — P34 home page tests: h1, the Upcoming fixtures and
-// Results sections, the legend, and the empty states.
+// Results sections, the methodology link, and the empty states.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -62,6 +62,12 @@ describe("Home — dev artifact", () => {
     expect(resultsSection?.querySelectorAll("li")).toHaveLength(
       DEV.results.length,
     );
+    const text = container.textContent ?? "";
+    expect(text).not.toContain("Retrospective");
+    expect(text).not.toContain("retrospective");
+    expect(text).not.toContain("Live forecast");
+    expect(text).not.toContain("re-forecast");
+    expect(text).not.toContain("updated model");
   });
 });
 

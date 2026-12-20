@@ -144,7 +144,7 @@ describe("ResultsList — grouped rendering", () => {
     }
   });
 
-  it("renders 9201 with its final score, winner, verdict and Live badge", () => {
+  it("renders 9201 with its final score, winner and verdict", () => {
     const { container } = render(
       <ResultsList results={[RESULT_9201]} />,
     );
@@ -153,7 +153,8 @@ describe("ResultsList — grouped rendering", () => {
     expect(text).toContain("Final 2–1");
     expect(text).toContain("Team Alpha won");
     expect(text).toContain("✓ Correct");
-    expect(text).toContain("Live");
+    expect(text).not.toContain("Live");
+    expect(text).not.toContain("Retrospective");
   });
 
   it("renders 9202 as No forecast with no verdict", () => {
