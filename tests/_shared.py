@@ -106,28 +106,45 @@ def real_v1_split_map_count(split: str) -> int:
     return int((merged["split"] == split).sum())
 
 
-def real_v1_split_match_count(split: str) -> int:
+def real_v1_split_match_count(
+    split: str, *, best_of: str | None = None
+) -> int:
     """Count matches in one split of the real v1 dataset.
 
     Reads ``data/v1/splits.parquet`` and counts the rows whose
-    ``split`` equals the requested value. Each match corresponds to one
-    series in the held-out series tests, so this is the data-derived
-    expected series count for the real-v1 test split.
+    ``split`` equals the requested value; when ``best_of`` is given, the
+    split's matches are inner-joined to ``data/v1/matches.parquet`` on
+    ``match_id`` and only rows whose ``best_of`` equals it are counted.
+    Each match corresponds to one series in the held-out series tests,
+    so this is the data-derived expected series count for the real-v1
+    test split (and, with ``best_of``, per-format series count).
 
     Args:
         split: The split label to count, e.g. ``"train"`` or
             ``"test"``.
+        best_of: Optional series-format filter (e.g. ``"Bo3"``);
+            ``None`` (the default) counts every match in ``split``.
 
     Returns:
-        The number of matches in ``split`` as an ``int``.
+        The number of matches in ``split`` (optionally restricted to
+        ``best_of``) as an ``int``.
 
     Raises:
-        FileNotFoundError: If the splits parquet table is absent.
-        KeyError: If the table lacks ``split`` (propagated from
-            pandas).
+        FileNotFoundError: If the splits (or, when ``best_of`` is
+            given, matches) parquet table is absent.
+        KeyError: If the splits table lacks ``split``/``match_id``, or
+            the matches table lacks ``match_id``/``best_of`` when
+            ``best_of`` is given (propagated from pandas).
     """
     splits = pd.read_parquet(Path("data/v1/splits.parquet"))
-    return int((splits["split"] == split).sum())
+    in_split = splits[splits["split"] == split]
+    if best_of is None:
+        return len(in_split)
+    matches = pd.read_parquet(Path("data/v1/matches.parquet"))
+    merged = in_split.merge(
+        matches[["match_id", "best_of"]], on="match_id", how="inner"
+    )
+    return int((merged["best_of"] == best_of).sum())
 
 
 def real_v1_split_veto_step_count(split: str) -> int:

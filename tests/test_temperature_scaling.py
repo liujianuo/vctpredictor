@@ -15,7 +15,7 @@ Covers, in order of the M24 plan's checklist:
 - plan#7 (second section): ``drivers/train_temperature_scaling.py`` —
   ``parse_args`` defaults, the missing-``ordinal_logit_model.json``
   ``FileNotFoundError``, and the real v1 end-to-end run asserting the
-  artifact is written with ``0 < temperature < 20`` and the
+  artifact is written with ``0 < temperature <= 20`` and the
   NLL-invariant.
 - plan#9 (third section): the ``ordinal_logit_temperature`` registry
   entry in ``drivers/evaluate.py`` — key presence, the missing-``
@@ -34,7 +34,7 @@ import numpy as np
 import pytest
 
 from models import ordinal_logit, temperature_scaling
-from tests._shared import _REAL_V1_TABLES
+from tests._shared import _REAL_V1_TABLES, copy_real_v1_to
 from tests._shared import _real_v1_available as _real_v1_tables_available
 
 
@@ -483,28 +483,32 @@ def test_train_temperature_scaling_raises_on_missing_base_artifact(tmp_path):
     reason="materialised v1 dataset + ordinal artifact not present (run "
     "materialize.py and train_ordinal_logit.py first)",
 )
-def test_real_v1_train_temperature_scaling_end_to_end():
-    # The full M24 training loop against real data/v1: run the CLI
-    # (which assembles the walk-forward OOF calibration rows — 5
-    # per-fold ordinal refits over the 209-map train region — fits T by
-    # grid search, and writes data/v1/temperature_scaling_model.json),
-    # reload the artifact through from_dict, and assert the plan's
-    # artifact contract: 0 < temperature < 20 (the grid is clipped to
-    # [0.05, 20.0]), calibration_nll_at_t_star <= calibration_nll_at_t1
-    # (decision F's structural invariant), and the stored thresholds
-    # exactly equal the base ordinal_logit_model.json's thresholds (the
-    # decision-E provenance copy).
+def test_real_v1_train_temperature_scaling_end_to_end(tmp_path):
+    # The full M24 training loop against real data/v1: copy data/v1 to a
+    # tmp output root and run the CLI there (it assembles the
+    # walk-forward OOF calibration rows — 5 per-fold ordinal refits over
+    # the copied train region — fits T by grid search, and writes
+    # <tmp>/v1/temperature_scaling_model.json), reload the artifact
+    # through from_dict, and assert the plan's artifact contract:
+    # 0 < temperature <= 20 (the closed grid [0.05, 20.0]),
+    # calibration_nll_at_t_star <= calibration_nll_at_t1 (decision F's
+    # structural invariant), and the stored thresholds exactly equal the
+    # copied base ordinal_logit_model.json's thresholds (the decision-E
+    # provenance copy).
     from drivers import train_temperature_scaling
 
-    rc = train_temperature_scaling.main(["--version", "v1"])
+    out = copy_real_v1_to(tmp_path)
+    rc = train_temperature_scaling.main(
+        ["--version", "v1", "--output-dir", str(out)]
+    )
     assert rc == 0
 
-    artifact_path = Path("data/v1/temperature_scaling_model.json")
+    artifact_path = out / "v1" / "temperature_scaling_model.json"
     assert artifact_path.exists()
     model = temperature_scaling.from_dict(
         json.loads(artifact_path.read_text(encoding="utf-8"))
     )
-    assert 0.0 < model.temperature < 20.0
+    assert 0.0 < model.temperature <= 20.0
     assert model.n_calibration > 0
     assert model.calibration_nll_at_t_star <= (
         model.calibration_nll_at_t1 + 1e-12
@@ -521,7 +525,9 @@ def test_real_v1_train_temperature_scaling_end_to_end():
 
     base_model = ordinal_logit.from_dict(
         json.loads(
-            Path("data/v1/ordinal_logit_model.json").read_text(encoding="utf-8")
+            (out / "v1" / "ordinal_logit_model.json").read_text(
+                encoding="utf-8"
+            )
         )
     )
     assert model.thresholds == pytest.approx(base_model.thresholds)

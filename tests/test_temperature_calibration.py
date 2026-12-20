@@ -23,6 +23,7 @@ import pytest
 
 from evaluation import temperature_calibration as tc
 from tests._shared import _real_v1_available as _real_v1_tables_available
+from tests._shared import copy_real_v1_to, real_v1_split_map_count
 from utils import scoring
 
 # The exact column order of a score_held_out_maps table (kept in sync
@@ -337,32 +338,33 @@ def test_report_json_serializable_and_field_types():
     "(run materialize.py, train_ordinal_logit.py and "
     "train_temperature_scaling.py first)",
 )
-def test_real_v1_temperature_calibration_end_to_end():
-    # The M24 finding on real data/v1: run the comparison CLI (which
-    # scores the 35-map held-out test split with both the uncalibrated
-    # ordinal registry factory and the ordinal_logit_temperature
-    # factory, builds the comparison report, and writes
-    # data/v1/temperature_calibration_report.json), reload the
-    # artifact, and assert **internal consistency only** — decision B
-    # explicitly forbids assuming the outcome ahead of time: deltas are
-    # finite floats, decisions_invariant is a bool, agreement rates are
-    # in [0, 1], n_eval is the known 35-map v1 test-split size, and the
-    # report equals an independent in-process recomputation through the
-    # registry factories (so a wiring bug in the CLI — e.g. swapping
-    # the two tables — would be caught). The measured values are
-    # printed for the record.
+def test_real_v1_temperature_calibration_end_to_end(tmp_path):
+    # The M24 finding on real data/v1: copy data/v1 to a tmp output
+    # root and run the comparison CLI there (it scores the held-out
+    # test split with both the uncalibrated ordinal registry factory and
+    # the ordinal_logit_temperature factory, builds the comparison
+    # report, and writes <tmp>/v1/temperature_calibration_report.json),
+    # reload the artifact, and assert **internal consistency only** —
+    # decision B explicitly forbids assuming the outcome ahead of time:
+    # deltas are finite floats, decisions_invariant is a bool, agreement
+    # rates are in [0, 1], n_eval is the data-derived test-split map
+    # count, and the report equals an independent in-process
+    # recomputation through the registry factories over the tmp copy (so
+    # a wiring bug in the CLI — e.g. swapping the two tables — would be
+    # caught). The measured values are printed for the record.
     import pandas as pd
 
     from drivers import evaluate
     from drivers.evaluate_temperature_calibration import main as cli_main
     from evaluation import harness
 
-    rc = cli_main(["--version", "v1"])
+    out = copy_real_v1_to(tmp_path)
+    rc = cli_main(["--version", "v1", "--output-dir", str(out)])
     assert rc == 0
 
-    artifact_path = Path("data/v1/temperature_calibration_report.json")
+    artifact_path = out / "v1" / "temperature_calibration_report.json"
     artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
-    assert artifact["n_eval"] == 35
+    assert artifact["n_eval"] == real_v1_split_map_count("test")
     for model_key in ("uncalibrated", "calibrated"):
         for value in artifact[model_key].values():
             assert math.isfinite(value)
@@ -384,16 +386,18 @@ def test_real_v1_temperature_calibration_end_to_end():
     # Independent in-process recomputation through the registry
     # factories (not through the CLI's own scored tables), so the CLI's
     # wiring is double-checked.
-    matches_df = pd.read_parquet("data/v1/matches.parquet")
-    maps_df = pd.read_parquet("data/v1/maps.parquet")
-    labels_df = pd.read_parquet("data/v1/labels.parquet")
-    splits_df = pd.read_parquet("data/v1/splits.parquet")
+    matches_df = pd.read_parquet(out / "v1" / "matches.parquet")
+    maps_df = pd.read_parquet(out / "v1" / "maps.parquet")
+    labels_df = pd.read_parquet(out / "v1" / "labels.parquet")
+    splits_df = pd.read_parquet(out / "v1" / "splits.parquet")
     held_out = harness.build_held_out_maps(
         matches_df, maps_df, labels_df, splits_df, split="test"
     )
-    uncalibrated_fn = evaluate.MODEL_REGISTRY["ordinal_logit"]("data", "v1")
+    uncalibrated_fn = evaluate.MODEL_REGISTRY["ordinal_logit"](
+        out, "v1"
+    )
     calibrated_fn = evaluate.MODEL_REGISTRY["ordinal_logit_temperature"](
-        "data", "v1"
+        out, "v1"
     )
     scored_uncalibrated = harness.score_held_out_maps(
         uncalibrated_fn, held_out, matches_df, maps_df
@@ -412,13 +416,14 @@ def test_real_v1_temperature_calibration_end_to_end():
 
     temp_model = temperature_scaling.from_dict(
         json.loads(
-            Path("data/v1/temperature_scaling_model.json").read_text(
+            (out / "v1" / "temperature_scaling_model.json").read_text(
                 encoding="utf-8"
             )
         )
     )
     print(
-        "M24 temperature calibration on real v1 test split (n_eval=35): "
+        "M24 temperature calibration on real v1 test split "
+        f"(n_eval={artifact['n_eval']}): "
         f"temperature={temp_model.temperature!r} "
         f"mean_rps_delta={artifact['mean_rps_delta']!r} "
         f"mean_log_loss_delta={artifact['mean_log_loss_delta']!r} "

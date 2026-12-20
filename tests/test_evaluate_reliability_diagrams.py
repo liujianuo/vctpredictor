@@ -34,6 +34,11 @@ import pytest
 
 from drivers import evaluate_reliability_diagrams as erd
 from evaluation import harness
+from tests._shared import (
+    copy_real_v1_to,
+    real_v1_split_map_count,
+    real_v1_split_match_count,
+)
 
 # The default knobs the parse_args defaults must match (referenced
 # through the module constants so this test never hardcodes a stale
@@ -766,21 +771,28 @@ def _real_v1_available():
 @pytest.mark.skipif(
     not _real_v1_available(), reason="real v1 tables/artifacts not present"
 )
-def test_real_v1_smoke_finite_nonnegative_eces():
-    # A tiny real-v1 run (n_samples=2) against the real fitted models:
-    # the artifact must be written with both arms and the provenance
-    # knobs; the map arm must cover the 35 held-out maps under the four
-    # OUTCOME_LABELS categories and the series arm the 15 held-out Bo3
-    # series (with no Bo5 group — the real split is 100% Bo3, so the
+def test_real_v1_smoke_finite_nonnegative_eces(tmp_path):
+    # A tiny real-v1 run (n_samples=2) against the real fitted models,
+    # copied into a tmp output root so the tracked report under data/v1
+    # is never overwritten: the artifact must be written there with both
+    # arms and the provenance knobs; the map arm must cover the
+    # data-derived held-out test-split map count under the four
+    # OUTCOME_LABELS categories and the series arm the data-derived
+    # held-out test-split series count (with no Bo5 group — every test
+    # split's Bo5 group is too sparse for the default bin count, so the
     # decision-9 skip fires, guarded, never a bare key index); every
     # per-category ECE must be finite and non-negative and every
     # category's bin counts must sum to its n_eval; the f"{a}-{b}"
     # scoreline labels must match series_outcome_order; and every value
     # must be plain json.dumps-serializable.
-    rc = erd.main(["--n-samples", "2", "--seed", "2026"])
+    out = copy_real_v1_to(tmp_path)
+    rc = erd.main(
+        ["--n-samples", "2", "--seed", "2026",
+         "--output-dir", str(out)]
+    )
     assert rc == 0
 
-    artifact_path = Path("data/v1/reliability_diagrams_report.json")
+    artifact_path = out / "v1" / "reliability_diagrams_report.json"
     assert artifact_path.exists()
     report = json.loads(artifact_path.read_text(encoding="utf-8"))
 
@@ -792,8 +804,11 @@ def test_real_v1_smoke_finite_nonnegative_eces():
     assert report["n_samples"] == 2
     assert report["seed"] == 2026
 
+    expected_map = real_v1_split_map_count("test")
+    expected_series = real_v1_split_match_count("test")
+    expected_bo3 = real_v1_split_match_count("test", best_of="Bo3")
     map_block = report["map"]
-    assert map_block["n_eval"] == 35
+    assert map_block["n_eval"] == expected_map
     assert map_block["n_bins"] == DEFAULT_N_BINS_MAP
     assert [c["category"] for c in map_block["categories"]] == list(
         harness.OUTCOME_LABELS
@@ -801,14 +816,14 @@ def test_real_v1_smoke_finite_nonnegative_eces():
     for category in map_block["categories"]:
         assert category["expected_calibration_error"] >= 0.0
         assert len(category["bins"]) == DEFAULT_N_BINS_MAP
-        assert sum(b["count"] for b in category["bins"]) == 35
+        assert sum(b["count"] for b in category["bins"]) == expected_map
 
     series_block = report["series"]
     assert "Bo3" in series_block
-    assert "Bo5" not in series_block  # 0 Bo5 test-split series in v1
-    assert series_block["n_eval_total"] == 15
+    assert "Bo5" not in series_block  # too sparse for default n_bins
+    assert series_block["n_eval_total"] == expected_series
     bo3 = series_block["Bo3"]
-    assert bo3["n_eval"] == 15
+    assert bo3["n_eval"] == expected_bo3
     assert bo3["n_bins"] == DEFAULT_N_BINS_SERIES
     assert [c["category"] for c in bo3["categories"]] == [
         "2-0", "2-1", "1-2", "0-2"
@@ -816,7 +831,7 @@ def test_real_v1_smoke_finite_nonnegative_eces():
     for category in bo3["categories"]:
         assert category["expected_calibration_error"] >= 0.0
         assert len(category["bins"]) == DEFAULT_N_BINS_SERIES
-        assert sum(b["count"] for b in category["bins"]) == 15
+        assert sum(b["count"] for b in category["bins"]) == expected_bo3
 
     # The full report round-trips through json.dumps.
     json.dumps(report)

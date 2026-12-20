@@ -24,7 +24,11 @@ import pytest
 
 from evaluation import veto_evaluation as ve
 from models.greedy_veto_simulator import team_map_scores
-from tests._shared import _real_v1_available
+from tests._shared import (
+    _real_v1_available,
+    copy_real_v1_to,
+    real_v1_split_veto_step_count,
+)
 
 _QUERY_DATE = "2026-01-06T00:00:00"
 
@@ -1095,14 +1099,15 @@ def test_multi_arm_report_rejects_misaligned_rows():
     reason="materialised v1 dataset not present (run materialize.py and "
     "splits.py first)",
 )
-def test_real_v1_veto_evaluation_end_to_end():
-    # The M26 finding on real data/v1: run the comparison CLI (which
-    # scores the 90 non-decider steps of the 15-match Bo3 test-split
-    # veto logs with both arms and writes
-    # data/v1/veto_evaluation_report.json), reload the artifact, and
-    # assert **internal consistency only** — no predetermined direction
-    # is asserted for the greedy-vs-baseline deltas: n_steps is the
-    # known 90, cross-entropies are finite and >= 0, accuracies are in
+def test_real_v1_veto_evaluation_end_to_end(tmp_path):
+    # The M26 finding on real data/v1: copy data/v1 to a tmp output
+    # root and run the comparison CLI there (it scores the non-decider
+    # steps of the held-out test-split veto logs with both arms and
+    # writes <tmp>/v1/veto_evaluation_report.json), reload the artifact,
+    # and assert **internal consistency only** — no predetermined
+    # direction is asserted for the greedy-vs-baseline deltas: n_steps
+    # is the data-derived non-decider veto-step count for the test
+    # split, cross-entropies are finite and >= 0, accuracies are in
     # [0, 1], the deltas equal the per-arm metric differences, and the
     # report equals an independent in-process recomputation through the
     # pure functions (so a wiring bug in the CLI would be caught). The
@@ -1111,13 +1116,15 @@ def test_real_v1_veto_evaluation_end_to_end():
 
     from drivers.evaluate_veto import main as cli_main
 
-    rc = cli_main(["--version", "v1"])
+    out = copy_real_v1_to(tmp_path)
+    rc = cli_main(["--version", "v1", "--output-dir", str(out)])
     assert rc == 0
 
-    artifact_path = Path("data/v1/veto_evaluation_report.json")
+    artifact_path = out / "v1" / "veto_evaluation_report.json"
     artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
-    assert artifact["greedy"]["n_steps"] == 90
-    assert artifact["baseline"]["n_steps"] == 90
+    expected_steps = real_v1_split_veto_step_count("test")
+    assert artifact["greedy"]["n_steps"] == expected_steps
+    assert artifact["baseline"]["n_steps"] == expected_steps
     for arm in ("greedy", "baseline"):
         assert math.isfinite(artifact[arm]["mean_cross_entropy"])
         assert artifact[arm]["mean_cross_entropy"] >= 0.0
@@ -1136,11 +1143,13 @@ def test_real_v1_veto_evaluation_end_to_end():
     # Independent in-process recomputation through the pure functions
     # (not through the CLI's own scored tables), so the CLI's wiring is
     # double-checked.
-    matches_df = pd.read_parquet("data/v1/matches.parquet")
-    maps_df = pd.read_parquet("data/v1/maps.parquet")
-    splits_df = pd.read_parquet("data/v1/splits.parquet")
-    veto_df = pd.read_parquet("data/v1/veto_actions.parquet")
-    held = ve.build_held_out_veto_matches(veto_df, matches_df, splits_df, split="test")
+    matches_df = pd.read_parquet(out / "v1" / "matches.parquet")
+    maps_df = pd.read_parquet(out / "v1" / "maps.parquet")
+    splits_df = pd.read_parquet(out / "v1" / "splits.parquet")
+    veto_df = pd.read_parquet(out / "v1" / "veto_actions.parquet")
+    held = ve.build_held_out_veto_matches(
+        veto_df, matches_df, splits_df, split="test"
+    )
     scored_greedy = ve.score_veto_steps(
         ve.greedy_veto_step_model, held, matches_df, maps_df
     )

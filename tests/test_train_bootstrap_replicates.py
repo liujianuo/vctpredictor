@@ -36,6 +36,7 @@ from drivers import predict as pred
 from drivers import train_bootstrap_replicates as tbr
 from models import _shared, ordinal_logit
 from models.ordinal_logit import OrdinalLogitModel
+from tests._shared import copy_real_v1_to
 
 # The knobs the parse_args defaults must match (referenced through the
 # module constants so this test never hardcodes a stale value).
@@ -492,27 +493,36 @@ def _real_v1_available():
 @pytest.mark.skipif(
     not _real_v1_available(), reason="real v1 tables/artifacts not present"
 )
-def test_real_v1_driver_and_predict_auto_load_smoke():
-    # A tiny real-v1 end-to-end run of M39.3 (n_bootstrap_map=2): the
-    # driver writes data/v1/ordinal_bootstrap_replicates.json against
-    # the real train split and base model; the artifact loads back with
-    # exactly 2 replicates, a matching base_ordinal_thresholds
-    # provenance copy and no coefficient_report keys; and
-    # make_predictor("data", "v1") with bootstrap_models not passed
-    # (the None default) auto-loads the persisted replicates so a real
-    # predict() call returns non-None, well-ordered [0, 1] per-map
-    # interval bands for every played map — the M39.3 consumer-side
-    # wiring end to end. n_samples=2 keeps the M31 veto sampling cheap.
+def test_real_v1_driver_and_predict_auto_load_smoke(tmp_path):
+    # A tiny real-v1 end-to-end run of M39.3 (n_bootstrap_map=2): copy
+    # data/v1 to a tmp output root and run the driver there so it writes
+    # <tmp>/v1/ordinal_bootstrap_replicates.json against the copied
+    # train split and base model; the artifact loads back with exactly 2
+    # replicates, a matching base_ordinal_thresholds provenance copy and
+    # no coefficient_report keys; and make_predictor with
+    # bootstrap_models not passed (the None default) auto-loads the
+    # persisted replicates from the same tmp root so a real predict()
+    # call returns non-None, well-ordered [0, 1] per-map interval bands
+    # for every played map — the M39.3 consumer-side wiring end to end.
+    # n_samples=2 keeps the M31 veto sampling cheap.
     import time
 
+    out = copy_real_v1_to(tmp_path)
     start = time.monotonic()
     rc = tbr.main(
-        ["--n-bootstrap-map", "2", "--bootstrap-seed", "2026"]
+        [
+            "--n-bootstrap-map",
+            "2",
+            "--bootstrap-seed",
+            "2026",
+            "--output-dir",
+            str(out),
+        ]
     )
     driver_elapsed = time.monotonic() - start
     assert rc == 0
 
-    artifact_path = Path("data/v1/ordinal_bootstrap_replicates.json")
+    artifact_path = out / "v1" / "ordinal_bootstrap_replicates.json"
     assert artifact_path.exists()
     report = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert set(report) == {
@@ -522,11 +532,11 @@ def test_real_v1_driver_and_predict_auto_load_smoke():
     assert report["config"]["bootstrap_seed"] == 2026
     assert len(report["replicates"]) == 2
     assert all("coefficient_report" not in e for e in report["replicates"])
-    # The provenance copy must match the real on-disk base model (the
+    # The provenance copy must match the copied on-disk base model (the
     # staleness guard would otherwise fire at make_predictor time).
     on_disk_base = ordinal_logit.from_dict(
         json.loads(
-            Path("data/v1/ordinal_logit_model.json").read_text(
+            (out / "v1" / "ordinal_logit_model.json").read_text(
                 encoding="utf-8"
             )
         )
@@ -536,14 +546,15 @@ def test_real_v1_driver_and_predict_auto_load_smoke():
     )
 
     # Consumer side: the None default auto-loads the persisted
-    # replicates, so predict() lands real per-map epistemic bands.
-    matches_df = pred.evaluate.load_matches_table(Path("data"), "v1")
+    # replicates (from the tmp copy), so predict() lands real per-map
+    # epistemic bands.
+    matches_df = pred.evaluate.load_matches_table(out, "v1")
     row = matches_df[
         (matches_df["best_of"] == "Bo3")
         & (matches_df["date"] >= "2026-07-01")
     ].iloc[0]
     predictor = pred.make_predictor(
-        "data", "v1", n_samples=2, seed=2026, ci_level=0.9
+        out, "v1", n_samples=2, seed=2026, ci_level=0.9
     )
     result = predictor(
         str(row["team1_id"]),
