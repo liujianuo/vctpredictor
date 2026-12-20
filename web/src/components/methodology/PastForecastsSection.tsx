@@ -17,10 +17,10 @@ export const DAILY_RETRAIN_ID = "daily-retrain";
 /**
  * Renders the "How past forecasts were made" methodology section.
  *
- * @returns A `<section id="past-forecasts">` with an `<h2>` and five
- *   explanatory paragraphs covering the day-before cutoff, the live log
- *   contract, the retrospective Champions backfill, the December 2026
- *   re-forecast with an updated model, and the absent bands.
+ * @returns A `<section id="past-forecasts">` with an `<h2>` and four
+ *   explanatory paragraphs covering the day-before cutoff shared by team
+ *   and map statistics, the append-only forecast log, and the absent
+ *   uncertainty bands.
  * @throws Nothing — pure static copy.
  */
 export function PastForecastsSection(): JSX.Element {
@@ -31,39 +31,27 @@ export function PastForecastsSection(): JSX.Element {
         How past forecasts were made
       </h2>
       <p className="text-sm text-muted">
+        Every forecast shown was made by a model trained once per match
+        day using only matches played before that day: the cutoff is
+        midnight UTC at the start of the match day. A match on 18 October
+        was predicted by a model that had seen matches up to 17 October
+        and nothing later, and team and map statistics used the same
+        cutoff.
+      </p>
+      <p className="text-sm text-muted">
         Each finished match in the results list is shown next to the
         forecast the model made before it was played. The result itself is
         never used to make or adjust that forecast.
       </p>
       <p className="text-sm text-muted">
-        Live forecasts are logged every time the site updates. The one
-        shown is the last forecast logged before the match&apos;s scheduled
-        start, and the log is append-only, so a forecast cannot be
-        rewritten after the fact.
+        Forecasts are logged before each match&apos;s scheduled start, and
+        the one shown is the last forecast logged before then. The log is
+        append-only, so a logged forecast is never rewritten.
       </p>
       <p className="text-sm text-muted">
-        Valorant Champions 2026 finished before the site tracked matches
-        live, so its forecasts were made afterwards, in December 2026, and
-        are marked Retrospective. To keep them honest, the model was
-        retrained once per match day using only matches played before that
-        day: the cutoff is midnight UTC at the start of the match day. A
-        match on 18 October was predicted by a model that had seen matches
-        up to 17 October and nothing later, and team and map statistics
-        used the same cutoff.
-      </p>
-      <p className="text-sm text-muted">
-        In December 2026 the Champions forecasts were made again with an
-        updated model, using the same day-before rule. It adds an input for how
-        strong each team&apos;s league is, estimated from earlier matches between
-        leagues, and it is still trained on 2026 matches from every league.
-        The earlier forecasts stay in the log; the site shows the newer ones.
-        Champions 2026 matches were part of the data used to choose the
-        updated model, so these forecasts are not a fully independent test.
-      </p>
-      <p className="text-sm text-muted">
-        Retrospective forecasts carry no uncertainty bands, because the
-        bootstrap refits that produce the bands were not repeated for
-        every match day.
+        Some forecasts of finished matches show no uncertainty band,
+        because the bootstrap refits that produce the bands were not
+        repeated for every match day.
       </p>
     </section>
   );

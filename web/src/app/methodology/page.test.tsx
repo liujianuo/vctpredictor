@@ -219,9 +219,18 @@ describe("MethodologyBody — past-forecasts and daily-retrain sections", () => 
       const text = container.textContent ?? "";
       expect(text).toContain("midnight UTC at the start of the match day");
       expect(text).toContain("only matches played before that day");
-      expect(text).toContain("made again with an updated model");
-      expect(text).toContain("not a fully independent test");
+      expect(text).toContain("trained once per match day");
+      expect(text).toContain("team and map statistics used the same");
+      expect(text).toContain("never used to make or adjust");
+      expect(text).toContain("append-only");
+      expect(text).toContain("never rewritten");
+      expect(text).toContain("show no uncertainty band");
       expect(text).toContain("retrains daily");
+      expect(text).not.toContain("Retrospective");
+      expect(text).not.toContain("retrospective");
+      expect(text).not.toContain("Live forecast");
+      expect(text).not.toContain("re-forecast");
+      expect(text).not.toContain("updated model");
       unmount();
     }
   });
