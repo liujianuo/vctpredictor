@@ -6,7 +6,12 @@
 #   refresh  the scheduled chain that runs against already-fitted
 #            artifacts: discover_events, scrape, reparse_cache,
 #            materialize, resolve_identities, labels, scrape_fixtures,
-#            export_predictions, append_forecast_log (9 steps).
+#            export_predictions, append_forecast_log (9 steps). With
+#            --all-region --site-version S (P38) it runs the world data
+#            head (discover, scoped scrape/reparse, materialize,
+#            identities, labels, map-pool drift check) then the live
+#            tail (10 steps). refresh --all-region without
+#            --site-version is a usage error.
 #   retrain  the explicitly-triggered chain that refits the five
 #            export-consumed trainers in a safe order, stamps
 #            model_provenance.json last, then runs the refresh tail
@@ -27,7 +32,11 @@
 #            (retrained=no). With --all-region (P37) daily runs the
 #            shadow all-region chain instead: 15 steps ending at
 #            model_provenance with no refresh tail (8 steps when up to
-#            date, 14 on a rejection).
+#            date, 14 on a rejection). With --all-region
+#            --site-version S (P38) it appends the three-step live tail
+#            (site fixtures, world export to the site dir, forecast
+#            log), totalling 18/11/17 steps on retrain/up-to-date/
+#            rejected.
 #   report   the reproducible-results chain (M42), run after `retrain`:
 #            refits the two comparison-only trainers, then runs every
 #            evaluation/diagnostic driver and summarize_metrics last
@@ -55,12 +64,15 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Usage: scripts/pipeline.sh <refresh|retrain|daily|report> \
-                        [--version V] [--output-dir D] [--force-promote]
+                        [--version V] [--output-dir D] [--force-promote] \
+                        [--all-region [--site-version S]]
 
 Sequence the existing python -m drivers.* CLIs end to end.
 
   refresh  discovery + data head + fixture scrape + export + forecast
-           log (9 steps; 8 with --config-events)
+           log (9 steps; 8 with --config-events). With --all-region
+           --site-version S: world data head + live tail (10 steps);
+           --all-region requires --site-version here
   retrain  discovery + data head, splits, the five export-consumed
            trainers, the provenance stamp, then the refresh tail
            (16 steps; 15 with --config-events)
@@ -70,18 +82,22 @@ Sequence the existing python -m drivers.* CLIs end to end.
            promotion records it, restores the old models and runs the
            refresh tail (retrained=rejected; --force-promote overrides
            a metric-only rejection)
-  --all-region     daily only: run the P37 all-region shadow chain
-                   (discover, scope scrape/reparse, materialize,
-                   identities, labels, drift check, retrain with
-                   train_model_form + multi-region veto trainers,
-                   promotion gate, stamp, provenance; 15 steps, no
-                   refresh tail; 8/14 when up to date/rejected)
+  --all-region     daily or refresh: run the world chain (discover,
+                   scoped scrape/reparse, materialize, identities,
+                   labels, drift check). daily without --site-version is
+                   the P37 shadow chain (15 steps, no refresh tail;
+                   8/14 when up to date/rejected). daily with
+                   --site-version S appends the live tail (18/11/17
+                   steps). refresh requires --site-version S (10 steps)
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
            (19 steps); run after retrain
 
 Options:
   --version V      dataset version subdirectory (default: v1)
+  --site-version S site directory (predictions.json, forecast_log,
+                   results_archive); requires --all-region with daily
+                   or refresh
   --output-dir D   parent of the version subdirectory (default: data);
                    a relative path resolves against the repo root, not
                    the caller's working directory
@@ -138,6 +154,8 @@ OUTPUT_DIR="data"
 FORCE_PROMOTE="no"
 CONFIG_EVENTS="no"
 ALL_REGION="no"
+SITE_VERSION=""
+SITE_VERSION_SET="no"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -168,6 +186,21 @@ while [[ $# -gt 0 ]]; do
       ;;
     --version=*)
       VERSION="${1#--version=}"
+      shift
+      ;;
+    --site-version)
+      if [[ $# -lt 2 ]]; then
+        printf 'pipeline: --site-version requires a value\n' >&2
+        usage >&2
+        exit 64
+      fi
+      SITE_VERSION="$2"
+      SITE_VERSION_SET="yes"
+      shift 2
+      ;;
+    --site-version=*)
+      SITE_VERSION="${1#--site-version=}"
+      SITE_VERSION_SET="yes"
       shift
       ;;
     --output-dir)
@@ -207,6 +240,13 @@ if [[ -z "$OUTPUT_DIR" || "$OUTPUT_DIR" == -* ]]; then
   usage >&2
   exit 64
 fi
+if [[ "$SITE_VERSION_SET" == "yes" ]] && { \
+    [[ ! "$SITE_VERSION" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] \
+    || [[ "$SITE_VERSION" == "." || "$SITE_VERSION" == ".." ]]; }; then
+  printf 'pipeline: invalid --site-version: %s\n' "$SITE_VERSION" >&2
+  usage >&2
+  exit 64
+fi
 if [[ "$FORCE_PROMOTE" == "yes" && "$SUBCOMMAND" != "daily" ]]; then
   printf 'pipeline: --force-promote is only valid with the daily subcommand\n' >&2
   usage >&2
@@ -217,8 +257,20 @@ if [[ "$CONFIG_EVENTS" == "yes" && "$SUBCOMMAND" == "report" ]]; then
   usage >&2
   exit 64
 fi
-if [[ "$ALL_REGION" == "yes" && "$SUBCOMMAND" != "daily" ]]; then
-  printf 'pipeline: --all-region is only valid with the daily subcommand\n' >&2
+if [[ "$ALL_REGION" == "yes" && "$SUBCOMMAND" != "daily" \
+    && "$SUBCOMMAND" != "refresh" ]]; then
+  printf 'pipeline: --all-region is only valid with daily or refresh\n' >&2
+  usage >&2
+  exit 64
+fi
+if [[ -n "$SITE_VERSION" && "$ALL_REGION" != "yes" ]]; then
+  printf 'pipeline: --site-version requires --all-region\n' >&2
+  usage >&2
+  exit 64
+fi
+if [[ "$SUBCOMMAND" == "refresh" && "$ALL_REGION" == "yes" \
+    && -z "$SITE_VERSION" ]]; then
+  printf 'pipeline: refresh --all-region requires --site-version\n' >&2
   usage >&2
   exit 64
 fi
@@ -458,6 +510,61 @@ run_daily() {
   printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
 }
 
+run_live_tail() {
+  local index="$1"
+  local total="$2"
+  index=$((index + 1))
+  run_step "$index" "$total" scrape_fixtures \
+    --tracked-events tracked_events.json \
+    --version "$VERSION" --select-version site --output-dir "$OUTPUT_DIR"
+  index=$((index + 1))
+  run_step "$index" "$total" export_predictions \
+    --version "$VERSION" --site-version "$SITE_VERSION" \
+    --output-dir "$OUTPUT_DIR"
+  index=$((index + 1))
+  run_step "$index" "$total" append_forecast_log \
+    --version "$SITE_VERSION" --output-dir "$OUTPUT_DIR"
+}
+
+run_refresh_all_region() {
+  local -a head=(
+    discover_events scrape reparse_cache materialize resolve_identities
+    labels check_map_pool_drift
+  )
+  local index=0
+  local total=10
+  local step
+
+  for step in "${head[@]}"; do
+    index=$((index + 1))
+    case "$step" in
+      discover_events)
+        run_step "$index" "$total" "$step"
+        ;;
+      scrape)
+        run_step "$index" "$total" "$step" \
+          --scope "$VERSION" \
+          --tracked-events tracked_events.json --delay 3
+        ;;
+      reparse_cache)
+        run_step "$index" "$total" "$step" --scope "$VERSION"
+        ;;
+      resolve_identities)
+        run_step "$index" "$total" "$step" \
+          --version "$VERSION" --output-dir "$OUTPUT_DIR" \
+          --overrides "team_identity_overrides.$VERSION.json"
+        ;;
+      *)
+        run_step "$index" "$total" "$step" \
+          --version "$VERSION" --output-dir "$OUTPUT_DIR"
+        ;;
+    esac
+  done
+  run_live_tail "$index" "$total"
+  index=$((index + 3))
+  printf 'pipeline: refresh ok (%s steps)\n' "$index" >&2
+}
+
 run_daily_all_region() {
   local -a head=(
     discover_events scrape reparse_cache materialize resolve_identities
@@ -467,6 +574,9 @@ run_daily_all_region() {
   local index=0
   local total=15
   local step
+  if [[ -n "$SITE_VERSION" ]]; then
+    total=18
+  fi
 
   for step in "${head[@]}"; do
     index=$((index + 1))
@@ -509,6 +619,10 @@ run_daily_all_region() {
     "${check_args[@]}" || check_rc=$?
   if (( check_rc == 10 )); then
     printf 'pipeline: daily: no new completed matches; all-region models unchanged\n' >&2
+    if [[ -n "$SITE_VERSION" ]]; then
+      run_live_tail "$index" "$total"
+      index=$((index + 3))
+    fi
     printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
     return 0
   fi
@@ -582,6 +696,10 @@ run_daily_all_region() {
     index=$((index + 1))
     run_step "$index" "$total" check_training_set reject \
       --version "$VERSION" --output-dir "$OUTPUT_DIR"
+    if [[ -n "$SITE_VERSION" ]]; then
+      run_live_tail "$index" "$total"
+      index=$((index + 3))
+    fi
     printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
     return 0
   fi
@@ -600,6 +718,10 @@ run_daily_all_region() {
   run_step "$index" "$total" model_provenance \
     --drivers "train_model_form.py,train_conditional_logit_ban.py,train_conditional_logit_pick.py" \
     --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  if [[ -n "$SITE_VERSION" ]]; then
+    run_live_tail "$index" "$total"
+    index=$((index + 3))
+  fi
   printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
 }
 
@@ -689,7 +811,11 @@ report_steps=(
 )
 
 if [[ "$SUBCOMMAND" == "refresh" ]]; then
-  run_chain "refresh" "${refresh_modules[@]}"
+  if [[ "$ALL_REGION" == "yes" ]]; then
+    run_refresh_all_region
+  else
+    run_chain "refresh" "${refresh_modules[@]}"
+  fi
 elif [[ "$SUBCOMMAND" == "retrain" ]]; then
   run_chain "retrain" "${retrain_modules[@]}"
 elif [[ "$SUBCOMMAND" == "daily" ]]; then

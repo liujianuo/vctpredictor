@@ -1305,3 +1305,170 @@ def test_all_region_scrape_exit_5_stops_with_5(tmp_path):
     assert "pipeline: STOP:" in proc.stderr
     modules = [_driver_argv(line)[0] for line in log]
     assert modules == ["drivers.discover_events", "drivers.scrape"]
+
+
+# --------------------------------------------------------------------------
+# refresh / daily --all-region --site-version (P38)
+# --------------------------------------------------------------------------
+
+
+def _live_tail_expected(version, site_version, out):
+    """Build the expected live-tail argv rows.
+
+    Args:
+        version: The dataset version string.
+        site_version: The site version string.
+        out: The output directory path.
+
+    Returns:
+        A list of three ``[module, ...args]`` lists in tail order.
+
+    Raises:
+        Nothing.
+    """
+    return [
+        [
+            "drivers.scrape_fixtures",
+            "--tracked-events", "tracked_events.json",
+            "--version", version,
+            "--select-version", "site",
+            "--output-dir", str(out),
+        ],
+        [
+            "drivers.export_predictions",
+            "--version", version,
+            "--site-version", site_version,
+            "--output-dir", str(out),
+        ],
+        [
+            "drivers.append_forecast_log",
+            "--version", site_version,
+            "--output-dir", str(out),
+        ],
+    ]
+
+
+def test_refresh_all_region_site_version_exact_10_steps(tmp_path):
+    # refresh --all-region --site-version v1 runs the world head then the
+    # three-step live tail: 10 steps with a constant total.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+    )
+    assert proc.returncode == 0
+    expected = [
+        ["drivers.discover_events"],
+        [
+            "drivers.scrape",
+            "--scope", "world",
+            "--tracked-events", "tracked_events.json",
+            "--delay", "3",
+        ],
+        ["drivers.reparse_cache", "--scope", "world"],
+        ["drivers.materialize", "--version", "world",
+         "--output-dir", str(out)],
+        [
+            "drivers.resolve_identities",
+            "--version", "world",
+            "--output-dir", str(out),
+            "--overrides", "team_identity_overrides.world.json",
+        ],
+        ["drivers.labels", "--version", "world",
+         "--output-dir", str(out)],
+        ["drivers.check_map_pool_drift", "--version", "world",
+         "--output-dir", str(out)],
+    ] + _live_tail_expected("world", "v1", out)
+    assert [_driver_argv(line) for line in log] == expected
+    assert "[10/10] append_forecast_log" in proc.stderr
+    assert "refresh ok (10 steps)" in proc.stderr
+
+
+def test_daily_all_region_site_version_up_to_date_11_steps(tmp_path):
+    # check exit 10 with --site-version: 8 head steps + 3 tail = 11.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "daily", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+        FAKE_FAIL_MODULE="check_training_set",
+        FAKE_FAIL_CODE="10",
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert len(argvs) == 11
+    assert argvs[7][0] == "drivers.check_training_set"
+    assert argvs[8:] == _live_tail_expected("world", "v1", out)
+    assert "daily ok (11 steps, retrained=no)" in proc.stderr
+    assert "[11/18]" in proc.stderr
+
+
+def test_daily_all_region_site_version_full_retrain_18_steps(tmp_path):
+    # Full retrain with --site-version: 15 world steps + 3 tail = 18.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "daily", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert len(argvs) == 18
+    assert argvs[13][0] == "drivers.check_training_set"
+    assert argvs[14][0] == "drivers.model_provenance"
+    assert argvs[15:] == _live_tail_expected("world", "v1", out)
+    assert "daily ok (18 steps, retrained=yes)" in proc.stderr
+    assert "[18/18]" in proc.stderr
+
+
+def test_daily_all_region_site_version_rejected_17_steps(tmp_path):
+    # Promotion reject with --site-version: 14 world steps + 3 tail = 17.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "daily", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+        FAKE_FAIL_MODULE="check_model_promotion",
+        FAKE_FAIL_CODE="4",
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert len(argvs) == 17
+    assert argvs[12][0] == "drivers.check_model_promotion"
+    assert argvs[13][0] == "drivers.check_training_set"
+    assert argvs[14:] == _live_tail_expected("world", "v1", out)
+    assert "daily ok (17 steps, retrained=rejected)" in proc.stderr
+    assert "[17/18]" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["refresh", "--all-region"],
+        ["retrain", "--all-region", "--site-version", "v1"],
+        ["report", "--all-region", "--site-version", "v1"],
+        ["daily", "--site-version", "v1"],
+        ["refresh", "--site-version", "v1"],
+        ["retrain", "--site-version", "v1"],
+        ["report", "--site-version", "v1"],
+        ["daily", "--all-region", "--site-version", "v1",
+         "--config-events"],
+        ["daily", "--all-region", "--site-version", "../bad"],
+        ["daily", "--all-region", "--site-version="],
+    ],
+)
+def test_site_version_usage_errors_exit_64(args, tmp_path):
+    # Every invalid --site-version / --all-region combination exits 64
+    # without running any driver.
+    proc, log = _run(args, tmp_path)
+    assert proc.returncode == 64
+    assert log == []
