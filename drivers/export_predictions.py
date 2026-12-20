@@ -1803,12 +1803,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     ``matches.parquet`` table is loaded and the name map built (D6),
     the completed results are built (:func:`export_results`) and any
     upcoming spec whose ``match_id`` is already completed is dropped
-    (D15), the single :class:`drivers.predict.Predictor` is constructed
+    (D15). Before the predictor is built, the task 124 D4 all-unknown
+    scraper guard raises :class:`ExportAbortedError` when the kept
+    specs carry at least :data:`ALL_UNKNOWN_GUARD_MIN_TEAMS` distinct
+    team ids and none of them is in ``team_names``. The single
+    :class:`drivers.predict.Predictor` is then constructed
     **unconditionally** (D13's fatal path — no ``try`` around it, so
     the D10/temperature guards fire on every run, even an empty one),
     the model version is read softly (D17), the fixture loop runs
-    (:func:`export_fixtures`, which times each fixture's ``predict``
-    and ``build_fixture``), the P6 diagnostic pass runs over the
+    (:func:`export_fixtures` with ``--unknown-team-policy``, timing
+    each fixture's ``predict`` and ``build_fixture``; unknown-team
+    drops under ``exclude`` are removed from ``attempted``), the P6
+    diagnostic pass runs over the
     returned fixtures (:func:`count_null_interval_maps` for the D19
     null-interval tally and :func:`coverage_diagnostic` for the §8
     gap, one INFO line per fixture), the D19 null-interval verdict is
@@ -1866,8 +1872,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         FixtureFileError: If the fixtures file is unreadable or
             malformed at file level (propagated from
             :func:`read_fixtures`).
-        ExportAbortedError: If the D14 failure-fraction threshold is
-            exceeded (nothing is written).
+        ExportAbortedError: If the task 124 D4 all-unknown scraper
+            guard fires before the predictor is built, or if the D14
+            failure-fraction threshold is exceeded (nothing is written).
         TypeError / AttributeError: Propagated unchanged from the
             fixture loop for programming errors (never caught, D13).
         jsonschema.exceptions.ValidationError: If the assembled artifact
@@ -1956,6 +1963,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "dropped %d upcoming fixture(s) already completed",
                 dropped_upcoming,
             )
+
+    fixture_team_ids = {spec.team_a_id for spec in specs}
+    fixture_team_ids.update(spec.team_b_id for spec in specs)
+    if len(fixture_team_ids) >= ALL_UNKNOWN_GUARD_MIN_TEAMS and not any(
+        team_id in team_names for team_id in fixture_team_ids
+    ):
+        raise ExportAbortedError(
+            f"none of the {len(fixture_team_ids)} fixture team id(s) "
+            "appear in the matches table; likely a scraper team-id parse "
+            "bug; writing nothing"
+        )
 
     predictor_started = time.perf_counter()
     predictor = predict.Predictor(
