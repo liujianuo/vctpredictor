@@ -488,6 +488,12 @@ class FixtureSpec:
         team_b_id: Team B's stable ``team_id`` string.
         series_stage: The fixture's whitespace-normalised vlr
             series-stage label, or ``None`` when absent (M47.1d).
+        team_a_name: Team A's scraped display name (stripped), or
+            ``None`` when absent or blank (task 124 D2; an optional
+            extra, never an invalid-record error).
+        team_b_name: Team B's scraped display name (stripped), or
+            ``None`` when absent or blank (task 124 D2; an optional
+            extra, never an invalid-record error).
     """
 
     match_id: str
@@ -498,6 +504,8 @@ class FixtureSpec:
     team_a_id: str
     team_b_id: str
     series_stage: str | None = None
+    team_a_name: str | None = None
+    team_b_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -538,18 +546,23 @@ def parse_fixture_record(record) -> FixtureSpec:
     so catching it here gives the better message). The optional
     ``series_stage`` key is read when present: absent or ``null`` means
     ``None``, a string is whitespace-normalised (blank becomes
-    ``None``), and any other type fails (M47.1d). Unknown extra keys
-    are ignored (D2 — P17's scraper may carry its own fields through).
-    Every violation raises :class:`InvalidFixtureError` with the
-    offending ``match_id`` in the message when it is readable.
+    ``None``), and any other type fails (M47.1d). The optional
+    ``team_a_name``/``team_b_name`` extras are read softly (task 124
+    D2): a non-blank ``str`` is kept stripped, and anything else
+    (missing, ``None``, non-string, blank) becomes ``None`` and is
+    never an invalid-record error. Unknown extra keys are ignored (D2
+    — P17's scraper may carry its own fields through). Every violation
+    raises :class:`InvalidFixtureError` with the offending
+    ``match_id`` in the message when it is readable.
 
     Args:
         record: One element of the ``"fixtures"`` list (a JSON object).
 
     Returns:
         A :class:`FixtureSpec` with the six stripped string fields,
-        the derived ``best_of_int`` and the optional normalised
-        ``series_stage``.
+        the derived ``best_of_int``, the optional normalised
+        ``series_stage`` and the optional scraped
+        ``team_a_name``/``team_b_name`` (or ``None``).
 
     Raises:
         InvalidFixtureError: For a non-object record, a missing
@@ -648,6 +661,14 @@ def parse_fixture_record(record) -> FixtureSpec:
             f"got {raw_stage!r}"
         )
 
+    scraped_names: dict[str, str | None] = {}
+    for key in ("team_a_name", "team_b_name"):
+        raw_name = record.get(key)
+        if isinstance(raw_name, str) and raw_name.strip():
+            scraped_names[key] = raw_name.strip()
+        else:
+            scraped_names[key] = None
+
     return FixtureSpec(
         match_id=values["match_id"],
         event=values["event"],
@@ -657,6 +678,8 @@ def parse_fixture_record(record) -> FixtureSpec:
         team_a_id=values["team_a_id"],
         team_b_id=values["team_b_id"],
         series_stage=series_stage,
+        team_a_name=scraped_names["team_a_name"],
+        team_b_name=scraped_names["team_b_name"],
     )
 
 
