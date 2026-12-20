@@ -135,10 +135,18 @@ scraped ``<output-dir>/<version>/upcoming_fixtures.json`` written by
 is an explicit path override for any D2-shaped file. The decision-H
 past-drop stays in :func:`read_fixtures` (D26) — P17 returns raw
 fixtures and the reader filters, so a played match never survives the
-swap. A team id with no rows in ``matches.parquet`` is excluded per
-fixture (D7) and still counts toward ``--max-failure-fraction`` (D27):
-a scraper that parses team ids wrongly would otherwise fail every
-fixture as "unknown" and silently ship ``"fixtures": []``. The reader
+swap. Under task 124's default ``--unknown-team-policy cold_start``
+(D2/D3/D5/D6), a team id with no rows in ``matches.parquet`` is
+forecast cold-start using the fixture's scraped side name (counted in
+``cold_start``); ``--unknown-team-policy exclude`` drops such fixtures
+as non-failures (counted in ``excluded_unknown_team`` and removed from
+``attempted``); an unknown id with no scraped name still counts toward
+``--max-failure-fraction`` (D27). Task 124 D4's all-unknown guard
+replaces D27's protection under the new default: when at least
+``ALL_UNKNOWN_GUARD_MIN_TEAMS`` distinct fixture team ids appear and
+none is in the name map, ``main()`` raises ``ExportAbortedError``
+before the fixture loop, so a scraper that parses team ids wrongly
+cannot ship cold-start forecasts or ``"fixtures": []``. The reader
 logs the file's ``scraped_at`` when present (D28), and a missing
 default file is fatal with an ERROR hint naming
 ``python -m drivers.scrape_fixtures`` before the ``FileNotFoundError``
@@ -1825,7 +1833,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     written (:func:`write_artifact`), and one INFO summary line is
     logged — extended, per D22, with ``null_interval_maps``,
     ``predict_seconds`` and ``elapsed_seconds`` appended after the
-    existing fields.
+    existing fields, and task 124 D6's ``cold_start`` and
+    ``excluded_unknown_team`` appended at the end.
 
     **Timing (P6).** A run-level :func:`time.perf_counter` starts
     immediately after ``logging.basicConfig`` (so the ``elapsed``
