@@ -32,7 +32,7 @@ def real_v1_train_design_matrix():
     (``matches``/``maps``/``labels``/``splits``/``player_map_stats``),
     computes the M10 held-out-train row table via
     :func:`evaluation.harness.build_held_out_maps` (``split="train"``,
-    the 209-map slice at v1 scale), and loops that table through
+    the v1 train-split slice), and loops that table through
     :func:`drivers.training_data.assemble_design_matrix` (one
     :func:`models._shared.build_feature_vector` call per row) — the
     expensive feature assembly runs exactly once per session. The
@@ -47,8 +47,8 @@ def real_v1_train_design_matrix():
         A ``(X, y_ordinal, train_rows, matches_df, maps_df,
         player_map_stats_df)`` tuple:
         ``X`` — the ``(n, 13)`` float numpy design matrix in
-        :data:`models._shared.FEATURE_NAMES` order (``n`` is 209 at
-        v1 scale); ``y_ordinal`` — the ``(n,)`` int numpy array of
+        :data:`models._shared.FEATURE_NAMES` order (``n`` is the v1
+        train-split map count); ``y_ordinal`` — the ``(n,)`` int numpy array of
         ``outcome_ordinal`` labels in ``{0, 1, 2, 3}``; ``train_rows``
         — the held-out-train ``pandas.DataFrame`` from
         :func:`evaluation.harness.build_held_out_maps`

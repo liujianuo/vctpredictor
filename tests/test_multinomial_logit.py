@@ -36,7 +36,11 @@ from models.multinomial_logit import (
     to_dict,
     total_log_likelihood,
 )
-from tests._shared import _real_v1_available
+from tests._shared import (
+    _real_v1_available,
+    copy_real_v1_to,
+    real_v1_split_map_count,
+)
 
 
 def _league_tables():
@@ -525,7 +529,7 @@ def real_v1_train_model(real_v1_train_design_matrix):
 
 
 def test_real_v1_loss_trace_non_increasing(real_v1_train_model):
-    # The real assembled v1 training set (209 maps) must also produce a
+    # The real assembled v1 training set must also produce a
     # non-increasing iteration trace, ending at the reported final_loss.
     trace = real_v1_train_model.loss_trace
     assert len(trace) == real_v1_train_model.n_iter
@@ -543,40 +547,48 @@ def test_real_v1_loss_trace_non_increasing(real_v1_train_model):
     not _real_v1_available(),
     reason="materialised v1 dataset not present (run materialize.py first)",
 )
-def test_real_v1_train_and_score_end_to_end():
-    # The full M21 loop against real data/v1: run the training CLI
-    # (which assembles the 209-map train matrix, fits with the
-    # documented defaults, and writes
-    # data/v1/multinomial_logit_model.json), reload the artifact through
-    # from_dict, wrap it with make_model_fn over the real
-    # player_map_stats table, and score the real 35-map test split
-    # through the evaluation harness directly (not by shelling out to
-    # the evaluate CLI). Prints and records the resulting mean_rps /
-    # mean_log_loss / marginal_binary_accuracy next to M20's ordinal
-    # numbers (0.7238 / 0.9815 / 0.5429, from data/v1/
-    # eval_report_ordinal_logit.json) and the M18 floor (0.7317 /
-    # 0.9896 / 0.5143); beating the floor is not a pass/fail gate, but
+def test_real_v1_train_and_score_end_to_end(tmp_path):
+    # The full M21 loop against real data/v1: copy data/v1 to a tmp
+    # output root and run the training CLI there (it assembles the
+    # train matrix, fits with the documented defaults, and writes
+    # <tmp>/v1/multinomial_logit_model.json), reload the artifact
+    # through from_dict, wrap it with make_model_fn over the copied
+    # player_map_stats table, and score the copied test split through
+    # the evaluation harness directly (not by shelling out to the
+    # evaluate CLI). The expected sizes come from labels inner-joined
+    # to splits, so no size is hard-coded. Prints and records the
+    # resulting mean_rps / mean_log_loss / marginal_binary_accuracy next
+    # to M20's ordinal numbers (0.7238 / 0.9815 / 0.5429, from
+    # data/v1/eval_report_ordinal_logit.json) and the M18 floor (0.7317
+    # / 0.9896 / 0.5143); beating the floor is not a pass/fail gate, but
     # the numbers must be reported.
     from drivers import train_multinomial_logit
 
-    rc = train_multinomial_logit.main(["--version", "v1"])
+    out = copy_real_v1_to(tmp_path)
+    rc = train_multinomial_logit.main(
+        ["--version", "v1", "--output-dir", str(out)]
+    )
     assert rc == 0
 
-    artifact_path = Path("data/v1/multinomial_logit_model.json")
+    artifact_path = out / "v1" / "multinomial_logit_model.json"
     assert artifact_path.exists()
     model = from_dict(json.loads(artifact_path.read_text(encoding="utf-8")))
-    assert model.n_train == 209
+    expected_train = real_v1_split_map_count("train")
+    expected_test = real_v1_split_map_count("test")
+    assert model.n_train == expected_train
 
-    matches_df = pd.read_parquet("data/v1/matches.parquet")
-    maps_df = pd.read_parquet("data/v1/maps.parquet")
-    labels_df = pd.read_parquet("data/v1/labels.parquet")
-    splits_df = pd.read_parquet("data/v1/splits.parquet")
-    player_map_stats_df = pd.read_parquet("data/v1/player_map_stats.parquet")
+    matches_df = pd.read_parquet(out / "v1" / "matches.parquet")
+    maps_df = pd.read_parquet(out / "v1" / "maps.parquet")
+    labels_df = pd.read_parquet(out / "v1" / "labels.parquet")
+    splits_df = pd.read_parquet(out / "v1" / "splits.parquet")
+    player_map_stats_df = pd.read_parquet(
+        out / "v1" / "player_map_stats.parquet"
+    )
 
     held_out = harness.build_held_out_maps(
         matches_df, maps_df, labels_df, splits_df, split="test"
     )
-    assert len(held_out) == 35
+    assert len(held_out) == expected_test
     model_fn = make_model_fn(model, player_map_stats_df)
     scored = harness.score_held_out_maps(
         model_fn, held_out, matches_df, maps_df
@@ -587,12 +599,13 @@ def test_real_v1_train_and_score_end_to_end():
     # this task's commit message); the sanity bounds below mirror the
     # ordinal test's contract, not a floor-beating gate.
     print(
-        "M21 multinomial-logit on real v1 test split (n_eval=35): "
+        "M21 multinomial-logit on real v1 test split "
+        f"(n_eval={report['n_eval']}): "
         f"mean_rps={report['mean_rps']!r} "
         f"mean_log_loss={report['mean_log_loss']!r} "
         f"marginal_binary_accuracy={report['marginal_binary_accuracy']!r}"
     )
-    assert report["n_eval"] == 35
+    assert report["n_eval"] == expected_test
     assert 0.0 <= report["mean_rps"] <= 3.0
     assert math.isfinite(report["mean_log_loss"])
     assert report["mean_log_loss"] > 0.0

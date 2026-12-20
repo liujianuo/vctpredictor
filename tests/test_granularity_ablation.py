@@ -22,6 +22,7 @@ import pytest
 
 from evaluation import granularity_ablation as ga
 from tests._shared import _real_v1_available as _real_v1_tables_available
+from tests._shared import copy_real_v1_to, real_v1_split_map_count
 
 
 def _real_v1_available():
@@ -292,12 +293,13 @@ def test_build_ablation_report_rejects_invalid_labels():
     reason="materialised v1 dataset + trained model artifacts not present "
     "(run materialize.py and both training drivers first)",
 )
-def test_real_v1_ablation_end_to_end():
-    # The M22 finding on real data/v1: run the ablation CLI (which
-    # assembles the shared 35-map test matrix once, scores both models
-    # directly, marginalizes the ordinal four-way output, and writes
-    # data/v1/granularity_ablation_report.json), reload the artifact,
-    # assert n_eval is the known 35-map v1 test-split size, and
+def test_real_v1_ablation_end_to_end(tmp_path):
+    # The M22 finding on real data/v1: copy data/v1 to a tmp output
+    # root and run the ablation CLI there (it assembles the shared
+    # test matrix once, scores both models directly, marginalizes the
+    # ordinal four-way output, and writes
+    # <tmp>/v1/granularity_ablation_report.json), reload the artifact,
+    # assert n_eval is the data-derived test-split map count, and
     # independently recompute the report in-process (not just read the
     # CLI's artifact) so the numbers are double-checked. Prints and
     # records the actual accuracy_gap / log_loss_gap /
@@ -307,24 +309,32 @@ def test_real_v1_ablation_end_to_end():
     from drivers import ablate_granularity, training_data
     from models import binary_logit, ordinal_logit
 
-    rc = ablate_granularity.main(["--version", "v1"])
+    out = copy_real_v1_to(tmp_path)
+    rc = ablate_granularity.main(
+        ["--version", "v1", "--output-dir", str(out)]
+    )
     assert rc == 0
 
     artifact = json.loads(
-        Path("data/v1/granularity_ablation_report.json").read_text(encoding="utf-8")
+        (out / "v1" / "granularity_ablation_report.json").read_text(
+            encoding="utf-8"
+        )
     )
-    assert artifact["n_eval"] == 35
+    expected_test = real_v1_split_map_count("test")
+    assert artifact["n_eval"] == expected_test
     assert artifact["granularity_verdict"] in ("costs_accuracy", "viable")
     assert artifact["verdict_rule"] == ga._VERDICT_RULE
     for model_key in ("binary_logit", "ordinal_marginalized"):
         assert math.isfinite(artifact[model_key]["mean_log_loss"])
         assert 0.0 <= artifact[model_key]["accuracy"] <= 1.0
 
-    matches_df = pd.read_parquet("data/v1/matches.parquet")
-    maps_df = pd.read_parquet("data/v1/maps.parquet")
-    labels_df = pd.read_parquet("data/v1/labels.parquet")
-    splits_df = pd.read_parquet("data/v1/splits.parquet")
-    player_map_stats_df = pd.read_parquet("data/v1/player_map_stats.parquet")
+    matches_df = pd.read_parquet(out / "v1" / "matches.parquet")
+    maps_df = pd.read_parquet(out / "v1" / "maps.parquet")
+    labels_df = pd.read_parquet(out / "v1" / "labels.parquet")
+    splits_df = pd.read_parquet(out / "v1" / "splits.parquet")
+    player_map_stats_df = pd.read_parquet(
+        out / "v1" / "player_map_stats.parquet"
+    )
     X_test, y_test_ordinal = training_data.assemble_design_matrix(
         matches_df,
         maps_df,
@@ -335,12 +345,16 @@ def test_real_v1_ablation_end_to_end():
     )
     ordinal_model = ordinal_logit.from_dict(
         json.loads(
-            Path("data/v1/ordinal_logit_model.json").read_text(encoding="utf-8")
+            (out / "v1" / "ordinal_logit_model.json").read_text(
+                encoding="utf-8"
+            )
         )
     )
     binary_model = binary_logit.from_dict(
         json.loads(
-            Path("data/v1/binary_logit_model.json").read_text(encoding="utf-8")
+            (out / "v1" / "binary_logit_model.json").read_text(
+                encoding="utf-8"
+            )
         )
     )
     ordinal_probs_4way = np.asarray(
@@ -377,7 +391,8 @@ def test_real_v1_ablation_end_to_end():
     assert report["ordinal_marginalized"] == artifact["ordinal_marginalized"]
 
     print(
-        "M22 granularity ablation on real v1 test split (n_eval=35): "
+        "M22 granularity ablation on real v1 test split "
+        f"(n_eval={report['n_eval']}): "
         f"binary_logit acc={report['binary_logit']['accuracy']!r} "
         f"ll={report['binary_logit']['mean_log_loss']!r} "
         f"ordinal_marginalized acc={report['ordinal_marginalized']['accuracy']!r} "

@@ -19,7 +19,6 @@ coefficient report.
 import itertools
 import json
 import math
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -34,7 +33,11 @@ from models.binary_logit import (
     predict_proba,
     to_dict,
 )
-from tests._shared import _real_v1_available
+from tests._shared import (
+    _real_v1_available,
+    copy_real_v1_to,
+    real_v1_split_map_count,
+)
 
 _MATCHES_COLS = [
     "match_id",
@@ -580,9 +583,9 @@ def test_predict_proba_returns_valid_simplex_for_extreme_inputs():
 
 
 def test_real_v1_loss_trace_non_increasing(real_v1_train_model):
-    # The real assembled v1 training set (209 maps, binary "A wins"
-    # target) must also produce a non-increasing iteration trace, ending
-    # at the reported final_loss.
+    # The real assembled v1 training set (binary "A wins" target) must
+    # also produce a non-increasing iteration trace, ending at the
+    # reported final_loss.
     trace = real_v1_train_model.loss_trace
     assert len(trace) == real_v1_train_model.n_iter
     assert all(b <= a for a, b in itertools.pairwise(trace))
@@ -599,29 +602,33 @@ def test_real_v1_loss_trace_non_increasing(real_v1_train_model):
     not _real_v1_available(),
     reason="materialised v1 dataset not present (run materialize.py first)",
 )
-def test_real_v1_train_end_to_end():
-    # The full M22 training loop against real data/v1: run the training
-    # CLI (which assembles the 209-map train matrix, binarizes the
-    # ordinal labels to the "A wins" target, fits with the documented
-    # defaults, and writes data/v1/binary_logit_model.json), reload the
-    # artifact through from_dict, and record the fitted diagnostics and
-    # the top of the coefficient report. n_train must be 209 (the known
-    # v1 train-split size); the binary marginal (A wins = ordinals
-    # {0, 1}) is 101/209 positive per the M22 plan's verified context.
+def test_real_v1_train_end_to_end(tmp_path):
+    # The full M22 training loop against real data/v1: copy data/v1 to
+    # a tmp output root and run the training CLI there (it assembles the
+    # train matrix, binarizes the ordinal labels to the "A wins"
+    # target, fits with the documented defaults, and writes
+    # <tmp>/v1/binary_logit_model.json), reload the artifact through
+    # from_dict, and record the fitted diagnostics and the top of the
+    # coefficient report. The expected n_train comes from labels
+    # inner-joined to splits, so no size is hard-coded.
     from drivers import train_binary_logit
 
-    rc = train_binary_logit.main(["--version", "v1"])
+    out = copy_real_v1_to(tmp_path)
+    rc = train_binary_logit.main(
+        ["--version", "v1", "--output-dir", str(out)]
+    )
     assert rc == 0
 
-    artifact_path = Path("data/v1/binary_logit_model.json")
+    artifact_path = out / "v1" / "binary_logit_model.json"
     assert artifact_path.exists()
     model = from_dict(json.loads(artifact_path.read_text(encoding="utf-8")))
-    assert model.n_train == 209
+    assert model.n_train == real_v1_split_map_count("train")
     assert len(model.coefficients) == len(FEATURE_NAMES)
     report = to_dict(model)["coefficient_report"]
     assert len(report) == len(FEATURE_NAMES)
     print(
-        "M22 binary-logit on real v1 train split (n_train=209): "
+        "M22 binary-logit on real v1 train split "
+        f"(n_train={model.n_train}): "
         f"converged={model.converged} n_iter={model.n_iter} "
         f"final_loss={model.final_loss!r} intercept={model.intercept!r} "
         f"top_coefficient={report[0]!r}"

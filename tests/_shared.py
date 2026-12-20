@@ -31,6 +31,7 @@ module and are called out so nobody re-derives the distinction:
   byte-for-byte unchanged.
 """
 
+import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -70,6 +71,122 @@ def _real_v1_available(tables: Sequence[str] = _REAL_V1_TABLES) -> bool:
         Nothing.
     """
     return all(Path(f"data/v1/{name}.parquet").exists() for name in tables)
+
+
+def real_v1_split_map_count(split: str) -> int:
+    """Count labelled maps in one split of the real v1 dataset.
+
+    Reads ``data/v1/labels.parquet`` and ``data/v1/splits.parquet`` and
+    counts the labelled maps (``labels`` rows) whose ``match_id`` falls
+    in ``split``: an inner join on ``match_id`` to the split table's
+    ``match_id``/``split`` columns, then counts the rows whose
+    ``split`` equals the requested value. This is an independent
+    cross-check for the size expectations of the real-v1 end-to-end
+    tests — it does not reuse the ``build_held_out_maps`` /
+    ``assemble_design_matrix`` code under test. No date parsing is
+    involved, so the ``utils.asof`` rule does not apply.
+
+    Args:
+        split: The split label to count, e.g. ``"train"`` or
+            ``"test"``.
+
+    Returns:
+        The number of labelled maps in ``split`` as an ``int``.
+
+    Raises:
+        FileNotFoundError: If either parquet table is absent.
+        KeyError: If either table lacks ``match_id`` or ``splits`` lacks
+            ``split`` (propagated from pandas).
+    """
+    labels = pd.read_parquet(Path("data/v1/labels.parquet"))
+    splits = pd.read_parquet(Path("data/v1/splits.parquet"))
+    merged = labels.merge(
+        splits[["match_id", "split"]], on="match_id", how="inner"
+    )
+    return int((merged["split"] == split).sum())
+
+
+def real_v1_split_match_count(split: str) -> int:
+    """Count matches in one split of the real v1 dataset.
+
+    Reads ``data/v1/splits.parquet`` and counts the rows whose
+    ``split`` equals the requested value. Each match corresponds to one
+    series in the held-out series tests, so this is the data-derived
+    expected series count for the real-v1 test split.
+
+    Args:
+        split: The split label to count, e.g. ``"train"`` or
+            ``"test"``.
+
+    Returns:
+        The number of matches in ``split`` as an ``int``.
+
+    Raises:
+        FileNotFoundError: If the splits parquet table is absent.
+        KeyError: If the table lacks ``split`` (propagated from
+            pandas).
+    """
+    splits = pd.read_parquet(Path("data/v1/splits.parquet"))
+    return int((splits["split"] == split).sum())
+
+
+def real_v1_split_veto_step_count(split: str) -> int:
+    """Count scored veto steps in one split of the real v1 dataset.
+
+    Reads ``data/v1/veto_actions.parquet`` and joins it to
+    ``data/v1/splits.parquet`` on ``match_id``, then counts the rows in
+    the requested split whose ``action`` is not ``"decider"`` — the
+    scored non-decider steps the veto-evaluation CLI covers.
+
+    Args:
+        split: The split label to count, e.g. ``"test"``.
+
+    Returns:
+        The number of non-decider veto steps in ``split`` as an
+        ``int``.
+
+    Raises:
+        FileNotFoundError: If either parquet table is absent.
+        KeyError: If either table lacks ``match_id``, ``splits`` lacks
+            ``split``, or ``veto_actions`` lacks ``action``
+            (propagated from pandas).
+    """
+    veto = pd.read_parquet(Path("data/v1/veto_actions.parquet"))
+    splits = pd.read_parquet(Path("data/v1/splits.parquet"))
+    merged = veto.merge(
+        splits[["match_id", "split"]], on="match_id", how="inner"
+    )
+    in_split = merged[merged["split"] == split]
+    return int((in_split["action"] != "decider").sum())
+
+
+def copy_real_v1_to(tmp_root: Path) -> Path:
+    """Copy the real ``data/v1`` directory under a temp output root.
+
+    Copies the entire ``data/v1`` directory (~3.5 MB, tables and fitted
+    artifacts alike) to ``tmp_root / "v1"`` with
+    :func:`shutil.copytree` and returns ``tmp_root``, the value to pass
+    as a driver's ``--output-dir``. This is a real directory copy, not
+    a symlink: ``Path.write_text`` follows symlinks and would overwrite
+    the tracked files in the real ``data/v1`` directory.
+
+    Args:
+        tmp_root: The temporary parent directory to copy into (e.g.
+            pytest's ``tmp_path``).
+
+    Returns:
+        ``Path(tmp_root)``, the ``--output-dir`` argument for a driver
+        run against the copy.
+
+    Raises:
+        FileNotFoundError: If ``data/v1`` does not exist.
+        FileExistsError: If ``tmp_root / "v1"`` already exists.
+        OSError: If the copy fails for any other reason (all
+            propagated from :func:`shutil.copytree`).
+    """
+    destination = Path(tmp_root) / "v1"
+    shutil.copytree(Path("data/v1"), destination)
+    return Path(tmp_root)
 
 
 def write_identity_table_1to1(version_dir, matches_df):

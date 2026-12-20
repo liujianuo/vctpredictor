@@ -26,6 +26,7 @@ from models._shared import FEATURE_NAMES
 from models.multinomial_logit import MultinomialLogitModel
 from models.ordinal_logit import OrdinalLogitModel
 from tests._shared import _real_v1_available as _real_v1_tables_available
+from tests._shared import copy_real_v1_to, real_v1_split_map_count
 
 
 def _real_v1_available():
@@ -430,34 +431,44 @@ def test_binary_logit_loss_trace_non_increasing():
     reason="materialised v1 dataset + trained model artifacts not present "
     "(run materialize.py and both training drivers first)",
 )
-def test_real_v1_diagnostic_end_to_end():
-    # The M21 finding on real data/v1: load the five tables, assemble
-    # the 209-row training matrix, load both fitted model artifacts, run
-    # the full diagnostic (per-cutpoint binary fits + report), write the
-    # artifact via the CLI driver, and print/record
-    # sign_instability_count / bic_ordinal / bic_multinomial /
-    # proportional_odds_verdict — the finding the roadmap says gates M23.
+def test_real_v1_diagnostic_end_to_end(tmp_path):
+    # The M21 finding on real data/v1: copy data/v1 to a tmp output
+    # root, run the diagnostic CLI there (it loads the five tables,
+    # assembles the train matrix, loads both fitted model artifacts,
+    # runs the full diagnostic — per-cutpoint binary fits + report —
+    # and writes <tmp>/v1/proportional_odds_diagnostic.json), and
+    # print/record sign_instability_count / bic_ordinal /
+    # bic_multinomial / proportional_odds_verdict — the finding the
+    # roadmap says gates M23. The expected n_train comes from labels
+    # inner-joined to splits.
     import pandas as pd
 
     from drivers import diagnose_proportional_odds, training_data
 
-    rc = diagnose_proportional_odds.main(["--version", "v1"])
+    out = copy_real_v1_to(tmp_path)
+    rc = diagnose_proportional_odds.main(
+        ["--version", "v1", "--output-dir", str(out)]
+    )
     assert rc == 0
 
     artifact = json.loads(
-        Path("data/v1/proportional_odds_diagnostic.json").read_text(encoding="utf-8")
+        (out / "v1" / "proportional_odds_diagnostic.json").read_text(
+            encoding="utf-8"
+        )
     )
-    assert artifact["n_train"] == 209
+    assert artifact["n_train"] == real_v1_split_map_count("train")
     assert artifact["k_ordinal"] == 16
     assert artifact["k_multinomial"] == 42
     assert len(artifact["per_feature"]) == len(FEATURE_NAMES)
     assert artifact["proportional_odds_verdict"] in ("violated", "holds")
 
-    matches_df = pd.read_parquet("data/v1/matches.parquet")
-    maps_df = pd.read_parquet("data/v1/maps.parquet")
-    labels_df = pd.read_parquet("data/v1/labels.parquet")
-    splits_df = pd.read_parquet("data/v1/splits.parquet")
-    player_map_stats_df = pd.read_parquet("data/v1/player_map_stats.parquet")
+    matches_df = pd.read_parquet(out / "v1" / "matches.parquet")
+    maps_df = pd.read_parquet(out / "v1" / "maps.parquet")
+    labels_df = pd.read_parquet(out / "v1" / "labels.parquet")
+    splits_df = pd.read_parquet(out / "v1" / "splits.parquet")
+    player_map_stats_df = pd.read_parquet(
+        out / "v1" / "player_map_stats.parquet"
+    )
     X, y = training_data.assemble_design_matrix(
         matches_df,
         maps_df,
@@ -468,15 +479,21 @@ def test_real_v1_diagnostic_end_to_end():
     )
 
     # Independently recompute the report in-process (not just read the
-    # CLI's artifact) so the numbers are double-checked.
+    # CLI's artifact) so the numbers are double-checked. Both model
+    # JSONs are loaded from the tmp copy the CLI used, so the
+    # comparison is like-for-like.
     ordinal_model = ordinal_logit.from_dict(
         json.loads(
-            Path("data/v1/ordinal_logit_model.json").read_text(encoding="utf-8")
+            (out / "v1" / "ordinal_logit_model.json").read_text(
+                encoding="utf-8"
+            )
         )
     )
     multinomial_model = multinomial_logit.from_dict(
         json.loads(
-            Path("data/v1/multinomial_logit_model.json").read_text(encoding="utf-8")
+            (out / "v1" / "multinomial_logit_model.json").read_text(
+                encoding="utf-8"
+            )
         )
     )
     cutpoint_models = po.fit_cutpoint_binary_models(X, y)
