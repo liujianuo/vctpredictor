@@ -492,3 +492,23 @@ def test_window_start_round_trips_a_full_day():
     for hour in (0, 6, 12, 18):
         now = _utc(2026, 9, 13, hour, 0)
         assert check_event_window.window_start(now, 6) == now
+
+
+def test_map_pool_drift_top_level_key_accepted(tmp_path):
+    # The event_window loader ignores the map_pool_drift section it does
+    # not own and accepts the shipped automation.json.
+    config_path = tmp_path / "automation.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "event_window": _section(),
+                "map_pool_drift": {"ignore_through": "2026-08-23"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = check_event_window.load_config(str(config_path))
+    assert loaded["enabled"] is True
+    assert check_event_window.load_config(str(SHIPPED_CONFIG))[
+        "enabled"
+    ] is True

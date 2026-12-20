@@ -21,7 +21,8 @@ Rule order (D6), evaluated top to bottom; the first match wins:
     broken committed copy is not this run's fault).
 3.  ``--baseline-reset`` → ``RESET``.
 4.  ``new_n == 0 and old_n > 0``: inside an off-season window →
-    ``QUIET``; otherwise → ``ALERT``.
+    ``QUIET``; otherwise with ``--tracked-events/--registry-version``
+    and no ongoing selected event → ``QUIET``; otherwise → ``ALERT``.
 5.  ``new_n == 0 and old_n == 0`` → ``PASS``.
 6.  ``old_n == 0 and new_n > 0`` → ``PASS`` (season resumed; no ratio).
 7.  Count margin: ``delta = |new_n - old_n|`` and
@@ -55,6 +56,7 @@ from typing import Any
 
 from jsonschema.exceptions import ValidationError
 
+from drivers import event_registry as er
 from presentation.contract import validate_artifact
 
 logger = logging.getLogger(__name__)
@@ -144,16 +146,20 @@ def load_config(path: str) -> dict:
     Returns:
         A dict with keys ``max_count_change_fraction`` (``float``),
         ``min_count_change_abs`` (``int``/``float``, >= 0),
-        ``min_team_jaccard`` (``float``) and ``off_season_windows`` (a
-        list of ``{"start": date, "end": date}`` dicts). The unrelated
-        ``event_window`` top-level section (P25) is accepted but not
-        validated here — :mod:`drivers.check_event_window` owns it.
+        ``min_team_jaccard`` (``float``), ``off_season_windows`` (a
+        list of ``{"start": date, "end": date}`` dicts) and
+        ``compare_common_events`` (``bool``). The unrelated
+        ``event_window`` (P25) and ``map_pool_drift`` (P38) top-level
+        sections are accepted but not validated here —
+        :mod:`drivers.check_event_window` and
+        :mod:`drivers.check_map_pool_drift` own them.
 
     Raises:
         FileNotFoundError: If ``path`` does not exist.
         json.JSONDecodeError: If ``path`` is not valid JSON.
-        TypeError: If the root, the ``artifact_delta`` section, or an
-            ``off_season_windows`` entry is not the right JSON type.
+        TypeError: If the root, the ``artifact_delta`` section, an
+            ``off_season_windows`` entry or ``compare_common_events`` is
+            not the right JSON type.
         ValueError: On any semantic violation — an unknown top-level or
             ``artifact_delta`` key, a fraction outside ``[0, 1]``, a
             negative ``min_count_change_abs``, an unknown window key, a
@@ -165,7 +171,9 @@ def load_config(path: str) -> dict:
             f"automation config root must be an object, got "
             f"{type(raw).__name__}"
         )
-    unknown_top = set(raw) - {"artifact_delta", "event_window"}
+    unknown_top = set(raw) - {
+        "artifact_delta", "event_window", "map_pool_drift",
+    }
     if unknown_top:
         raise ValueError(
             f"unknown top-level config key(s): {sorted(unknown_top)}"
@@ -178,6 +186,7 @@ def load_config(path: str) -> dict:
         "min_count_change_abs",
         "min_team_jaccard",
         "off_season_windows",
+        "compare_common_events",
     }
     if unknown_keys:
         raise ValueError(
@@ -202,6 +211,13 @@ def load_config(path: str) -> dict:
         section.get("min_team_jaccard", _DEFAULT_MIN_TEAM_JACCARD),
         "min_team_jaccard",
     )
+
+    compare_common = section.get("compare_common_events", False)
+    if not isinstance(compare_common, bool):
+        raise TypeError(
+            "compare_common_events must be a bool, got "
+            f"{compare_common!r}"
+        )
 
     windows_raw = section.get("off_season_windows", [])
     if not isinstance(windows_raw, list):
@@ -236,6 +252,7 @@ def load_config(path: str) -> dict:
         "min_count_change_abs": min_abs,
         "min_team_jaccard": jaccard,
         "off_season_windows": windows,
+        "compare_common_events": compare_common,
     }
 
 
@@ -452,6 +469,56 @@ def in_off_season(today: date, windows: list[dict]) -> bool:
     return any(window["start"] <= today <= window["end"] for window in windows)
 
 
+def _event_set(artifact: dict) -> set[str]:
+    """Return the set of fixture event names in an artifact.
+
+    Args:
+        artifact: A schema-valid artifact dict.
+
+    Returns:
+        The set of string ``event`` values across all fixtures.
+    """
+    return {
+        fixture.get("event")
+        for fixture in artifact.get("fixtures", [])
+        if isinstance(fixture.get("event"), str)
+    }
+
+
+def _restrict_to_events(artifact: dict, events: set[str]) -> dict:
+    """Return a shallow artifact copy keeping only ``events`` fixtures.
+
+    Args:
+        artifact: The artifact dict to restrict.
+        events: The event names to keep.
+
+    Returns:
+        A new dict with the same keys and only fixtures whose ``event``
+        is in ``events`` (the input artifact is not mutated).
+    """
+    restricted = dict(artifact)
+    restricted["fixtures"] = [
+        fixture
+        for fixture in artifact.get("fixtures", [])
+        if fixture.get("event") in events
+    ]
+    return restricted
+
+
+def _format_event_set(events: set[str]) -> str:
+    """Format an event-name set for a one-line reason string.
+
+    Args:
+        events: The event names to format.
+
+    Returns:
+        The sorted names joined by ``", "``, or ``"(none)"`` when empty.
+    """
+    if not events:
+        return "(none)"
+    return ", ".join(sorted(events))
+
+
 def classify(
     new: dict,
     previous: dict | None,
@@ -467,6 +534,9 @@ def classify(
         previous: The parsed previous artifact dict, or ``None`` when
             there is no usable previous artifact.
         config: The normalised config dict from :func:`load_config`.
+            When ``compare_common_events`` is true and both artifacts
+            are non-empty, count and Jaccard rules run on the fixtures
+            of events present in both artifacts.
         baseline_reset: Whether ``--baseline-reset`` was given.
         today: The run date, used only for off-season evaluation.
 
@@ -514,38 +584,63 @@ def classify(
     if old_n == 0 and new_n > 0:
         return "PASS", f"season resumed (0 → {new_n} fixtures)", details
 
+    prefix = ""
+    compared_new = new
+    compared_previous = previous
+    if config.get("compare_common_events", False):
+        old_events = _event_set(previous)
+        new_events = _event_set(new)
+        common = old_events & new_events
+        if not common:
+            return (
+                "PASS",
+                (
+                    f"event set changed ({_format_event_set(old_events)}"
+                    f" → {_format_event_set(new_events)})"
+                ),
+                details,
+            )
+        compared_previous = _restrict_to_events(previous, common)
+        compared_new = _restrict_to_events(new, common)
+        prefix = "common events: "
+
+    base_n = len(compared_previous.get("fixtures", []))
+    compared_n = len(compared_new.get("fixtures", []))
     margin = max(
         config["min_count_change_abs"],
-        config["max_count_change_fraction"] * old_n,
+        config["max_count_change_fraction"] * base_n,
     )
-    delta = abs(new_n - old_n)
+    delta = abs(compared_n - base_n)
     if delta > margin:
         return (
             "FAIL",
             (
-                f"fixture count changed by {delta} ({old_n} → {new_n}) "
-                f"beyond margin {margin:g}"
+                f"{prefix}fixture count changed by {delta} "
+                f"({base_n} → {compared_n}) beyond margin {margin:g}"
             ),
             details,
         )
 
-    old_teams = team_ids(previous)
-    new_teams = team_ids(new)
+    old_teams = team_ids(compared_previous)
+    new_teams = team_ids(compared_new)
     similarity = jaccard(old_teams, new_teams)
     details["jaccard"] = similarity
     if similarity < config["min_team_jaccard"]:
         return (
             "FAIL",
             (
-                f"team set Jaccard {similarity:.3f} below minimum "
-                f"{config['min_team_jaccard']:g}"
+                f"{prefix}team set Jaccard {similarity:.3f} below "
+                f"minimum {config['min_team_jaccard']:g}"
             ),
             details,
         )
 
     return (
         "PASS",
-        f"within margins (delta {delta}, Jaccard {similarity:.3f})",
+        (
+            f"{prefix}within margins (delta {delta}, "
+            f"Jaccard {similarity:.3f})"
+        ),
         details,
     )
 
@@ -669,10 +764,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         argv: The argument list to parse; ``None`` uses ``sys.argv[1:]``.
 
     Returns:
-        An ``argparse.Namespace`` with ``version`` (``str``), ``output_dir``
-        (``str``), ``previous`` (``str``), ``config`` (``str``),
-        ``baseline_reset`` (``bool``), ``today`` (``date | None``),
-        ``summary`` (``str | None``) and ``github_output`` (``str | None``).
+        An ``argparse.Namespace`` with ``version`` (``str``),
+        ``output_dir`` (``str``), ``provenance_version`` (``str | None``;
+        ``None`` means ``version``), ``previous`` (``str``), ``config``
+        (``str``), ``baseline_reset`` (``bool``), ``today``
+        (``date | None``), ``summary`` (``str | None``),
+        ``github_output`` (``str | None``), ``tracked_events``
+        (``str | None``), ``registry_version`` (``str | None``) and
+        ``event_policy`` (``str | None``).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behaviour,
@@ -699,6 +798,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "(default: data)",
     )
     parser.add_argument(
+        "--provenance-version",
+        default=None,
+        help=(
+            "dataset version subdirectory supplying model_provenance.json "
+            "for the age line; defaults to --version"
+        ),
+    )
+    parser.add_argument(
         "--previous",
         default="",
         help="path to the previously committed predictions.json "
@@ -722,6 +829,31 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "artifact age (YYYY-MM-DD; default: the UTC date at run time)",
     )
     parser.add_argument(
+        "--tracked-events",
+        default=None,
+        help=(
+            "tracked-events registry path used to tell no-ongoing-event "
+            "gaps apart from real fixture drops; requires "
+            "--registry-version"
+        ),
+    )
+    parser.add_argument(
+        "--registry-version",
+        default=None,
+        help=(
+            "event_discovery policy version key selecting tracked events; "
+            "requires --tracked-events"
+        ),
+    )
+    parser.add_argument(
+        "--event-policy",
+        default=None,
+        help=(
+            "event discovery policy JSON used with --tracked-events "
+            "(default: event_discovery.json)"
+        ),
+    )
+    parser.add_argument(
         "--summary",
         default=None,
         help="optional file to append a markdown summary block to "
@@ -733,7 +865,45 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="optional file to append status= and reason= lines to "
         "(the $GITHUB_OUTPUT contract)",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if (
+        args.tracked_events is not None
+        or args.registry_version is not None
+        or args.event_policy is not None
+    ) and not (
+        args.tracked_events is not None
+        and args.registry_version is not None
+    ):
+        parser.error(
+            "--tracked-events and --registry-version must be given "
+            "together (with optional --event-policy)"
+        )
+    return args
+
+
+def _no_ongoing_event(
+    registry_path: str, policy_path: str, version: str
+) -> bool:
+    """Return whether no selected tracked event is ongoing.
+
+    Args:
+        registry_path: Path to the tracked-events registry JSON.
+        policy_path: Path to the event discovery policy JSON.
+        version: The policy version key used to select events.
+
+    Returns:
+        ``True`` when none of the selected events has status
+        ``"ongoing"``.
+
+    Raises:
+        er.EventRegistryError: If the registry or policy is invalid or
+            the version is unknown (propagated from
+            :mod:`drivers.event_registry`).
+    """
+    policy = er.load_policy(policy_path)
+    registry = er.load_registry(registry_path)
+    selected = er.select_events(registry, policy, version)
+    return not any(event.status == "ongoing" for event in selected)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -741,9 +911,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Loads the config (exit 2 on error), reads the new artifact (exit 2
     on missing/unparseable), loads the previous artifact tolerantly,
-    classifies the delta, prints one ``artifact-delta:`` status line on
-    stdout, appends the summary/age line and GitHub-output lines when
-    asked, and returns 0/1/2 per the module docstring.
+    classifies the delta, and when a drop to zero would ALERT with
+    ``--tracked-events/--registry-version`` it loads the registry
+    (invalid registry exits 2) and turns the status to QUIET when no
+    selected event is ongoing. It prints one ``artifact-delta:`` status
+    line on stdout, appends the summary/age line (provenance from
+    ``--provenance-version``) and GitHub-output lines when asked, and
+    returns 0/1/2 per the module docstring.
 
     Args:
         argv: The argument list; ``None`` uses ``sys.argv[1:]``.
@@ -790,12 +964,44 @@ def main(argv: Sequence[str] | None = None) -> int:
     status, reason, details = classify(
         new, previous, config, args.baseline_reset, today
     )
+    if (
+        status == "ALERT"
+        and details["new_n"] == 0
+        and details["old_n"] > 0
+        and args.tracked_events is not None
+    ):
+        policy_path = (
+            args.event_policy
+            if args.event_policy is not None
+            else str(er.DEFAULT_POLICY_PATH)
+        )
+        try:
+            quiet = _no_ongoing_event(
+                args.tracked_events, policy_path, args.registry_version
+            )
+        except er.EventRegistryError as exc:
+            print(
+                f"artifact-delta: ERROR — invalid config: {exc}",
+                file=sys.stderr,
+            )
+            return _ERROR_EXIT
+        if quiet:
+            status = "QUIET"
+            reason = (
+                "zero fixtures with no ongoing tracked event "
+                f"(was {details['old_n']})"
+            )
     reason = _sanitize_reason(reason)
 
     print(f"artifact-delta: {status} — {reason}")
 
+    provenance_version = (
+        args.provenance_version
+        if args.provenance_version is not None
+        else args.version
+    )
     provenance_path = (
-        Path(args.output_dir) / args.version / _PROVENANCE_FILENAME
+        Path(args.output_dir) / provenance_version / _PROVENANCE_FILENAME
     )
     age_line = fitted_age_line(provenance_path, today)
 

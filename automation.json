@@ -3,11 +3,15 @@
     "max_count_change_fraction": 0.6,
     "min_count_change_abs": 4,
     "min_team_jaccard": 0.2,
-    "off_season_windows": []
+    "off_season_windows": [],
+    "compare_common_events": true
   },
   "event_window": {
     "enabled": true,
     "cron_interval_hours": 6,
     "lead_hours": 6
+  },
+  "map_pool_drift": {
+    "ignore_through": "2026-08-23"
   }
 }

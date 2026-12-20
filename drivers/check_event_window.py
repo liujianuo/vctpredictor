@@ -157,8 +157,10 @@ def load_config(path: str) -> dict:
     Reads ``path``, parses it as JSON, then validates the top-level
     ``event_window`` section so a malformed config fails the run loudly
     (exit 1) instead of silently mis-gating. The unrelated
-    ``artifact_delta`` top-level section is accepted but not validated
-    here — :mod:`drivers.check_artifact_delta` owns it.
+    ``artifact_delta`` and ``map_pool_drift`` top-level sections are
+    accepted but not validated here —
+    :mod:`drivers.check_artifact_delta` and
+    :mod:`drivers.check_map_pool_drift` own them.
 
     Args:
         path: Path to the automation config JSON file.
@@ -184,7 +186,9 @@ def load_config(path: str) -> dict:
             f"automation config root must be an object, got "
             f"{type(raw).__name__}"
         )
-    unknown_top = set(raw) - {"artifact_delta", "event_window"}
+    unknown_top = set(raw) - {
+        "artifact_delta", "event_window", "map_pool_drift",
+    }
     if unknown_top:
         raise ValueError(
             f"unknown top-level config key(s): {sorted(unknown_top)}"

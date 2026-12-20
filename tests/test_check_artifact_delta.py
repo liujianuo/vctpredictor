@@ -575,3 +575,358 @@ def test_shipped_automation_config_loads():
     assert config["min_count_change_abs"] == 4
     assert config["min_team_jaccard"] == 0.2
     assert config["off_season_windows"] == []
+
+
+def _event_artifact(entries):
+    """Build a schema-valid artifact with explicit events.
+
+    Args:
+        entries: A list of ``(event, team_a_id, team_b_id)`` tuples.
+
+    Returns:
+        An artifact dict with one fixture per entry, each carrying the
+        given ``event`` string.
+
+    Raises:
+        Nothing expected.
+    """
+    artifact = _make_artifact(
+        [(a, b) for _, a, b in entries]
+    )
+    for fixture, (event, _, _) in zip(artifact["fixtures"], entries):
+        fixture["event"] = event
+    return artifact
+
+
+def _write_registry(tmp_path, statuses, version="v1"):
+    """Write a small event registry and return the paths.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        statuses: A list of status strings (one event each).
+        version: The policy version key to select (default ``"v1"``,
+            which selects EMEA events from the shipped policy).
+
+    Returns:
+        A ``(registry_path, policy_path)`` tuple.
+
+    Raises:
+        OSError: If a file cannot be written.
+    """
+    registry = {
+        "schema_version": 1,
+        "events": [
+            {
+                "id": 100 + i,
+                "slug": f"event-{100 + i}",
+                "name": f"Event {100 + i}",
+                "region": "emea",
+                "kind": "regional",
+                "season": 2027,
+                "status": status,
+                "source": "discovered",
+            }
+            for i, status in enumerate(statuses)
+        ],
+    }
+    registry_path = tmp_path / "tracked.json"
+    registry_path.write_text(json.dumps(registry) + "\n", encoding="utf-8")
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        SHIPPED_CONFIG.with_name("event_discovery.json").read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    return registry_path, policy_path
+
+
+def test_compare_common_events_disjoint_events_pass(tmp_path, capsys):
+    # Disjoint events with compare_common_events on -> PASS.
+    old = _event_artifact([("Event A", "a", "b"), ("Event A", "c", "d")])
+    new = _event_artifact([("Event B", "x", "y"), ("Event B", "z", "w")])
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    _write_new(tmp_path, new)
+    config = _write_config(
+        tmp_path,
+        {
+            "artifact_delta": {
+                "min_count_change_abs": 4,
+                "compare_common_events": True,
+            }
+        },
+    )
+    code, out, _ = _run_main(
+        capsys,
+        _base_args(tmp_path)
+        + ["--previous", str(prev_path), "--config", str(config)],
+    )
+    assert code == 0
+    assert "artifact-delta: PASS" in out
+    assert "event set changed (Event A → Event B)" in out
+
+
+def test_compare_common_events_count_rule_uses_common_subset(
+    tmp_path, capsys
+):
+    # A big jump in Event A fails on the common-event subset even though
+    # an event transition keeps the full count inside the margin.
+    old = _event_artifact(
+        [("Event A", "a", "b"), ("Event A", "c", "d"),
+         ("Event A", "e", "f"), ("Event A", "g", "h"),
+         ("Event B", "i", "j"), ("Event B", "k", "l")]
+    )
+    new = _event_artifact(
+        [("Event A", "a", "b"), ("Event A", "c", "d"),
+         ("Event A", "e", "f"), ("Event A", "g", "h"),
+         ("Event A", "m", "n"), ("Event A", "o", "p"),
+         ("Event A", "q", "r"), ("Event A", "s", "t"),
+         ("Event A", "u", "v"), ("Event C", "x", "y")]
+    )
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    _write_new(tmp_path, new)
+    config = _write_config(
+        tmp_path,
+        {
+            "artifact_delta": {
+                "min_count_change_abs": 4,
+                "min_team_jaccard": 0.0,
+                "compare_common_events": True,
+            }
+        },
+    )
+    code, out, _ = _run_main(
+        capsys,
+        _base_args(tmp_path)
+        + ["--previous", str(prev_path), "--config", str(config)],
+    )
+    assert code == 1
+    assert "artifact-delta: FAIL" in out
+    assert "common events: fixture count changed by 5" in out
+
+
+def test_compare_common_events_jaccard_uses_common_subset(
+    tmp_path, capsys
+):
+    # Team churn in Event A fails on the restricted team set.
+    old = _event_artifact(
+        [("Event A", "a", "b"), ("Event A", "c", "d"),
+         ("Event A", "e", "f"), ("Event A", "g", "h"),
+         ("Event B", "i", "j")]
+    )
+    new = _event_artifact(
+        [("Event A", "a", "b"), ("Event A", "x", "y"),
+         ("Event A", "z", "w"), ("Event A", "p", "q"),
+         ("Event C", "i", "j")]
+    )
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    _write_new(tmp_path, new)
+    config = _write_config(
+        tmp_path,
+        {
+            "artifact_delta": {
+                "min_team_jaccard": 0.2,
+                "compare_common_events": True,
+            }
+        },
+    )
+    code, out, _ = _run_main(
+        capsys,
+        _base_args(tmp_path)
+        + ["--previous", str(prev_path), "--config", str(config)],
+    )
+    assert code == 1
+    assert "artifact-delta: FAIL" in out
+    assert "common events: team set Jaccard" in out
+
+
+def test_compare_common_events_off_gives_todays_result(tmp_path, capsys):
+    # With compare_common_events false, disjoint events still run the
+    # old full-artifact rules (here the team Jaccard fails).
+    old = _event_artifact([("Event A", "a", "b"), ("Event A", "c", "d")])
+    new = _event_artifact([("Event B", "x", "y"), ("Event B", "z", "w")])
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    _write_new(tmp_path, new)
+    config = _write_config(
+        tmp_path,
+        {"artifact_delta": {"compare_common_events": False}},
+    )
+    code, out, _ = _run_main(
+        capsys,
+        _base_args(tmp_path)
+        + ["--previous", str(prev_path), "--config", str(config)],
+    )
+    assert code == 1
+    assert "artifact-delta: FAIL" in out
+    assert "team set Jaccard" in out
+
+
+def test_compare_common_events_must_be_bool(tmp_path):
+    # A non-bool compare_common_events is a TypeError config error.
+    config = _write_config(
+        tmp_path,
+        {"artifact_delta": {"compare_common_events": "yes"}},
+    )
+    with pytest.raises(TypeError):
+        check_artifact_delta.load_config(str(config))
+
+
+def test_drop_to_zero_no_ongoing_tracked_event_is_quiet(
+    tmp_path, capsys
+):
+    # >0 -> 0 with no ongoing selected event is QUIET.
+    old = _make_artifact([("a", "b"), ("c", "d")])
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    _write_new(tmp_path, _make_artifact([]))
+    registry, policy = _write_registry(tmp_path, ["completed", "upcoming"])
+    code, out, _ = _run_main(
+        capsys,
+        _base_args(tmp_path)
+        + [
+            "--previous", str(prev_path),
+            "--tracked-events", str(registry),
+            "--registry-version", "v1",
+            "--event-policy", str(policy),
+        ],
+    )
+    assert code == 0
+    assert "artifact-delta: QUIET" in out
+    assert "zero fixtures with no ongoing tracked event (was 2)" in out
+
+
+def test_drop_to_zero_ongoing_tracked_event_still_alerts(
+    tmp_path, capsys
+):
+    # >0 -> 0 with an ongoing selected event still ALERTs.
+    old = _make_artifact([("a", "b"), ("c", "d")])
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    _write_new(tmp_path, _make_artifact([]))
+    registry, policy = _write_registry(tmp_path, ["completed", "ongoing"])
+    code, out, _ = _run_main(
+        capsys,
+        _base_args(tmp_path)
+        + [
+            "--previous", str(prev_path),
+            "--tracked-events", str(registry),
+            "--registry-version", "v1",
+            "--event-policy", str(policy),
+        ],
+    )
+    assert code == 0
+    assert "artifact-delta: ALERT" in out
+
+
+def test_drop_to_zero_off_season_window_still_wins(tmp_path, capsys):
+    # An off-season window wins even when a tracked event is ongoing.
+    old = _make_artifact([("a", "b"), ("c", "d")])
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    _write_new(tmp_path, _make_artifact([]))
+    registry, policy = _write_registry(tmp_path, ["ongoing"])
+    config = _write_config(
+        tmp_path,
+        {
+            "artifact_delta": {
+                "off_season_windows": [
+                    {"start": "2026-09-10", "end": "2026-09-20"}
+                ]
+            }
+        },
+    )
+    code, out, _ = _run_main(
+        capsys,
+        _base_args(tmp_path)
+        + [
+            "--previous", str(prev_path),
+            "--config", str(config),
+            "--today", "2026-09-15",
+            "--tracked-events", str(registry),
+            "--registry-version", "v1",
+            "--event-policy", str(policy),
+        ],
+    )
+    assert code == 0
+    assert "artifact-delta: QUIET" in out
+    assert "off-season window" in out
+
+
+def test_drop_to_zero_invalid_registry_exits_2(tmp_path, capsys):
+    # A malformed registry is a config error (exit 2).
+    old = _make_artifact([("a", "b"), ("c", "d")])
+    prev_path = tmp_path / "prev.json"
+    prev_path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    _write_new(tmp_path, _make_artifact([]))
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    code, out, err = _run_main(
+        capsys,
+        _base_args(tmp_path)
+        + [
+            "--previous", str(prev_path),
+            "--tracked-events", str(bad),
+            "--registry-version", "v1",
+        ],
+    )
+    assert code == 2
+    assert out == ""
+    assert "invalid config" in err
+
+
+def test_tracked_events_flags_require_each_other(tmp_path):
+    # --tracked-events without --registry-version is a usage error.
+    with pytest.raises(SystemExit):
+        check_artifact_delta.parse_args(
+            ["--tracked-events", "tracked.json"]
+        )
+    with pytest.raises(SystemExit):
+        check_artifact_delta.parse_args(["--registry-version", "v1"])
+    with pytest.raises(SystemExit):
+        check_artifact_delta.parse_args(["--event-policy", "policy.json"])
+
+
+def test_provenance_version_used_for_age_line(tmp_path, capsys):
+    # --provenance-version picks model_provenance.json from that dir.
+    _write_new(tmp_path, _make_artifact([("a", "b")]))
+    _write_provenance(
+        tmp_path,
+        {"git_sha": "abcdef1234567890", "trained_at": "2026-09-05T00:00:00"},
+        version="world",
+    )
+    summary = tmp_path / "summary.md"
+    code, _, _ = _run_main(
+        capsys,
+        _base_args(tmp_path)
+        + [
+            "--provenance-version", "world",
+            "--summary", str(summary),
+            "--today", "2026-09-15",
+        ],
+    )
+    assert code == 0
+    text = summary.read_text(encoding="utf-8")
+    assert "age 10 days" in text
+
+
+def test_map_pool_drift_top_level_key_accepted(tmp_path):
+    # The loader ignores the map_pool_drift section it does not own.
+    config = _write_config(
+        tmp_path,
+        {
+            "artifact_delta": {},
+            "map_pool_drift": {"ignore_through": "2026-08-23"},
+        },
+    )
+    loaded = check_artifact_delta.load_config(str(config))
+    assert loaded["compare_common_events"] is False
+
+
+def test_shipped_config_compare_common_events_true():
+    # The shipped automation.json opts into common-event comparison.
+    config = check_artifact_delta.load_config(str(SHIPPED_CONFIG))
+    assert config["compare_common_events"] is True
