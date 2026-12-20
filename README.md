@@ -1899,6 +1899,19 @@ default. `fixtures.example.json` documents the fixture-file shape. The
 scrape-fixtures-then-export pair above is the tail of
 `scripts/pipeline.sh refresh` (see §14.7).
 
+`--site-version S` (additive, default `--version`) splits the export paths:
+the output `predictions.json`, the `forecast_log.jsonl` and
+`results_archive.json` reads come from `data/<S>/`, while the `Predictor`,
+all tables, `model_provenance.json`, `metrics_summary.json`, the default
+fixtures path and `dataset_version` stay on `--version`. `data/v1/` is the
+site directory (a historical name) and the live export is
+`--version world --site-version v1`; `predictions.json.dataset_version` is
+`"world"` and `model_version` comes from
+`data/world/model_provenance.json`. For a model-form version (a
+`model_form.json` sidecar) the null-interval count is logged at INFO with
+"model-form version: bootstrap intervals are not produced" instead of the
+v1 WARNING naming `train_bootstrap_replicates.py`.
+
 `--team-a`/`--team-b` are vlr.gg **page ids**; the predictor maps each to
 its identity feature key at the as-of date (same-date side, else the
 latest strictly-before side, else the id unchanged). A teardown that
@@ -1952,7 +1965,8 @@ dropped from the upcoming loop (and is not counted as attempted).
 
 ```bash
 python -m drivers.scrape_fixtures \
-    [--event-url URL ...] [--output-dir data] [--version v1] [--out PATH]
+    [--event-url URL ...] [--output-dir data] [--version v1] \
+    [--select-version NAME] [--out PATH]
 ```
 
 Resolves the scheduled (not yet played) matches for the configured
@@ -1960,7 +1974,12 @@ Resolves the scheduled (not yet played) matches for the configured
 or for the registry-selected events with
 `--tracked-events tracked_events.json --event-policy PATH` (the refresh
 default; see §14.8a), and writes them to
-`data/<version>/upcoming_fixtures.json`:
+`data/<version>/upcoming_fixtures.json`. `--select-version NAME` (additive,
+default `--version`) picks the policy version key used only for
+`select_events`; the output path still follows `--version`. The live tail
+runs `--version world --select-version site`, so fixture scope follows
+`event_discovery.json` `versions.site` while the file lands under
+`data/world/`.
 
 ```json
 {"fixtures": [{"match_id": "...", "event": "...", "scheduled_at": "...",
@@ -2193,6 +2212,17 @@ Contract and options:
 - `--config-events` (refresh/retrain/daily only; usage error `64` with
   `report`) uses the legacy `config.json` `event_urls`/`fixture_event_urls`
   path instead of the event registry and skips discovery.
+- `--all-region` selects the world chain for `daily` and `refresh`.
+  `daily --all-region` without `--site-version` is the P37 shadow chain
+  (15/8/14 steps, no live tail). `daily --all-region --site-version S`
+  appends the three-step live tail (18/11/17 steps);
+  `refresh --all-region --site-version S` runs the 10-step world head plus
+  live tail. `refresh --all-region` without `--site-version`, any
+  `--site-version` without `--all-region`, and `retrain`/`report` with
+  `--all-region` exit `64`. `--site-version S` is validated like
+  `--version` and threads the site directory to `export_predictions
+  --site-version S` and `append_forecast_log --version S` (the fixture
+  scrape uses `--select-version site`).
 - `PYTHON=` overrides the interpreter (`python` by default).
 - Exit codes: `0` success, `64` usage error, otherwise the failing driver's own
   code (including `2` for robots fetch failure or invalid event
@@ -2398,6 +2428,14 @@ off-season window still wins.
 Exit `0` means the artifact is acceptable (commit + continue); `1` means `FAIL`
 (no commit); `2` means a usage/config/unreadable-new-artifact error.
 
+The delta driver's additional flags are additive and default off:
+`--provenance-version V` (default `--version`) picks the
+`model_provenance.json` for the age line; `--tracked-events PATH
+--registry-version NAME [--event-policy PATH]` (all-or-none group) enables
+the no-ongoing-event `QUIET` rule above and exits `2` on an invalid
+registry/policy. `drivers/check_event_window.py`'s strict loader accepts the
+`map_pool_drift` top-level key without validating it.
+
 The driver prints one `artifact-delta: <STATUS> — <reason>` line and appends a
 markdown block to the job summary, including the **fitted-artifact age line** —
 `Fitted artifacts: trained <date>, git <sha12>, age N days` — read from
@@ -2536,12 +2574,13 @@ first). `/vct-{season}` is allowed by vlr.gg's robots.txt.
 - `pinned`: events copied into every registry regardless of discovery. The
   two 2026 EMEA events (`2863`, `2976`) are pinned so a cold CI cache can
   still rebuild v1.
-- `versions`: per-version region selection. `{"v1": {"regions": ["emea"]}}`
-  means the v1 refresh scrapes only EMEA events; other regions and
-  Masters/Champions are recorded for P37 but not scraped for v1. On bootstrap
-  the v1 completed-scrape URL set equals the legacy `config.json`
-  `event_urls` exactly, so v1 data and `predictions.json` stay byte-identical
-  until 2027 EMEA matches complete.
+- `versions`: per-version region selection. `v1` selects `["emea"]`,
+  `world` selects all four leagues plus `international`, and `site` (the
+  fixture-scope policy key used by `scrape_fixtures --select-version site`)
+  defaults to the same five regions; `site` must be a subset of `world`.
+  Other regions and Masters/Champions are recorded in the registry for all
+  versions even when not scraped. On bootstrap the v1 completed-scrape URL
+  set equals the legacy `config.json` `event_urls` exactly.
 
 **Registry semantics (`tracked_events.json`).** Bot-written and committed by
 the refresh workflow, so git history shows when each event started being
@@ -2567,8 +2606,10 @@ recorded hub page and makes no HTTP requests.
 tracked_events.json --tracked-version v1` scrapes
 `completed_scrape_urls(select_events(..., "v1"))` (events not `upcoming`);
 `drivers/scrape_fixtures.py --tracked-events tracked_events.json` uses
-`fixture_scrape_urls` for its existing `--version` (events not `completed`).
-`--event-policy PATH` overrides the policy path. `scripts/pipeline.sh
+`fixture_scrape_urls` for its existing `--version` (events not `completed`);
+`--select-version site` selects by the `site` policy key while the output
+path still follows `--version`. `--event-policy PATH` overrides the policy
+path. `scripts/pipeline.sh
 --config-events` restores the legacy config-driven chains (no discovery step,
 no registry flags; 8/15/18 steps), and plain `scrape`/`scrape_fixtures` with
 no `--tracked-events` keep reading the legacy `config.json` `event_urls` and
