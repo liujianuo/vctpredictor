@@ -2244,8 +2244,11 @@ after a retrain and re-evaluation:
 2. `scripts/pipeline.sh report`
 3. commit `data/v1/metrics_summary.json`
 
-Until that file is committed, every export ships `metrics: {}` and logs a
-WARNING (see §14.5).
+This runbook produces v1 metrics, which the live site does not read: the
+live export reads `data/world/metrics_summary.json` (see §14.8). Publishing
+world held-out metrics is a later milestone (P38 U10). Until that file is
+committed for the predicting dataset, every export ships `metrics: {}` and
+logs a WARNING (see §14.5).
 
 ### 14.8 Scheduled refresh workflow — live all-region job
 
