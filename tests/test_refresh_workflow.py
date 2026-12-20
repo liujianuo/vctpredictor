@@ -494,9 +494,10 @@ def test_master_ref_if_is_on_gate_job():
 
 def test_concurrency_is_inside_refresh_job():
     # concurrency moved to the refresh job so no-op gate runs never queue
-    # behind a long refresh (D2).
+    # behind a long refresh (D2); the world-retrain job has its own
+    # refresh-world group.
     text = _load()
-    assert text.count("concurrency:") == 1
+    assert text.count("concurrency:") == 2
     lines = text.splitlines()
     refresh_idx = next(
         i for i, l in enumerate(lines) if l.strip() == "refresh:"
@@ -506,6 +507,8 @@ def test_concurrency_is_inside_refresh_job():
     )
     assert refresh_idx < concurrency_idx
     assert "cancel-in-progress: false" in text
+    assert "group: refresh-predictions" in text
+    assert "group: refresh-world" in text
 
 
 def test_close_recovered_has_expected_conditions():
@@ -547,8 +550,9 @@ def test_every_gh_step_declares_gh_token():
         if invokes_gh:
             gh_steps += 1
             assert "GH_TOKEN:" in block
-    # The gate decide step plus the four notify/close steps.
-    assert gh_steps == 5
+    # The gate decide step plus the four v1 notify/close steps and the
+    # three world notify/close steps.
+    assert gh_steps == 8
 
 
 def test_no_python311_only_datetime_utc_imports():
@@ -637,3 +641,140 @@ def test_results_archive_not_gitignored():
         check=False,
     )
     assert archive.returncode == 1
+
+
+# --------------------------------------------------------------------------
+# world-retrain shadow job (P37)
+# --------------------------------------------------------------------------
+
+
+def _job_block(text, job_name):
+    """Return one top-level job's YAML text block.
+
+    Args:
+        text: The workflow file text.
+        job_name: The job key under ``jobs:`` (e.g. ``world-retrain``).
+
+    Returns:
+        The job's lines joined with newlines, ending before the next
+        two-space-indented job key or the end of the file.
+
+    Raises:
+        StopIteration: If the job does not exist.
+    """
+    lines = text.splitlines()
+    start = next(
+        i for i, line in enumerate(lines)
+        if line == f"  {job_name}:"
+    )
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        line = lines[j]
+        if line.startswith("  ") and not line.startswith("    ") \
+                and line.strip().endswith(":"):
+            end = j
+            break
+    return "\n".join(lines[start:end])
+
+
+def test_world_retrain_job_structure():
+    # The world-retrain job is serialised after gate+refresh, only on
+    # daily-retrain, with its own timeout and concurrency group.
+    text = _load()
+    block = _job_block(text, "world-retrain")
+    assert "needs: [gate, refresh]" in block
+    assert "!cancelled()" in block
+    assert "needs.gate.outputs.trigger == 'daily-retrain'" in block
+    assert "timeout-minutes: 300" in block
+    assert "group: refresh-world" in block
+    assert "cancel-in-progress: false" in block
+    assert "ref: master" in block
+    assert "WORLD_VERSION: world" in block
+
+
+def test_world_retrain_cache_seeding():
+    # The world cache uses vlr-world-cache- and seeds from the v1 cache
+    # read-only on a miss.
+    text = _load()
+    block = _job_block(text, "world-retrain")
+    assert "cache/vlr_cache_world.sqlite3" in block
+    assert "key: vlr-world-cache-${{ github.run_id }}" in block
+    assert "restore-keys: vlr-world-cache-" in block
+    assert "actions/cache/restore@v5" in block
+    assert "key: vlr-cache-seed-${{ github.run_id }}" in block
+    assert "restore-keys: vlr-cache-" in block
+    assert (
+        "cp -- cache/vlr_cache.sqlite3 cache/vlr_cache_world.sqlite3"
+        in block
+    )
+    assert "rm -f -- cache/vlr_cache.sqlite3" in block
+    assert (
+        "if: always() && hashFiles('cache/vlr_cache_world.sqlite3')"
+        in block
+    )
+
+
+def test_world_retrain_pipeline_invocation():
+    # The world pipeline runs daily --all-region with WORLD_VERSION.
+    text = _load()
+    block = _job_block(text, "world-retrain")
+    assert (
+        'scripts/pipeline.sh daily --all-region --version "$WORLD_VERSION"'
+        in block
+    )
+    assert "world_force_promote" in block
+    assert "--force-promote" in block
+
+
+def test_world_guard_allowlist_and_commit_messages():
+    # The guard allows exactly the 8 shadow model files plus the
+    # registry; the commit checks out tracked_events.json and never
+    # stages it, and uses the world-retrain commit messages.
+    text = _load()
+    block = _step_block_by_id(text, "world-tracked-guard")
+    for name in (
+        "ordinal_logit_model.json",
+        "temperature_scaling_model.json",
+        "model_form.json",
+        "conditional_logit_ban_model.json",
+        "conditional_logit_pick_model.json",
+        "model_provenance.json",
+        "training_set.json",
+        "promotion_rejected.json",
+    ):
+        assert f'data/${{WORLD_VERSION}}/{name}' in block
+    assert "tracked_events.json" in block
+    commit = _step_block_by_id(text, "world-commit")
+    assert "git checkout -- tracked_events.json" in commit
+    assert "git add tracked_events.json" not in commit
+    assert "git add -A -- \"$rejected_path\"" in commit
+    assert "world-retrain: models ${trained_at}" in commit
+    assert "world-retrain-rejected: ${iso_now}" in commit
+    assert "git pull --rebase origin master" in commit
+    assert "git push origin HEAD:master" in commit
+
+
+def test_world_notify_labels_and_force_promote_input():
+    # World notifications use their own labels and close recovered
+    # issues; gate handles world_force_promote.
+    text = _load()
+    failure = _step_block_by_id(text, "world-notify-failure")
+    assert "world-retrain-failure" in failure
+    assert "GH_TOKEN:" in failure
+    rejected = _step_block_by_id(text, "world-notify-rejected")
+    assert "world-promotion-rejected" in rejected
+    assert "world_force_promote=true" in rejected
+    closed = _step_block_by_id(text, "world-close-recovered")
+    assert "continue-on-error: true" in closed
+    assert "world-retrain-failure" in closed
+    assert "world_force_promote" in text
+    lines = text.splitlines()
+    idx = next(
+        i for i, line in enumerate(lines)
+        if line.strip() == "world_force_promote:"
+    )
+    following = "\n".join(lines[idx:idx + 5])
+    assert "type: boolean" in following
+    assert "default: false" in following
+    decide = _step_block_by_id(text, "decide")
+    assert "WORLD_FORCE_PROMOTE_INPUT" in decide
