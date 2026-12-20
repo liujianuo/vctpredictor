@@ -23,7 +23,8 @@ Exit codes:
 - ``2`` — the robots.txt fetch failed, so the run aborted before any
   event was touched: scraping without knowing the rules is a hard
   stop (description.txt's scraping-etiquette row lists robots.txt as a
-  requirement, not a suggestion).
+  requirement, not a suggestion); or a ``--tracked-events`` run found
+  an invalid event registry/policy, in which case nothing was fetched.
 - ``3`` — no event failed, but at least one event (or individual
   match page) was disallowed by robots.txt: a policy stop for those
   URLs, deliberately distinct from ``1`` so automation retrying on
@@ -45,8 +46,9 @@ import argparse
 import logging
 import math
 import sys
-from typing import List, Optional, Sequence
+from collections.abc import Sequence
 
+from drivers import event_registry as er
 from scraper import vlr
 from utils import config
 
@@ -120,7 +122,7 @@ def _parse_delay(value: str) -> float:
     return delay
 
 
-def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse the scrape.py command line.
 
     Args:
@@ -198,11 +200,49 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             f"(default {vlr.POLITE_DELAY_SECONDS}; minimum 1.0)"
         ),
     )
+    parser.add_argument(
+        "--tracked-events",
+        default=None,
+        help=(
+            "scrape the completed-match URLs of the tracked-events "
+            "registry at this path, selected for --tracked-version"
+        ),
+    )
+    parser.add_argument(
+        "--tracked-version",
+        default=None,
+        help=(
+            "dataset version whose region selection is used with "
+            "--tracked-events (required together with it)"
+        ),
+    )
+    parser.add_argument(
+        "--event-policy",
+        default=str(er.DEFAULT_POLICY_PATH),
+        help=(
+            "event discovery policy JSON used with --tracked-events "
+            f"(default: {er.DEFAULT_POLICY_PATH})"
+        ),
+    )
     args = parser.parse_args(argv)
     if args.event_ids and args.scope is None:
         parser.error("--event-id requires --scope")
     if args.scope is not None and args.include_history:
         parser.error("--scope and --include-history are mutually exclusive")
+    if (args.tracked_events is None) != (args.tracked_version is None):
+        parser.error(
+            "--tracked-events and --tracked-version must be used "
+            "together"
+        )
+    if args.tracked_events is not None and args.scope is not None:
+        parser.error(
+            "--tracked-events and --scope are mutually exclusive"
+        )
+    if args.tracked_events is not None and args.include_history:
+        parser.error(
+            "--tracked-events and --include-history are mutually "
+            "exclusive"
+        )
     return args
 
 
@@ -302,7 +342,7 @@ def _build_summary(
     return "; ".join(parts)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Run the scrape driver end to end.
 
     Logging is configured first so ``scraper.vlr``'s existing warning
@@ -346,13 +386,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             URLs (optionally filtered by ``--event-id``) are scraped
             with ``db_path=scope.cache_db`` and ``delay_seconds`` set
             to ``--delay``; default mode never reads ``event_scopes``
-            and forwards no ``db_path``.
+            and forwards no ``db_path``. When ``--tracked-events`` is
+            passed (with ``--tracked-version``), the registry and
+            policy are loaded first; an ``EventRegistryError`` logs and
+            returns ``2`` before any HTTP, and an empty selected URL
+            list logs a WARNING and returns ``0``; otherwise the URL
+            list is ``completed_scrape_urls`` of the version-selected
+            events.
 
     Returns:
-        ``0`` if every configured event succeeded; ``1`` if at least
+        ``0`` if every configured event succeeded (or ``--tracked-events``
+        selected no URLs to scrape); ``1`` if at least
         one event — or individual match page — failed with a fetch or
         parse error (a retryable condition); ``2`` if the robots.txt
-        fetch itself failed, in which case nothing was scraped; ``3``
+        fetch itself failed, in which case nothing was scraped, or if
+        ``--tracked-events`` found an invalid registry/policy; ``3``
         if no event failed but at least one event — or individual match
         page — was disallowed by robots.txt (a policy stop, deliberately
         distinct from ``1`` so automation retrying on ``1`` never
@@ -377,6 +425,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    tracked_urls: tuple[str, ...] | None = None
+    if args.tracked_events is not None:
+        try:
+            policy = er.load_policy(args.event_policy)
+            registry = er.load_registry(args.tracked_events)
+            selected = er.select_events(
+                registry, policy, args.tracked_version
+            )
+        except er.EventRegistryError as exc:
+            logger.error(
+                "aborting: invalid event registry or policy (%s); "
+                "nothing scraped",
+                exc,
+            )
+            return 2
+        tracked_urls = er.completed_scrape_urls(selected)
+        if not tracked_urls:
+            logger.warning(
+                "no tracked events to scrape for version %s; "
+                "nothing scraped",
+                args.tracked_version,
+            )
+            return 0
 
     scope = None
     if args.scope is not None:
@@ -428,7 +500,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 2
 
-    if scope is not None:
+    if tracked_urls is not None:
+        event_urls = tracked_urls
+    elif scope is not None:
         selected_events = scope.events
         if args.event_ids:
             wanted = set(args.event_ids)
@@ -451,8 +525,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         extra_kwargs["delay_seconds"] = args.delay
     elif args.delay != default_delay:
         extra_kwargs["delay_seconds"] = args.delay
-    failed_urls: List[str] = []
-    disallowed_urls: List[str] = []
+    failed_urls: list[str] = []
+    disallowed_urls: list[str] = []
     # Match URLs skipped by the per-match robots gate inside
     # get_matches_from_event. Collected here so a run whose event pages
     # pass the gate but whose match pages are disallowed (e.g. robots

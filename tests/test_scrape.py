@@ -6,6 +6,7 @@ are all monkeypatched, mirroring the tests/test_config.py pattern of
 testing a root-level module.
 """
 
+import json
 import logging
 from pathlib import Path
 from urllib.robotparser import RobotFileParser
@@ -824,3 +825,193 @@ def test_main_robots_block_returns_5_and_scrapes_nothing(
     assert calls == []
     assert "stopping immediately" in caplog.text
     assert "nothing scraped" in caplog.text
+
+
+# --------------------------------------------------------------------------
+# tracked-events mode (P36)
+# --------------------------------------------------------------------------
+
+
+def _tracked_event(event_id, slug, *, region="emea", status="completed"):
+    """Build one registry event dict for tracked-mode tests.
+
+    Args:
+        event_id: The numeric event id.
+        slug: The event URL slug.
+        region: The event region.
+        status: The event status string or ``None``.
+
+    Returns:
+        A registry event JSON object.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "id": event_id,
+        "slug": slug,
+        "name": f"Event {event_id}",
+        "region": region,
+        "kind": "regional",
+        "season": 2077,
+        "status": status,
+        "source": "discovered",
+    }
+
+
+def _write_tracked_fixtures(tmp_path, events):
+    """Write a tmp policy copy and a tmp registry with ``events``.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        events: Sequence of registry event dicts, written in order.
+
+    Returns:
+        A ``(policy_path, registry_path)`` tuple.
+
+    Raises:
+        Nothing expected; propagates file-write errors.
+    """
+    policy_src = Path(__file__).resolve().parents[1] / "event_discovery.json"
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        policy_src.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    registry_path = tmp_path / "tracked.json"
+    registry_path.write_text(
+        json.dumps({"schema_version": 1, "events": list(events)}),
+        encoding="utf-8",
+    )
+    return policy_path, registry_path
+
+
+def test_main_tracked_events_scrapes_expected_urls_in_order(
+    monkeypatch, caplog, tmp_path
+):
+    # Tracked mode scrapes exactly the completed URLs of the v1-selected
+    # events, preserving registry order.
+    caplog.set_level(logging.INFO)
+    policy_path, registry_path = _write_tracked_fixtures(
+        tmp_path,
+        [
+            _tracked_event(103, "vct-2077-emea-second"),
+            _tracked_event(104, "vct-2077-intl", region="international"),
+            _tracked_event(101, "vct-2077-emea-first"),
+            _tracked_event(102, "vct-2077-emea-upcoming", status="upcoming"),
+        ],
+    )
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    calls = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _FakeScraper(calls)
+    )
+    code = scrape.main(
+        [
+            "--tracked-events",
+            str(registry_path),
+            "--tracked-version",
+            "v1",
+            "--event-policy",
+            str(policy_path),
+        ]
+    )
+    assert code == 0
+    expected = [
+        (
+            "https://www.vlr.gg/event/matches/103/"
+            "vct-2077-emea-second/?group=completed"
+        ),
+        (
+            "https://www.vlr.gg/event/matches/101/"
+            "vct-2077-emea-first/?group=completed"
+        ),
+    ]
+    assert [url for url, _ in calls] == expected
+    assert "2/2 events ok" in caplog.text
+
+
+def test_main_tracked_events_empty_selection_warns_and_returns_0(
+    monkeypatch, caplog, tmp_path
+):
+    # A v1 selection with no completed URLs logs a warning, returns 0
+    # and never fetches robots.txt or any event.
+    caplog.set_level(logging.INFO)
+    policy_path, registry_path = _write_tracked_fixtures(
+        tmp_path,
+        [_tracked_event(102, "vct-2077-emea-upcoming", status="upcoming")],
+    )
+    called = []
+    monkeypatch.setattr(
+        scrape.vlr,
+        "fetch_robots_parser",
+        lambda: called.append("robots"),
+    )
+    code = scrape.main(
+        [
+            "--tracked-events",
+            str(registry_path),
+            "--tracked-version",
+            "v1",
+            "--event-policy",
+            str(policy_path),
+        ]
+    )
+    assert code == 0
+    assert called == []
+    assert "no tracked events to scrape" in caplog.text
+
+
+def test_main_tracked_events_invalid_registry_returns_2_before_http(
+    monkeypatch, caplog, tmp_path
+):
+    # An invalid registry returns 2 before any HTTP, not even robots.txt.
+    caplog.set_level(logging.INFO)
+    policy_src = Path(__file__).resolve().parents[1] / "event_discovery.json"
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        policy_src.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    registry_path = tmp_path / "bad.json"
+    registry_path.write_text("{not json", encoding="utf-8")
+    called = []
+    monkeypatch.setattr(
+        scrape.vlr,
+        "fetch_robots_parser",
+        lambda: called.append("robots"),
+    )
+    code = scrape.main(
+        [
+            "--tracked-events",
+            str(registry_path),
+            "--tracked-version",
+            "v1",
+            "--event-policy",
+            str(policy_path),
+        ]
+    )
+    assert code == 2
+    assert called == []
+    assert "registry" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--tracked-events", "reg.json"],
+        ["--tracked-version", "v1"],
+        [
+            "--tracked-events", "reg.json",
+            "--tracked-version", "v1",
+            "--scope", "world2026",
+        ],
+        [
+            "--tracked-events", "reg.json",
+            "--tracked-version", "v1",
+            "--include-history",
+        ],
+    ],
+)
+def test_parse_args_tracked_events_flag_conflicts(argv):
+    # Missing partner or conflicting flags are argument errors.
+    with pytest.raises(SystemExit):
+        scrape.parse_args(argv)
