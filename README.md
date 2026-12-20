@@ -2217,33 +2217,57 @@ after a retrain and re-evaluation:
 Until that file is committed, every export ships `metrics: {}` and logs a
 WARNING (see §14.5).
 
-### 14.8 Scheduled refresh workflow
+### 14.8 Scheduled refresh workflow — live all-region job
 
-`.github/workflows/refresh.yml` (roadmap P23, extended by P25) runs
-decision F's re-export chain, gates the fresh `data/v1/predictions.json`,
-and commits it so git history is the prediction log. It has two jobs,
-both gated on `refs/heads/master`:
+`.github/workflows/refresh.yml` (roadmap P23, extended by P25 and P38) runs
+the rolling all-region `world` chain, exports the site artifact from
+`data/world` tables and models, gates the fresh
+`data/v1/predictions.json`, and commits it so git history is the prediction
+log. It has two jobs, both gated on `refs/heads/master`:
 
 - **gate** — a cheap, stdlib-only decision that runs weekly (Monday 06:00
   UTC), every six hours (`17 */6 * * *`), daily (`41 7 * * *`), and on
   `workflow_dispatch`. A weekly, manual or daily-retrain run always
   proceeds; a six-hourly run proceeds only when a fixture starts soon and
-  no run has happened yet in this window (see **Event-window gate**
-  below).
-- **refresh** — the full re-export chain (§14.7; the `daily` chain for the
-  daily-retrain trigger), which runs only when the gate outputs `run=true`.
-  It can be run manually from the Actions tab via `workflow_dispatch`, with
-  `baseline_reset`, `retrain` and `force_promote` boolean inputs
-  (`retrain=true` or `force_promote=true` runs the daily chain;
-  `force_promote=true` also overrides a metric-only rejection).
+  no run has happened yet in this window (see **Event-window gate** below).
+  Its artifact check reads `data/v1/predictions.json` (the site artifact).
+- **refresh** — the live all-region job: `scripts/pipeline.sh daily
+  --all-region --version world --site-version v1` on the daily-retrain
+  trigger (plus `--force-promote` when `force_promote` is set), otherwise
+  `scripts/pipeline.sh refresh --all-region --version world --site-version
+  v1`. It runs only when the gate outputs `run=true`. It can be run manually
+  from the Actions tab via `workflow_dispatch`, with `baseline_reset`,
+  `retrain` and `force_promote` boolean inputs (`retrain=true` or
+  `force_promote=true` runs the daily chain; `force_promote=true` also
+  overrides a metric-only rejection).
+
+**Site directory versus dataset version (P38 D1).** The site artifacts
+stay under `data/v1/`, a historical directory name: it holds
+`predictions.json`, the append-only `forecast_log.jsonl` and the frozen
+`results_archive.json`. The `world` dataset version under `data/world/`
+holds the tables, models, `model_provenance.json`, `metrics_summary.json`
+(absent today) and `upcoming_fixtures.json`. The export's `--site-version
+v1` writes the artifact and reads/logs the archive under `data/v1`, while
+`--version world` supplies the predictor, tables, provenance and
+`dataset_version` (`"world"`). `predictions.json.dataset_version` names the
+predicting dataset; `model_version` comes from
+`data/world/model_provenance.json`. The web build path
+(`PRESENTATION_ARTIFACT_PATH=../data/v1/predictions.json`) and
+`vercel.json` are unchanged.
 
 ```bash
-scripts/pipeline.sh refresh --version v1   # scrape -> reparse_cache ->
-                                           #   materialize -> resolve_identities
-                                           #   -> labels -> scrape_fixtures ->
-                                           #   export_predictions ->
-                                           #   append_forecast_log
+scripts/pipeline.sh refresh --all-region \
+  --version world --site-version v1   # 10 steps: world data head + live tail
 ```
+
+**Rollback to v1 (P38 D11).** The live switch is two commits: the workflow
+switch and the methodology copy. To roll back, `git revert` both switch
+commits and push; the next scheduled run uses the v1 chain again. Its
+training-set check sees the new matches and retrains v1; the v1 export
+overwrites `data/v1/predictions.json` with `dataset_version: "v1"`.
+Forecast-log entries written while world was live stay in the append-only
+log, and the v1 cache may have been evicted, in which case the first v1 run
+is a cold scrape (about 250 pages). No dual-mode YAML switch is needed.
 
 **Event-window gate (D1).** The six-hourly schedule is a self-gating
 pre-check that starts the full refresh only when a fixture is about to
@@ -2292,28 +2316,43 @@ The steps and gates, in order:
 1. **previous** — `git show HEAD:data/v1/predictions.json` into a temp file
    *before* the pipeline overwrites it (failure tolerated: an empty file means
    "no previous").
-2. **pipeline** — `scripts/pipeline.sh refresh --version v1` (or
-   `scripts/pipeline.sh daily --version v1` for the daily-retrain trigger,
-   plus `--force-promote` when the dispatch input is true); the driver's
-   exit code is captured and propagated.
-3. **tracked-guard** — the refresh chain must not modify any tracked path other
-   than `data/v1/predictions.json`, `data/v1/forecast_log.jsonl` and
-   `tracked_events.json`; a daily-retrain run additionally allows the five
-   fitted model files,
-   `model_provenance.json`, `training_set.json` and
-   `promotion_rejected.json`.
-4. **delta** — `python -m drivers.check_artifact_delta` classifies the
-   old→new change (rules below) and fails the job on `FAIL`.
-5. **build-gate** — `npm ci && npm run build:live` in `web/` (a hard gate;
+2. **world cache** — restores `cache/vlr_cache_world.sqlite3` under
+   `vlr-world-cache-${run_id}` (`restore-keys: vlr-world-cache-`). On a
+   true miss (`cache-matched-key == ''`) it restores the v1 cache read-only
+   and seeds the world cache from it; the copy refuses to overwrite an
+   existing world cache. `world-cache-before` records the cache's sha256
+   (or empty) before the pipeline and `world-cache-after` records it after
+   (`if: always()`).
+3. **pipeline** — `scripts/pipeline.sh daily --all-region --version world
+   --site-version v1` (or `scripts/pipeline.sh refresh --all-region
+   --version world --site-version v1` for other triggers; `--force-promote`
+   is added when the dispatch input is true); the driver's exit code is
+   captured as `outputs.rc` and propagated. The pipeline's
+   `check_map_pool_drift` appends `drift_count=N` to the step's
+   `GITHUB_OUTPUT` when that variable is set.
+4. **cache-save** — saves the world cache (`if: always()`) only when the
+   file exists and its sha256 differs from `world-cache-before` (so an
+   unchanged cache is not re-saved).
+5. **tracked-guard** — the refresh chain must not modify any tracked path
+   other than `data/v1/predictions.json`,
+   `data/v1/forecast_log.jsonl`, `tracked_events.json`, and the eight world
+   files `data/world/{ordinal_logit_model.json,
+   temperature_scaling_model.json,model_form.json,
+   conditional_logit_ban_model.json,conditional_logit_pick_model.json,
+   model_provenance.json,training_set.json,promotion_rejected.json}`. v1
+   model files are no longer allowed to change.
+6. **delta** — `python -m drivers.check_artifact_delta --version v1
+   --provenance-version world --tracked-events tracked_events.json
+   --registry-version site …` classifies the old→new site change (rules
+   below, with `compare_common_events` on) and fails the job on `FAIL`.
+7. **build-gate** — `npm ci && npm run build:live` in `web/` (a hard gate;
    `build:live` sets `PRESENTATION_ARTIFACT_PATH=../data/v1/predictions.json`
    in the npm script), so the static export validates the fresh artifact with
    the exact command Vercel runs (see §14.9).
-6. **commit** — stage `data/v1/predictions.json` and (when present)
-   `data/v1/forecast_log.jsonl` and `tracked_events.json`; a daily-retrain
-   run additionally stages the
-   five fitted model files, `model_provenance.json` and `training_set.json`
-   (each only when present), and stages an add/modify or a deletion of
-   `promotion_rejected.json`. It commits as
+8. **commit** — stage the site files (`data/v1/predictions.json` and, when
+   present, `data/v1/forecast_log.jsonl`), `tracked_events.json` and the
+   seven world model files (each when present), and stage an add/modify or
+   a deletion of `data/world/promotion_rejected.json`. It commits as
    `retrain: models <trained_at> + predictions <generated_at> (<status>)` when
    `model_provenance.json` is staged, as
    `retrain-rejected: predictions <generated_at> (<status>)` when an
@@ -2322,11 +2361,14 @@ The steps and gates, in order:
    `git pull --rebase origin master` (only the bot writes these files, so a
    rebase cannot conflict — it just absorbs commits that landed during the
    multi-minute run), then push to `master`.
-7. **notify** — on failure (or a zero-fixture `ALERT`), file a GitHub issue via
+9. **notify** — on failure (or a zero-fixture `ALERT`), file a GitHub issue via
    `gh`; a pipeline exit `4` is labelled as a convergence-only rejection
    (previous models kept). A green run that staged a rejection record also
    files/updates a `promotion-rejected` issue with the reasons and a
-   `force_promote=true` override hint.
+   `force_promote=true` override hint. A nonzero `drift_count` also
+   files/updates a `map-pool-drift` issue saying `<N> completed match(es)
+   after <ignore_through> used a map pool that differs from config.json's
+   era; add or adjust the era in config.json`.
 
 **Delta rules (D6), evaluated top to bottom, first match wins.**
 
@@ -2336,12 +2378,22 @@ The steps and gates, in order:
 | 2 | no previous committed artifact (absent, empty, or unparseable/invalid) | `SKIP` | 0 |
 | 3 | `--baseline-reset` given | `RESET` | 0 |
 | 4 | new fixtures `0`, old `> 0`, inside an off-season window | `QUIET` | 0 |
-| 4 | new fixtures `0`, old `> 0`, outside any window | `ALERT` | 0 |
+| 4 | new fixtures `0`, old `> 0`, `--tracked-events/--registry-version` given and no selected event is `ongoing` | `QUIET` | 0 |
+| 4 | new fixtures `0`, old `> 0`, otherwise | `ALERT` | 0 |
 | 5 | new `0`, old `0` | `PASS` | 0 |
 | 6 | old `0`, new `> 0` (season resumed) | `PASS` | 0 |
 | 7 | `|new - old| > max(min_count_change_abs, max_count_change_fraction * old)` | `FAIL` | 1 |
 | 8 | team-set Jaccard `< min_team_jaccard` | `FAIL` | 1 |
 | 9 | otherwise | `PASS` | 0 |
+
+With `artifact_delta.compare_common_events` true (the shipped setting) and
+both artifacts non-empty, rules 7 and 8 compare only fixtures whose event
+appears in both artifacts; if the event sets are disjoint the result is
+`PASS` with "event set changed", and otherwise the reason is prefixed
+"common events: ". The zero-count rules 4 and 6 still use the full counts.
+The `>0 → 0` tracked-events rule turns an otherwise-`ALERT` drop to zero
+into `QUIET` when no selected `site` event has status `ongoing`; an
+off-season window still wins.
 
 Exit `0` means the artifact is acceptable (commit + continue); `1` means `FAIL`
 (no commit); `2` means a usage/config/unreadable-new-artifact error.
@@ -2349,10 +2401,11 @@ Exit `0` means the artifact is acceptable (commit + continue); `1` means `FAIL`
 The driver prints one `artifact-delta: <STATUS> — <reason>` line and appends a
 markdown block to the job summary, including the **fitted-artifact age line** —
 `Fitted artifacts: trained <date>, git <sha12>, age N days` — read from
-`data/v1/model_provenance.json` (`UNSTAMPED` when the file is missing or
-malformed). That line is the decision-F cadence signal: it shows how old the
-fitted artifacts behind this week's export are. A `retrain` (see §14.7) resets
-it, and decision F makes retrain a manual `workflow_dispatch`, not a schedule.
+`data/<provenance-version>/model_provenance.json` (the workflow passes
+`--provenance-version world`, so the age line describes the world models;
+`UNSTAMPED` when the file is missing or malformed). That line is the
+decision-F cadence signal: it shows how old the fitted artifacts behind this
+week's export are. A `retrain` (see §14.7) resets it.
 
 **Configuration** lives in `automation.json` (separate from `config.json` so it
 never perturbs `utils.config` or anything hashed off it):
@@ -2363,18 +2416,30 @@ never perturbs `utils.config` or anything hashed off it):
     "max_count_change_fraction": 0.6,
     "min_count_change_abs": 4,
     "min_team_jaccard": 0.2,
-    "off_season_windows": [{"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}]
+    "off_season_windows": [],
+    "compare_common_events": true
   },
   "event_window": {
     "enabled": true,
     "cron_interval_hours": 6,
     "lead_hours": 6
+  },
+  "map_pool_drift": {
+    "ignore_through": "2026-08-23"
   }
 }
 ```
 
 `event_window.enabled` must be a bool; `cron_interval_hours` an int in
-`{1,2,3,4,6,8,12}` (so it divides 24); `lead_hours` an int in `[0, 48]`.
+`{1,2,3,4,6,8,12}` (so it divides 24); `lead_hours` an int in `[0, 48]`;
+`compare_common_events` must be a bool (default false). The
+`map_pool_drift.ignore_through` date marks drifting matches on or before it
+as known: `check_map_pool_drift --automation PATH` counts them separately
+(`K known through DATE ignored`), excludes them from WARNING logs and from
+the `GITHUB_OUTPUT` `drift_count=N`, and exits `2` on an invalid date. A
+missing automation file or section means no ignore. The shipped
+`2026-08-23` ignores the 28 known Americas/Pacific/China Stage 2 matches
+(2026-08-19..23); the 2027 era edit in `config.json` remains a human task.
 
 The defaults are chosen before any real run: an EMEA league's week-to-week
 fixture count moves by at most about half between group stage and playoffs
@@ -2385,51 +2450,55 @@ not the margins. `off_season_windows` is shipped empty because VCT 2026
 inter-split dates are not in `config.json` (its eras are map-pool eras, not
 competitive splits); fill it with inclusive `[start, end]` windows once the
 calendar is known. A drop to zero inside a window is `QUIET` (commit, no
-notify); outside a window it is `ALERT` (commit, notify).
+notify); outside a window with an ongoing tracked event it is `ALERT`
+(commit, notify).
 
 **`baseline_reset`** accepts any delta unconditionally (rule 3), for the
 occasion when a deliberate structural change — a fixture-source swap, a new
 season's roster turnover — should re-anchor the log rather than fail the job.
 It is consumed per run (a dispatch input, not a persisted setting).
 
-**Scrape cache.** The workflow restores `cache/vlr_cache.sqlite3` before the
-pipeline and saves it after (`if: always()`), so a run that scraped and then
+**Scrape cache.** The refresh job restores the world cache before the pipeline
+and seeds it from the v1 cache on a true miss; it saves the world cache only
+when its sha256 changed (and `if: always()`), so a run that scraped and then
 failed later still keeps its scrape progress. GitHub evicts caches unused for
 7 days, so a weekly cadence can sometimes start cold; a cold start is correct
-but slower (a full polite re-scrape of the two completed-match events takes
-minutes). The scraper still re-fetches the event *listing* pages every cached
+but slower. The scraper still re-fetches the event *listing* pages every cached
 run (only completed match pages stay cached), so the weekly run is never a data
 no-op.
 
 **Notifications.** `gh` files issues through `GITHUB_TOKEN` (`issues: write`).
 On failure it uses the label `refresh-failure`; on a zero-fixture `ALERT`,
-`refresh-alert`. Each is created idempotently (`gh label create … --force`) and
-the step comments on an existing open issue of that label rather than opening a
-duplicate. The failure body names the run URL, the trigger (`weekly`,
-`event-window` or `manual`, from the gate job), the first failed step, and the
-pipeline exit code with its label: `1` driver error, `2` usage/config error
+`refresh-alert`; on unignored map-pool drift, `map-pool-drift`. Each is
+created idempotently (`gh label create … --force`) and the step comments on an
+existing open issue of that label rather than opening a duplicate. The
+failure body names the run URL, the trigger (`weekly`, `event-window` or
+`manual`, from the gate job), the first failed step, and the pipeline exit
+code with its merged label: `1` driver error, `2` usage/config error
 (robots fetch, delta, overrides, an empty cache or an invalid event
 registry/policy — see the run log's `FAILED at [k/n]` line), `3` robots.txt
-disallowed or unresolved team
-identities (see the run log's `FAILED at [k/n]` line), `64` pipeline usage
-error. Robots exit `3` and an unresolved identity are **not** special-cased
-in the control flow — they fail the job like any other nonzero code; the
-notification and summary make the policy question visible (D9).
+disallowed or unresolved team identities (see the run log's `FAILED at
+[k/n]` line), `4` promotion gate rejected on convergence (previous models
+kept), `5` vlr.gg blocked or rate-limited the scrape (do not retry), `64`
+pipeline usage error. Robots exit `3` and an unresolved identity are **not**
+special-cased in the control flow — they fail the job like any other nonzero
+code; the notification and summary make the policy question visible (D9).
 
 **Auto-close on recovery (D5).** After a successful run, a `close-recovered`
 step (with `continue-on-error: true`) closes every open `refresh-failure`
 issue — and every open `refresh-alert` issue, unless this run is itself an
-`ALERT` — with a `Recovered: <run URL>` comment. A GitHub API hiccup in that
-step emits a `::warning::` rather than turning a good refresh into a failure
-issue.
+`ALERT` — with a `Recovered: <run URL>` comment. `map-pool-drift` issues are
+never auto-closed; a human closes them after editing the era in
+`config.json`. A GitHub API hiccup in that step emits a `::warning::` rather
+than turning a good refresh into a failure issue.
 
 **Commit scope.** The workflow commits `data/v1/predictions.json`,
-`data/v1/forecast_log.jsonl` and `tracked_events.json` (the `.gitignore`
-negation `!data/*/predictions.json` makes the artifact addable; the root
-registry file is not ignored), and nothing else. The frontend build gate reads the
-fresh artifact through `build:live`'s
-`PRESENTATION_ARTIFACT_PATH`, not by overwriting a committed placeholder; the
-deploy reads the same path (see §14.9).
+`data/v1/forecast_log.jsonl`, `tracked_events.json` and the world model files
+under `data/world/` (the `.gitignore` negations make them addable; the root
+registry file is not ignored), and nothing else. The frontend build gate reads
+the fresh artifact through `build:live`'s `PRESENTATION_ARTIFACT_PATH`, not by
+overwriting a committed placeholder; the deploy reads the same path (see
+§14.9).
 
 ### 14.8a Event discovery and tracking (P36)
 
@@ -2512,10 +2581,10 @@ equals the match-page header `event_name` used by `event_scopes` (the pinned
 it to `config.json` once the pool is known (`drivers/derive_map_pools.py`
 produces the evidence runs).
 
-### 14.8b All-region dataset and shadow retrain (P37)
+### 14.8b Live all-region job (P37/P38)
 
 **The `world` scope.** `config.json` `event_scopes.world` is the
-rolling all-region dataset used by CI. It owns its own cache
+rolling all-region dataset used by the live workflow. It owns its own cache
 `cache/vlr_cache_world.sqlite3` and has two parts:
 
 - the static 2026 **seed**: the same 11 events as `world2026` (all four
@@ -2547,6 +2616,19 @@ drifted. Each report event entry also gains `required`;
 upcoming events are logged at INFO). Scope report additions apply to
 registry-extended scopes; `world2026` and `v1` outputs are unchanged.
 
+**Website artifacts and fixtures.** The site directory is `data/v1/`
+(a historical name): `predictions.json` is exported from `data/world`
+tables and models with `dataset_version: "world"`, and new forecast-log
+entries append to the existing `data/v1/forecast_log.jsonl`; the frozen
+`data/v1/results_archive.json` and its 34 Champions 2026 results are
+unchanged. Fixture selection uses the policy key `versions.site` in
+`event_discovery.json` (default: all four leagues plus international).
+`drivers/scrape_fixtures.py --select-version site` selects tracked
+events by that policy key while its output path still follows `--version`
+(world). Changing which regions the site shows is a one-line
+`versions.site` edit; `site` must remain a subset of `world` because the
+world model must know the teams.
+
 **Cache, seeding and politeness.** The world cache is separate from
 the v1 cache, so all-region pages can never enter v1 training data. In
 CI, a world-cache miss restores the v1 cache read-only with
@@ -2557,20 +2639,35 @@ and removes the v1 copy; the world cache itself is saved under
 is detected through `actions/cache/restore`'s `cache-matched-key`
 output (empty only on a true miss), not `cache-hit`, because the
 per-`run_id` primary key never exact-matches a previous run; the copy
-step also refuses to overwrite an existing world cache. The
-11 seed event listings are frozen and served from the cache
+step also refuses to overwrite an existing world cache. Cache saves now
+also require the post-pipeline sha256 to differ from the pre-pipeline
+value. The 11 seed event listings are frozen and served from the cache
 (`refresh_listing=False`), so steady-state daily HTTP is the discovery
 robots.txt + season hub (2 GETs), the scrape robots.txt (1 GET), the
 listings of non-upcoming 2027 registry events (currently none, up to
 about 10 late in the season) and new match pages. `drivers/scrape.py`
 passes `refresh_listing` per event and sleeps `--delay` seconds between
 consecutive events in scope mode (not before the first). The chain uses
-`--delay 3`. Locally the first bootstrap run made 3 GETs and the
-idempotent second run made 3 GETs (6 total).
+`--delay 3`.
 
-**`scripts/pipeline.sh daily --all-region`.** Daily-only (`64`
-otherwise, and `64` with `--config-events`); it never runs the refresh
-tail (no `scrape_fixtures`, export or forecast log). Steps (15):
+**`scripts/pipeline.sh` world modes.** The P37 shadow chain remains
+`daily --all-region` without `--site-version` (15/8/14 steps, no live
+tail). The live modes are:
+
+- `daily --all-region --site-version S` — the 15 world steps plus the
+  three-step live tail (`scrape_fixtures --select-version site`,
+  `export_predictions --version world --site-version S`,
+  `append_forecast_log --version S`): 18 steps on retrain, 11 when up to
+  date, 17 on a rejection.
+- `refresh --all-region --site-version S` — the world data head
+  (`discover_events`, scoped `scrape --delay 3`, `reparse_cache`,
+  `materialize`, `resolve_identities`, `labels`,
+  `check_map_pool_drift`) plus the same live tail: 10 steps, ending
+  `refresh ok (10 steps)`.
+- `refresh --all-region` without `--site-version`, or `--site-version`
+  without `--all-region`, exits `64`.
+
+Steps (daily live full retrain, 18):
 
 1. `discover_events`
 2. `scrape --scope $V --tracked-events tracked_events.json --delay 3`
@@ -2579,17 +2676,21 @@ tail (no `scrape_fixtures`, export or forecast log). Steps (15):
 5. `resolve_identities --version $V --output-dir $D --overrides team_identity_overrides.$V.json`
 6. `labels --version $V --output-dir $D`
 7. `check_map_pool_drift --version $V --output-dir $D`
-8. `check_training_set check` (exit `10` → `daily ok (8 steps, retrained=no)`)
-   — then snapshot the fitted files
+8. `check_training_set check` (exit `10` → live tail; `daily ok (11 steps,
+   retrained=no)`) — then snapshot the fitted files
 9. `splits --version $V --output-dir $D`
 10. `train_model_form --model-form adopted` (the `model_form.json` sidecar)
 11. `train_conditional_logit_ban --multi-region`
 12. `train_conditional_logit_pick --multi-region`
 13. `check_model_promotion` (exit `4` → restore, `check_training_set
-    reject`, `daily ok (14 steps, retrained=rejected)`)
+    reject`, live tail, `daily ok (17 steps, retrained=rejected)`)
 14. `check_training_set stamp`
 15. `model_provenance --drivers
     train_model_form.py,train_conditional_logit_ban.py,train_conditional_logit_pick.py`
+16. `scrape_fixtures --tracked-events tracked_events.json --version $V
+    --select-version site --output-dir $D`
+17. `export_predictions --version $V --site-version $S --output-dir $D`
+18. `append_forecast_log --version $S --output-dir $D`
 
 The snapshot includes `model_form.json` and the existing `rm_stale_stamp`
 rule runs before step 10; `--force-promote` adds `--ignore-rejected` to
@@ -2609,41 +2710,34 @@ or `None` without a sidecar); a baseline without a sidecar still uses
 the raw ordinal path. The report gains the additive
 `"model_form": <name or null>` key.
 
-**Committed shadow artifacts.** The bot commits under `data/world/`:
+**Committed world artifacts.** The bot commits under `data/world/`:
 `ordinal_logit_model.json`, `temperature_scaling_model.json`,
 `model_form.json`, `conditional_logit_ban_model.json`,
 `conditional_logit_pick_model.json`, `model_provenance.json`,
 `training_set.json` and, on a rejection, `promotion_rejected.json`
-(`.gitignore` negates `!data/*/model_form.json`). Nothing in `web/`,
-`presentation/` or the export reads `data/world`; switching what is
-live is P38.
+(`.gitignore` negates `!data/*/model_form.json`). The live refresh job
+exports `data/v1/predictions.json` and appends `data/v1/forecast_log.jsonl`
+from these models; no v1 model file is retrained by the schedule.
 
-**`world-retrain` workflow job.** A separate job in
-`.github/workflows/refresh.yml` with `needs: [gate, refresh]` and
-`if: !cancelled() && needs.gate.outputs.trigger == 'daily-retrain' &&
-needs.refresh.outputs.rc != '5'`, so it runs after the v1 job on the
-daily trigger and a world failure never blocks v1. The refresh job
-exposes its pipeline exit code as `outputs.rc` (`steps.pipeline.outputs.rc`);
-the world job still runs after other refresh failures but never after
-pipeline exit `5`, so a vlr.gg block or rate-limit is not re-contacted
-minutes later. It has `timeout-minutes: 300`, concurrency group
-`refresh-world` (`cancel-in-progress: false`), checks out `ref: master`,
-sets `WORLD_VERSION: world`, and runs the pipeline with a 240-minute
-step timeout. Its tracked-guard allows only the eight `data/world/`
-files plus `tracked_events.json`; the commit step runs
-`git checkout -- tracked_events.json` (only the v1 job commits the
-registry), stages the world files (including a staged deletion of
-`promotion_rejected.json` when tracked but missing), commits
-`world-retrain: models <trained_at>` or
-`world-retrain-rejected: <iso now>` (when the rejection file was added
-or modified), then `git pull --rebase origin master` and pushes. It has
-no delta check, build gate or deploy hook. Failure notifications use
-label `world-retrain-failure` with the v1 rc labels (including 4), and
-rejections use `world-promotion-rejected`; recovered failure issues are
-closed with `continue-on-error: true`. The dispatch input
-`world_force_promote` (boolean, default false) selects `daily-retrain`
-in `gate` and passes `--force-promote` to the world pipeline only; v1's
-`force_promote` does not affect the world job.
+**One-time live-switch gate (P38 D8).**
+`python -m drivers.check_live_switch --output-dir data --baseline v1
+--candidate world --report-path <path>` compares the v1 live recipe
+re-fitted weekly (13-feature unweighted L2 1.0 plus OOF temperature) with
+the adopted world model form on the common EMEA held-out maps and
+known-veto series (194 maps / 78 matches / 76 series, common start
+2026-04-27), runs a paired match-clustered bootstrap (2000 draws, seed
+120) on `map_log_loss`, `map_rps` and `map_binary_log_loss`, and applies
+the pre-registered rule: **BLOCK** if the `map_log_loss` point delta
+(candidate minus baseline) exceeds `+0.005` or its CI95 low exceeds 0,
+otherwise **PASS** (`RPS`, binary LL and series metrics are informational
+only). Exit codes are `0` PASS, `4` BLOCK, `2` usage/guard error (refuses
+a report path inside `<output-dir>/v1` or one ending `_model.json`); the
+report records `baseline`, `candidate`, `common_start`, `n_maps`,
+`n_matches`, `n_series`, per-scope metrics, `bootstrap`, `decision`,
+`decision_rule`, `git_head` and `elapsed_seconds`. The real run on
+`data/v1` and `data/world` passed (point delta −0.0347, CI95
+[−0.0655, −0.0056], 2m49.5s). The gate is not a CI step; the daily
+promotion gate keeps guarding retrains afterwards.
 
 **Kickoff `event_stage`.** `features/h2h_context.py` adds
 `KICKOFF_EVENT_STAGE = 1` and matches `\bKickoff\b` after `Stage N`
@@ -2658,12 +2752,16 @@ once 2027 Kickoff matches complete.
 dated on or after `config.active_era.start` against
 `config.era_as_of(date).map_pool` (both sides normalised), and logs a
 WARNING with the count and up to 5 match ids plus a one-line summary
-(`--summary`, default `$GITHUB_STEP_SUMMARY`). It always exits `0` for
-drift (exit `2` only for a missing table) and never edits `config.json`.
-Adding a 2027 era stays a **human** edit once the 2027 pool is known
-(`derive_map_pools.py` provides the evidence runs); training is
-unaffected because the `--multi-region` veto trainers use observed
-pools, but predictions use the configured era pool.
+(`--summary`, default `$GITHUB_STEP_SUMMARY`). Drifting matches dated on
+or before `map_pool_drift.ignore_through` in `automation.json` are known
+and never logged at WARNING. When `GITHUB_OUTPUT` is set it appends
+`drift_count=N` (unignored matches only), which the workflow's
+`map-pool-drift` issue uses. It always exits `0` for drift (exit `2` for
+a missing table or invalid `ignore_through` date) and never edits
+`config.json`. Adding a 2027 era stays a **human** edit once the 2027
+pool is known (`derive_map_pools.py` provides the evidence runs);
+training is unaffected because the `--multi-region` veto trainers use
+observed pools, but predictions use the configured era pool.
 
 **Measured local bootstrap (2026-12-20, seeded from world2026).** Run 1
 (15 steps, `retrained=yes`): 12:25.39 wall; discover 0.45 s, scrape
@@ -2672,13 +2770,11 @@ pick train 116.32 s, promotion 250.80 s; 502 matches, 1268 maps, 63
 identities; splits 427 train / 75 test matches (1071 train / 197 test
 maps); promotion passed with `model_form=m48_sep_wide`, log loss 0.9242,
 RPS 0.7310, baseline `null` (`paired: null`); drift check flagged 28
-matches. Run 2 (8 steps, `retrained=no`): 2:13.41 wall, no tracked
-changes. World cache raw 220,332,032 bytes (~210.1 MiB), `gzip -c`
-upper bound 20,975,065 bytes (~20.0 MiB). Cold-start estimate: 409 pages
-in the world cache not in the v1 cache × (3 s + 1 s) = 1636 s
-(~27.3 min). Post-merge CI measurement: after push, dispatch Refresh
-with `retrain=true`, record the `world-retrain` job's cold duration,
-then the next scheduled day's warm duration.
+matches (now ignored as known through 2026-08-23). Run 2 (8 steps,
+`retrained=no`): 2:13.41 wall, no tracked changes. World cache raw
+220,332,032 bytes (~210.1 MiB), `gzip -c` upper bound 20,975,065 bytes
+(~20.0 MiB). Cold-start estimate: 409 pages in the world cache not in the
+v1 cache × (3 s + 1 s) = 1636 s (~27.3 min).
 
 ### 14.9 Deployment (Vercel)
 

@@ -1,7 +1,7 @@
-# Scheduled prediction refresh (roadmap P23, decision F) plus the P25
-# event-window gate job and the P37 shadow world-retrain job.
+# Scheduled prediction refresh (roadmap P23/P25/P38): the world
+# all-region live job.
 #
-# Three jobs run under the master-ref gate:
+# Two jobs run under the master-ref gate:
 #
 #   gate      runs weekly, daily ("41 7 * * *"), on workflow_dispatch,
 #             and every six hours ("17 */6 * * *"). It is a cheap
@@ -9,62 +9,62 @@
 #             always run; the six-hourly schedule runs the full refresh
 #             only when a fixture starts soon and no run has happened
 #             yet in this window (D1), and skips while another refresh
-#             run is active (fail-open). The world_force_promote dispatch
-#             input also selects daily-retrain.
-#   refresh   `scripts/pipeline.sh refresh` (or `scripts/pipeline.sh
-#             daily` for the daily-retrain trigger) against the frozen
-#             fitted artifacts, then gates the fresh
-#             data/v1/predictions.json before committing it, so git
-#             history is the prediction log. The gates, in order:
-#               1. pipeline       discover_events -> scrape ->
-#                                 reparse_cache -> materialize
-#                                 -> resolve_identities -> labels ->
-#                                 scrape_fixtures -> export_predictions ->
-#                                 append_forecast_log (9 steps; stops at
-#                                 the first nonzero exit and propagates
-#                                 its code). discover_events updates the
-#                                 committed tracked_events.json registry
-#                                 inside pipeline.sh (no new network step).
-#               2. tracked-guard  the refresh chain must not modify any
-#                                 tracked path other than
-#                                 data/v1/predictions.json and
-#                                 data/v1/forecast_log.jsonl.
+#             run is active (fail-open).
+#   refresh   the live all-region job: `scripts/pipeline.sh daily
+#             --all-region --version world --site-version v1` on the
+#             daily-retrain trigger (with --force-promote when
+#             force_promote is set), otherwise `scripts/pipeline.sh
+#             refresh --all-region --version world --site-version v1`.
+#             It restores the world cache (seeding it from the v1 cache
+#             on a true miss), runs and saves it only when its sha256
+#             changed, guards tracked files, delta-checks and commits
+#             the switched site artifact. The site directory stays
+#             data/v1 (a historical name): it holds predictions.json,
+#             forecast_log.jsonl and results_archive.json; the world
+#             dataset version holds the tables, models, provenance,
+#             metrics summary and upcoming fixtures. The gates, in
+#             order:
+#               1. pipeline       world data head + live tail (or the
+#                                 daily all-region retrain with the
+#                                 promotion gate and live tail);
+#                                 stops at the first nonzero exit and
+#                                 propagates its code. discover_events
+#                                 updates the committed
+#                                 tracked_events.json registry.
+#               2. tracked-guard  only the site files
+#                                 (data/v1/predictions.json,
+#                                 data/v1/forecast_log.jsonl),
+#                                 tracked_events.json and the eight
+#                                 world model files may change; v1
+#                                 model files may no longer change.
 #               3. delta          drivers/check_artifact_delta.py
-#                                 classifies the old->new change (D6)
-#                                 and fails the job on FAIL.
+#                                 classifies the old->new site change
+#                                 (D6, common-event comparison on) and
+#                                 fails the job on FAIL.
 #               4. build-gate     `npm run build:live` — the same
 #                                 command Vercel runs (hard gate, P24).
 #
-# Only when every gate passes does `commit` stage and push
-# data/v1/predictions.json, (when present) data/v1/forecast_log.jsonl
-# and tracked_events.json (D14). The registry file is written only by
-# the bot (like predictions.json) so a rebase cannot conflict.
-# `notify-alert` and `notify-failure`
-# file GitHub issues through `gh`; `close-recovered` (P25) closes those
-# issues again once a later run succeeds. robots exit 3 is deliberately
-# not special-cased in control flow — it fails the job like any nonzero
-# code and is labelled in the notification (D9). scrape exit 5 (vlr.gg
-# blocked or rate-limited the scrape: 403/429 or repeated 5xx) likewise
-# fails the job, is labelled "do not retry" in the notification, and is
-# never retried by this workflow. Decisions are recorded in README
-# 14.8/14.9.
+# Only when every gate passes does `commit` stage and push the site
+# files, tracked_events.json and the world model files
+# (data/world/{ordinal_logit_model.json,temperature_scaling_model.json,
+# model_form.json,conditional_logit_ban_model.json,
+# conditional_logit_pick_model.json,model_provenance.json,
+# training_set.json,promotion_rejected.json}). The registry file is
+# written only by the bot so a rebase cannot conflict.
+# `notify-alert`, `notify-rejected`, `notify-drift` and
+# `notify-failure` file GitHub issues through `gh`; `close-recovered`
+# (P25) closes failure/alert issues again once a later run succeeds,
+# but never auto-closes map-pool-drift issues (a human closes those
+# after editing the 2027 era in config.json). robots exit 3 fails the
+# job like any nonzero code; scrape exit 5 (vlr.gg blocked or
+# rate-limited) fails without retry. Decisions are recorded in README
+# 14.8/14.8b.
 #
-# world-retrain runs after the v1 refresh job on the daily-retrain
-# trigger (needs [gate, refresh], !cancelled(), and only when the v1
-# refresh pipeline did not exit 5 so a vlr.gg block/rate-limit is never
-# re-contacted), with its own refresh-world concurrency group,
-# 300-minute timeout and vlr-world-cache- cache. It seeds its cache from
-# the v1 cache on a true world-cache miss (cache-matched-key empty;
-# cache-hit is never true with the per-run_id key), runs
-# `scripts/pipeline.sh daily --all-region --version "$WORLD_VERSION"`,
-# guards and commits only the shadow data/world/ model artifacts, never
-# `git add tracked_events.json` (it checks that file out instead), and
-# files world-retrain-failure / world-promotion-rejected issues. Nothing
-# on the site reads data/world yet.
-#
-# P24 owns the deploy's artifact read path and removing the build-gate
-# skip branch; P25 owns the gate job, auto-closing, and the freshness
-# line / 404 / headers in web/.
+# Rollback to v1: revert the two P38 switch commits (the workflow and
+# methodology commits) and push; the next scheduled run uses the v1
+# chain and overwrites data/v1/predictions.json with
+# dataset_version "v1". Log entries written by world stay (append-only
+# provenance). See README 14.8b.
 name: Refresh
 
 on:
@@ -89,11 +89,6 @@ on:
         type: boolean
         default: false
         required: false
-      world_force_promote:
-        description: "Force a metric-only world promotion and ignore a sticky world rejection"
-        type: boolean
-        default: false
-        required: false
 
 permissions:
   contents: write
@@ -101,7 +96,8 @@ permissions:
   actions: read
 
 env:
-  DATASET_VERSION: v1
+  DATASET_VERSION: world
+  SITE_VERSION: v1
 
 jobs:
   gate:
@@ -131,11 +127,10 @@ jobs:
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           RETRAIN_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.retrain }}
           FORCE_PROMOTE_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.force_promote }}
-          WORLD_FORCE_PROMOTE_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.world_force_promote }}
         run: |
           trigger="weekly"
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            if [[ "$RETRAIN_INPUT" == "true" || "$FORCE_PROMOTE_INPUT" == "true" || "$WORLD_FORCE_PROMOTE_INPUT" == "true" ]]; then
+            if [[ "$RETRAIN_INPUT" == "true" || "$FORCE_PROMOTE_INPUT" == "true" ]]; then
               trigger="daily-retrain"
             else
               trigger="manual"
@@ -184,7 +179,7 @@ jobs:
 
           # (b) The stdlib driver (rules 1-4 of D1).
           python -m drivers.check_event_window \
-            --artifact "data/${DATASET_VERSION}/predictions.json" \
+            --artifact "data/${SITE_VERSION}/predictions.json" \
             --summary "$GITHUB_STEP_SUMMARY" \
             --github-output "$GITHUB_OUTPUT"
           echo "trigger=$trigger" >> "$GITHUB_OUTPUT"
@@ -212,7 +207,7 @@ jobs:
         id: previous
         run: |
           set +e
-          git show "HEAD:data/${DATASET_VERSION}/predictions.json" \
+          git show "HEAD:data/${SITE_VERSION}/predictions.json" \
             > "$RUNNER_TEMP/previous.json" 2>/dev/null
           rc=$?
           set -e
@@ -230,20 +225,48 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      # D10: restore the SQLite scrape cache (evicted by GitHub after 7
-      # days, so a cold week just re-scrapes politely — see README 14.8).
-      - name: Restore scrape cache
-        id: cache-restore
+      # P37/P38: restore the world scope's SQLite scrape cache (evicted
+      # by GitHub after 7 days); on a true miss seed it from the v1 cache.
+      - name: Restore world cache
+        id: world-cache-restore
+        uses: actions/cache/restore@v5
+        with:
+          path: cache/vlr_cache_world.sqlite3
+          key: vlr-world-cache-${{ github.run_id }}
+          restore-keys: vlr-world-cache-
+
+      - name: Restore v1 cache seed on world miss
+        id: world-seed-restore
+        if: steps.world-cache-restore.outputs.cache-matched-key == ''
         uses: actions/cache/restore@v5
         with:
           path: cache/vlr_cache.sqlite3
-          key: vlr-cache-${{ github.run_id }}
+          key: vlr-cache-seed-${{ github.run_id }}
           restore-keys: vlr-cache-
+
+      - name: Seed world cache from v1 cache
+        if: steps.world-cache-restore.outputs.cache-matched-key == ''
+        run: |
+          if [[ -f cache/vlr_cache.sqlite3 \
+              && ! -f cache/vlr_cache_world.sqlite3 ]]; then
+            cp -- cache/vlr_cache.sqlite3 cache/vlr_cache_world.sqlite3
+            rm -f -- cache/vlr_cache.sqlite3
+          fi
+
+      - name: Record world cache checksum before pipeline
+        id: world-cache-before
+        run: |
+          cache_file="cache/vlr_cache_world.sqlite3"
+          sha=""
+          if [[ -f "$cache_file" ]]; then
+            sha="$(sha256sum "$cache_file" | awk '{print $1}')"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       # D15: a step timeout *fails* the step (unlike the job timeout,
       # which cancels and would skip notify-failure), so the stuck-scrape
       # case still files an issue.
-      - name: Run the refresh pipeline
+      - name: Run the all-region pipeline
         id: pipeline
         timeout-minutes: 240
         env:
@@ -257,47 +280,52 @@ jobs:
             if [[ "$FORCE_PROMOTE" == "true" ]]; then
               extra+=(--force-promote)
             fi
-            scripts/pipeline.sh daily --version "$DATASET_VERSION" "${extra[@]}"
+            scripts/pipeline.sh daily --all-region --version "$DATASET_VERSION" --site-version "$SITE_VERSION" "${extra[@]}"
           else
-            scripts/pipeline.sh refresh --version "$DATASET_VERSION"
+            scripts/pipeline.sh refresh --all-region --version "$DATASET_VERSION" --site-version "$SITE_VERSION"
           fi
           rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           exit "$rc"
 
+      - name: Record world cache checksum after pipeline
+        id: world-cache-after
+        if: always()
+        run: |
+          cache_file="cache/vlr_cache_world.sqlite3"
+          sha=""
+          if [[ -f "$cache_file" ]]; then
+            sha="$(sha256sum "$cache_file" | awk '{print $1}')"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       # Save the cache even when a later step failed, so a partial scrape's
-      # progress is not lost.
-      - name: Save scrape cache
+      # progress is not lost — but only when its content changed (R3).
+      - name: Save world cache
         id: cache-save
-        if: always() && hashFiles('cache/vlr_cache.sqlite3') != ''
+        if: always() && hashFiles('cache/vlr_cache_world.sqlite3') != '' && steps.world-cache-after.outputs.sha != steps.world-cache-before.outputs.sha
         uses: actions/cache/save@v5
         with:
-          path: cache/vlr_cache.sqlite3
-          key: vlr-cache-${{ github.run_id }}
+          path: cache/vlr_cache_world.sqlite3
+          key: vlr-world-cache-${{ github.run_id }}
 
       # D13: the refresh chain must not touch fitted artifacts or code.
       - name: Guard tracked files
         id: tracked-guard
-        env:
-          TRIGGER: ${{ needs.gate.outputs.trigger }}
         run: |
-          allowed="data/${DATASET_VERSION}/predictions.json"
-          allowed_log="data/${DATASET_VERSION}/forecast_log.jsonl"
+          allowed="data/${SITE_VERSION}/predictions.json"
+          allowed_log="data/${SITE_VERSION}/forecast_log.jsonl"
           allowed_args=(
             -e "$allowed" -e "$allowed_log" -e "tracked_events.json"
+            -e "data/${DATASET_VERSION}/ordinal_logit_model.json"
+            -e "data/${DATASET_VERSION}/temperature_scaling_model.json"
+            -e "data/${DATASET_VERSION}/model_form.json"
+            -e "data/${DATASET_VERSION}/conditional_logit_ban_model.json"
+            -e "data/${DATASET_VERSION}/conditional_logit_pick_model.json"
+            -e "data/${DATASET_VERSION}/model_provenance.json"
+            -e "data/${DATASET_VERSION}/training_set.json"
+            -e "data/${DATASET_VERSION}/promotion_rejected.json"
           )
-          if [[ "$TRIGGER" == "daily-retrain" ]]; then
-            allowed_args+=(
-              -e "data/${DATASET_VERSION}/ordinal_logit_model.json"
-              -e "data/${DATASET_VERSION}/temperature_scaling_model.json"
-              -e "data/${DATASET_VERSION}/conditional_logit_ban_model.json"
-              -e "data/${DATASET_VERSION}/conditional_logit_pick_model.json"
-              -e "data/${DATASET_VERSION}/ordinal_bootstrap_replicates.json"
-              -e "data/${DATASET_VERSION}/model_provenance.json"
-              -e "data/${DATASET_VERSION}/training_set.json"
-              -e "data/${DATASET_VERSION}/promotion_rejected.json"
-            )
-          fi
           unexpected="$(git status --porcelain --untracked-files=no \
             | awk '{print $2}' \
             | grep -vxF "${allowed_args[@]}" || true)"
@@ -317,8 +345,11 @@ jobs:
             extra+=(--baseline-reset)
           fi
           python -m drivers.check_artifact_delta \
-            --version "$DATASET_VERSION" \
+            --version "$SITE_VERSION" \
+            --provenance-version "$DATASET_VERSION" \
             --previous "$RUNNER_TEMP/previous.json" \
+            --tracked-events tracked_events.json \
+            --registry-version site \
             --summary "$GITHUB_STEP_SUMMARY" \
             --github-output "$GITHUB_OUTPUT" \
             "${extra[@]}"
@@ -339,9 +370,10 @@ jobs:
           npm ci
           npm run build:live
 
-      # D14: commit only data/v1/predictions.json, forecast_log.jsonl and
-      # tracked_events.json (the .gitignore negation makes them addable).
-      # A no-op when nothing is staged.
+      # D14/P38: commit the site files (data/v1/predictions.json,
+      # forecast_log.jsonl), tracked_events.json and the world model
+      # files (the .gitignore negation makes them addable). A no-op when
+      # nothing is staged.
       - name: Commit the fresh predictions.json
         id: commit
         env:
@@ -351,31 +383,29 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "data/${DATASET_VERSION}/predictions.json"
-          if [[ -f "data/${DATASET_VERSION}/forecast_log.jsonl" ]]; then
-            git add "data/${DATASET_VERSION}/forecast_log.jsonl"
+          git add "data/${SITE_VERSION}/predictions.json"
+          if [[ -f "data/${SITE_VERSION}/forecast_log.jsonl" ]]; then
+            git add "data/${SITE_VERSION}/forecast_log.jsonl"
           fi
-          rejected_path="data/${DATASET_VERSION}/promotion_rejected.json"
-          if [[ "$TRIGGER" == "daily-retrain" ]]; then
-            for f in \
-              "data/${DATASET_VERSION}/ordinal_logit_model.json" \
-              "data/${DATASET_VERSION}/temperature_scaling_model.json" \
-              "data/${DATASET_VERSION}/conditional_logit_ban_model.json" \
-              "data/${DATASET_VERSION}/conditional_logit_pick_model.json" \
-              "data/${DATASET_VERSION}/ordinal_bootstrap_replicates.json" \
-              "data/${DATASET_VERSION}/model_provenance.json" \
-              "data/${DATASET_VERSION}/training_set.json"; do
-              if [[ -f "$f" ]]; then
-                git add "$f"
-              fi
-            done
-            # promotion_rejected.json: stage an add/modify, or stage its
-            # deletion when it is tracked in HEAD but missing on disk.
-            if [[ -f "$rejected_path" ]]; then
-              git add "$rejected_path"
-            elif git cat-file -e "HEAD:$rejected_path" 2>/dev/null; then
-              git add -A -- "$rejected_path"
+          for f in \
+            "data/${DATASET_VERSION}/ordinal_logit_model.json" \
+            "data/${DATASET_VERSION}/temperature_scaling_model.json" \
+            "data/${DATASET_VERSION}/model_form.json" \
+            "data/${DATASET_VERSION}/conditional_logit_ban_model.json" \
+            "data/${DATASET_VERSION}/conditional_logit_pick_model.json" \
+            "data/${DATASET_VERSION}/model_provenance.json" \
+            "data/${DATASET_VERSION}/training_set.json"; do
+            if [[ -f "$f" ]]; then
+              git add "$f"
             fi
+          done
+          rejected_path="data/${DATASET_VERSION}/promotion_rejected.json"
+          # promotion_rejected.json: stage an add/modify, or stage its
+          # deletion when it is tracked in HEAD but missing on disk.
+          if [[ -f "$rejected_path" ]]; then
+            git add "$rejected_path"
+          elif git cat-file -e "HEAD:$rejected_path" 2>/dev/null; then
+            git add -A -- "$rejected_path"
           fi
           if [[ -f tracked_events.json ]]; then
             git add tracked_events.json
@@ -393,7 +423,7 @@ jobs:
           fi
           generated_at="$(python -c \
             'import json, sys; print(json.load(open(sys.argv[1]))["generated_at"])' \
-            "data/${DATASET_VERSION}/predictions.json")"
+            "data/${SITE_VERSION}/predictions.json")"
           if git diff --cached --name-only | grep -qxF \
               "data/${DATASET_VERSION}/model_provenance.json"; then
             trained_at="$(python -c \
@@ -484,6 +514,34 @@ jobs:
           else
             gh issue create --title "Retrain rejected by promotion gate" \
               --label promotion-rejected --body-file "$body_file"
+          fi
+
+      - name: Notify map-pool drift
+        id: notify-drift
+        if: success() && steps.pipeline.outputs.drift_count != '' && steps.pipeline.outputs.drift_count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRIFT_COUNT: ${{ steps.pipeline.outputs.drift_count }}
+        run: |
+          ignore_through="$(python -c \
+            'import json; print(json.load(open("automation.json"))["map_pool_drift"]["ignore_through"])')"
+          body_file="$RUNNER_TEMP/drift-body.md"
+          {
+            echo "Map-pool drift detected:"
+            echo ""
+            echo "${DRIFT_COUNT} completed match(es) after ${ignore_through} used a map pool that differs from config.json's era; add or adjust the era in config.json"
+            echo ""
+            echo "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$body_file"
+          gh label create map-pool-drift --color "d93f0b" --force \
+            >/dev/null 2>&1 || true
+          issue_number="$(gh issue list --label map-pool-drift --state open \
+            --json number --jq '.[0].number' || true)"
+          if [[ -n "$issue_number" ]]; then
+            gh issue comment "$issue_number" --body-file "$body_file"
+          else
+            gh issue create --title "Map-pool drift detected" \
+              --label map-pool-drift --body-file "$body_file"
           fi
 
       # P25 D5: once a run succeeds, close any open refresh-failure
@@ -582,256 +640,3 @@ jobs:
               --label refresh-failure --body-file "$body_file"
           fi
 
-  world-retrain:
-    runs-on: ubuntu-latest
-    needs: [gate, refresh]
-    if: ${{ !cancelled() && needs.gate.outputs.trigger == 'daily-retrain' && needs.refresh.outputs.rc != '5' }}
-    timeout-minutes: 300
-    concurrency:
-      group: refresh-world
-      cancel-in-progress: false
-    env:
-      WORLD_VERSION: world
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v5
-        with:
-          ref: master
-          fetch-depth: 2
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.10"
-          cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Install Python dependencies
-        run: pip install -r requirements.txt
-
-      - name: Restore world cache
-        id: world-cache-restore
-        uses: actions/cache/restore@v5
-        with:
-          path: cache/vlr_cache_world.sqlite3
-          key: vlr-world-cache-${{ github.run_id }}
-          restore-keys: vlr-world-cache-
-
-      - name: Restore v1 cache seed on world miss
-        id: world-seed-restore
-        if: steps.world-cache-restore.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v5
-        with:
-          path: cache/vlr_cache.sqlite3
-          key: vlr-cache-seed-${{ github.run_id }}
-          restore-keys: vlr-cache-
-
-      - name: Seed world cache from v1 cache
-        if: steps.world-cache-restore.outputs.cache-matched-key == ''
-        run: |
-          if [[ -f cache/vlr_cache.sqlite3 \
-              && ! -f cache/vlr_cache_world.sqlite3 ]]; then
-            cp -- cache/vlr_cache.sqlite3 cache/vlr_cache_world.sqlite3
-            rm -f -- cache/vlr_cache.sqlite3
-          fi
-
-      - name: Run the world pipeline
-        id: world-pipeline
-        timeout-minutes: 240
-        env:
-          PYTHON: python
-          WORLD_FORCE_PROMOTE: ${{ github.event_name == 'workflow_dispatch' && inputs.world_force_promote }}
-        run: |
-          set +e
-          extra=()
-          if [[ "$WORLD_FORCE_PROMOTE" == "true" ]]; then
-            extra+=(--force-promote)
-          fi
-          scripts/pipeline.sh daily --all-region --version "$WORLD_VERSION" "${extra[@]}"
-          rc=$?
-          echo "rc=$rc" >> "$GITHUB_OUTPUT"
-          exit "$rc"
-
-      - name: Save world cache
-        id: world-cache-save
-        if: always() && hashFiles('cache/vlr_cache_world.sqlite3') != ''
-        uses: actions/cache/save@v5
-        with:
-          path: cache/vlr_cache_world.sqlite3
-          key: vlr-world-cache-${{ github.run_id }}
-
-      - name: World tracked-guard
-        id: world-tracked-guard
-        run: |
-          allowed_args=(
-            -e "data/${WORLD_VERSION}/ordinal_logit_model.json"
-            -e "data/${WORLD_VERSION}/temperature_scaling_model.json"
-            -e "data/${WORLD_VERSION}/model_form.json"
-            -e "data/${WORLD_VERSION}/conditional_logit_ban_model.json"
-            -e "data/${WORLD_VERSION}/conditional_logit_pick_model.json"
-            -e "data/${WORLD_VERSION}/model_provenance.json"
-            -e "data/${WORLD_VERSION}/training_set.json"
-            -e "data/${WORLD_VERSION}/promotion_rejected.json"
-            -e "tracked_events.json"
-          )
-          unexpected="$(git status --porcelain --untracked-files=no \
-            | awk '{print $2}' \
-            | grep -vxF "${allowed_args[@]}" || true)"
-          if [[ -n "$unexpected" ]]; then
-            echo "::error::world-retrain changed tracked files it must not touch:" >&2
-            printf '%s\n' "$unexpected" >&2
-            exit 1
-          fi
-
-      - name: Commit the shadow world models
-        id: world-commit
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email \
-            "41898282+github-actions[bot]@users.noreply.github.com"
-          # Only the v1 refresh job commits the registry; discard any
-          # local update the world discovery step made.
-          git checkout -- tracked_events.json
-          for f in \
-            "data/${WORLD_VERSION}/ordinal_logit_model.json" \
-            "data/${WORLD_VERSION}/temperature_scaling_model.json" \
-            "data/${WORLD_VERSION}/model_form.json" \
-            "data/${WORLD_VERSION}/conditional_logit_ban_model.json" \
-            "data/${WORLD_VERSION}/conditional_logit_pick_model.json" \
-            "data/${WORLD_VERSION}/model_provenance.json" \
-            "data/${WORLD_VERSION}/training_set.json"; do
-            if [[ -f "$f" ]]; then
-              git add "$f"
-            fi
-          done
-          rejected_path="data/${WORLD_VERSION}/promotion_rejected.json"
-          if [[ -f "$rejected_path" ]]; then
-            git add "$rejected_path"
-          elif git cat-file -e "HEAD:$rejected_path" 2>/dev/null; then
-            git add -A -- "$rejected_path"
-          fi
-          if git diff --cached --quiet; then
-            echo "no staged changes; skipping commit" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          rejected_status="$(git diff --cached --name-status -- "$rejected_path" \
-            | awk '{print $1}')"
-          if [[ "$rejected_status" == "A" || "$rejected_status" == "M" ]]; then
-            echo "rejected=true" >> "$GITHUB_OUTPUT"
-            iso_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            git commit -m "world-retrain-rejected: ${iso_now}"
-          else
-            echo "rejected=false" >> "$GITHUB_OUTPUT"
-            trained_at="$(python -c \
-              'import json, sys; print(json.load(open(sys.argv[1]))["trained_at"])' \
-              "data/${WORLD_VERSION}/model_provenance.json")"
-            git commit -m "world-retrain: models ${trained_at}"
-          fi
-          git pull --rebase origin master
-          git push origin HEAD:master
-
-      - name: Notify on world failure
-        id: world-notify-failure
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TRIGGER: ${{ needs.gate.outputs.trigger }}
-          WORLD_PIPELINE_OUTCOME: ${{ steps.world-pipeline.outcome }}
-          WORLD_CACHE_SAVE_OUTCOME: ${{ steps.world-cache-save.outcome }}
-          WORLD_TRACKED_OUTCOME: ${{ steps.world-tracked-guard.outcome }}
-          WORLD_COMMIT_OUTCOME: ${{ steps.world-commit.outcome }}
-          WORLD_PIPELINE_RC: ${{ steps.world-pipeline.outputs.rc }}
-        run: |
-          stage="unknown"
-          if [[ "$WORLD_PIPELINE_OUTCOME" == "failure" ]]; then
-            stage="pipeline"
-          elif [[ "$WORLD_CACHE_SAVE_OUTCOME" == "failure" ]]; then
-            stage="cache-save"
-          elif [[ "$WORLD_TRACKED_OUTCOME" == "failure" ]]; then
-            stage="tracked-guard"
-          elif [[ "$WORLD_COMMIT_OUTCOME" == "failure" ]]; then
-            stage="commit"
-          fi
-          rc_line=""
-          if [[ "$stage" == "pipeline" ]]; then
-            if [[ -z "${WORLD_PIPELINE_RC:-}" ]]; then
-              rc_label="timed out / killed"
-            else
-              case "${WORLD_PIPELINE_RC}" in
-                1) rc_label="driver error" ;;
-                2) rc_label="usage/config error: robots fetch, overrides, empty cache or invalid event registry/policy — see FAILED line in run log" ;;
-                3) rc_label="robots.txt disallowed or unresolved team identities — see FAILED line in run log" ;;
-                4) rc_label="promotion gate rejected on convergence (previous models kept)" ;;
-                5) rc_label="vlr.gg blocked or rate-limited the scrape (403/429 or repeated 5xx) — do not retry; notify" ;;
-                64) rc_label="pipeline usage error" ;;
-                *) rc_label="unknown" ;;
-              esac
-            fi
-            rc_line="- Pipeline exit code: ${WORLD_PIPELINE_RC:-n/a} (${rc_label})"
-          fi
-          body_file="$RUNNER_TEMP/world-failure-body.md"
-          {
-            echo "World retrain failed."
-            echo ""
-            echo "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo "- Trigger: ${TRIGGER}"
-            echo "- Failing stage: ${stage}"
-            if [[ -n "$rc_line" ]]; then
-              echo "$rc_line"
-            fi
-          } > "$body_file"
-          gh label create world-retrain-failure --color "d73a4a" --force \
-            >/dev/null 2>&1 || true
-          issue_number="$(gh issue list --label world-retrain-failure --state open \
-            --json number --jq '.[0].number' || true)"
-          if [[ -n "$issue_number" ]]; then
-            gh issue comment "$issue_number" --body-file "$body_file"
-          else
-            gh issue create --title "World retrain failed" \
-              --label world-retrain-failure --body-file "$body_file"
-          fi
-
-      - name: Notify world promotion rejected
-        id: world-notify-rejected
-        if: success() && steps.world-commit.outputs.rejected == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          reasons="$(python -c \
-            'import json, sys; print("; ".join(json.load(open(sys.argv[1]))["reasons"]))' \
-            "data/${WORLD_VERSION}/promotion_rejected.json")"
-          body_file="$RUNNER_TEMP/world-rejected-body.md"
-          {
-            echo "World retrain rejected by the promotion gate:"
-            echo ""
-            echo "> ${reasons}"
-            echo ""
-            echo "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo "- To override, dispatch Refresh with \`world_force_promote=true\`."
-          } > "$body_file"
-          gh label create world-promotion-rejected --color "d73a4a" --force \
-            >/dev/null 2>&1 || true
-          issue_number="$(gh issue list --label world-promotion-rejected --state open \
-            --json number --jq '.[0].number' || true)"
-          if [[ -n "$issue_number" ]]; then
-            gh issue comment "$issue_number" --body-file "$body_file"
-          else
-            gh issue create --title "World retrain rejected by promotion gate" \
-              --label world-promotion-rejected --body-file "$body_file"
-          fi
-
-      - name: Close recovered world issues
-        id: world-close-recovered
-        if: success()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          numbers="$(gh issue list --label world-retrain-failure --state open \
-            --json number --jq '.[].number' || true)"
-          for n in $numbers; do
-            gh issue close "$n" --comment "Recovered: $run_url" \
-              >/dev/null 2>&1 \
-              || echo "::warning::could not close world-retrain-failure #$n" >&2
-          done

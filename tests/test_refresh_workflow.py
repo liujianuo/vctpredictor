@@ -268,31 +268,34 @@ def test_pipeline_has_step_level_timeout():
     assert "timeout-minutes: 240" in _load()
 
 
-def test_guard_allows_exactly_two_paths():
-    # D10: the tracked-guard step allows only predictions.json,
-    # forecast_log.jsonl and tracked_events.json (via -e patterns),
-    # nothing else.
+def test_guard_allows_site_paths_and_world_files():
+    # P38 D9: the tracked-guard allows the site predictions/log,
+    # tracked_events.json and the eight world files only.
     text = _load()
     block = _step_block_by_id(text, "tracked-guard")
     assert "grep -vxF" in block
     assert '-e "$allowed"' in block
     assert '-e "$allowed_log"' in block
     assert '-e "tracked_events.json"' in block
-    assert 'allowed_log="data/${DATASET_VERSION}/forecast_log.jsonl"' in block
+    assert 'allowed="data/${SITE_VERSION}/predictions.json"' in block
+    assert (
+        'allowed_log="data/${SITE_VERSION}/forecast_log.jsonl"'
+        in block
+    )
 
 
 def test_commit_step_adds_log_conditionally():
-    # D10/P36: commit stages predictions.json always,
-    # forecast_log.jsonl and tracked_events.json only when the file
-    # exists, keeping the cached-diff skip logic.
+    # P38 D1: commit stages the site directory's predictions.json
+    # always, forecast_log.jsonl and tracked_events.json only when the
+    # file exists, keeping the cached-diff skip logic.
     text = _load()
     block = _step_block_by_id(text, "commit")
-    assert 'git add "data/${DATASET_VERSION}/predictions.json"' in block
+    assert 'git add "data/${SITE_VERSION}/predictions.json"' in block
     assert (
-        'if [[ -f "data/${DATASET_VERSION}/forecast_log.jsonl" ]]; then'
+        'if [[ -f "data/${SITE_VERSION}/forecast_log.jsonl" ]]; then'
         in block
     )
-    assert 'git add "data/${DATASET_VERSION}/forecast_log.jsonl"' in block
+    assert 'git add "data/${SITE_VERSION}/forecast_log.jsonl"' in block
     assert "if [[ -f tracked_events.json ]]; then" in block
     assert "git add tracked_events.json" in block
     assert "git diff --cached --quiet" in block
@@ -317,8 +320,9 @@ def test_pipeline_step_selects_daily_via_env():
     text = _load()
     block = _step_block_by_id(text, "pipeline")
     assert 'if [[ "$TRIGGER" == "daily-retrain" ]]; then' in block
-    assert "scripts/pipeline.sh daily" in block
-    assert "scripts/pipeline.sh refresh" in block
+    assert "scripts/pipeline.sh daily --all-region" in block
+    assert "scripts/pipeline.sh refresh --all-region" in block
+    assert '--site-version "$SITE_VERSION"' in block
     assert "TRIGGER: ${{ needs.gate.outputs.trigger }}" in block
     assert (
         "FORCE_PROMOTE: ${{ github.event_name == 'workflow_dispatch' "
@@ -328,51 +332,57 @@ def test_pipeline_step_selects_daily_via_env():
     assert "--force-promote" in block
 
 
-def test_guard_allowlist_adds_daily_retrain_files():
-    # The tracked-guard allowlist adds the 8 extra files only under the
-    # daily-retrain trigger.
+def test_guard_allowlist_adds_world_files():
+    # The tracked-guard allowlist always includes the 8 world files;
+    # v1 model files are no longer allowed.
     text = _load()
     block = _step_block_by_id(text, "tracked-guard")
-    assert 'if [[ "$TRIGGER" == "daily-retrain" ]]; then' in block
     for name in (
         "ordinal_logit_model.json",
         "temperature_scaling_model.json",
+        "model_form.json",
         "conditional_logit_ban_model.json",
         "conditional_logit_pick_model.json",
-        "ordinal_bootstrap_replicates.json",
         "model_provenance.json",
         "training_set.json",
         "promotion_rejected.json",
     ):
         assert f'"data/${{DATASET_VERSION}}/{name}"' in block
+    assert "ordinal_bootstrap_replicates.json" not in block
+    assert 'if [[ "$TRIGGER" == "daily-retrain" ]]; then' not in block
 
 
-def test_commit_step_adds_daily_retrain_files_and_message():
-    # commit adds the 7 daily-retrain files conditionally, stages a
-    # deletion of promotion_rejected.json, and branches the message
-    # (retrain: / retrain-rejected: / refresh:).
+def test_commit_step_stages_world_files_and_message():
+    # commit adds the 7 world files unconditionally, stages a deletion
+    # of promotion_rejected.json, reads generated_at from the site
+    # artifact and branches the message (retrain: / retrain-rejected: /
+    # refresh:).
     text = _load()
     block = _step_block_by_id(text, "commit")
-    assert 'if [[ "$TRIGGER" == "daily-retrain" ]]; then' in block
     for name in (
         "ordinal_logit_model.json",
         "temperature_scaling_model.json",
+        "model_form.json",
         "conditional_logit_ban_model.json",
         "conditional_logit_pick_model.json",
-        "ordinal_bootstrap_replicates.json",
         "model_provenance.json",
         "training_set.json",
     ):
         assert f'"data/${{DATASET_VERSION}}/{name}"' in block
+    assert "ordinal_bootstrap_replicates.json" not in block
+    assert 'if [[ "$TRIGGER" == "daily-retrain" ]]; then' not in block
     assert (
         'rejected_path="data/${DATASET_VERSION}/promotion_rejected.json"'
         in block
     )
     assert 'git add -A -- "$rejected_path"' in block
+    assert 'data/${SITE_VERSION}/predictions.json' in block
     assert "retrain: models" in block
     assert "retrain-rejected: predictions" in block
     assert "refresh: predictions" in block
     assert "rejected=true" in block
+    assert "git pull --rebase origin master" in block
+    assert "git push origin HEAD:master" in block
 
 
 def test_notify_rejected_step_exists():
@@ -493,22 +503,21 @@ def test_master_ref_if_is_on_gate_job():
 
 
 def test_concurrency_is_inside_refresh_job():
-    # concurrency moved to the refresh job so no-op gate runs never queue
-    # behind a long refresh (D2); the world-retrain job has its own
-    # refresh-world group.
+    # concurrency sits on the refresh job so no-op gate runs never queue
+    # behind a long refresh (D2). The P37 world-retrain job is gone.
     text = _load()
-    assert text.count("concurrency:") == 2
+    assert text.count("concurrency:") == 1
     lines = text.splitlines()
     refresh_idx = next(
-        i for i, l in enumerate(lines) if l.strip() == "refresh:"
+        i for i, line in enumerate(lines) if line.strip() == "refresh:"
     )
     concurrency_idx = next(
-        i for i, l in enumerate(lines) if l.strip() == "concurrency:"
+        i for i, line in enumerate(lines) if line.strip() == "concurrency:"
     )
     assert refresh_idx < concurrency_idx
     assert "cancel-in-progress: false" in text
     assert "group: refresh-predictions" in text
-    assert "group: refresh-world" in text
+    assert "group: refresh-world" not in text
 
 
 def test_close_recovered_has_expected_conditions():
@@ -550,9 +559,8 @@ def test_every_gh_step_declares_gh_token():
         if invokes_gh:
             gh_steps += 1
             assert "GH_TOKEN:" in block
-    # The gate decide step plus the four v1 notify/close steps and the
-    # three world notify/close steps.
-    assert gh_steps == 8
+    # The gate decide step plus the refresh notify/close/drift steps.
+    assert gh_steps == 6
 
 
 def test_no_python311_only_datetime_utc_imports():
@@ -644,7 +652,7 @@ def test_results_archive_not_gitignored():
 
 
 # --------------------------------------------------------------------------
-# world-retrain shadow job (P37)
+# live all-region refresh job (P38)
 # --------------------------------------------------------------------------
 
 
@@ -653,7 +661,7 @@ def _job_block(text, job_name):
 
     Args:
         text: The workflow file text.
-        job_name: The job key under ``jobs:`` (e.g. ``world-retrain``).
+        job_name: The job key under ``jobs:``.
 
     Returns:
         The job's lines joined with newlines, ending before the next
@@ -677,49 +685,63 @@ def _job_block(text, job_name):
     return "\n".join(lines[start:end])
 
 
-def test_world_retrain_job_structure():
-    # The world-retrain job is serialised after gate+refresh, only on
-    # daily-retrain, with its own timeout and concurrency group.
+def test_refresh_job_is_world_live_job():
+    # The refresh job's env names world as dataset and v1 as site; the
+    # gate checks the site artifact; world_force_promote and the
+    # world-retrain job are gone.
     text = _load()
-    block = _job_block(text, "world-retrain")
-    assert "needs: [gate, refresh]" in block
-    assert "!cancelled()" in block
-    assert "needs.gate.outputs.trigger == 'daily-retrain'" in block
-    assert "timeout-minutes: 300" in block
-    assert "group: refresh-world" in block
-    assert "cancel-in-progress: false" in block
-    assert "ref: master" in block
-    assert "WORLD_VERSION: world" in block
+    assert "DATASET_VERSION: world" in text
+    assert "SITE_VERSION: v1" in text
+    decide = _step_block_by_id(text, "decide")
+    assert (
+        '--artifact "data/${SITE_VERSION}/predictions.json"' in decide
+    )
+    assert "world_force_promote" not in text
+    assert "WORLD_FORCE_PROMOTE" not in text
+    assert "\n  world-retrain:" not in text
+    gate = _job_block(text, "gate")
+    assert "WORLD_FORCE_PROMOTE_INPUT" not in gate
+    assert "FORCE_PROMOTE_INPUT" in gate
 
 
-def test_world_retrain_cache_seeding():
-    # The world cache uses vlr-world-cache- and seeds from the v1 cache
-    # read-only on a miss.
+def test_refresh_cache_and_fingerprint():
+    # The refresh job restores the world cache, seeds from v1 on a true
+    # miss, fingerprints before and after the pipeline, and saves only
+    # when the cache sha256 changed.
     text = _load()
-    block = _job_block(text, "world-retrain")
-    assert "cache/vlr_cache_world.sqlite3" in block
-    assert "key: vlr-world-cache-${{ github.run_id }}" in block
-    assert "restore-keys: vlr-world-cache-" in block
-    assert "actions/cache/restore@v5" in block
-    assert "key: vlr-cache-seed-${{ github.run_id }}" in block
-    assert "restore-keys: vlr-cache-" in block
+    refresh = _job_block(text, "refresh")
+    assert "path: cache/vlr_cache_world.sqlite3" in refresh
+    assert "key: vlr-world-cache-${{ github.run_id }}" in refresh
+    assert "restore-keys: vlr-world-cache-" in refresh
+    assert "actions/cache/restore@v5" in refresh
+    assert "key: vlr-cache-seed-${{ github.run_id }}" in refresh
+    assert "restore-keys: vlr-cache-" in refresh
     assert (
         "cp -- cache/vlr_cache.sqlite3 cache/vlr_cache_world.sqlite3"
-        in block
+        in refresh
     )
-    assert "rm -f -- cache/vlr_cache.sqlite3" in block
+    assert "rm -f -- cache/vlr_cache.sqlite3" in refresh
+    before = _step_block_by_id(text, "world-cache-before")
+    after = _step_block_by_id(text, "world-cache-after")
+    assert "sha256sum" in before and "sha=" in before
+    assert "id: world-cache-after" in after
+    assert "if: always()" in after
+    save = _step_block_by_id(text, "cache-save")
+    assert "if: always()" in save
+    assert "hashFiles('cache/vlr_cache_world.sqlite3')" in save
     assert (
-        "if: always() && hashFiles('cache/vlr_cache_world.sqlite3')"
-        in block
-    )
+        "steps.world-cache-after.outputs.sha != "
+        "steps.world-cache-before.outputs.sha"
+    ) in save
+    assert "path: cache/vlr_cache_world.sqlite3" in save
 
 
 def test_world_seed_is_gated_on_true_cache_miss():
     # actions/cache cache-hit is true only for an exact key match; with
-    # per-run_id keys it is never true, so both seed steps must instead
-    # check cache-matched-key for a true miss.
+    # per-run_id keys it is never true, so both seed steps must check
+    # cache-matched-key for a true miss (retargeted to the refresh job).
     text = _load()
-    block = _job_block(text, "world-retrain")
+    block = _job_block(text, "refresh")
     assert "outputs.cache-hit" not in block
     assert (
         block.count(
@@ -730,84 +752,83 @@ def test_world_seed_is_gated_on_true_cache_miss():
     )
 
 
-def test_world_retrain_survives_refresh_failure_but_not_exit_5():
-    # The refresh job exposes its pipeline rc as a job output, and the
-    # world-retrain job still runs after other refresh failures but not
-    # after pipeline exit 5 (vlr.gg block/rate-limit is never retried).
+def test_refresh_pipeline_invocation():
+    # The daily-retrain trigger runs daily --all-region with version and
+    # site-version (plus --force-promote); other triggers run refresh
+    # --all-region with the same version flags.
     text = _load()
-    refresh = _job_block(text, "refresh")
-    assert "outputs:" in refresh
-    assert "rc: ${{ steps.pipeline.outputs.rc }}" in refresh
-    world = _job_block(text, "world-retrain")
-    assert "needs.refresh.outputs.rc != '5'" in world
-    assert "!cancelled()" in world
-    assert "needs.gate.outputs.trigger == 'daily-retrain'" in world
-
-
-def test_world_retrain_pipeline_invocation():
-    # The world pipeline runs daily --all-region with WORLD_VERSION.
-    text = _load()
-    block = _job_block(text, "world-retrain")
+    block = _step_block_by_id(text, "pipeline")
     assert (
-        'scripts/pipeline.sh daily --all-region --version "$WORLD_VERSION"'
+        'scripts/pipeline.sh daily --all-region --version '
+        '"$DATASET_VERSION" --site-version "$SITE_VERSION"'
         in block
     )
-    assert "world_force_promote" in block
-    assert "--force-promote" in block
-
-
-def test_world_guard_allowlist_and_commit_messages():
-    # The guard allows exactly the 8 shadow model files plus the
-    # registry; the commit checks out tracked_events.json and never
-    # stages it, and uses the world-retrain commit messages.
-    text = _load()
-    block = _step_block_by_id(text, "world-tracked-guard")
-    for name in (
-        "ordinal_logit_model.json",
-        "temperature_scaling_model.json",
-        "model_form.json",
-        "conditional_logit_ban_model.json",
-        "conditional_logit_pick_model.json",
-        "model_provenance.json",
-        "training_set.json",
-        "promotion_rejected.json",
-    ):
-        assert f'data/${{WORLD_VERSION}}/{name}' in block
-    assert "tracked_events.json" in block
-    commit = _step_block_by_id(text, "world-commit")
-    assert "git checkout -- tracked_events.json" in commit
-    assert "git add tracked_events.json" not in commit
-    assert "git add -A -- \"$rejected_path\"" in commit
-    assert "world-retrain: models ${trained_at}" in commit
-    assert "world-retrain-rejected: ${iso_now}" in commit
-    assert "git pull --rebase origin master" in commit
-    assert "git push origin HEAD:master" in commit
-
-
-def test_world_notify_labels_and_force_promote_input():
-    # World notifications use their own labels and close recovered
-    # issues; gate handles world_force_promote.
-    text = _load()
-    failure = _step_block_by_id(text, "world-notify-failure")
-    assert "world-retrain-failure" in failure
-    assert "GH_TOKEN:" in failure
-    rejected = _step_block_by_id(text, "world-notify-rejected")
-    assert "world-promotion-rejected" in rejected
-    assert "world_force_promote=true" in rejected
-    closed = _step_block_by_id(text, "world-close-recovered")
-    assert "continue-on-error: true" in closed
-    assert "world-retrain-failure" in closed
-    assert "world_force_promote" in text
-    lines = text.splitlines()
-    idx = next(
-        i for i, line in enumerate(lines)
-        if line.strip() == "world_force_promote:"
+    assert (
+        'scripts/pipeline.sh refresh --all-region --version '
+        '"$DATASET_VERSION" --site-version "$SITE_VERSION"'
+        in block
     )
-    following = "\n".join(lines[idx:idx + 5])
-    assert "type: boolean" in following
-    assert "default: false" in following
-    decide = _step_block_by_id(text, "decide")
-    assert "WORLD_FORCE_PROMOTE_INPUT" in decide
+    assert "FORCE_PROMOTE" in block
+    assert "--force-promote" in block
+    assert "world_force_promote" not in block
+
+
+def test_refresh_delta_uses_site_and_provenance_versions():
+    # The delta gate compares the site artifact and reads world provenance
+    # with the common-event comparison and site registry selection.
+    text = _load()
+    block = _step_block_by_id(text, "delta")
+    assert '--version "$SITE_VERSION"' in block
+    assert '--provenance-version "$DATASET_VERSION"' in block
+    assert "--tracked-events tracked_events.json" in block
+    assert "--registry-version site" in block
+    assert '--previous "$RUNNER_TEMP/previous.json"' in block
+
+
+def test_previous_artifact_is_site_predictions():
+    # The previous committed artifact captured before the pipeline is the
+    # site predictions.json, not data/world/predictions.json.
+    text = _load()
+    block = _step_block_by_id(text, "previous")
+    assert (
+        'git show "HEAD:data/${SITE_VERSION}/predictions.json"'
+        in block
+    )
+    assert "DATASET_VERSION}/predictions.json" not in block
+
+
+def test_notify_drift_and_issue_labels():
+    # A nonzero drift_count opens or comments on a map-pool-drift issue;
+    # close-recovered never auto-closes map-pool-drift.
+    text = _load()
+    block = _step_block_by_id(text, "notify-drift")
+    assert (
+        "success() && steps.pipeline.outputs.drift_count != '' && "
+        "steps.pipeline.outputs.drift_count != '0'" in block
+    )
+    assert "map-pool-drift" in block
+    assert "completed match(es) after ${ignore_through} used a map pool " \
+        "that differs from config.json's era; add or adjust the era in " \
+        "config.json" in block
+    assert "GH_TOKEN:" in block
+    close = _step_block_by_id(text, "close-recovered")
+    assert "for label in refresh-failure refresh-alert; do" in close
+    assert "map-pool-drift" not in close
+    failure = _step_block_by_id(text, "notify-failure")
+    assert "3) rc_label=" in failure
+    assert "unresolved team identities" in failure
+    assert "4) rc_label=" in failure
+    assert "promotion gate rejected on convergence" in failure
+
+
+def test_notify_rejected_uses_world_path():
+    # The rejected notification reads the world rejection record and
+    # points at force_promote.
+    text = _load()
+    block = _step_block_by_id(text, "notify-rejected")
+    assert "data/${DATASET_VERSION}/promotion_rejected.json" in block
+    assert "promotion-rejected" in block
+    assert "force_promote=true" in block
 
 
 def test_model_form_sidecar_not_gitignored():
