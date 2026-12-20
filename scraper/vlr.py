@@ -67,6 +67,7 @@ _MATCH_ID_RE = re.compile(r"/(\d+)/")
 _BO_RE = re.compile(r"Bo\d+")
 _TEAM_ID_RE = re.compile(r"/team/(\d+)")
 _PLAYER_ID_RE = re.compile(r"/player/(\d+)")
+_EVENT_ID_RE = re.compile(r"^/event/(\d+)/")
 # A veto-note segment naming an acting team and an action, e.g.
 # "NAVI ban Haven" / "FUT pick Split". The team token is any
 # non-empty run of characters before the action keyword (vlr.gg uses
@@ -1102,6 +1103,32 @@ def _parse_series_stage(header) -> str | None:
     return " ".join(el.get_text().split()) or None
 
 
+def _parse_event_id(event_el) -> int | None:
+    """Extract the numeric event id from a match header event link.
+
+    Reads the ``href`` of the ``.match-header-event`` anchor (e.g.
+    ``/event/2976/vct-2026-emea-stage-2/group-stage``) and matches it
+    against ``^/event/(\\d+)/``. Kept free of ``utils/`` imports:
+    only the integer id is stored.
+
+    Args:
+        event_el: The ``.match-header-event`` BeautifulSoup ``Tag`` of
+            a match page.
+
+    Returns:
+        The event id as an ``int``, or ``None`` when the anchor has no
+        ``href`` or its href does not match the event-path pattern.
+        This is a soft miss and never raises.
+    """
+    href = event_el.get("href") if event_el is not None else None
+    if not href:
+        return None
+    match = _EVENT_ID_RE.match(href)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
 def parse_match(html: str, url: str) -> Match:
     """Parse a vlr.gg match page HTML string into a :class:`Match`.
 
@@ -1122,7 +1149,9 @@ def parse_match(html: str, url: str) -> Match:
     from the page's ``.match-header-note`` element (see
     :func:`_parse_veto_note`), and the normalised series-stage label
     from the ``.match-header-event-series`` element (see
-    :func:`_parse_series_stage`; ``None`` when absent).
+    :func:`_parse_series_stage`; ``None`` when absent), and the numeric
+    event id from the ``.match-header-event`` link href (see
+    :func:`_parse_event_id`; ``None`` when absent or unmatched).
 
     Args:
         html: The full HTML of a vlr.gg match page.
@@ -1136,7 +1165,9 @@ def parse_match(html: str, url: str) -> Match:
         ``.match-header-note`` element, e.g. upcoming matches, or
         when the note's phrasing is unrecognized — see Raises) and a
         ``series_stage`` label (``None`` when the
-        ``.match-header-event-series`` element is absent or empty).
+        ``.match-header-event-series`` element is absent or empty) and
+        an ``event_id`` (``None`` when the event link href is absent
+        or does not match ``^/event/(\\d+)/``).
 
     Raises:
         VlrParseError: If ``url`` is not a parseable match URL, or if
@@ -1267,6 +1298,7 @@ def parse_match(html: str, url: str) -> Match:
         veto_actions=veto_actions,
         status=status,
         series_stage=_parse_series_stage(header),
+        event_id=_parse_event_id(event_el),
     )
 
 

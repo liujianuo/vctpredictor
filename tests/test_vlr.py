@@ -249,6 +249,35 @@ def test_parse_match_series_stage_missing_is_none():
     assert m.series_stage is None
 
 
+# Every match fixture parses a positive integer event_id from its href.
+@pytest.mark.parametrize(
+    "fixture_name",
+    sorted(p.name for p in FIXTURES.glob("match_page*.html")),
+)
+def test_parse_match_event_id_positive_int(fixture_name):
+    html = (FIXTURES / fixture_name).read_text(encoding="utf-8")
+    m = vlr.parse_match(html, "https://www.vlr.gg/1/x")
+    assert isinstance(m.event_id, int)
+    assert m.event_id > 0
+
+
+# match_page_bo5.html links to event 2978 (China Stage 2).
+def test_parse_match_event_id_bo5_fixture():
+    m = vlr.parse_match(
+        (FIXTURES / "match_page_bo5.html").read_text(encoding="utf-8"),
+        "https://www.vlr.gg/742478/x",
+    )
+    assert m.event_id == 2978
+
+
+# An event link without an href yields event_id=None (never an error).
+def test_parse_match_event_id_missing_href_is_none():
+    soup = BeautifulSoup(MATCH_HTML, "lxml")
+    del soup.select_one(".match-header-event")["href"]
+    m = vlr.parse_match(str(soup), MATCH_URL)
+    assert m.event_id is None
+
+
 def test_parse_match_rejects_non_match_page():
     with pytest.raises(vlr.VlrParseError):
         vlr.parse_match("<html><body>no match header here</body></html>", "https://www.vlr.gg/1/x")

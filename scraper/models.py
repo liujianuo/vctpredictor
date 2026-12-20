@@ -744,6 +744,11 @@ class Match:
             label (e.g. ``"Playoffs: Grand Final"``), or ``None`` when
             the header element is absent or empty. Added for M47.1d;
             rows cached before that deserialize with ``None``.
+        event_id: The numeric vlr.gg event id parsed from the match
+            header's event link (e.g. ``2976`` for
+            ``/event/2976/vct-2026-emea-stage-2/...``), or ``None``
+            when the link is absent or has no numeric id. Added for
+            P37; rows cached before that deserialize with ``None``.
     """
 
     match_id: str
@@ -759,6 +764,7 @@ class Match:
     veto_actions: list[VetoAction] = field(default_factory=list)
     status: str = "upcoming"
     series_stage: str | None = None
+    event_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this match to a JSON-compatible dict.
@@ -774,9 +780,9 @@ class Match:
             A dict with keys ``"match_id"``, ``"url"``,
             ``"event_name"``, ``"date"``, ``"team1"``, ``"team2"``,
             ``"team1_score"``, ``"team2_score"``, ``"best_of"``,
-            ``"maps"``, ``"veto_actions"``, ``"status"`` and
-            ``"series_stage"``, suitable for round-tripping via
-            :meth:`from_dict`.
+            ``"maps"``, ``"veto_actions"``, ``"status"``,
+            ``"series_stage"`` and ``"event_id"``, suitable for
+            round-tripping via :meth:`from_dict`.
         """
         return {
             "match_id": self.match_id,
@@ -792,6 +798,7 @@ class Match:
             "veto_actions": [v.to_dict() for v in self.veto_actions],
             "status": self.status,
             "series_stage": self.series_stage,
+            "event_id": self.event_id,
         }
 
     @classmethod
@@ -807,8 +814,9 @@ class Match:
                 ``"best_of"``, ``"maps"`` (a list of
                 :meth:`MapResult.to_dict` dicts), ``"veto_actions"`` (a
                 list of :meth:`VetoAction.to_dict` dicts), ``"status"``
-                and ``"series_stage"`` keys (older cached rows without
-                ``"series_stage"`` load as ``None``).
+                ``"series_stage"`` and ``"event_id"`` keys (older
+                cached rows without ``"series_stage"`` or ``"event_id"``
+                load as ``None``).
 
         Returns:
             The reconstructed ``Match``, with nested ``team1``/
@@ -821,6 +829,9 @@ class Match:
             ValueError: If ``"date"`` is present and not a valid
                 ISO-8601 string (propagated from
                 ``datetime.fromisoformat``).
+            TypeError: If ``"event_id"`` is present and is neither
+                ``None`` nor an ``int`` (booleans are rejected too), so
+                the cache treats the row as corrupt.
             IllegalScoreError (a ``ValueError`` subclass): If any map
                 in ``"maps"`` deserializes to an illegal final score
                 (propagated from :meth:`MapResult.from_dict`, which
@@ -828,6 +839,14 @@ class Match:
                 :meth:`MapResult.__post_init__`).
         """
         raw_date = data.get("date")
+        event_id = data.get("event_id")
+        if event_id is not None and (
+            not isinstance(event_id, int) or isinstance(event_id, bool)
+        ):
+            raise TypeError(
+                "Match event_id must be an int or None, got "
+                f"{type(event_id).__name__}: {event_id!r}"
+            )
         return cls(
             match_id=data["match_id"],
             url=data["url"],
@@ -844,4 +863,5 @@ class Match:
             ],
             status=data.get("status", "upcoming"),
             series_stage=data.get("series_stage"),
+            event_id=event_id,
         )

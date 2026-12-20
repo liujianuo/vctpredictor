@@ -204,6 +204,35 @@ def test_match_from_dict_without_series_stage_is_none():
     assert match.series_stage is None
 
 
+# Match.event_id round-trips through cache serialization.
+def test_match_event_id_round_trip(tmp_path):
+    db = tmp_path / "c.sqlite3"
+    match = make_match()
+    match.event_id = 2976
+    cache.set_cached_match(match, db_path=db)
+    got = cache.get_cached_match(match.match_id, db_path=db)
+    assert got == match
+    assert got.event_id == 2976
+
+
+# Older cached dicts without event_id load as None.
+def test_match_from_dict_without_event_id_is_none():
+    data = make_match().to_dict()
+    assert data["event_id"] is None
+    del data["event_id"]
+    match = Match.from_dict(data)
+    assert match.event_id is None
+
+
+# A non-int, non-None event_id is rejected as a corrupt row.
+@pytest.mark.parametrize("bad", ["2976", 2976.0, True])
+def test_match_from_dict_bad_event_id_raises_type_error(bad):
+    data = make_match().to_dict()
+    data["event_id"] = bad
+    with pytest.raises(TypeError):
+        Match.from_dict(data)
+
+
 def test_list_cached_match_ids_empty_db(tmp_path):
     # A fresh cache has no matches: the bulk id listing returns an
     # empty list rather than raising.
