@@ -1750,7 +1750,8 @@ python -m drivers.labels --version world2026
 ```
 
 `world2026` is **not** run by `scripts/pipeline.sh` or the scheduled
-refresh workflow, and `data/world2026/` is not committed. `v1` and `v2`
+refresh workflow (the rolling all-region `world` scope in §14.8b is
+what CI builds), and `data/world2026/` is not committed. `v1` and `v2`
 are unaffected: their default cache, scrape URLs, identity overrides,
 and materialised artifacts stay byte-identical.
 
@@ -2510,6 +2511,166 @@ equals the match-page header `event_name` used by `event_scopes` (the pinned
 2026 titles already do). The 2027 map-pool era is not guessed: a human adds
 it to `config.json` once the pool is known (`drivers/derive_map_pools.py`
 produces the evidence runs).
+
+### 14.8b All-region dataset and shadow retrain (P37)
+
+**The `world` scope.** `config.json` `event_scopes.world` is the
+rolling all-region dataset used by CI. It owns its own cache
+`cache/vlr_cache_world.sqlite3` and has two parts:
+
+- the static 2026 **seed**: the same 11 events as `world2026` (all four
+  leagues' 2026 Stage 1/2 plus Masters Santiago, Masters London and
+  Champions), copied verbatim and always required;
+- registry events selected for the new policy version
+  `event_discovery.json` `versions.world` (all five regions). They
+  follow the seed in registry order, skipping ids already in the seed
+  (so pinned 2863/2976 are never duplicated), are required only when
+  `completed`, use a refreshed listing (`refresh_listing=True`), and
+  are not scraped while still `upcoming`.
+
+`team_identity_overrides.world.json` is a byte copy of the world2026
+overrides file. `world2026` keeps its old key-less config shape and
+name-only code path.
+
+**Id-based membership.** Match pages carry the event id from the
+`.match-header-event` href (`^/event/(\d+)/`), parsed into
+`Match.event_id` (`None` when absent, backfilled by `reparse_cache`).
+For a registry-extended scope, `materialize` keeps a match when its
+`event_id` is a member id, or (only when `event_id` is `None`) when its
+`event_name` matches a member name; the region comes from the member.
+An id-matched match whose match-page name differs from the member name
+is still kept, counted in the report's additive
+`event_name_mismatches` (`{member_name: {match_page_name: count}}`)
+and logged at WARNING — the signal that hub titles and match-page names
+drifted. Each report event entry also gains `required`;
+`events_without_matches` lists only required members (missing optional
+upcoming events are logged at INFO). Scope report additions apply to
+registry-extended scopes; `world2026` and `v1` outputs are unchanged.
+
+**Cache, seeding and politeness.** The world cache is separate from
+the v1 cache, so all-region pages can never enter v1 training data. In
+CI, a world-cache miss restores the v1 cache read-only with
+`actions/cache/restore` (`key: vlr-cache-seed-${run_id}`,
+`restore-keys: vlr-cache-`), copies it to `cache/vlr_cache_world.sqlite3`
+and removes the v1 copy; the world cache itself is saved under
+`vlr-world-cache-${run_id}` (`restore-keys: vlr-world-cache-`). The
+11 seed event listings are frozen and served from the cache
+(`refresh_listing=False`), so steady-state daily HTTP is the discovery
+robots.txt + season hub (2 GETs), the scrape robots.txt (1 GET), the
+listings of non-upcoming 2027 registry events (currently none, up to
+about 10 late in the season) and new match pages. `drivers/scrape.py`
+passes `refresh_listing` per event and sleeps `--delay` seconds between
+consecutive events in scope mode (not before the first). The chain uses
+`--delay 3`. Locally the first bootstrap run made 3 GETs and the
+idempotent second run made 3 GETs (6 total).
+
+**`scripts/pipeline.sh daily --all-region`.** Daily-only (`64`
+otherwise, and `64` with `--config-events`); it never runs the refresh
+tail (no `scrape_fixtures`, export or forecast log). Steps (15):
+
+1. `discover_events`
+2. `scrape --scope $V --tracked-events tracked_events.json --delay 3`
+3. `reparse_cache --scope $V`
+4. `materialize --version $V --output-dir $D`
+5. `resolve_identities --version $V --output-dir $D --overrides team_identity_overrides.$V.json`
+6. `labels --version $V --output-dir $D`
+7. `check_map_pool_drift --version $V --output-dir $D`
+8. `check_training_set check` (exit `10` → `daily ok (8 steps, retrained=no)`)
+   — then snapshot the fitted files
+9. `splits --version $V --output-dir $D`
+10. `train_model_form --model-form adopted` (the `model_form.json` sidecar)
+11. `train_conditional_logit_ban --multi-region`
+12. `train_conditional_logit_pick --multi-region`
+13. `check_model_promotion` (exit `4` → restore, `check_training_set
+    reject`, `daily ok (14 steps, retrained=rejected)`)
+14. `check_training_set stamp`
+15. `model_provenance --drivers
+    train_model_form.py,train_conditional_logit_ban.py,train_conditional_logit_pick.py`
+
+The snapshot includes `model_form.json` and the existing `rm_stale_stamp`
+rule runs before step 10; `--force-promote` adds `--ignore-rejected` to
+the check and `--force` to the promotion gate. The default v1 chains keep
+their old counts (9/16/19 and 8/15/18 with `--config-events`).
+
+**Model-form promotion gate.** `check_model_promotion.py` detects
+model-form mode by `model_form.json` in the candidate directory: it
+requires ordinal, temperature, ban, pick and the sidecar, and **no**
+`ordinal_bootstrap_replicates.json` (model-form versions ship no
+replicates); other directories keep the historical file list. It scores
+each directory's served model on the M10 test split through the new
+public `evaluate.model_form_model_fn_from_dir(model_dir,
+player_map_stats_df)` (which loads flat artifacts, enforces the
+decision-E threshold staleness guard, and returns the model-form closure
+or `None` without a sidecar); a baseline without a sidecar still uses
+the raw ordinal path. The report gains the additive
+`"model_form": <name or null>` key.
+
+**Committed shadow artifacts.** The bot commits under `data/world/`:
+`ordinal_logit_model.json`, `temperature_scaling_model.json`,
+`model_form.json`, `conditional_logit_ban_model.json`,
+`conditional_logit_pick_model.json`, `model_provenance.json`,
+`training_set.json` and, on a rejection, `promotion_rejected.json`
+(`.gitignore` negates `!data/*/model_form.json`). Nothing in `web/`,
+`presentation/` or the export reads `data/world`; switching what is
+live is P38.
+
+**`world-retrain` workflow job.** A separate job in
+`.github/workflows/refresh.yml` with `needs: [gate, refresh]` and
+`if: !cancelled() && needs.gate.outputs.trigger == 'daily-retrain'`, so
+it runs after the v1 job on the daily trigger and a world failure never
+blocks v1. It has `timeout-minutes: 300`, concurrency group
+`refresh-world` (`cancel-in-progress: false`), checks out `ref: master`,
+sets `WORLD_VERSION: world`, and runs the pipeline with a 240-minute
+step timeout. Its tracked-guard allows only the eight `data/world/`
+files plus `tracked_events.json`; the commit step runs
+`git checkout -- tracked_events.json` (only the v1 job commits the
+registry), stages the world files (including a staged deletion of
+`promotion_rejected.json` when tracked but missing), commits
+`world-retrain: models <trained_at>` or
+`world-retrain-rejected: <iso now>` (when the rejection file was added
+or modified), then `git pull --rebase origin master` and pushes. It has
+no delta check, build gate or deploy hook. Failure notifications use
+label `world-retrain-failure` with the v1 rc labels (including 4), and
+rejections use `world-promotion-rejected`; recovered failure issues are
+closed with `continue-on-error: true`. The dispatch input
+`world_force_promote` (boolean, default false) selects `daily-retrain`
+in `gate` and passes `--force-promote` to the world pipeline only; v1's
+`force_promote` does not affect the world job.
+
+**Kickoff `event_stage`.** `features/h2h_context.py` adds
+`KICKOFF_EVENT_STAGE = 1` and matches `\bKickoff\b` after `Stage N`
+and international names, so `VCT 2027: EMEA Kickoff` (and the other
+regions' Kickoffs) parse as stage `1` instead of raising. No current
+dataset contains a Kickoff match, so v1 and world2026 outputs do not
+change; this prevents both v1 and world feature builds from crashing
+once 2027 Kickoff matches complete.
+
+**Map-pool drift check.** `drivers/check_map_pool_drift.py` reuses
+`derive_map_pools.build_match_pools`, compares each complete-veto match
+dated on or after `config.active_era.start` against
+`config.era_as_of(date).map_pool` (both sides normalised), and logs a
+WARNING with the count and up to 5 match ids plus a one-line summary
+(`--summary`, default `$GITHUB_STEP_SUMMARY`). It always exits `0` for
+drift (exit `2` only for a missing table) and never edits `config.json`.
+Adding a 2027 era stays a **human** edit once the 2027 pool is known
+(`derive_map_pools.py` provides the evidence runs); training is
+unaffected because the `--multi-region` veto trainers use observed
+pools, but predictions use the configured era pool.
+
+**Measured local bootstrap (2026-12-20, seeded from world2026).** Run 1
+(15 steps, `retrained=yes`): 12:25.39 wall; discover 0.45 s, scrape
+30.92 s, reparse 100.28 s, model_form train 16.48 s, ban train 224.68 s,
+pick train 116.32 s, promotion 250.80 s; 502 matches, 1268 maps, 63
+identities; splits 427 train / 75 test matches (1071 train / 197 test
+maps); promotion passed with `model_form=m48_sep_wide`, log loss 0.9242,
+RPS 0.7310, baseline `null` (`paired: null`); drift check flagged 28
+matches. Run 2 (8 steps, `retrained=no`): 2:13.41 wall, no tracked
+changes. World cache raw 220,332,032 bytes (~210.1 MiB), `gzip -c`
+upper bound 20,975,065 bytes (~20.0 MiB). Cold-start estimate: 409 pages
+in the world cache not in the v1 cache × (3 s + 1 s) = 1636 s
+(~27.3 min). Post-merge CI measurement: after push, dispatch Refresh
+with `retrain=true`, record the `world-retrain` job's cold duration,
+then the next scheduled day's warm duration.
 
 ### 14.9 Deployment (Vercel)
 
