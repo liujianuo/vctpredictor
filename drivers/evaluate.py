@@ -249,6 +249,70 @@ def load_model_form_artifact(
     return artifact
 
 
+def model_form_model_fn_from_dir(
+    model_dir: Path | str,
+    player_map_stats_df: pd.DataFrame,
+) -> harness.ModelFn | None:
+    """Load a flat model directory and return its model-form model fn.
+
+    P37 promotion-gate helper. It reads the base ordinal artifact
+    (``ordinal_logit_model.json``), the temperature artifact
+    (``temperature_scaling_model.json``) and the optional
+    ``model_form.json`` sidecar from a flat model directory. When the
+    sidecar is absent it returns ``None`` (the caller uses the raw
+    ordinal path instead). When present, it enforces the decision-E
+    staleness guard (the temperature artifact's stored thresholds must
+    ``np.allclose``-match the base model's thresholds) and returns the
+    closure built by :func:`_model_form_model_fn`, which serves the
+    extended region feature vector.
+
+    Args:
+        model_dir: The flat directory holding the model JSON files
+            (e.g. ``data/world``).
+        player_map_stats_df: The loaded ``player_map_stats`` table the
+            extended feature builder needs.
+
+    Returns:
+        A 6-argument model function for a directory carrying
+        ``model_form.json``, or ``None`` when the sidecar is absent.
+
+    Raises:
+        FileNotFoundError: If the sidecar exists but
+            ``ordinal_logit_model.json`` or
+            ``temperature_scaling_model.json`` is missing.
+        ValueError: If the calibration artifact's thresholds do not
+            match the base model's thresholds (decision-E staleness
+            guard), if either artifact dict is malformed (propagated
+            from ``from_dict``), if ``model_form.json`` fails validation
+            (propagated from :func:`load_model_form_artifact`), or if
+            its feature names do not match the region spec or base
+            model (propagated from :func:`_model_form_model_fn`).
+        KeyError: If either artifact dict lacks a required key
+            (propagated from the ``from_dict`` functions).
+    """
+    model_dir = Path(model_dir)
+    form_artifact = load_model_form_artifact(
+        model_dir.parent, model_dir.name
+    )
+    if form_artifact is None:
+        return None
+    base_artifact_path = model_dir / "ordinal_logit_model.json"
+    with open(base_artifact_path, encoding="utf-8") as handle:
+        base_model = ordinal_logit.from_dict(json.load(handle))
+    temp_artifact_path = model_dir / "temperature_scaling_model.json"
+    with open(temp_artifact_path, encoding="utf-8") as handle:
+        temp_model = temperature_scaling.from_dict(json.load(handle))
+    if not np.allclose(temp_model.thresholds, base_model.thresholds):
+        raise ValueError(
+            "temperature_scaling_model.json was calibrated against a "
+            "different ordinal_logit_model.json; re-run "
+            "train_temperature_scaling.py"
+        )
+    return _model_form_model_fn(
+        base_model, temp_model, player_map_stats_df, form_artifact
+    )
+
+
 def _model_form_model_fn(
     base_model: ordinal_logit.OrdinalLogitModel,
     temp_model: temperature_scaling.TemperatureScaledModel,

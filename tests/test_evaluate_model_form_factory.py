@@ -387,3 +387,45 @@ def test_make_predictor_rejects_replicates_with_model_form(
         tmp_path, "mtest", bootstrap_models=()
     )
     assert callable(factory)
+
+
+# model_form_model_fn_from_dir returns a callable for a model-form dir.
+def test_model_form_model_fn_from_dir_returns_callable(tmp_path):
+    import pandas as pd
+
+    model_dir = tmp_path / "world"
+    _write_model(model_dir, 14)
+    model_fn = evaluate.model_form_model_fn_from_dir(
+        model_dir, pd.DataFrame()
+    )
+    assert callable(model_fn)
+
+
+# model_form_model_fn_from_dir returns None without the sidecar.
+def test_model_form_model_fn_from_dir_without_sidecar_is_none(tmp_path):
+    import pandas as pd
+
+    model_dir = tmp_path / "world"
+    _write_model(model_dir, 13, write_model_form=False)
+    assert (
+        evaluate.model_form_model_fn_from_dir(model_dir, pd.DataFrame())
+        is None
+    )
+
+
+# mismatched thresholds raise ValueError in the flat-dir helper.
+def test_model_form_model_fn_from_dir_mismatched_thresholds_raises(
+    tmp_path,
+):
+    import pandas as pd
+
+    model_dir = tmp_path / "world"
+    _write_model(model_dir, 14)
+    temp_path = model_dir / "temperature_scaling_model.json"
+    artifact = json.loads(temp_path.read_text(encoding="utf-8"))
+    artifact["thresholds"] = [9.0, 9.5, 10.0]
+    temp_path.write_text(json.dumps(artifact), encoding="utf-8")
+    with pytest.raises(ValueError, match="calibrated against"):
+        evaluate.model_form_model_fn_from_dir(
+            model_dir, pd.DataFrame()
+        )
