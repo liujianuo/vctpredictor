@@ -5,6 +5,7 @@ and online-mode tests monkeypatch ``vlr.fetch_robots_parser`` and
 ``vlr.fetch_page`` to return recorded fixture HTML or raise.
 """
 
+import json
 from pathlib import Path
 from urllib.robotparser import RobotFileParser
 
@@ -443,3 +444,31 @@ def test_today_selects_seasons(monkeypatch, tmp_path):
         "https://www.vlr.gg/vct-2028",
     ]
     assert sleeps == [vlr.POLITE_DELAY_SECONDS]
+
+
+def test_missing_region_map_entry_returns_2_without_write(tmp_path):
+    # A policy whose region_map omits a captured value exits 2 and
+    # leaves existing registry bytes unchanged.
+    code, registry = _offline_run(tmp_path)
+    assert code == 0
+    before = registry.read_bytes()
+
+    policy = json.loads(_POLICY.read_text(encoding="utf-8"))
+    del policy["rules"][0]["region_map"]["China"]
+    bad_policy = tmp_path / "policy.json"
+    bad_policy.write_text(json.dumps(policy), encoding="utf-8")
+
+    code2 = de.main(
+        [
+            "--policy",
+            str(bad_policy),
+            "--registry",
+            str(registry),
+            "--hub-html",
+            f"2027={_HUB_2027}",
+            "--today",
+            "2026-12-19",
+        ]
+    )
+    assert code2 == 2
+    assert registry.read_bytes() == before

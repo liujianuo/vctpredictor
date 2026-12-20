@@ -2424,8 +2424,8 @@ issue.
 
 **Commit scope.** The workflow commits `data/v1/predictions.json`,
 `data/v1/forecast_log.jsonl` and `tracked_events.json` (the `.gitignore`
-negation `!data/*/predictions.json` makes the artifact addable; the two root
-files are not ignored), and nothing else. The frontend build gate reads the
+negation `!data/*/predictions.json` makes the artifact addable; the root
+registry file is not ignored), and nothing else. The frontend build gate reads the
 fresh artifact through `build:live`'s
 `PRESENTATION_ARTIFACT_PATH`, not by overwriting a committed placeholder; the
 deploy reads the same path (see §14.9).

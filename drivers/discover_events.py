@@ -411,11 +411,15 @@ def main(
             warnings.append(f"season {season}: hub has no event cards")
             continue
         for card in cards:
-            event = er.classify_card(card, policy, season)
-            if event is not None:
-                discovered.append(event)
-            elif er.is_unclassified(card, season, policy):
-                unclassified.append((card.id, card.title))
+            try:
+                event = er.classify_card(card, policy, season)
+                if event is not None:
+                    discovered.append(event)
+                elif er.is_unclassified(card, season, policy):
+                    unclassified.append((card.id, card.title))
+            except er.EventRegistryError as exc:
+                logger.error("invalid event discovery policy: %s", exc)
+                return 2
 
     merged = er.merge_registry(existing, discovered, policy)
     existing_by_id = {event.id: event for event in existing}
