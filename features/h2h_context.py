@@ -208,6 +208,10 @@ H2H_PRIOR = 0.5
 DEFAULT_JACCARD_THRESHOLD = 0.6
 DEFAULT_HALF_LIFE_DAYS = 14.0
 
+# Nanoseconds in one whole day, for the batched rest-gap and roster-decay
+# day arithmetic (the integer arrays are always nanoseconds).
+_NS_PER_DAY = 86_400_000_000_000
+
 # The strict event-stage regex. A ``search`` (token anywhere in the
 # string) that requires the literal "Stage" token followed by whitespace
 # and one or more digits, so "Stage" without a number never matches.
@@ -1168,6 +1172,34 @@ def batched_event_stage(
     return np.asarray([float(stage_by_match[mid]) for mid in ids], dtype=float)
 
 
+def _datetimes_to_ns_int64(values) -> np.ndarray:
+    """Convert datetime-like values to int64 nanoseconds since the epoch.
+
+    The conversion is unit-agnostic: values parse to ``datetime64[ns]``
+    on pandas 2 but ``datetime64[us]`` on pandas 3, so callers that do
+    absolute-unit arithmetic (such as whole-day flooring) must convert
+    through this helper rather than reading the raw int64 view. The
+    input is cast to ``datetime64[ns]`` before the integer view is
+    taken, so the same instants in any unit yield identical results.
+
+    Args:
+        values: A ``pandas.Series``, ``DatetimeIndex`` or numpy array of
+            naive datetime64 values in any unit (``s``/``ms``/``us``/
+            ``ns``), or any datetime-like sequence accepted by
+            ``numpy.asarray``.
+
+    Returns:
+        A numpy ``int64`` array of nanoseconds since the Unix epoch,
+        shaped like ``values``.
+
+    Raises:
+        ValueError: If the values cannot be cast to ``datetime64[ns]``
+            (for example out-of-range or non-datetime strings).
+        TypeError: If numpy rejects the input type during the cast.
+    """
+    return np.asarray(values).astype("datetime64[ns]").astype(np.int64)
+
+
 def batched_days_since_diff(
     rows_df: pd.DataFrame,
     matches_df: pd.DataFrame,
@@ -1188,6 +1220,9 @@ def batched_days_since_diff(
     that has no prior completed match treated as ``0`` before
     differencing — the module's documented ``None``-then-``0``
     fallback, bit-for-bit identical to looping the single-row calls.
+    The gap is unit-agnostic: both dates are converted to int64
+    nanoseconds before flooring, so pandas 2 (``datetime64[ns]``) and
+    pandas 3 (``datetime64[us]``) give the same whole-day gap.
 
     Args:
         rows_df: The row table; needs ``team1_id``, ``team2_id`` and
@@ -1251,10 +1286,16 @@ def batched_days_since_diff(
             team_col: The row-table team id column.
 
         Returns:
-            A ``(n_rows,)`` float array of whole-day gaps.
+            A ``(n_rows,)`` float array of whole-day gaps, computed
+            from unit-agnostic nanosecond conversions.
 
         Raises:
-            Nothing (validation propagated from the lookup).
+            ValueError: If a query date cannot be parsed (propagated
+                from ``utils.asof.parse_date_column``), or if a matched
+                date cannot be cast to ``datetime64[ns]`` (propagated
+                from ``_datetimes_to_ns_int64``).
+            TypeError: If a date value has a non-datetime type
+                (propagated from ``_datetimes_to_ns_int64``).
         """
         queries = rows_df[[team_col, date_col]].reset_index(drop=True)
         looked = asof.merge_asof_lookup(
@@ -1270,12 +1311,16 @@ def batched_days_since_diff(
         # completed match's date, as recorded on the matched event.
         last_dates = looked["last_match_date"]
         has_prior = ~pd.isna(last_dates)
-        query_ns = asof.parse_date_column(queries[date_col])
+        query_dt = asof.parse_date_column(queries[date_col])
         days = np.zeros(len(rows_df), dtype=float)
         if has_prior.any():
-            last_ns = pd.to_datetime(last_dates[has_prior]).astype("int64").to_numpy()
-            q_ns = query_ns[has_prior].astype("int64").to_numpy()
-            days[has_prior] = ((q_ns - last_ns) // 86_400_000_000_000).astype(float)
+            last_ns = _datetimes_to_ns_int64(
+                pd.to_datetime(last_dates[has_prior])
+            )
+            q_ns = _datetimes_to_ns_int64(query_dt[has_prior])
+            days[has_prior] = (
+                (q_ns - last_ns) // _NS_PER_DAY
+            ).astype(float)
         return days
 
     days_a = _side_gap(asof.TEAM1_ID_COL)
@@ -1309,7 +1354,10 @@ def batched_roster_decay_diff(
     floored exactly as the single-row path floors it). Fewer than two
     evaluable rosters, or no declared change, yields the ``None``-then-
     ``1.0`` fallback per side (no penalty), so the output is
-    bit-for-bit identical to looping the single-row calls.
+    bit-for-bit identical to looping the single-row calls. The day gap
+    is unit-agnostic: both roster and query dates are converted to
+    int64 nanoseconds before flooring, so pandas 2 (``datetime64[ns]``)
+    and pandas 3 (``datetime64[us]``) give the same whole-day gap.
 
     Args:
         rows_df: The row table; needs ``team1_id``, ``team2_id`` and
@@ -1399,7 +1447,7 @@ def batched_roster_decay_diff(
     ids_t2 = eligible[asof.TEAM2_ID_COL].to_numpy()
     ids_mid = eligible[asof.MATCH_ID_COL].to_numpy()
     ids_map = eligible[asof.MAP_INDEX_COL].to_numpy()
-    dates_ns = eligible["_parsed"].astype(np.int64).to_numpy()
+    dates_ns = _datetimes_to_ns_int64(eligible["_parsed"])
     for position in range(len(eligible)):
         match_id = ids_mid[position]
         map_index = int(ids_map[position])
@@ -1426,7 +1474,9 @@ def batched_roster_decay_diff(
                 rosters + [players],
             )
 
-    query_ns = asof.parse_date_column(rows_df[asof.DATE_COL]).to_numpy().astype(np.int64)
+    query_ns = _datetimes_to_ns_int64(
+        asof.parse_date_column(rows_df[asof.DATE_COL])
+    )
 
     def _side_decay(team_col: str) -> np.ndarray:
         """Resolve one side's per-row decay multiplier (1.0 = none).
@@ -1460,7 +1510,7 @@ def batched_roster_decay_diff(
             changed = similarity < threshold
             if not changed:
                 continue
-            days = (query_ns[i] - current_date_ns) // 86_400_000_000_000
+            days = (query_ns[i] - current_date_ns) // _NS_PER_DAY
             out[i] = _decay_multiplier(int(days), half_life)
         return out
 
