@@ -219,12 +219,19 @@ _STAGE_PATTERN = re.compile(r"Stage\s+(\d+)")
 # listing-asymmetry claim. Only consulted when ``Stage N`` does not
 # match.
 INTERNATIONAL_EVENT_STAGE = 1.5
+KICKOFF_EVENT_STAGE = 1
 
 # The international event-name pattern: anchored at the start on the
 # literal "Valorant Masters" / "Valorant Champions" prefix (the
 # ``world2026`` international names). Case-sensitive on purpose, so
 # lower-case drift still fails loud.
 _INTERNATIONAL_EVENT_PATTERN = re.compile(r"^Valorant (Masters|Champions)\b")
+
+# The Kickoff event-name pattern: the word "Kickoff" (e.g. "VCT 2027:
+# EMEA Kickoff"). Checked after Stage N and international names; yields
+# the earliest-league-stage value KICKOFF_EVENT_STAGE so 2027 Kickoff
+# matches never crash feature building.
+_KICKOFF_PATTERN = re.compile(r"\bKickoff\b")
 
 # Column names this module reads. ``match_id``, ``date``, ``team_is_team1``
 # come from utils.asof's constants / maps_as_of output; ``map_index`` is
@@ -559,26 +566,30 @@ def event_stage(event_name: str) -> int | float:
     ``"Stage"`` with no number or a different casing) is then checked
     against the international pattern ``^Valorant (Masters|Champions)\\b``
     (the ``world2026`` Masters/Champions names); a match returns the
-    neutral float :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``). Anything
-    else raises ``ValueError`` rather than emitting a sentinel/default.
-    This brittleness is intentional and documented in the module
-    docstring.
+    neutral float :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``). Next, a
+    string containing the word ``Kickoff`` (e.g. ``"VCT 2027: EMEA
+    Kickoff"``) returns :data:`KICKOFF_EVENT_STAGE` (``1``), the
+    earliest league stage, so 2027 Kickoff matches never crash feature
+    building. Anything else raises ``ValueError`` rather than emitting
+    a sentinel/default. This brittleness is intentional and documented
+    in the module docstring.
 
     Args:
         event_name: The match's ``event_name`` string (e.g.
-            ``"VCT 2026: EMEA Stage 1"`` or ``"Valorant Masters London
-            2026"``).
+            ``"VCT 2026: EMEA Stage 1"``, ``"Valorant Masters London
+            2026"`` or ``"VCT 2027: EMEA Kickoff"``).
 
     Returns:
-        The integer stage number (e.g. ``1``) for a ``Stage N`` name, or
+        The integer stage number (e.g. ``1``) for a ``Stage N`` name,
         the neutral float :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``)
-        for a Masters/Champions international name.
+        for a Masters/Champions international name, or
+        :data:`KICKOFF_EVENT_STAGE` (``1``) for a Kickoff name.
 
     Raises:
         TypeError: If ``event_name`` is not a ``str``.
-        ValueError: If ``event_name`` contains neither a parseable
-            ``Stage N`` token nor the international
-            ``^Valorant (Masters|Champions)`` prefix.
+        ValueError: If ``event_name`` contains none of a parseable
+            ``Stage N`` token, the international
+            ``^Valorant (Masters|Champions)`` prefix, or ``Kickoff``.
     """
     if not isinstance(event_name, str):
         raise TypeError(
@@ -589,6 +600,8 @@ def event_stage(event_name: str) -> int | float:
         return int(match.group(1))
     if _INTERNATIONAL_EVENT_PATTERN.search(event_name) is not None:
         return INTERNATIONAL_EVENT_STAGE
+    if _KICKOFF_PATTERN.search(event_name) is not None:
+        return KICKOFF_EVENT_STAGE
     raise ValueError(
         f"event_name {event_name!r} does not contain a parseable "
         "'Stage N' token (expected e.g. 'VCT 2026: EMEA Stage 1'); "

@@ -347,13 +347,23 @@ def test_event_stage_league_names_unchanged():
     assert h2h_context.event_stage("VCT 2025: EMEA Stage 1") == 1
 
 
+def test_event_stage_kickoff_names_return_earliest_stage():
+    # Kickoff names parse to the earliest league stage (1), not raising.
+    assert (
+        h2h_context.event_stage("VCT 2027: EMEA Kickoff")
+        == h2h_context.KICKOFF_EVENT_STAGE
+        == 1
+    )
+    assert h2h_context.event_stage("VCT 2027: China Kickoff") == 1
+
+
 @pytest.mark.parametrize(
     "bad",
     [
-        "VCT 2026: EMEA Kickoff",
         "Champions Tour 2024: Masters Madrid",
         "valorant champions 2026",
         "Stage",
+        "VCT 2026: EMEA kickoff",
     ],
 )
 def test_event_stage_non_international_unparseable_raises(bad):
@@ -409,6 +419,27 @@ def test_batched_event_stage_mixed_international_table():
     got = h2h_context.batched_event_stage(rows_df, matches_df)
     assert np.array_equal(got, expected)
     assert list(got) == [1.0, 1.5, 2.0]
+
+
+def test_batched_event_stage_kickoff_row():
+    # The batched path maps a Kickoff row to stage 1.
+    matches_df = _matches_df(
+        [
+            {
+                "match_id": "m1",
+                "date": "2027-01-01T10:00:00",
+                "team1_id": "A",
+                "team2_id": "B",
+                "team1_name": "Alpha",
+                "team2_name": "Beta",
+                "event_name": "VCT 2027: EMEA Kickoff",
+                "status": "completed",
+            },
+        ]
+    )
+    rows_df = pd.DataFrame({"match_id": ["m1"]})
+    got = h2h_context.batched_event_stage(rows_df, matches_df)
+    assert list(got) == [1.0]
 
 
 def test_match_event_stage_lookup_and_missing_match():
