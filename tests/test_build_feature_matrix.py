@@ -292,6 +292,41 @@ def test_build_feature_matrix_synthetic_bit_exact_parity():
     assert got.dtype == np.float64
 
 
+def test_region_matrix_matches_region_vector_synthetic():
+    # The live m48_sep_wide model form has train/serve parity: the
+    # batched 14-column region matrix equals a per-row
+    # build_region_feature_vector loop through all columns (including
+    # days_since_diff, which must be nonzero on at least one row).
+    rows_df, matches_df, maps_df, pms_df = _synthetic_league()
+    matches_df = matches_df.assign(region="EMEA")
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    names = list(_shared.region_feature_names(spec))
+    gap_index = names.index("days_since_diff")
+    expected = np.asarray(
+        [
+            _shared.build_region_feature_vector(
+                row.team1_id,
+                row.team2_id,
+                row.map_name,
+                row.date,
+                matches_df,
+                maps_df,
+                pms_df,
+                spec,
+            )
+            for row in rows_df.itertuples(index=False)
+        ],
+        dtype=float,
+    )
+    got = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec
+    )
+    assert got.shape == expected.shape == (len(rows_df), 14)
+    assert np.array_equal(got[:, gap_index], expected[:, gap_index])
+    assert np.allclose(got, expected, atol=1e-12, rtol=0)
+    assert np.any(got[:, gap_index] != 0.0)
+
+
 def test_build_feature_matrix_requires_match_id_on_rows():
     # rows_df must carry match_id (the batched contract — event stage
     # resolves by match_id, not by (team1, team2, date) re-resolution);

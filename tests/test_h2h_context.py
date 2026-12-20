@@ -757,11 +757,13 @@ def _h2h_parity_fixture():
     """Build a multi-feature A-vs-B fixture plus a row table.
 
     Teams ``A`` ("Alpha") and ``B`` ("Beta") play three single-map
-    completed matches (m1 01-01, m2 01-03, m3 01-05), with a roster
-    change for A between m1 and m2 (players ``p1``/``p2`` swapped for
-    ``p6``/``p7`` — Jaccard ``3/7 ~ 0.43 < 0.6``, a declared change)
-    and a stable B roster throughout. Each match row carries
-    ``event_name`` "VCT 2026: EMEA Stage 2" (stage 2).
+    completed matches (m1 01-01, m2 01-03, m3 01-05), plus m2b on
+    01-04 where ``A`` plays a new team ``C`` ("Gamma") so the two
+    sides' rest gaps differ, with a roster change for A between m1 and
+    m2 (players ``p1``/``p2`` swapped for ``p6``/``p7`` — Jaccard
+    ``3/7 ~ 0.43 < 0.6``, a declared change) and a stable B roster
+    throughout. Each match row carries ``event_name`` "VCT 2026: EMEA
+    Stage 2" (stage 2).
 
     Returns:
         A ``(matches_df, maps_df, pms_df, rows_df)`` tuple; ``rows_df``
@@ -780,6 +782,9 @@ def _h2h_parity_fixture():
         {"match_id": "m3", "date": "2026-01-05T10:00:00", "team1_id": "A",
          "team2_id": "B", "team1_name": "Alpha", "team2_name": "Beta",
          "event_name": "VCT 2026: EMEA Stage 2", "status": "completed"},
+        {"match_id": "m2b", "date": "2026-01-04T10:00:00", "team1_id": "A",
+         "team2_id": "C", "team1_name": "Alpha", "team2_name": "Gamma",
+         "event_name": "VCT 2026: EMEA Stage 2", "status": "completed"},
     ]
     maps_rows = [
         {"match_id": "m1", "map_index": 0, "map_name": "Haven",
@@ -788,6 +793,8 @@ def _h2h_parity_fixture():
          "team1_score": 13, "team2_score": 10, "winner": "B"},
         {"match_id": "m3", "map_index": 0, "map_name": "Haven",
          "team1_score": 11, "team2_score": 13, "winner": "B"},
+        {"match_id": "m2b", "map_index": 0, "map_name": "Bind",
+         "team1_score": 13, "team2_score": 9, "winner": "A"},
     ]
     matches_df = _matches_df(matches_rows)
     maps_df = _maps_df(maps_rows)
@@ -830,6 +837,8 @@ def _h2h_parity_fixture():
     add_roster("m2", "Beta", roster_b, 195)
     add_roster("m3", "Alpha", roster_a2, 205)
     add_roster("m3", "Beta", roster_b, 185)
+    add_roster("m2b", "Alpha", roster_a2, 200)
+    add_roster("m2b", "Gamma", ["c1", "c2", "c3", "c4", "c5"], 180)
     pms_df = _pms_df(pms_rows)
 
     rows_df = pd.DataFrame(
@@ -909,6 +918,51 @@ def test_batched_days_since_diff_bit_exact_parity():
         )
     got = h2h_context.batched_days_since_diff(rows_df, matches_df)
     assert np.array_equal(got, expected)
+
+
+def test_batched_days_since_diff_unequal_gaps_parity():
+    # batched_days_since_diff reproduces the looped single-row
+    # days_since_last_match difference when the two sides' rest gaps
+    # differ (the extra 01-04 match gives A a shorter rest than B on
+    # 01-05), including at least one nonzero differential.
+    matches_df, _maps_df, _pms_df, rows_df = _h2h_parity_fixture()
+    expected = np.zeros(len(rows_df))
+    for i, row in enumerate(rows_df.itertuples(index=False)):
+        da = h2h_context.days_since_last_match(
+            row.team1_id, row.date, matches_df
+        )
+        db = h2h_context.days_since_last_match(
+            row.team2_id, row.date, matches_df
+        )
+        expected[i] = (da if da is not None else 0) - (
+            db if db is not None else 0
+        )
+    got = h2h_context.batched_days_since_diff(rows_df, matches_df)
+    assert np.array_equal(got, expected)
+    assert np.any(got != 0)
+
+
+def test_datetimes_to_ns_int64_unit_agnostic():
+    # The same instants encoded in us, ns and s (numpy arrays and a
+    # pandas Series) convert to identical int64 nanosecond epochs.
+    values = [
+        "2026-01-01T10:00:00",
+        "2026-01-03T10:00:00",
+        "2026-02-05T23:59:59",
+    ]
+    ns = np.array(values, dtype="datetime64[ns]")
+    expected = ns.astype(np.int64)
+    us = np.array(values, dtype="datetime64[us]")
+    seconds = np.array(values, dtype="datetime64[s]")
+    series_us = pd.Series(us)
+    assert np.array_equal(h2h_context._datetimes_to_ns_int64(us), expected)
+    assert np.array_equal(h2h_context._datetimes_to_ns_int64(ns), expected)
+    assert np.array_equal(
+        h2h_context._datetimes_to_ns_int64(seconds), expected
+    )
+    assert np.array_equal(
+        h2h_context._datetimes_to_ns_int64(series_us), expected
+    )
 
 
 def test_batched_roster_decay_diff_bit_exact_parity():
