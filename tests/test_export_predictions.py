@@ -2872,3 +2872,182 @@ def test_export_results_malformed_archive_raises(tmp_path, monkeypatch):
             output_dir=tmp_path,
             version="v1",
         )
+
+
+def test_export_results_reads_log_and_archive_from_site_version(
+    tmp_path, monkeypatch
+):
+    # --site-version S: log and archive come from S; the version W
+    # supplies tables. With only archived ids no table loads happen.
+    def boom(*args, **kwargs):
+        """Fail if the lazy result table loaders are called.
+
+        Args:
+            *args: Ignored positional arguments.
+            **kwargs: Ignored keyword arguments.
+
+        Returns:
+            Nothing; never returns normally.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("result table loader must not be called")
+
+    monkeypatch.setattr(ep.evaluate, "load_maps_table", boom)
+    monkeypatch.setattr(ep.evaluate, "load_veto_actions_table", boom)
+    _write_test_archive(tmp_path, match_ids=("777",))
+    entry = _retrospective_log_entry(
+        "777",
+        cutoff="2026-09-24T00:00:00",
+        scheduled_at="2026-09-24T05:00:00",
+    )
+    _write_log_entries(tmp_path, [entry])
+    # A malformed log under W proves it is not read.
+    world_dir = tmp_path / "world"
+    world_dir.mkdir(parents=True, exist_ok=True)
+    (world_dir / "forecast_log.jsonl").write_text(
+        "not json\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ())
+    matches_df = _export_matches_df([{"match_id": "0"}])
+    records, counts = ep.export_results(
+        matches_df,
+        {"A": "Version Team A", "B": "Version Team B"},
+        output_dir=tmp_path,
+        version="world",
+        site_version="v1",
+    )
+    assert counts == {
+        "results": 1,
+        "results_no_forecast": 0,
+        "results_failed": 0,
+    }
+    assert records[0]["match_id"] == "777"
+    assert records[0]["forecast"]["forecast_kind"] == "retrospective"
+    contract.validate_completed_fixture(records[0])
+
+
+def test_export_results_tables_stay_on_dataset_version(tmp_path, monkeypatch):
+    # With --site-version S, maps/veto tables load from the dataset
+    # version W, while the log comes from S.
+    seen = []
+
+    def fake_build(match_id, row, maps, veto, entries, team_names,
+                   abbrev, counts):
+        """Record the table version passed to the row builder.
+
+        Args:
+            match_id: The in-scope match id.
+            row: The match row dict.
+            maps: Map rows passed in.
+            veto: Veto rows passed in.
+            entries: Log entries.
+            team_names: Team name map.
+            abbrev: Abbreviation map.
+            counts: Result counters.
+
+        Returns:
+            ``None`` so the record is excluded.
+
+        Raises:
+            Nothing.
+        """
+        seen.append(match_id)
+
+    def fake_maps(output_dir, version):
+        """Record the version used to load maps.
+
+        Args:
+            output_dir: The output root.
+            version: The dataset version string.
+
+        Returns:
+            An empty DataFrame.
+
+        Raises:
+            Nothing.
+        """
+        seen.append(("maps", version))
+        return pd.DataFrame({"match_id": []})
+
+    def fake_veto(output_dir, version):
+        """Record the version used to load veto actions.
+
+        Args:
+            output_dir: The output root.
+            version: The dataset version string.
+
+        Returns:
+            An empty DataFrame.
+
+        Raises:
+            Nothing.
+        """
+        seen.append(("veto", version))
+        return pd.DataFrame({"match_id": []})
+
+    monkeypatch.setattr(ep.evaluate, "load_maps_table", fake_maps)
+    monkeypatch.setattr(
+        ep.evaluate, "load_veto_actions_table", fake_veto
+    )
+    monkeypatch.setattr(ep, "_build_result_record", fake_build)
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ("E",))
+    site_dir = tmp_path / "site"
+    site_dir.mkdir(parents=True, exist_ok=True)
+    (site_dir / "forecast_log.jsonl").write_text("", encoding="utf-8")
+    matches_df = _export_matches_df(
+        [{"match_id": "5", "event_name": "E"}]
+    )
+    records, _ = ep.export_results(
+        matches_df,
+        {"A": "Team A", "B": "Team B"},
+        output_dir=tmp_path,
+        version="world",
+        site_version="site",
+    )
+    assert records == []
+    assert ("maps", "world") in seen
+    assert ("veto", "world") in seen
+    assert "5" in seen
+
+
+def test_export_results_archive_identical_across_dataset_versions(
+    tmp_path, monkeypatch
+):
+    # Archive ids win, so archive-built results are the same whichever
+    # dataset version supplies the tables.
+    def boom(*args, **kwargs):
+        """Fail if the lazy result table loaders are called.
+
+        Args:
+            *args: Ignored positional arguments.
+            **kwargs: Ignored keyword arguments.
+
+        Returns:
+            Nothing; never returns normally.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("result table loader must not be called")
+
+    monkeypatch.setattr(ep.evaluate, "load_maps_table", boom)
+    monkeypatch.setattr(ep.evaluate, "load_veto_actions_table", boom)
+    _write_test_archive(tmp_path, match_ids=("777",))
+    _write_log_entries(tmp_path, [])
+    monkeypatch.setattr(ep.results, "load_results_scope", lambda: ())
+    matches_df = _export_matches_df([{"match_id": "0"}])
+    names = {"A": "Version Team A", "B": "Version Team B"}
+    first, _ = ep.export_results(
+        matches_df, names, output_dir=tmp_path, version="v1"
+    )
+    second, _ = ep.export_results(
+        matches_df,
+        names,
+        output_dir=tmp_path,
+        version="world",
+        site_version="v1",
+    )
+    assert first == second
+    assert len(first) == 1

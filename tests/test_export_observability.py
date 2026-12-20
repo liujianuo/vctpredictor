@@ -854,3 +854,129 @@ def test_summary_line_appends_fields_without_reordering(
         assert field in message
     positions = [message.index(field) for field in existing + appended]
     assert positions == sorted(positions)
+
+
+def test_main_site_version_splits_output_and_dataset(
+    tmp_path, monkeypatch, caplog
+):
+    # --version world --site-version v1: tables and model_form from
+    # world, output to v1, dataset_version world, nothing written under
+    # world except the pre-existing model_form.json.
+    stub = _StubPredictor(results=[_make_result()])
+    fixtures_path = tmp_path / "fixtures.json"
+    _write_json(fixtures_path, {"fixtures": [_good_record("1")]})
+    matches_df = _stub_matches_df()
+    seen_versions = []
+
+    def load_matches(output_dir, version):
+        """Record the version and return the synthetic matches frame.
+
+        Args:
+            output_dir: The output root passed by main.
+            version: The dataset version passed by main.
+
+        Returns:
+            The synthetic matches DataFrame.
+
+        Raises:
+            Nothing.
+        """
+        seen_versions.append(version)
+        return matches_df
+
+    monkeypatch.setattr(
+        ep.evaluate, "load_matches_table", load_matches
+    )
+    monkeypatch.setattr(ep.predict, "Predictor", stub)
+    world_dir = tmp_path / "world"
+    world_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(
+        world_dir / "model_form.json",
+        {
+            "artifact": "model_form",
+            "schema": 1,
+            "feature_names": ["f1"],
+            "region_spec": {},
+            "model_form": {"name": "m48_sep_wide"},
+        },
+    )
+    before = sorted(
+        str(p.relative_to(world_dir))
+        for p in world_dir.rglob("*")
+    )
+    with caplog.at_level(logging.INFO):
+        ep.main(
+            [
+                "--output-dir", str(tmp_path),
+                "--version", "world",
+                "--site-version", "v1",
+                "--fixtures", str(fixtures_path),
+                "--as-of-date", "2026-09-01T00:00:00",
+            ]
+        )
+    artifact_path = tmp_path / "v1" / "predictions.json"
+    assert artifact_path.exists()
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    assert artifact["dataset_version"] == "world"
+    assert seen_versions == ["world"]
+    after = sorted(
+        str(p.relative_to(world_dir))
+        for p in world_dir.rglob("*")
+    )
+    assert after == before
+
+
+def test_null_interval_model_form_logs_info_not_warning(
+    tmp_path, monkeypatch, caplog
+):
+    # A model-form version logs null intervals at INFO with the D37
+    # text and never as a WARNING naming
+    # train_bootstrap_replicates.py.
+    result = _make_result(
+        per_map=(_make_per_map_pred((0.5, 0.1, 0.1, 0.3)),)
+    )
+    stub = _StubPredictor(results=[result])
+    fixtures_path = tmp_path / "fixtures.json"
+    _write_json(fixtures_path, {"fixtures": [_good_record("1")]})
+    monkeypatch.setattr(
+        ep.evaluate,
+        "load_matches_table",
+        partial(_load_matches_table_stub, _stub_matches_df()),
+    )
+    monkeypatch.setattr(ep.predict, "Predictor", stub)
+    world_dir = tmp_path / "world"
+    world_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(
+        world_dir / "model_form.json",
+        {
+            "artifact": "model_form",
+            "schema": 1,
+            "feature_names": ["f1"],
+            "region_spec": {},
+            "model_form": {"name": "m48_sep_wide"},
+        },
+    )
+    with caplog.at_level(logging.INFO):
+        ep.main(
+            [
+                "--output-dir", str(tmp_path),
+                "--version", "world",
+                "--fixtures", str(fixtures_path),
+                "--as-of-date", "2026-09-01T00:00:00",
+            ]
+        )
+    warnings = [
+        r for r in caplog.records
+        if r.levelname == "WARNING" and "null intervals" in r.message
+    ]
+    assert warnings == []
+    infos = [
+        r for r in caplog.records
+        if r.levelname == "INFO"
+        and "model-form version: bootstrap intervals are not produced"
+        in r.message
+    ]
+    assert len(infos) == 1
+    assert "1 of 1 exported per_map entries carry null intervals" in (
+        infos[0].message
+    )

@@ -40,6 +40,20 @@ is a running OR inside the loop).
   re-parse) just to feed the reshapers, which consume the dataclasses
   directly.
 
+**Design note D36 — site version split.** ``--site-version`` defaults
+to ``--version``. The site version supplies the output
+``predictions.json`` path and the ``forecast_log.jsonl`` and
+``results_archive.json`` reads; the dataset version supplies the
+``Predictor``, all tables, ``model_provenance.json``,
+``metrics_summary.json``, the default fixtures path and
+``dataset_version``. With the default value behaviour is unchanged.
+
+**Design note D37 — null-interval log level.** When
+:func:`drivers.evaluate.load_model_form_artifact` is not ``None`` for
+the dataset version, the null-interval count is logged at INFO with
+"model-form version: bootstrap intervals are not produced" instead of
+the D19 WARNING naming ``train_bootstrap_replicates.py``. v1 keeps D19.
+
 **``map_pool``, ``event_name`` and ``bootstrap_models`` (D10/P17b).**
 Every call is ``predictor.predict(team_a, team_b, best_of, None,
 as_of_iso, top_n=args.top_n, event_name=spec.event,
@@ -152,7 +166,8 @@ never written into the artifact (§8):
   counts a fixture's overall ``per_map`` entries whose
   ``interval_low`` and ``interval_high`` are both ``None``. Reported
   at WARNING (naming ``train_bootstrap_replicates.py`` as the fix)
-  when the count is nonzero, else INFO (D19).
+  when the count is nonzero, else INFO (D19); for a model-form version
+  it is logged at INFO instead (D37).
 - **Coverage diagnostic** (:func:`coverage_diagnostic`, D20): the §8
   reconciliation gap between the coverage-weighted average of the
   ranked entries' ``p_a_wins_series`` and the overall value, logged at
@@ -1099,15 +1114,17 @@ def export_results(
     *,
     output_dir,
     version: str,
+    site_version: str | None = None,
 ) -> tuple[list[contract.CompletedFixture], dict[str, int]]:
     """Build the completed-match results for an export (P33/D5/D14).
 
     Reads the forecast log at
-    ``<output_dir>/<version>/forecast_log.jsonl`` first (a malformed log
-    raises, fatal, matching :mod:`drivers.append_forecast_log`), then
-    reads the optional committed results archive at
-    ``<output_dir>/<version>/results_archive.json`` (a malformed file
-    raises, fatal). The archive is authoritative for its match ids
+    ``<output_dir>/<site_version>/forecast_log.jsonl`` first (a
+    malformed log raises, fatal, matching
+    :mod:`drivers.append_forecast_log`), then reads the optional
+    committed results archive at
+    ``<output_dir>/<site_version>/results_archive.json`` (a malformed
+    file raises, fatal). The archive is authoritative for its match ids
     (D34): those ids are removed from the version-table selection, so
     maps/parquet and veto_actions.parquet are lazily loaded only when at
     least one non-archived id is in scope. Each in-scope id is built
@@ -1123,7 +1140,10 @@ def export_results(
         team_names: The ``team_id -> display name`` mapping.
         output_dir: The parent directory holding the version subdirectory
             (keyword-only).
-        version: The dataset version subdirectory name (keyword-only).
+        version: The dataset version subdirectory name (keyword-only);
+            supplies the maps and veto tables.
+        site_version: The site directory name for the forecast log and
+            results archive (keyword-only); ``None`` means ``version``.
 
     Returns:
         A ``(records, counts)`` tuple where ``records`` is the sorted
@@ -1145,7 +1165,9 @@ def export_results(
             non-archived id is in scope) and missing (propagated from
             ``evaluate``).
     """
-    version_dir = Path(output_dir) / version
+    version_dir = Path(output_dir) / (
+        site_version if site_version is not None else version
+    )
     counts = {
         "results": 0,
         "results_no_forecast": 0,
@@ -1533,9 +1555,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with nine attributes, in declaration
+        An ``argparse.Namespace`` with ten attributes, in declaration
         order: ``version`` (``str``, default ``"v1"``), ``output_dir``
-        (``str``, default ``"data"``), ``fixtures`` (``str | None``,
+        (``str``, default ``"data"``), ``site_version`` (``str | None``;
+        the ``--site-version`` output/log/archive directory, where
+        ``None`` means ``version``), ``fixtures`` (``str | None``,
         default ``None``; ``None`` means the D25 default — the scraped
         ``<output-dir>/<version>/upcoming_fixtures.json`` written by
         ``drivers.scrape_fixtures``), ``as_of_date`` (``str`` or
@@ -1578,6 +1602,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help=(
             "parent directory the version subdirectory lives under "
             "(default: data)"
+        ),
+    )
+    parser.add_argument(
+        "--site-version",
+        default=None,
+        help=(
+            "site directory for predictions.json, forecast_log.jsonl "
+            "and results_archive.json; defaults to --version (D36)"
         ),
     )
     parser.add_argument(
@@ -1681,7 +1713,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     null-interval tally and :func:`coverage_diagnostic` for the §8
     gap, one INFO line per fixture), the D19 null-interval verdict is
     logged (WARNING naming ``train_bootstrap_replicates.py`` when any
-    null intervals are present, else INFO), D14's threshold abort is
+    null intervals are present, else INFO; model-form versions log INFO
+    with the D37 text), D14's threshold abort is
     applied, the artifact is assembled (:func:`build_artifact`) and
     written (:func:`write_artifact`), and one INFO summary line is
     logged — extended, per D22, with ``null_interval_maps``,
@@ -1778,6 +1811,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     as_of_iso = as_of.isoformat(timespec="seconds")
 
     output_dir = Path(args.output_dir)
+    site_version = (
+        args.site_version if args.site_version is not None else args.version
+    )
     if args.fixtures is None:
         fixtures_path = default_fixtures_path(output_dir, args.version)
     else:
@@ -1805,6 +1841,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         team_names,
         output_dir=output_dir,
         version=args.version,
+        site_version=site_version,
     )
     result_ids = {record["match_id"] for record in result_records}
     dropped_upcoming = 0
@@ -1907,7 +1944,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 diagnostic.gap,
             )
 
-    if null_maps > 0:
+    model_form = evaluate.load_model_form_artifact(
+        output_dir, args.version
+    )
+    if null_maps > 0 and model_form is not None:
+        logger.info(
+            "%d of %d exported per_map entries carry null intervals; "
+            "model-form version: bootstrap intervals are not produced",
+            null_maps,
+            total_maps,
+        )
+    elif null_maps > 0:
         logger.warning(
             "%d of %d exported per_map entries carry null intervals; run "
             "drivers/train_bootstrap_replicates.py to populate them",
@@ -1945,7 +1992,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         metrics=metrics_block,
         results=result_records,
     )
-    artifact_path = output_dir / args.version / ARTIFACT_FILENAME
+    artifact_path = output_dir / site_version / ARTIFACT_FILENAME
     write_artifact(artifact, artifact_path)
 
     logger.info(
@@ -1957,7 +2004,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         len(fixtures),
         artifact_path,
         output_dir,
-        args.version,
+        site_version,
         stats.n_dropped_past,
         failed,
         intervals_present,
