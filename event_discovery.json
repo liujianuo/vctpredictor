@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "min_season": 2027,
+  "hub_url_template": "https://www.vlr.gg/vct-{season}",
+  "rules": [
+    {
+      "pattern": "^VCT {season}: (?P<region>EMEA|Americas|Pacific|China) (?:Kickoff|Stage [12])$",
+      "kind": "regional",
+      "region_map": {
+        "EMEA": "emea",
+        "Americas": "americas",
+        "Pacific": "pacific",
+        "China": "china"
+      }
+    },
+    {
+      "pattern": "^Valorant Masters [A-Z][A-Za-z .'-]+ {season}$",
+      "kind": "masters",
+      "region": "international"
+    },
+    {
+      "pattern": "^Valorant Champions {season}$",
+      "kind": "champions",
+      "region": "international"
+    }
+  ],
+  "allow_ids": [],
+  "deny_ids": [],
+  "pinned": [
+    {
+      "id": 2863,
+      "slug": "vct-2026-emea-stage-1",
+      "name": "VCT 2026: EMEA Stage 1",
+      "region": "emea",
+      "kind": "regional",
+      "season": 2026
+    },
+    {
+      "id": 2976,
+      "slug": "vct-2026-emea-stage-2",
+      "name": "VCT 2026: EMEA Stage 2",
+      "region": "emea",
+      "kind": "regional",
+      "season": 2026
+    }
+  ],
+  "versions": {
+    "v1": {
+      "regions": [
+        "emea"
+      ]
+    }
+  }
+}
