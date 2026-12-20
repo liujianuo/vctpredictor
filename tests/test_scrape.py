@@ -680,6 +680,7 @@ def test_main_scope_scrapes_scope_urls_with_db_path(monkeypatch, caplog):
     fake_cfg = _ScopedConfig({"world2026": scope})
     monkeypatch.setattr(scrape.config, "ACTIVE", fake_cfg)
     monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(scrape, "_sleep", lambda _: None)
     records = []
     monkeypatch.setattr(
         scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
@@ -699,6 +700,7 @@ def test_main_scope_event_id_filters(monkeypatch, caplog):
     fake_cfg = _ScopedConfig({"world2026": scope})
     monkeypatch.setattr(scrape.config, "ACTIVE", fake_cfg)
     monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(scrape, "_sleep", lambda _: None)
     records = []
     monkeypatch.setattr(
         scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
@@ -1015,3 +1017,186 @@ def test_parse_args_tracked_events_flag_conflicts(argv):
     # Missing partner or conflicting flags are argument errors.
     with pytest.raises(SystemExit):
         scrape.parse_args(argv)
+
+
+# --------------------------------------------------------------------------
+# registry-extended scope mode and inter-event delay (P37)
+# --------------------------------------------------------------------------
+
+
+def _world_config():
+    """Build a fake ACTIVE config carrying the committed world scope.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A :class:`_ScopedConfig` with the committed config's scopes.
+
+    Raises:
+        Nothing expected; propagates config loading errors.
+    """
+    cfg = scrape.config.load_config()
+    return _ScopedConfig(cfg.event_scopes)
+
+
+def _registry_with_status(tmp_path, event_id, status):
+    """Write a tmp registry copy with one event's status changed.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        event_id: The event id whose status is changed.
+        status: The new status string.
+
+    Returns:
+        The path of the written tmp registry file.
+
+    Raises:
+        Nothing expected; propagates file-write errors.
+    """
+    src = Path(__file__).resolve().parents[1] / "tracked_events.json"
+    data = json.loads(src.read_text(encoding="utf-8"))
+    for event in data["events"]:
+        if event["id"] == event_id:
+            event["status"] = status
+    path = tmp_path / "tracked.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_main_scope_world_scrapes_seed_events_only(monkeypatch, caplog):
+    # --scope world scrapes the 11 seed URLs with refresh_listing=False
+    # and skips the upcoming 2027 registry events.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _world_config())
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(scrape, "_sleep", lambda _: None)
+    records = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
+    )
+    assert scrape.main(["--scope", "world", "--delay", "3"]) == 0
+    scope = scrape.config.load_config().event_scopes["world"]
+    assert [r["url"] for r in records] == list(scope.event_urls())
+    assert all(r["refresh_listing"] is False for r in records)
+    assert len(records) == 11
+    assert all("3176" not in r["url"] for r in records)
+
+
+def test_main_scope_world_appends_ongoing_registry_event(
+    monkeypatch, caplog, tmp_path
+):
+    # An ongoing 2027 registry event is appended after the seed with
+    # refresh_listing=True.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _world_config())
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(scrape, "_sleep", lambda _: None)
+    registry_path = _registry_with_status(tmp_path, 3176, "ongoing")
+    records = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
+    )
+    code = scrape.main(
+        [
+            "--scope", "world",
+            "--tracked-events", str(registry_path),
+            "--delay", "3",
+        ]
+    )
+    assert code == 0
+    scope = scrape.config.load_config().event_scopes["world"]
+    urls = [r["url"] for r in records]
+    assert urls[:11] == list(scope.event_urls())
+    assert urls[11] == (
+        "https://www.vlr.gg/event/matches/3176/"
+        "vct-2027-emea-kickoff/?group=completed"
+    )
+    assert all(r["refresh_listing"] is False for r in records[:11])
+    assert records[11]["refresh_listing"] is True
+
+
+def test_main_scope_sleeps_between_consecutive_events(
+    monkeypatch, caplog
+):
+    # In scope mode _sleep is called n_events - 1 times with --delay.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _world_config())
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    sleeps = []
+    monkeypatch.setattr(scrape, "_sleep", sleeps.append)
+    records = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
+    )
+    assert scrape.main(["--scope", "world", "--delay", "3"]) == 0
+    assert len(records) == 11
+    assert sleeps == [3.0] * 10
+
+
+def test_main_scope_world_invalid_registry_returns_2_before_http(
+    monkeypatch, caplog, tmp_path
+):
+    # An invalid registry returns 2 before robots.txt is fetched.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _world_config())
+    called = []
+    monkeypatch.setattr(
+        scrape.vlr,
+        "fetch_robots_parser",
+        lambda: called.append("robots"),
+    )
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    code = scrape.main(
+        ["--scope", "world", "--tracked-events", str(bad)]
+    )
+    assert code == 2
+    assert called == []
+    assert "invalid event registry" in caplog.text
+
+
+def test_main_scope_without_registry_flag_with_tracked_events_returns_4(
+    monkeypatch, caplog, tmp_path
+):
+    # --tracked-events with a name-only scope is a configuration error
+    # (exit 4) before any robots fetch.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(
+        scrape.config,
+        "ACTIVE",
+        _ScopedConfig({"world2026": _scope_fixture()}),
+    )
+    called = []
+    monkeypatch.setattr(
+        scrape.vlr,
+        "fetch_robots_parser",
+        lambda: called.append("robots"),
+    )
+    code = scrape.main(
+        [
+            "--scope", "world2026",
+            "--tracked-events", str(tmp_path / "tracked.json"),
+        ]
+    )
+    assert code == 4
+    assert called == []
+    assert "tracked_events_version" in caplog.text
+
+
+def test_main_scope_world2026_kwargs_unchanged(monkeypatch):
+    # world2026 keeps today's kwargs: no refresh_listing key is passed,
+    # so the default applies.
+    monkeypatch.setattr(
+        scrape.config,
+        "ACTIVE",
+        _ScopedConfig({"world2026": _scope_fixture()}),
+    )
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(scrape, "_sleep", lambda _: None)
+    records = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
+    )
+    assert scrape.main(["--scope", "world2026"]) == 0
+    assert all("refresh_listing" not in r for r in records)

@@ -46,6 +46,7 @@ import argparse
 import logging
 import math
 import sys
+import time
 from collections.abc import Sequence
 
 from drivers import event_registry as er
@@ -63,6 +64,10 @@ logger = logging.getLogger(__name__)
 # isolation in get_matches_from_event; this module only aliases it, so
 # the two error-isolation layers cannot silently diverge.
 _RECOVERABLE_EXCEPTIONS = vlr.RECOVERABLE_EXCEPTIONS
+
+# Sleep seam for tests: the scope loop calls ``_sleep(args.delay)``
+# between consecutive events without sleeping in unit tests.
+_sleep = time.sleep
 
 
 def _dedupe_preserving_order(urls: Sequence[str]) -> tuple[str, ...]:
@@ -229,14 +234,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--event-id requires --scope")
     if args.scope is not None and args.include_history:
         parser.error("--scope and --include-history are mutually exclusive")
-    if (args.tracked_events is None) != (args.tracked_version is None):
+    if args.tracked_version is not None and args.scope is not None:
+        parser.error(
+            "--tracked-version and --scope are mutually exclusive"
+        )
+    if args.scope is None and (
+        (args.tracked_events is None) != (args.tracked_version is None)
+    ):
         parser.error(
             "--tracked-events and --tracked-version must be used "
             "together"
-        )
-    if args.tracked_events is not None and args.scope is not None:
-        parser.error(
-            "--tracked-events and --scope are mutually exclusive"
         )
     if args.tracked_events is not None and args.include_history:
         parser.error(
@@ -385,8 +392,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             scraped. When ``--scope`` is passed, that scope's event
             URLs (optionally filtered by ``--event-id``) are scraped
             with ``db_path=scope.cache_db`` and ``delay_seconds`` set
-            to ``--delay``; default mode never reads ``event_scopes``
-            and forwards no ``db_path``. When ``--tracked-events`` is
+            to ``--delay``, sleeping ``--delay`` between consecutive
+            events; when the scope declares ``tracked_events_version``,
+            the registry (``--tracked-events``, default the repo file)
+            and policy are loaded first, members come from
+            :func:`drivers.event_registry.scope_members`, and each
+            event forwards its ``refresh_listing`` flag; an
+            ``EventRegistryError`` logs and returns ``2`` before any
+            HTTP. Default mode never reads ``event_scopes`` and
+            forwards no ``db_path``. When ``--tracked-events`` is
             passed (with ``--tracked-version``), the registry and
             policy are loaded first; an ``EventRegistryError`` logs and
             returns ``2`` before any HTTP, and an empty selected URL
@@ -427,7 +441,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     tracked_urls: tuple[str, ...] | None = None
-    if args.tracked_events is not None:
+    if args.tracked_events is not None and args.scope is None:
         try:
             policy = er.load_policy(args.event_policy)
             registry = er.load_registry(args.tracked_events)
@@ -451,6 +465,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
     scope = None
+    scope_members_list = None
     if args.scope is not None:
         scopes = config.ACTIVE.event_scopes
         scope = scopes.get(args.scope)
@@ -461,8 +476,51 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ", ".join(sorted(scopes)) or "(none configured)",
             )
             return 4
+        if (
+            args.tracked_events is not None
+            and scope.tracked_events_version is None
+        ):
+            logger.error(
+                "--tracked-events requires a scope with "
+                "tracked_events_version; scope %r has none",
+                args.scope,
+            )
+            return 4
+        if scope.tracked_events_version is not None:
+            registry_path = (
+                args.tracked_events
+                if args.tracked_events is not None
+                else er.DEFAULT_REGISTRY_PATH
+            )
+            try:
+                policy = er.load_policy(args.event_policy)
+                registry = er.load_registry(registry_path)
+                scope_members_list = er.scope_members(
+                    scope, registry, policy
+                )
+            except er.EventRegistryError as exc:
+                logger.error(
+                    "aborting: invalid event registry or policy (%s); "
+                    "nothing scraped",
+                    exc,
+                )
+                return 2
+            known_events = scope_members_list
+        else:
+            known_events = tuple(
+                er.ScopeMember(
+                    id=event.id,
+                    name=event.name,
+                    region=event.region,
+                    completed_url=event.url,
+                    required=True,
+                    refresh_listing=False,
+                    scrape=True,
+                )
+                for event in scope.events
+            )
         if args.event_ids:
-            known_ids = {event.id for event in scope.events}
+            known_ids = {member.id for member in known_events}
             unknown = [
                 event_id
                 for event_id in args.event_ids
@@ -473,7 +531,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "--event-id %s not in scope %r; scope ids: %s",
                     ", ".join(str(i) for i in unknown),
                     args.scope,
-                    ", ".join(str(event.id) for event in scope.events),
+                    ", ".join(str(m.id) for m in known_events),
                 )
                 return 4
 
@@ -500,16 +558,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
+    refresh_listing_by_url: dict[str, bool] = {}
     if tracked_urls is not None:
         event_urls = tracked_urls
     elif scope is not None:
-        selected_events = scope.events
+        selected_members = [
+            member for member in known_events if member.scrape
+        ]
         if args.event_ids:
             wanted = set(args.event_ids)
-            selected_events = tuple(
-                event for event in selected_events if event.id in wanted
-            )
-        event_urls = tuple(event.url for event in selected_events)
+            selected_members = [
+                member
+                for member in selected_members
+                if member.id in wanted
+            ]
+        event_urls = tuple(
+            member.completed_url for member in selected_members
+        )
+        if scope.tracked_events_version is not None:
+            refresh_listing_by_url = {
+                member.completed_url: member.refresh_listing
+                for member in selected_members
+            }
     else:
         event_urls = config.ACTIVE.event_urls
         if args.include_history:
@@ -539,7 +609,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     attempted_events = 0
     blocked_url: str | None = None
 
-    for url in event_urls:
+    scope_mode = scope is not None
+    for event_index, url in enumerate(event_urls):
+        if scope_mode and event_index > 0:
+            _sleep(args.delay)
         attempted_events += 1
         # Robots gate: a disallowed event is skipped entirely and
         # tracked separately from genuine failures — robots says no is
@@ -553,6 +626,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             disallowed_urls.append(url)
             continue
+        per_event_kwargs = dict(extra_kwargs)
+        if url in refresh_listing_by_url:
+            per_event_kwargs["refresh_listing"] = (
+                refresh_listing_by_url[url]
+            )
         try:
             matches = vlr.get_matches_from_event(
                 url,
@@ -560,7 +638,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 robots_parser=robots_parser,
                 robots_skipped=robots_skipped_matches,
                 failed_matches=failed_matches,
-                **extra_kwargs,
+                **per_event_kwargs,
             )
         except vlr.VlrBlockedError as exc:
             logger.error(
