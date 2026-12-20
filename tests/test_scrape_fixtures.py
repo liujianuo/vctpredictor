@@ -530,6 +530,61 @@ def test_tracked_events_urls_passed_to_resolver(monkeypatch, tmp_path):
     assert recorded == [expected]
 
 
+def test_select_version_selects_policy_while_output_follows_version(
+    monkeypatch, tmp_path
+):
+    # --select-version picks the policy regions; the output path still
+    # follows --version.
+    policy_path, registry_path = _write_tracked_fixtures(
+        tmp_path,
+        [
+            _registry_event(301, "vct-2077-emea", region="emea"),
+            _registry_event(302, "vct-2077-intl", region="international"),
+        ],
+    )
+    monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
+    recorded = []
+
+    def fake_resolver(event_urls, robots_parser):
+        """Record the event URLs and return an empty run.
+
+        Args:
+            event_urls: The URLs passed by the driver.
+            robots_parser: The robots parser passed by the driver.
+
+        Returns:
+            An empty :class:`scraper.upcoming.UpcomingRun`.
+
+        Raises:
+            Nothing.
+        """
+        recorded.append(tuple(event_urls))
+        return upcoming.UpcomingRun()
+
+    monkeypatch.setattr(
+        sf.upcoming, "get_upcoming_fixtures", fake_resolver
+    )
+    rc = sf.main(
+        [
+            "--output-dir",
+            str(tmp_path),
+            "--version",
+            "world",
+            "--select-version",
+            "site",
+            "--tracked-events",
+            str(registry_path),
+            "--event-policy",
+            str(policy_path),
+        ]
+    )
+    assert rc == 0
+    assert len(recorded) == 1
+    assert any("302" in url for url in recorded[0])
+    assert (tmp_path / "world" / "upcoming_fixtures.json").exists()
+    assert not (tmp_path / "site").exists()
+
+
 def test_tracked_events_all_completed_writes_empty_off_season_file(
     monkeypatch, tmp_path
 ):

@@ -62,11 +62,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with six attributes:
+        An ``argparse.Namespace`` with seven attributes:
         ``event_url`` (``list[str] | None``; ``None`` unless
         ``--event-url`` was given), ``output_dir`` (``str``, default
         ``"data"``), ``version`` (``str``, default ``"v1"``),
-        ``out`` (``str | None``; ``None`` means derive the path from
+        ``select_version`` (``str | None``; the ``--select-version``
+        policy key, where ``None`` means ``version``), ``out``
+        (``str | None``; ``None`` means derive the path from
         ``output_dir``/``version``/``UPCOMING_FIXTURES_FILENAME``),
         ``tracked_events`` (``str | None``; the ``--tracked-events``
         registry path or ``None``) and ``event_policy`` (``str``; the
@@ -107,6 +109,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="output subdirectory name under --output-dir (default: v1)",
     )
     parser.add_argument(
+        "--select-version",
+        default=None,
+        help=(
+            "policy version key used to select tracked events; defaults "
+            "to --version. The output path still follows --version"
+        ),
+    )
+    parser.add_argument(
         "--out",
         default=None,
         help=(
@@ -119,8 +129,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help=(
             "resolve the upcoming-match URLs of the tracked-events "
-            "registry at this path, selected for --version; mutually "
-            "exclusive with --event-url"
+            "registry at this path, selected for --select-version "
+            "(default --version); mutually exclusive with --event-url"
         ),
     )
     parser.add_argument(
@@ -308,7 +318,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             policy = er.load_policy(args.event_policy)
             registry = er.load_registry(args.tracked_events)
-            selected = er.select_events(registry, policy, args.version)
+            select_version = (
+                args.select_version
+                if args.select_version is not None
+                else args.version
+            )
+            selected = er.select_events(registry, policy, select_version)
         except er.EventRegistryError as exc:
             logger.error(
                 "aborting: invalid event registry or policy (%s); "

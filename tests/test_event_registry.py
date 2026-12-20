@@ -98,10 +98,19 @@ def test_committed_policy_loads():
         "world": (
             "emea", "americas", "pacific", "china", "international",
         ),
+        "site": (
+            "emea", "americas", "pacific", "china", "international",
+        ),
     }
     assert [event.id for event in policy.pinned] == [2863, 2976]
     assert policy.deny_ids == ()
     assert policy.allow_ids == ()
+
+
+def test_site_regions_subset_of_world():
+    # The live site shows only regions the world model knows about.
+    policy = er.load_policy()
+    assert set(policy.versions["site"]) <= set(policy.versions["world"])
 
 
 def test_schema_version_must_be_1(tmp_path):

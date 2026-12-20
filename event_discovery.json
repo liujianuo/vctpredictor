@@ -58,6 +58,15 @@
         "china",
         "international"
       ]
+    },
+    "site": {
+      "regions": [
+        "emea",
+        "americas",
+        "pacific",
+        "china",
+        "international"
+      ]
     }
   }
 }
