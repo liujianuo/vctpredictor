@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.robotparser import RobotFileParser
 
+import pytest
+
 from drivers import export_predictions as ep
 from drivers import scrape_fixtures as sf
 from scraper import upcoming, vlr
@@ -408,3 +410,208 @@ def test_atomic_write_failure_preserves_old_file_and_no_temp(
     assert sf.main(["--output-dir", str(tmp_path), "--version", "v1"]) == 1
     assert out.read_text(encoding="utf-8") == "old bytes\n"
     assert list(out.parent.glob("*.tmp")) == []
+
+
+# --------------------------------------------------------------------------
+# tracked-events mode (P36)
+# --------------------------------------------------------------------------
+
+
+def _registry_event(event_id, slug, *, region="emea", status="upcoming"):
+    """Build one registry event dict for tracked-fixture tests.
+
+    Args:
+        event_id: The numeric event id.
+        slug: The event URL slug.
+        region: The event region.
+        status: The event status string or ``None``.
+
+    Returns:
+        A registry event JSON object.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "id": event_id,
+        "slug": slug,
+        "name": f"Event {event_id}",
+        "region": region,
+        "kind": "regional",
+        "season": 2077,
+        "status": status,
+        "source": "discovered",
+    }
+
+
+def _write_tracked_fixtures(tmp_path, events):
+    """Write a tmp policy copy and a tmp registry with ``events``.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        events: Sequence of registry event dicts, written in order.
+
+    Returns:
+        A ``(policy_path, registry_path)`` tuple.
+
+    Raises:
+        Nothing expected; propagates file-write errors.
+    """
+    policy_src = Path(__file__).resolve().parents[1] / "event_discovery.json"
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        policy_src.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    registry_path = tmp_path / "tracked.json"
+    registry_path.write_text(
+        json.dumps({"schema_version": 1, "events": list(events)}),
+        encoding="utf-8",
+    )
+    return policy_path, registry_path
+
+
+def test_tracked_events_urls_passed_to_resolver(monkeypatch, tmp_path):
+    # Tracked mode passes the selected events' upcoming URLs in registry
+    # order to get_upcoming_fixtures.
+    policy_path, registry_path = _write_tracked_fixtures(
+        tmp_path,
+        [
+            _registry_event(203, "vct-2077-emea-second"),
+            _registry_event(201, "vct-2077-emea-first"),
+            _registry_event(202, "vct-2077-intl", region="international"),
+            _registry_event(204, "vct-2077-emea-done", status="completed"),
+        ],
+    )
+    monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
+    recorded = []
+
+    def fake_resolver(event_urls, robots_parser):
+        """Record the event URLs and return an empty run.
+
+        Args:
+            event_urls: The URLs passed by the driver.
+            robots_parser: The robots parser passed by the driver.
+
+        Returns:
+            An empty :class:`scraper.upcoming.UpcomingRun`.
+
+        Raises:
+            Nothing.
+        """
+        recorded.append(tuple(event_urls))
+        return upcoming.UpcomingRun()
+
+    monkeypatch.setattr(
+        sf.upcoming, "get_upcoming_fixtures", fake_resolver
+    )
+    rc = sf.main(
+        [
+            "--output-dir",
+            str(tmp_path),
+            "--version",
+            "v1",
+            "--tracked-events",
+            str(registry_path),
+            "--event-policy",
+            str(policy_path),
+        ]
+    )
+    assert rc == 0
+    expected = (
+        (
+            "https://www.vlr.gg/event/matches/203/"
+            "vct-2077-emea-second/?group=upcoming"
+        ),
+        (
+            "https://www.vlr.gg/event/matches/201/"
+            "vct-2077-emea-first/?group=upcoming"
+        ),
+    )
+    assert recorded == [expected]
+
+
+def test_tracked_events_all_completed_writes_empty_off_season_file(
+    monkeypatch, tmp_path
+):
+    # When every selected v1 event is completed, the existing off-season
+    # path writes an empty fixture list and exits 0.
+    policy_path, registry_path = _write_tracked_fixtures(
+        tmp_path,
+        [_registry_event(204, "vct-2077-emea-done", status="completed")],
+    )
+    monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
+    out = tmp_path / "v1" / "upcoming_fixtures.json"
+    rc = sf.main(
+        [
+            "--output-dir",
+            str(tmp_path),
+            "--version",
+            "v1",
+            "--tracked-events",
+            str(registry_path),
+            "--event-policy",
+            str(policy_path),
+        ]
+    )
+    assert rc == 0
+    raw = json.loads(out.read_text(encoding="utf-8"))
+    assert raw["fixtures"] == []
+    assert raw["source_event_urls"] == []
+
+
+def test_tracked_events_invalid_registry_returns_2_and_writes_nothing(
+    monkeypatch, tmp_path
+):
+    # An invalid registry returns 2 before any HTTP and writes no file.
+    policy_path, _ = _write_tracked_fixtures(tmp_path, [])
+    bad_registry = tmp_path / "bad_registry.json"
+    bad_registry.write_text("{not json", encoding="utf-8")
+    called = []
+
+    def recording_robots():
+        """Record a robots fetch and return a permissive parser.
+
+        Args:
+            Nothing.
+
+        Returns:
+            A permissive :class:`RobotFileParser`.
+
+        Raises:
+            Nothing.
+        """
+        called.append("robots")
+        return _permissive_robots()
+
+    monkeypatch.setattr(vlr, "fetch_robots_parser", recording_robots)
+    out = tmp_path / "v1" / "upcoming_fixtures.json"
+    rc = sf.main(
+        [
+            "--output-dir",
+            str(tmp_path),
+            "--version",
+            "v1",
+            "--tracked-events",
+            str(bad_registry),
+            "--event-policy",
+            str(policy_path),
+        ]
+    )
+    assert rc == 2
+    assert called == []
+    assert not out.exists()
+
+
+def test_parse_args_tracked_events_conflicts_with_event_url():
+    # --tracked-events and --event-url are mutually exclusive.
+    with pytest.raises(SystemExit):
+        sf.parse_args(
+            ["--tracked-events", "reg.json", "--event-url", EVENT_URL]
+        )
+
+
+def test_success_fixture_carries_series_stage(monkeypatch, tmp_path):
+    # Regression: series_stage still flows from the match page into the
+    # written upcoming fixture record.
+    raw = _run_success(monkeypatch, tmp_path)
+    assert raw["fixtures"][0]["series_stage"] == "Playoffs: Upper Final"

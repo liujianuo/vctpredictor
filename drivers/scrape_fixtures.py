@@ -15,7 +15,9 @@ Exit codes (all-or-nothing write, D9):
 - ``1`` — at least one event or individual match page failed with a
   fetch/parse error (retryable); nothing is written.
 - ``2`` — the robots.txt fetch failed, so the run aborted before any
-  event was touched; nothing is written.
+  event was touched; nothing is written; or a ``--tracked-events`` run
+  found an invalid event registry/policy, in which case nothing is
+  fetched and nothing is written.
 - ``3`` — no fetch/parse failure, but at least one event or match page
   was disallowed by robots.txt (a policy stop, distinct from ``1`` so
   automation retrying on ``1`` never retries a policy-disallowed URL);
@@ -38,6 +40,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
+from drivers import event_registry as er
 from scraper import upcoming, vlr
 from utils import config
 from utils.table_io import DEFAULT_OUTPUT_DIR
@@ -59,16 +62,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with four attributes:
+        An ``argparse.Namespace`` with six attributes:
         ``event_url`` (``list[str] | None``; ``None`` unless
         ``--event-url`` was given), ``output_dir`` (``str``, default
-        ``"data"``), ``version`` (``str``, default ``"v1"``) and
+        ``"data"``), ``version`` (``str``, default ``"v1"``),
         ``out`` (``str | None``; ``None`` means derive the path from
-        ``output_dir``/``version``/``UPCOMING_FIXTURES_FILENAME``).
+        ``output_dir``/``version``/``UPCOMING_FIXTURES_FILENAME``),
+        ``tracked_events`` (``str | None``; the ``--tracked-events``
+        registry path or ``None``) and ``event_policy`` (``str``; the
+        ``--event-policy`` policy path).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior,
-            e.g. an unknown flag).
+            e.g. an unknown flag or ``--tracked-events`` combined with
+            ``--event-url``).
     """
     parser = argparse.ArgumentParser(
         description=(
@@ -107,7 +114,29 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "(default: <output-dir>/<version>/upcoming_fixtures.json)"
         ),
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--tracked-events",
+        default=None,
+        help=(
+            "resolve the upcoming-match URLs of the tracked-events "
+            "registry at this path, selected for --version; mutually "
+            "exclusive with --event-url"
+        ),
+    )
+    parser.add_argument(
+        "--event-policy",
+        default=str(er.DEFAULT_POLICY_PATH),
+        help=(
+            "event discovery policy JSON used with --tracked-events "
+            f"(default: {er.DEFAULT_POLICY_PATH})"
+        ),
+    )
+    args = parser.parse_args(argv)
+    if args.tracked_events is not None and args.event_url is not None:
+        parser.error(
+            "--tracked-events and --event-url are mutually exclusive"
+        )
+    return args
 
 
 def write_fixtures_file(
@@ -248,13 +277,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
-            ``None`` means ``sys.argv[1:]``.
+            ``None`` means ``sys.argv[1:]``. When ``--tracked-events``
+            is passed, the registry and policy are loaded before any
+            HTTP; an ``EventRegistryError`` logs and returns ``2``
+            without fetching robots.txt or writing anything, and
+            otherwise the URL list is ``fixture_scrape_urls`` of the
+            events selected for ``--version`` (an empty list takes the
+            existing off-season path).
 
     Returns:
         ``0`` on success, ``1`` on a fetch/parse failure or an
         ``OSError`` while writing the output file, ``2`` on robots.txt
-        fetch failure, ``3`` on robots-disallowed-only, ``5`` when
-        vlr.gg blocks or rate-limits the run (do not retry).
+        fetch failure or an invalid tracked-events registry/policy,
+        ``3`` on robots-disallowed-only, ``5`` when vlr.gg blocks or
+        rate-limits the run (do not retry).
 
     Raises:
         Nothing; all expected failure modes are converted to exit
@@ -266,6 +302,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    tracked_urls: tuple[str, ...] | None = None
+    if args.tracked_events is not None:
+        try:
+            policy = er.load_policy(args.event_policy)
+            registry = er.load_registry(args.tracked_events)
+            selected = er.select_events(registry, policy, args.version)
+        except er.EventRegistryError as exc:
+            logger.error(
+                "aborting: invalid event registry or policy (%s); "
+                "nothing scraped or written",
+                exc,
+            )
+            return 2
+        tracked_urls = er.fixture_scrape_urls(selected)
 
     vlr.reset_block_tracking()
     try:
@@ -285,7 +336,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
-    if args.event_url is not None:
+    if tracked_urls is not None:
+        event_urls = tracked_urls
+    elif args.event_url is not None:
         event_urls = tuple(args.event_url)
     else:
         event_urls = config.ACTIVE.fixture_event_urls
