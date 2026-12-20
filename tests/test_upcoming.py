@@ -564,9 +564,17 @@ def test_upcoming_module_does_not_import_layers_above_scraper():
 
 
 def test_scrape_fixtures_driver_has_no_drivers_import():
-    # drivers/scrape_fixtures.py must not import another drivers module
+    # drivers/scrape_fixtures.py must not import another CLI driver module
     # (no driver-to-driver coupling; the atomic write is reimplemented
-    # locally rather than importing a private helper).
+    # locally rather than importing a private helper). The one allowed
+    # drivers edge is the shared P36 event registry helper, which the
+    # plan places under drivers/ and which scrape.py imports too.
     source = Path("drivers", "scrape_fixtures.py").read_text(encoding="utf-8")
-    assert "from drivers" not in source
-    assert "import drivers" not in source
+    lines = source.splitlines()
+    assert "from drivers import event_registry as er" in lines
+    for line in lines:
+        stripped = line.strip()
+        if stripped == "from drivers import event_registry as er":
+            continue
+        assert not stripped.startswith("from drivers"), stripped
+        assert not stripped.startswith("import drivers"), stripped
