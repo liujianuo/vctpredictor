@@ -34,9 +34,9 @@ export function ScaleCaveat({ summary }: ScaleCaveatProps): JSX.Element {
       </h2>
       {summary === null ? (
         <p className="text-sm text-muted">
-          The held-out sets behind these evaluations are small (tens of
-          series), so differences between models are encouraging, not
-          established.
+          The model is trained on a limited number of professional
+          matches, so its forecasts carry real uncertainty and small
+          differences between teams should not be over-read.
         </p>
       ) : (
         <p className="text-sm text-muted">

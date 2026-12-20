@@ -1,6 +1,6 @@
 /*
- * PastForecastsSection.tsx — the "How past forecasts were made" and "The
- * model retrains daily" sections of the methodology page (P34).
+ * PastForecastsSection.tsx — the "How forecasts are made" and "The model
+ * retrains daily" sections of the methodology page (P34, P38 copy).
  *
  * `PAST_FORECASTS_ID` is the anchor target the home Results legend and
  * every result match page link to.
@@ -15,12 +15,11 @@ export const PAST_FORECASTS_ID = "past-forecasts";
 export const DAILY_RETRAIN_ID = "daily-retrain";
 
 /**
- * Renders the "How past forecasts were made" methodology section.
+ * Renders the "How forecasts are made" methodology section.
  *
- * @returns A `<section id="past-forecasts">` with an `<h2>` and four
- *   explanatory paragraphs covering the day-before cutoff shared by team
- *   and map statistics, the append-only forecast log, and the absent
- *   uncertainty bands.
+ * @returns A `<section id="past-forecasts">` with an `<h2>` and three
+ *   explanatory paragraphs covering the pre-match cutoff, the single
+ *   forecast shown per match, and the append-only forecast log.
  * @throws Nothing — pure static copy.
  */
 export function PastForecastsSection(): JSX.Element {
@@ -28,15 +27,13 @@ export function PastForecastsSection(): JSX.Element {
   return (
     <section id={PAST_FORECASTS_ID} aria-labelledby={headingId}>
       <h2 id={headingId} className="text-lg font-semibold">
-        How past forecasts were made
+        How forecasts are made
       </h2>
       <p className="text-sm text-muted">
-        Every forecast shown was made by a model trained once per match
-        day using only matches played before that day: the cutoff is
-        midnight UTC at the start of the match day. A match on 18 October
-        was predicted by a model that had seen matches up to 17 October
-        and nothing later, and team and map statistics used the same
-        cutoff.
+        Every forecast is made before its match by a model trained only on
+        matches completed before that match, and the team and map
+        statistics it uses include only matches finished before the
+        forecast.
       </p>
       <p className="text-sm text-muted">
         Each finished match in the results list is shown next to the
@@ -44,14 +41,9 @@ export function PastForecastsSection(): JSX.Element {
         never used to make or adjust that forecast.
       </p>
       <p className="text-sm text-muted">
-        Forecasts are logged before each match&apos;s scheduled start, and
-        the one shown is the last forecast logged before then. The log is
-        append-only, so a logged forecast is never rewritten.
-      </p>
-      <p className="text-sm text-muted">
-        Some forecasts of finished matches show no uncertainty band,
-        because the bootstrap refits that produce the bands were not
-        repeated for every match day.
+        Each match shows one forecast: the latest one made before the match.
+        Forecasts are kept in an append-only log, so a recorded forecast is
+        never rewritten.
       </p>
     </section>
   );
@@ -72,11 +64,12 @@ export function DailyRetrainSection(): JSX.Element {
         The model retrains daily
       </h2>
       <p className="text-sm text-muted">
-        Once a day the site checks for newly finished tracked matches. If
-        there are any, the model is refitted to include them. The new model
-        replaces the old one only if every component trains cleanly and its
-        accuracy on held-out matches has not got worse beyond a small
-        tolerance; otherwise the previous model stays in use.
+        Once a day the site checks every tracked VCT event — the four
+        leagues and the international events — for newly finished matches.
+        If there are any, the model is refitted to include them. The new
+        model replaces the old one only if every component trains cleanly
+        and its accuracy on held-out matches has not got worse beyond a
+        small tolerance; otherwise the previous model stays in use.
       </p>
       <p className="text-sm text-muted">
         Retraining never changes a forecast that has already been logged: a

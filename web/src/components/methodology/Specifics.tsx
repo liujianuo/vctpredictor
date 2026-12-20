@@ -1,6 +1,6 @@
 /*
- * Specifics.tsx — the "Four things that look like bugs but aren't"
- * section of the methodology page (P21b, D5).
+ * Specifics.tsx — the "Things that look like bugs but aren't" section of
+ * the methodology page (P21b, D5; P38 conditional items).
  */
 
 import type { JSX } from "react";
@@ -8,7 +8,7 @@ import type { JSX } from "react";
 /** The fixed `id` the section's `aria-labelledby` points at. */
 export const SPECIFICS_HEADING_ID = "methodology-four-things";
 
-/** Props of the four-specifics section (see component doc). */
+/** Props of the specifics section (see component doc). */
 export interface SpecificsProps {
   /** `artifact.knobs.n_samples` (the sampled-veto count). */
   nSamples: number;
@@ -16,27 +16,35 @@ export interface SpecificsProps {
   topN: number;
   /** `artifact.intervals_present` (whether bands ship). */
   intervalsPresent: boolean;
+  /** Whether a metrics summary is present (`summary !== null`). */
+  metricsPresent: boolean;
 }
 
 /**
- * Renders the four specifics and the trailing Bo5/narrative paragraph.
+ * Renders the applicable specifics and the trailing Bo5/narrative
+ * paragraph.
  *
  * @param props.nSamples - `artifact.knobs.n_samples`.
  * @param props.topN - `artifact.knobs.top_n`.
- * @param props.intervalsPresent - `artifact.intervals_present`.
- * @returns A `<section aria-labelledby>` with an `<h2>` and four `<h3>`
- *   specifics (each with a `data-specific` hook), then one post-paragraph.
+ * @param props.intervalsPresent - `artifact.intervals_present`; the
+ *   asymmetry item renders only when this is true.
+ * @param props.metricsPresent - whether a metrics summary is present;
+ *   the discrepancy item renders only when this is true.
+ * @returns A `<section aria-labelledby>` with an `<h2>`, the sampled,
+ *   optional asymmetry, coverage and optional discrepancy `<h3>` items
+ *   (each with a `data-specific` hook), then one post-paragraph.
  * @throws Nothing — pure copy with interpolated knob values.
  */
 export function Specifics({
   nSamples,
   topN,
   intervalsPresent,
+  metricsPresent,
 }: SpecificsProps): JSX.Element {
   return (
     <section aria-labelledby={SPECIFICS_HEADING_ID}>
       <h2 id={SPECIFICS_HEADING_ID} className="text-lg font-semibold">
-        Four things that look like bugs but aren&apos;t
+        Things that look like bugs but aren&apos;t
       </h2>
 
       <div data-specific="sampled">
@@ -49,15 +57,16 @@ export function Specifics({
         </p>
       </div>
 
-      <div data-specific="asymmetry">
-        <h3 className="text-base font-medium">Interval asymmetry</h3>
-        <p className="text-sm text-muted">
-          Headline probabilities are temperature-scaled. The uncertainty
-          bands come from bootstrap replicates of the uncalibrated ordinal
-          model, so a band can sit slightly off-centre from its point.
-          {intervalsPresent ? null : " This build ships no bands."}
-        </p>
-      </div>
+      {intervalsPresent ? (
+        <div data-specific="asymmetry">
+          <h3 className="text-base font-medium">Interval asymmetry</h3>
+          <p className="text-sm text-muted">
+            Headline probabilities are temperature-scaled. The uncertainty
+            bands come from bootstrap replicates of the uncalibrated ordinal
+            model, so a band can sit slightly off-centre from its point.
+          </p>
+        </div>
+      ) : null}
 
       <div data-specific="coverage">
         <h3 className="text-base font-medium">Coverage</h3>
@@ -70,20 +79,22 @@ export function Specifics({
         </p>
       </div>
 
-      <div data-specific="discrepancy">
-        <h3 className="text-base font-medium">
-          Evaluation versus live discrepancy
-        </h3>
-        <p className="text-sm text-muted">
-          The series evaluation fed the uncalibrated per-map model into the
-          series simulation, while the live predictions use the
-          temperature-scaled one. The published series evaluation numbers
-          therefore differ slightly from what the same pipeline would
-          produce live; the per-map numbers are for the deployed,
-          temperature-scaled model. This is expected and documented, not a
-          bug.
-        </p>
-      </div>
+      {metricsPresent ? (
+        <div data-specific="discrepancy">
+          <h3 className="text-base font-medium">
+            Evaluation versus live discrepancy
+          </h3>
+          <p className="text-sm text-muted">
+            The series evaluation fed the uncalibrated per-map model into the
+            series simulation, while the live predictions use the
+            temperature-scaled one. The published series evaluation numbers
+            therefore differ slightly from what the same pipeline would
+            produce live; the per-map numbers are for the deployed,
+            temperature-scaled model. This is expected and documented, not a
+            bug.
+          </p>
+        </div>
+      ) : null}
 
       <p className="text-sm text-muted">
         Best-of-five forecasts are marked experimental on the match pages.

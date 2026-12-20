@@ -28,8 +28,9 @@ import type { Artifact } from "@/data/loadArtifact";
 export const metadata: Metadata = {
   title: "Methodology — VCT Predictor",
   description:
-    "How the VCT Predictor's two-stage model works, how well it does on " +
-    "held-out data, and the four things that look like bugs but are not.",
+    "How the VCT Predictor's model forecasts matches across the four VCT " +
+    "leagues and the international events, and what to keep in mind when " +
+    "reading it.",
 };
 
 /** The fixed `id` of the metrics section's `<h2>`. */
@@ -46,8 +47,9 @@ export interface MethodologyBodyProps {
  *
  * @param props.artifact - The validated artifact.
  * @returns The `<main>` with the shared notices, a back link, the `<h1>`
- *   and the sections (architecture, past forecasts, daily retrain, metrics
- *   or the empty state, the four specifics, and the scale caveat).
+ *   and the sections (architecture, forecasts, daily retrain, metrics or
+ *   the empty state, the conditional specifics with `metricsPresent`
+ *   tied to `summary !== null`, and the scale caveat).
  * @throws Error - Propagated from `readMetricsSummary` when `metrics` is
  *   non-empty but malformed (a Python/TypeScript contract drift).
  */
@@ -88,6 +90,7 @@ export function MethodologyBody({
         nSamples={artifact.knobs.n_samples}
         topN={artifact.knobs.top_n}
         intervalsPresent={artifact.intervals_present}
+        metricsPresent={summary !== null}
       />
 
       <ScaleCaveat summary={summary} />

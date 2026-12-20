@@ -1,6 +1,6 @@
 /*
  * ArchitectureSection.tsx — the "How it works" section of the
- * methodology page (P21b, §7.3).
+ * methodology page (P21b, §7.3; P38 cross-region copy).
  */
 
 import type { JSX } from "react";
@@ -9,10 +9,11 @@ import type { JSX } from "react";
 export const ARCHITECTURE_HEADING_ID = "methodology-how-it-works";
 
 /**
- * Renders the two-stage architecture explanation.
+ * Renders the two-stage architecture and all-region explanation.
  *
- * @returns A `<section aria-labelledby>` with an `<h2>` and two prose
- *   paragraphs describing the per-map model and the series simulation.
+ * @returns A `<section aria-labelledby>` with an `<h2>` and three prose
+ *   paragraphs describing the per-map model, the series simulation and
+ *   the all-region training and league-strength inputs.
  * @throws Nothing — pure static copy.
  */
 export function ArchitectureSection(): JSX.Element {
@@ -32,6 +33,15 @@ export function ArchitectureSection(): JSX.Element {
         The ranked veto list on a match page is different: it shows the
         exact, individually-calculated outcome for each of the most likely
         veto sequences, ranked by how likely that exact sequence is.
+      </p>
+      <p className="text-sm text-muted">
+        The model is trained on matches from all four VCT leagues — Americas,
+        EMEA, Pacific and China — and the international events. Teams from
+        different leagues rarely meet, so the model also estimates a strength
+        for each league, overall and for the current season, from the matches
+        where teams from different leagues do meet. The difference between the
+        two teams&apos; league strengths is one of its inputs; for two teams
+        from the same league it is zero.
       </p>
     </section>
   );

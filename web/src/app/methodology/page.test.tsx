@@ -103,24 +103,21 @@ describe("MethodologyBody — empty branch (edge_off_season)", () => {
     expect(container.querySelector("table")).toBeNull();
   });
 
-  it("still renders all four specifics and a numberless caveat", () => {
+  it("renders only the applicable specifics and a numberless caveat", () => {
     const { container } = render(<MethodologyBody artifact={artifact} />);
-    for (const id of ["sampled", "asymmetry", "coverage", "discrepancy"]) {
+    for (const id of ["sampled", "coverage"]) {
       expect(container.querySelector(`[data-specific="${id}"]`)).not.toBeNull();
+    }
+    for (const id of ["asymmetry", "discrepancy"]) {
+      expect(container.querySelector(`[data-specific="${id}"]`)).toBeNull();
     }
     const caveat = container.querySelector("[data-scale-caveat]");
     expect(caveat).not.toBeNull();
     expect(caveat?.textContent).not.toMatch(/\d/);
-
-    // Finding 2: the discrepancy copy must not reference a table that
-    // does not render in the empty state, and must name the per-map
-    // table as the deployed model.
-    const discrepancy = container.querySelector(
-      '[data-specific="discrepancy"]',
-    );
-    expect(discrepancy?.textContent).not.toContain("table above");
-    expect(discrepancy?.textContent).toContain(
-      "deployed, temperature-scaled model",
+    expect(caveat?.textContent).toContain(
+      "The model is trained on a limited number of professional matches, " +
+        "so its forecasts carry real uncertainty and small differences " +
+        "between teams should not be over-read.",
     );
   });
 });
@@ -167,11 +164,38 @@ describe("MethodologyBody — mismatch note", () => {
   );
 });
 
-describe("MethodologyBody — intervals-absent sentence", () => {
-  it("adds the no-bands sentence when intervals_present is false", () => {
+describe("MethodologyBody — conditional specifics", () => {
+  it("hides the asymmetry item when intervals_present is false", () => {
     const artifact = readArtifact("edge_intervals_absent.json");
     const { container } = render(<MethodologyBody artifact={artifact} />);
-    expect(container.textContent).toContain("This build ships no bands.");
+    expect(container.querySelector('[data-specific="asymmetry"]')).toBeNull();
+    expect(container.textContent).not.toContain("This build ships no bands.");
+  });
+
+  it("shows the asymmetry item when intervals_present is true", () => {
+    const base = readArtifact("dev_artifact.json");
+    const { container } = render(<MethodologyBody artifact={base} />);
+    expect(container.querySelector('[data-specific="asymmetry"]')).not.toBeNull();
+    expect(container.textContent).toContain("Interval asymmetry");
+  });
+
+  it("hides the discrepancy item when metrics are empty", () => {
+    const artifact = readArtifact("edge_off_season.json");
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    expect(container.querySelector('[data-specific="discrepancy"]')).toBeNull();
+  });
+
+  it("shows the discrepancy item when metrics are present", () => {
+    const artifact = readArtifact("dev_artifact.json");
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    const discrepancy = container.querySelector(
+      '[data-specific="discrepancy"]',
+    );
+    expect(discrepancy).not.toBeNull();
+    expect(discrepancy?.textContent).not.toContain("table above");
+    expect(discrepancy?.textContent).toContain(
+      "deployed, temperature-scaled model",
+    );
   });
 });
 
@@ -203,35 +227,101 @@ describe("MethodologyPage — route-level static markup", () => {
   });
 });
 
-describe("MethodologyBody — past-forecasts and daily-retrain sections", () => {
-  it("renders the past-forecasts and daily-retrain sections", () => {
+describe("MethodologyBody — methodology copy", () => {
+  const FORBIDDEN = [
+    "retrospective",
+    "re-forecast",
+    "previously",
+    "now uses",
+    "switched",
+    "v1",
+    "world2026",
+    "EMEA-only",
+    "earlier model",
+  ];
+
+  it("renders the exact all-region, forecasts and retrain copy", () => {
+    const artifact = readArtifact("edge_off_season.json");
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    const headings = Array.from(container.querySelectorAll("h2")).map(
+      (h) => h.textContent,
+    );
+    expect(headings).toContain("Things that look like bugs but aren't");
+    expect(headings).toContain("The model retrains daily");
+    expect(container.querySelector("#past-forecasts")).not.toBeNull();
+    const text = container.textContent ?? "";
+    expect(text).toContain(
+      "The model is trained on matches from all four VCT leagues — " +
+        "Americas, EMEA, Pacific and China — and the international events.",
+    );
+    expect(text).toContain(
+      "Teams from different leagues rarely meet, so the model also " +
+        "estimates a strength for each league, overall and for the current " +
+        "season, from the matches where teams from different leagues do " +
+        "meet.",
+    );
+    expect(text).toContain(
+      "The difference between the two teams' league strengths is one of " +
+        "its inputs; for two teams from the same league it is zero.",
+    );
+    expect(text).toContain("How forecasts are made");
+    expect(text).toContain(
+      "Every forecast is made before its match by a model trained only " +
+        "on matches completed before that match, and the team and map " +
+        "statistics it uses include only matches finished before the " +
+        "forecast.",
+    );
+    expect(text).toContain(
+      "Each finished match in the results list is shown next to the " +
+        "forecast the model made before it was played. The result itself " +
+        "is never used to make or adjust that forecast.",
+    );
+    expect(text).toContain(
+      "Each match shows one forecast: the latest one made before the " +
+        "match. Forecasts are kept in an append-only log, so a recorded " +
+        "forecast is never rewritten.",
+    );
+    expect(text).toContain(
+      "Once a day the site checks every tracked VCT event — the four " +
+        "leagues and the international events — for newly finished " +
+        "matches. If there are any, the model is refitted to include them. " +
+        "The new model replaces the old one only if every component " +
+        "trains cleanly and its accuracy on held-out matches has not got " +
+        "worse beyond a small tolerance; otherwise the previous model " +
+        "stays in use.",
+    );
+    expect(text).not.toContain("bootstrap refits");
+    expect(text).not.toContain("This build ships no bands.");
+  });
+
+  it("contains none of the forbidden change-history strings", () => {
     for (const fileName of ["dev_artifact.json", "edge_off_season.json"]) {
       const artifact = readArtifact(fileName);
       const { container, unmount } = render(
         <MethodologyBody artifact={artifact} />,
       );
-      const headings = Array.from(container.querySelectorAll("h2")).map(
-        (h) => h.textContent,
-      );
-      expect(headings).toContain("How past forecasts were made");
-      expect(headings).toContain("The model retrains daily");
-      expect(container.querySelector("#past-forecasts")).not.toBeNull();
-      const text = container.textContent ?? "";
-      expect(text).toContain("midnight UTC at the start of the match day");
-      expect(text).toContain("only matches played before that day");
-      expect(text).toContain("trained once per match day");
-      expect(text).toContain("team and map statistics used the same");
-      expect(text).toContain("never used to make or adjust");
-      expect(text).toContain("append-only");
-      expect(text).toContain("never rewritten");
-      expect(text).toContain("show no uncertainty band");
-      expect(text).toContain("retrains daily");
-      expect(text).not.toContain("Retrospective");
-      expect(text).not.toContain("retrospective");
-      expect(text).not.toContain("Live forecast");
-      expect(text).not.toContain("re-forecast");
-      expect(text).not.toContain("updated model");
+      // The dev fixture's metrics table prints its dataset_version as
+      // data, not copy; inspect the prose outside the metrics section.
+      const clone = container.cloneNode(true) as HTMLElement;
+      clone
+        .querySelectorAll('section[aria-labelledby="methodology-how-well"]')
+        .forEach((node) => node.remove());
+      const prose = clone.textContent ?? "";
+      for (const forbidden of FORBIDDEN) {
+        expect(prose.toLowerCase()).not.toContain(forbidden.toLowerCase());
+      }
+      expect(prose).not.toContain("Live forecast");
+      expect(prose).not.toContain("updated model");
       unmount();
     }
+  });
+
+  it("sets the methodology metadata description", async () => {
+    const { metadata } = await import("./page");
+    expect(metadata.description).toBe(
+      "How the VCT Predictor's model forecasts matches across the four VCT " +
+        "leagues and the international events, and what to keep in mind " +
+        "when reading it.",
+    );
   });
 });
