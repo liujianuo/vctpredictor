@@ -2553,7 +2553,11 @@ CI, a world-cache miss restores the v1 cache read-only with
 `actions/cache/restore` (`key: vlr-cache-seed-${run_id}`,
 `restore-keys: vlr-cache-`), copies it to `cache/vlr_cache_world.sqlite3`
 and removes the v1 copy; the world cache itself is saved under
-`vlr-world-cache-${run_id}` (`restore-keys: vlr-world-cache-`). The
+`vlr-world-cache-${run_id}` (`restore-keys: vlr-world-cache-`). A miss
+is detected through `actions/cache/restore`'s `cache-matched-key`
+output (empty only on a true miss), not `cache-hit`, because the
+per-`run_id` primary key never exact-matches a previous run; the copy
+step also refuses to overwrite an existing world cache. The
 11 seed event listings are frozen and served from the cache
 (`refresh_listing=False`), so steady-state daily HTTP is the discovery
 robots.txt + season hub (2 GETs), the scrape robots.txt (1 GET), the
@@ -2616,9 +2620,13 @@ live is P38.
 
 **`world-retrain` workflow job.** A separate job in
 `.github/workflows/refresh.yml` with `needs: [gate, refresh]` and
-`if: !cancelled() && needs.gate.outputs.trigger == 'daily-retrain'`, so
-it runs after the v1 job on the daily trigger and a world failure never
-blocks v1. It has `timeout-minutes: 300`, concurrency group
+`if: !cancelled() && needs.gate.outputs.trigger == 'daily-retrain' &&
+needs.refresh.outputs.rc != '5'`, so it runs after the v1 job on the
+daily trigger and a world failure never blocks v1. The refresh job
+exposes its pipeline exit code as `outputs.rc` (`steps.pipeline.outputs.rc`);
+the world job still runs after other refresh failures but never after
+pipeline exit `5`, so a vlr.gg block or rate-limit is not re-contacted
+minutes later. It has `timeout-minutes: 300`, concurrency group
 `refresh-world` (`cancel-in-progress: false`), checks out `ref: master`,
 sets `WORLD_VERSION: world`, and runs the pipeline with a 240-minute
 step timeout. Its tracked-guard allows only the eight `data/world/`

@@ -50,9 +50,12 @@
 # 14.8/14.9.
 #
 # world-retrain runs after the v1 refresh job on the daily-retrain
-# trigger (needs [gate, refresh], !cancelled()), with its own refresh-world
-# concurrency group, 300-minute timeout and vlr-world-cache- cache. It
-# seeds its cache from the v1 cache on a world-cache miss, runs
+# trigger (needs [gate, refresh], !cancelled(), and only when the v1
+# refresh pipeline did not exit 5 so a vlr.gg block/rate-limit is never
+# re-contacted), with its own refresh-world concurrency group,
+# 300-minute timeout and vlr-world-cache- cache. It seeds its cache from
+# the v1 cache on a true world-cache miss (cache-matched-key empty;
+# cache-hit is never true with the per-run_id key), runs
 # `scripts/pipeline.sh daily --all-region --version "$WORLD_VERSION"`,
 # guards and commits only the shadow data/world/ model artifacts, never
 # `git add tracked_events.json` (it checks that file out instead), and
@@ -190,6 +193,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: gate
     if: needs.gate.outputs.run == 'true'
+    outputs:
+      rc: ${{ steps.pipeline.outputs.rc }}
     timeout-minutes: 300
     concurrency:
       group: refresh-predictions
@@ -580,7 +585,7 @@ jobs:
   world-retrain:
     runs-on: ubuntu-latest
     needs: [gate, refresh]
-    if: ${{ !cancelled() && needs.gate.outputs.trigger == 'daily-retrain' }}
+    if: ${{ !cancelled() && needs.gate.outputs.trigger == 'daily-retrain' && needs.refresh.outputs.rc != '5' }}
     timeout-minutes: 300
     concurrency:
       group: refresh-world
@@ -614,7 +619,7 @@ jobs:
 
       - name: Restore v1 cache seed on world miss
         id: world-seed-restore
-        if: steps.world-cache-restore.outputs.cache-hit != 'true'
+        if: steps.world-cache-restore.outputs.cache-matched-key == ''
         uses: actions/cache/restore@v5
         with:
           path: cache/vlr_cache.sqlite3
@@ -622,9 +627,10 @@ jobs:
           restore-keys: vlr-cache-
 
       - name: Seed world cache from v1 cache
-        if: steps.world-cache-restore.outputs.cache-hit != 'true'
+        if: steps.world-cache-restore.outputs.cache-matched-key == ''
         run: |
-          if [[ -f cache/vlr_cache.sqlite3 ]]; then
+          if [[ -f cache/vlr_cache.sqlite3 \
+              && ! -f cache/vlr_cache_world.sqlite3 ]]; then
             cp -- cache/vlr_cache.sqlite3 cache/vlr_cache_world.sqlite3
             rm -f -- cache/vlr_cache.sqlite3
           fi

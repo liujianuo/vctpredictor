@@ -714,6 +714,36 @@ def test_world_retrain_cache_seeding():
     )
 
 
+def test_world_seed_is_gated_on_true_cache_miss():
+    # actions/cache cache-hit is true only for an exact key match; with
+    # per-run_id keys it is never true, so both seed steps must instead
+    # check cache-matched-key for a true miss.
+    text = _load()
+    block = _job_block(text, "world-retrain")
+    assert "outputs.cache-hit" not in block
+    assert (
+        block.count(
+            "if: steps.world-cache-restore.outputs."
+            "cache-matched-key == ''"
+        )
+        == 2
+    )
+
+
+def test_world_retrain_survives_refresh_failure_but_not_exit_5():
+    # The refresh job exposes its pipeline rc as a job output, and the
+    # world-retrain job still runs after other refresh failures but not
+    # after pipeline exit 5 (vlr.gg block/rate-limit is never retried).
+    text = _load()
+    refresh = _job_block(text, "refresh")
+    assert "outputs:" in refresh
+    assert "rc: ${{ steps.pipeline.outputs.rc }}" in refresh
+    world = _job_block(text, "world-retrain")
+    assert "needs.refresh.outputs.rc != '5'" in world
+    assert "!cancelled()" in world
+    assert "needs.gate.outputs.trigger == 'daily-retrain'" in world
+
+
 def test_world_retrain_pipeline_invocation():
     # The world pipeline runs daily --all-region with WORLD_VERSION.
     text = _load()

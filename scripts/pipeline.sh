@@ -475,16 +475,21 @@ run_daily_all_region() {
         run_step "$index" "$total" "$step"
         ;;
       scrape)
-        run_step "$index" "$total" "$step"           --scope "$VERSION"           --tracked-events tracked_events.json --delay 3
+        run_step "$index" "$total" "$step" \
+          --scope "$VERSION" \
+          --tracked-events tracked_events.json --delay 3
         ;;
       reparse_cache)
         run_step "$index" "$total" "$step" --scope "$VERSION"
         ;;
       resolve_identities)
-        run_step "$index" "$total" "$step"           --version "$VERSION" --output-dir "$OUTPUT_DIR"           --overrides "team_identity_overrides.$VERSION.json"
+        run_step "$index" "$total" "$step" \
+          --version "$VERSION" --output-dir "$OUTPUT_DIR" \
+          --overrides "team_identity_overrides.$VERSION.json"
         ;;
       *)
-        run_step "$index" "$total" "$step"           --version "$VERSION" --output-dir "$OUTPUT_DIR"
+        run_step "$index" "$total" "$step" \
+          --version "$VERSION" --output-dir "$OUTPUT_DIR"
         ;;
     esac
   done
@@ -497,16 +502,19 @@ run_daily_all_region() {
     check_args+=(--ignore-rejected)
     check_label="check --ignore-rejected"
   fi
-  printf 'pipeline: [%s/%s] check_training_set %s --version %s --output-dir %s\n'     "$index" "$total" "$check_label" "$VERSION" "$OUTPUT_DIR" >&2
+  printf 'pipeline: [%s/%s] check_training_set %s --version %s --output-dir %s\n' \
+    "$index" "$total" "$check_label" "$VERSION" "$OUTPUT_DIR" >&2
   local check_rc=0
-  "$PY" -m drivers.check_training_set check     "${check_args[@]}" || check_rc=$?
+  "$PY" -m drivers.check_training_set check \
+    "${check_args[@]}" || check_rc=$?
   if (( check_rc == 10 )); then
     printf 'pipeline: daily: no new completed matches; all-region models unchanged\n' >&2
     printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
     return 0
   fi
   if (( check_rc != 0 )); then
-    printf 'pipeline: FAILED at [%s/%s] check_training_set %s --version %s --output-dir %s (exit %s)\n'       "$index" "$total" "$check_label" "$VERSION" "$OUTPUT_DIR" "$check_rc" >&2
+    printf 'pipeline: FAILED at [%s/%s] check_training_set %s --version %s --output-dir %s (exit %s)\n' \
+      "$index" "$total" "$check_label" "$VERSION" "$OUTPUT_DIR" "$check_rc" >&2
     exit "$check_rc"
   fi
 
@@ -530,14 +538,18 @@ run_daily_all_region() {
   # Step 9: splits; steps 10-12: model-form and multi-region veto
   # trainers.
   index=$((index + 1))
-  run_step "$index" "$total" splits     --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  run_step "$index" "$total" splits \
+    --version "$VERSION" --output-dir "$OUTPUT_DIR"
   index=$((index + 1))
   rm_stale_stamp
-  run_step "$index" "$total" train_model_form     --model-form adopted --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  run_step "$index" "$total" train_model_form \
+    --model-form adopted --version "$VERSION" --output-dir "$OUTPUT_DIR"
   index=$((index + 1))
-  run_step "$index" "$total" train_conditional_logit_ban     --multi-region --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  run_step "$index" "$total" train_conditional_logit_ban \
+    --multi-region --version "$VERSION" --output-dir "$OUTPUT_DIR"
   index=$((index + 1))
-  run_step "$index" "$total" train_conditional_logit_pick     --multi-region --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  run_step "$index" "$total" train_conditional_logit_pick \
+    --multi-region --version "$VERSION" --output-dir "$OUTPUT_DIR"
 
   # Step 13: promotion gate.
   index=$((index + 1))
@@ -551,9 +563,11 @@ run_daily_all_region() {
     promo_label=" --force"
     printf 'pipeline: WARNING: --force-promote set; overriding metric-only rejection\n' >&2
   fi
-  printf 'pipeline: [%s/%s] check_model_promotion --baseline-dir %s --version %s --output-dir %s%s\n'     "$index" "$total" "$daily_snapshot" "$VERSION" "$OUTPUT_DIR" "$promo_label" >&2
+  printf 'pipeline: [%s/%s] check_model_promotion --baseline-dir %s --version %s --output-dir %s%s\n' \
+    "$index" "$total" "$daily_snapshot" "$VERSION" "$OUTPUT_DIR" "$promo_label" >&2
   local promo_rc=0
-  "$PY" -m drivers.check_model_promotion     "${promo_args[@]}" || promo_rc=$?
+  "$PY" -m drivers.check_model_promotion \
+    "${promo_args[@]}" || promo_rc=$?
   if (( promo_rc == 4 )); then
     for f in "${daily_fitted_files[@]}"; do
       if [[ -f "$daily_snapshot/$f" ]]; then
@@ -566,21 +580,25 @@ run_daily_all_region() {
     retrained="rejected"
     printf 'pipeline: daily: promotion rejected; previous models restored\n' >&2
     index=$((index + 1))
-    run_step "$index" "$total" check_training_set reject       --version "$VERSION" --output-dir "$OUTPUT_DIR"
+    run_step "$index" "$total" check_training_set reject \
+      --version "$VERSION" --output-dir "$OUTPUT_DIR"
     printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
     return 0
   fi
   if (( promo_rc != 0 )); then
-    printf 'pipeline: FAILED at [%s/%s] check_model_promotion --baseline-dir %s (exit %s)\n'       "$index" "$total" "$daily_snapshot" "$promo_rc" >&2
+    printf 'pipeline: FAILED at [%s/%s] check_model_promotion --baseline-dir %s (exit %s)\n' \
+      "$index" "$total" "$daily_snapshot" "$promo_rc" >&2
     exit "$promo_rc"
   fi
 
   # Step 14: stamp; step 15: provenance.
   index=$((index + 1))
-  run_step "$index" "$total" check_training_set stamp     --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  run_step "$index" "$total" check_training_set stamp \
+    --version "$VERSION" --output-dir "$OUTPUT_DIR"
   daily_restore_pending="no"
   index=$((index + 1))
-  run_step "$index" "$total" model_provenance     --drivers "train_model_form.py,train_conditional_logit_ban.py,train_conditional_logit_pick.py" \
+  run_step "$index" "$total" model_provenance \
+    --drivers "train_model_form.py,train_conditional_logit_ban.py,train_conditional_logit_pick.py" \
     --version "$VERSION" --output-dir "$OUTPUT_DIR"
   printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
 }
