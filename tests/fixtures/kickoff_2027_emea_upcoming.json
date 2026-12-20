@@ -1,0 +1,57 @@
+{
+  "_note": "Reconstruction of GitHub run 50633126520 (2027 EMEA Kickoff). The log names only the unknown ids 23069, 7967, 4572 and 14461; known ids K1/K2 and all display names here are placeholders. Unknown-side names are the scraped names the cold-start tests expect; known-side scraped names are deliberately distinct from the stub matches table so the tests prove known names come from the table.",
+  "fixtures": [
+    {
+      "best_of": "Bo3",
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801905",
+      "scheduled_at": "2026-12-20T14:00:00",
+      "series_stage": null,
+      "team_a_id": "23069",
+      "team_a_name": "New Team 23069",
+      "team_b_id": "K1",
+      "team_b_name": "Scraped K1",
+      "url": "https://www.vlr.gg/801905/kickoff-match-1"
+    },
+    {
+      "best_of": "Bo3",
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801906",
+      "scheduled_at": "2026-12-20T15:00:00",
+      "series_stage": null,
+      "team_a_id": "7967",
+      "team_a_name": "New Team 7967",
+      "team_b_id": "4572",
+      "team_b_name": "New Team 4572",
+      "url": "https://www.vlr.gg/801906/kickoff-match-2"
+    },
+    {
+      "best_of": "Bo3",
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801907",
+      "scheduled_at": "2026-12-20T16:00:00",
+      "series_stage": null,
+      "team_a_id": "14461",
+      "team_a_name": "New Team 14461",
+      "team_b_id": "K2",
+      "team_b_name": "Scraped K2",
+      "url": "https://www.vlr.gg/801907/kickoff-match-3"
+    },
+    {
+      "best_of": "Bo3",
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801908",
+      "scheduled_at": "2026-12-20T17:00:00",
+      "series_stage": null,
+      "team_a_id": "2593",
+      "team_a_name": "Scraped 2593",
+      "team_b_id": "397",
+      "team_b_name": "Scraped 397",
+      "url": "https://www.vlr.gg/801908/kickoff-match-4"
+    }
+  ],
+  "scraped_at": "2026-12-20T13:47:54",
+  "source_event_urls": [
+    "https://www.vlr.gg/event/matches/1/vct-2027-emea-kickoff"
+  ]
+}
