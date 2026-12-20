@@ -381,8 +381,9 @@ def fit_binary_logit(
             from ``Xs``'s own column stds (the documented fallback).
         feature_names: Optional feature vocabulary for an extended
             feature set (default ``None`` keeps the 13-column
-            :data:`FEATURE_NAMES` width check and message). When given,
-            the width check uses ``len(feature_names)``.
+            :data:`FEATURE_NAMES` width check and message); must be
+            non-empty when given. When given, the width check uses
+            ``len(feature_names)``.
 
     Returns:
         A frozen :class:`BinaryLogitModel` with the fitted
@@ -391,14 +392,15 @@ def fit_binary_logit(
         and the fit diagnostics.
 
     Raises:
-        ValueError: If ``Xs`` is not a 2-D matrix with exactly the
-            expected number of columns (``len(FEATURE_NAMES)`` when
-            ``feature_names`` is ``None``, else ``len(feature_names)``),
-            if ``z`` is not 1-D with matching row count, if ``z`` is
-            empty or contains a value outside ``{0, 1}``, if
-            ``cutpoint`` is not in ``{1, 2, 3}``, if a passed
-            standardizer length does not match the column count, or if
-            any hyperparameter is invalid (see the validate helpers).
+        ValueError: If ``feature_names`` is given but empty; if ``Xs``
+            is not a 2-D matrix with exactly the expected number of
+            columns (``len(FEATURE_NAMES)`` when ``feature_names`` is
+            ``None``, else ``len(feature_names)``), if ``z`` is not 1-D
+            with matching row count, if ``z`` is empty or contains a
+            value outside ``{0, 1}``, if ``cutpoint`` is not in
+            ``{1, 2, 3}``, if a passed standardizer length does not
+            match the column count, or if any hyperparameter is invalid
+            (see the validate helpers).
     """
     Xs_arr = np.asarray(Xs, dtype=float)
     z_arr = np.asarray(z, dtype=int)
@@ -415,7 +417,10 @@ def fit_binary_logit(
             f"Xs has {Xs_arr.shape[0]} rows but z has {z_arr.shape[0]} "
             "entries; they must match"
         )
-    if Xs_arr.shape[1] != len(feature_names or FEATURE_NAMES):
+    if feature_names is not None and len(feature_names) == 0:
+        raise ValueError("feature_names must be non-empty when given")
+    expected = FEATURE_NAMES if feature_names is None else feature_names
+    if Xs_arr.shape[1] != len(expected):
         if feature_names is None:
             raise ValueError(
                 f"Xs must have exactly {len(FEATURE_NAMES)} feature "
@@ -514,7 +519,8 @@ def fit_cutpoint_binary_models(
             if ``y_train`` is empty or contains a value outside
             ``{0, 1, 2, 3}``, or if any hyperparameter is invalid
             (propagated from :func:`fit_binary_logit` /
-            :func:`models._shared.fit_standardizer`).
+            :func:`models._shared.fit_standardizer`), including an
+            empty ``feature_names`` tuple.
     """
     X_arr = np.asarray(X_train, dtype=float)
     y_arr = np.asarray(y_train, dtype=int)

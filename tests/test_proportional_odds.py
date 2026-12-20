@@ -401,6 +401,18 @@ def test_fit_binary_logit_rejects_bad_cutpoint_and_labels():
         po.fit_binary_logit(Xs, np.full(10, 2, dtype=int), cutpoint=1)
 
 
+def test_fit_binary_logit_rejects_empty_feature_names():
+    # An explicitly empty feature_names tuple must be rejected (never
+    # silently fall back to the 13-column FEATURE_NAMES width check),
+    # even when the matrix itself has 13 columns.
+    rng = np.random.default_rng(31)
+    raw = rng.normal(size=(20, len(FEATURE_NAMES)))
+    Xs = (raw - raw.mean(axis=0)) / raw.std(axis=0)
+    z = np.array([0, 1] * 10, dtype=int)
+    with pytest.raises(ValueError, match="non-empty"):
+        po.fit_binary_logit(Xs, z, cutpoint=2, feature_names=())
+
+
 def test_binary_logit_loss_trace_non_increasing():
     # The Armijo line search must yield a non-increasing trace ending at
     # final_loss on a synthetic binary batch (checked via the private
