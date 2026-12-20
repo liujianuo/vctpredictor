@@ -1640,9 +1640,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with ten attributes, in declaration
-        order: ``version`` (``str``, default ``"v1"``), ``output_dir``
-        (``str``, default ``"data"``), ``site_version`` (``str | None``;
+        An ``argparse.Namespace`` with eleven attributes, in
+        declaration order: ``version`` (``str``, default ``"v1"``),
+        ``output_dir`` (``str``, default ``"data"``),
+        ``site_version`` (``str | None``;
         the ``--site-version`` output/log/archive directory, where
         ``None`` means ``version``), ``fixtures`` (``str | None``,
         default ``None``; ``None`` means the D25 default — the scraped
@@ -1656,7 +1657,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ``top_n`` (``int``, default
         :data:`drivers.predict.DEFAULT_TOP_N`) and
         ``max_failure_fraction`` (``float``, default
-        :data:`DEFAULT_MAX_FAILURE_FRACTION`). The four knob flags'
+        :data:`DEFAULT_MAX_FAILURE_FRACTION`) and
+        ``unknown_team_policy`` (``str``, one of
+        :data:`UNKNOWN_TEAM_POLICIES`, default ``"cold_start"``; task
+        124 D3). The four knob flags'
         values land in the artifact's ``knobs`` block (D11), and their
         defaults are read from ``drivers.predict``'s constants — never
         re-typed as literals — so they cannot drift.
@@ -1764,6 +1768,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "abort (writing nothing) when failed/attempted exceeds this "
             f"fraction, strictly (default: {DEFAULT_MAX_FAILURE_FRACTION} "
             "— tolerates exactly half); must be in [0, 1]"
+        ),
+    )
+    parser.add_argument(
+        "--unknown-team-policy",
+        choices=UNKNOWN_TEAM_POLICIES,
+        default="cold_start",
+        help=(
+            "what to do with a fixture whose team id has no match "
+            "history: 'cold_start' forecasts it with the scraped side "
+            "name, 'exclude' drops it as a non-failure "
+            "(default: cold_start; task 124 D3)"
         ),
     )
     return parser.parse_args(argv)
@@ -1996,6 +2011,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     thresholds = narrative.load_thresholds()
 
     timings: dict[str, float] = {}
+    counts: dict[str, int] = {}
     fixtures, failures, intervals_present = export_fixtures(
         predictor,
         specs,
@@ -2004,6 +2020,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         top_n=args.top_n,
         timings=timings,
         thresholds=thresholds,
+        unknown_team_policy=args.unknown_team_policy,
+        counts=counts,
     )
 
     null_maps = 0
