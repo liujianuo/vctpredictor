@@ -78,6 +78,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from drivers import event_registry as er
 from scraper import cache
 from scraper.models import IllegalScoreError, MapResult, Match
 from utils import config as config_module
@@ -155,12 +156,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with three attributes: ``version``
+        An ``argparse.Namespace`` with five attributes: ``version``
         (``str``, the output subdirectory name, default ``"v1"``),
         ``output_dir`` (``str``, the parent directory the version
-        subdirectory is created under, default ``"data"``) and
-        ``db_path`` (``Optional[str]``, the cache database path,
-        default ``None`` meaning ``scraper.cache``'s own default).
+        subdirectory is created under, default ``"data"``), ``db_path``
+        (``Optional[str]``, the cache database path, default ``None``
+        meaning ``scraper.cache``'s own default), ``tracked_events``
+        (registry path for scopes with ``tracked_events_version``) and
+        ``event_policy`` (discovery policy path for those scopes).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior,
@@ -192,6 +195,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help=(
             "path to the cache SQLite database (default: scraper.cache's "
             "own default)"
+        ),
+    )
+    parser.add_argument(
+        "--tracked-events",
+        default=str(er.DEFAULT_REGISTRY_PATH),
+        help=(
+            "tracked-events registry used by a scope with "
+            "tracked_events_version (default: repo registry)"
+        ),
+    )
+    parser.add_argument(
+        "--event-policy",
+        default=str(er.DEFAULT_POLICY_PATH),
+        help=(
+            "event discovery policy used by a scope with "
+            "tracked_events_version (default: repo policy)"
         ),
     )
     return parser.parse_args(argv)
@@ -351,6 +370,80 @@ def filter_matches_by_events(
     return kept, skipped
 
 
+def filter_matches_by_members(
+    matches: list[Match], members: Sequence[er.ScopeMember]
+) -> tuple[
+    list[Match],
+    dict[str, int],
+    dict[str, str],
+    dict[str, dict[str, int]],
+]:
+    """Filter completed matches to registry-extended scope members (P37).
+
+    Membership is by ``Match.event_id`` when present: a match is kept
+    only when its event id is one of the member ids, and its region
+    comes from that member. A match whose ``event_id`` is ``None``
+    falls back to exact ``Match.event_name`` membership and takes the
+    region from the name-matched member. A match whose id is unknown
+    (even if its name matches) is skipped, as is a name-only match with
+    an unknown name. When an id-matched match's page name differs from
+    its member's name, it is still kept and the difference is counted
+    in ``name_mismatches`` and logged at WARNING.
+
+    Args:
+        matches: Completed :class:`Match` objects to filter.
+        members: Ordered scope members from
+            :func:`drivers.event_registry.scope_members`.
+
+    Returns:
+        A tuple of ``(kept, skipped_by_name, region_by_match_id,
+        name_mismatches)`` where ``kept`` is the input-order kept
+        matches, ``skipped_by_name`` counts dropped matches by their
+        ``event_name``, ``region_by_match_id`` maps each kept match's
+        ``match_id`` to its member's region, and ``name_mismatches`` is
+        ``{member_name: {match_page_name: count}}`` for kept id-matched
+        matches whose page name differs.
+
+    Raises:
+        Nothing.
+    """
+    member_by_id = {member.id: member for member in members}
+    member_by_name = {member.name: member for member in members}
+    kept: list[Match] = []
+    skipped_by_name: dict[str, int] = {}
+    region_by_match_id: dict[str, str] = {}
+    name_mismatches: dict[str, dict[str, int]] = {}
+    for match in matches:
+        member = None
+        if match.event_id is not None:
+            member = member_by_id.get(match.event_id)
+            if member is not None and match.event_name != member.name:
+                page_counts = name_mismatches.setdefault(
+                    member.name, {}
+                )
+                page_counts[match.event_name] = (
+                    page_counts.get(match.event_name, 0) + 1
+                )
+                logger.warning(
+                    "match %s: event id %s maps to member %r but the "
+                    "match page names %r",
+                    match.match_id,
+                    match.event_id,
+                    member.name,
+                    match.event_name,
+                )
+        elif match.event_id is None:
+            member = member_by_name.get(match.event_name)
+        if member is None:
+            skipped_by_name[match.event_name] = (
+                skipped_by_name.get(match.event_name, 0) + 1
+            )
+            continue
+        kept.append(match)
+        region_by_match_id[match.match_id] = member.region
+    return kept, skipped_by_name, region_by_match_id, name_mismatches
+
+
 def _is_finished_map(map_result: MapResult) -> bool:
     """Return whether a map result is finished (materialisable).
 
@@ -411,6 +504,7 @@ def build_matches_table(
     *,
     region: str | None = None,
     region_by_event: Mapping[str, str] | None = None,
+    region_by_match_id: Mapping[str, str] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, int]]:
     """Build the flat ``matches`` table from a list of matches.
 
@@ -444,6 +538,11 @@ def build_matches_table(
         region_by_event: Optional mapping from ``Match.event_name`` to
             the region string to write on that match's row
             (keyword-only, M47.1a). Mutually exclusive with ``region``.
+        region_by_match_id: Optional mapping from ``Match.match_id`` to
+            the region string to write on that match's row
+            (keyword-only, P37). When given it takes precedence per
+            match over ``region_by_event`` and ``region``; a kept match
+            missing from it falls back to those paths.
 
     Returns:
         A tuple of ``(dataframe, season_derivation)`` where the
@@ -461,7 +560,10 @@ def build_matches_table(
     Raises:
         ValueError: If both ``region`` and ``region_by_event`` are
             given, or if ``region_by_event`` is given and a match's
-            ``event_name`` is absent from it.
+            ``event_name`` is absent from it, or if
+            ``region_by_match_id`` is given and a match's ``match_id``
+            is absent from it (when it also lacks a ``region_by_event``
+            entry).
         Nothing else (pandas type-inference errors would surface as
             ``ValueError``/``TypeError`` and are not caught).
     """
@@ -493,7 +595,12 @@ def build_matches_table(
                 match.date.year,
             )
         season_derivation[source] += 1
-        if region_by_event is not None:
+        if (
+            region_by_match_id is not None
+            and match.match_id in region_by_match_id
+        ):
+            row_region = region_by_match_id[match.match_id]
+        elif region_by_event is not None:
             if match.event_name not in region_by_event:
                 raise ValueError(
                     "build_matches_table: event_name "
@@ -501,6 +608,12 @@ def build_matches_table(
                     "region_by_event"
                 )
             row_region = region_by_event[match.event_name]
+        elif region_by_match_id is not None:
+            raise ValueError(
+                "build_matches_table: match_id "
+                f"{match.match_id!r} is missing from "
+                "region_by_match_id"
+            )
         else:
             row_region = region
         rows.append(
@@ -926,8 +1039,15 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
     :func:`filter_matches_by_events`), does not apply any
     ``dataset_scopes`` floor (D9), tags each row's region from its
     event (see ``region_by_event`` on :func:`build_matches_table`),
-    and adds an additive ``scope`` block to the report; non-scoped
-    versions keep the ``dataset_scopes`` floor
+    and adds an additive ``scope`` block to the report; a scope with
+    ``tracked_events_version`` instead loads the registry and policy
+    (``--tracked-events`` / ``--event-policy``) before reading the
+    cache, uses :func:`filter_matches_by_members` (id-based membership
+    with name fallback), tags regions per match id, adds a
+    ``required`` flag to each event entry and an
+    ``event_name_mismatches`` block, and treats only required members
+    as exit-4 triggers (non-required zero-match members are logged at
+    INFO). Non-scoped versions keep the ``dataset_scopes`` floor
     (:func:`filter_matches_by_scope`) and today's report shape. The
     four flat tables are built (see the ``build_*_table`` functions)
     with the M44 trailing ``season`` (event-name year token, then date
@@ -955,9 +1075,10 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
         (tables and report are still written, possibly empty — an
         empty v1 dataset almost certainly means a bug upstream, so it
         must not look identical to a healthy run in an automation exit
-        code); ``4`` if a scoped version had at least one configured
+        code); ``4`` if a scoped version had at least one required
         event with zero completed matches (everything is still written
-        and an ERROR names the missing events).
+        and an ERROR names the missing events); ``2`` if an extended
+        scope's registry/policy is invalid (nothing is materialised).
 
     Raises:
         sqlite3.OperationalError: If the cache database cannot be
@@ -983,6 +1104,26 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
         else config.dataset_scopes.get(args.version)
     )
 
+    extended_scope = (
+        event_scope is not None
+        and event_scope.tracked_events_version is not None
+    )
+    scope_members = None
+    if extended_scope:
+        try:
+            policy = er.load_policy(args.event_policy)
+            registry = er.load_registry(args.tracked_events)
+            scope_members = er.scope_members(
+                event_scope, registry, policy
+            )
+        except er.EventRegistryError as exc:
+            logger.error(
+                "aborting: invalid event registry or policy (%s); "
+                "nothing materialised",
+                exc,
+            )
+            return 2
+
     db_path = args.db_path
     if event_scope is not None and db_path is None:
         db_path = event_scope.cache_db
@@ -990,10 +1131,20 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
     matches_skipped_out_of_scope = 0
     scope_summary = None
     events_without_matches: list[int] = []
+    region_by_match_id: dict[str, str] | None = None
     if event_scope is not None:
-        matches, skipped_event_counts = filter_matches_by_events(
-            matches, event_scope.event_names()
-        )
+        name_mismatches: dict[str, dict[str, int]] | None = None
+        if extended_scope:
+            (
+                matches,
+                skipped_event_counts,
+                region_by_match_id,
+                name_mismatches,
+            ) = filter_matches_by_members(matches, scope_members)
+        else:
+            matches, skipped_event_counts = filter_matches_by_events(
+                matches, event_scope.event_names()
+            )
         skipped_total = sum(skipped_event_counts.values())
         if skipped_event_counts:
             logger.info(
@@ -1007,27 +1158,65 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
                     )
                 ),
             )
-        event_match_counts: dict[str, int] = {}
-        for match in matches:
-            event_match_counts[match.event_name] = (
-                event_match_counts.get(match.event_name, 0) + 1
-            )
         matches_by_region: dict[str, int] = {}
         scope_events = []
-        for event in event_scope.events:
-            count = event_match_counts.get(event.name, 0)
-            matches_by_region.setdefault(event.region, 0)
-            matches_by_region[event.region] += count
-            scope_events.append(
-                {
-                    "id": event.id,
-                    "name": event.name,
-                    "region": event.region,
-                    "matches": count,
-                }
-            )
-            if count == 0:
-                events_without_matches.append(event.id)
+        if extended_scope:
+            member_by_name = {
+                member.name: member for member in scope_members
+            }
+            count_by_member_id: dict[int, int] = {}
+            for match in matches:
+                if match.event_id is not None:
+                    member_id = match.event_id
+                else:
+                    member_id = member_by_name[match.event_name].id
+                count_by_member_id[member_id] = (
+                    count_by_member_id.get(member_id, 0) + 1
+                )
+            for member in scope_members:
+                count = count_by_member_id.get(member.id, 0)
+                matches_by_region.setdefault(member.region, 0)
+                matches_by_region[member.region] += count
+                scope_events.append(
+                    {
+                        "id": member.id,
+                        "name": member.name,
+                        "region": member.region,
+                        "matches": count,
+                        "required": member.required,
+                    }
+                )
+                if count == 0:
+                    if member.required:
+                        events_without_matches.append(member.id)
+                    else:
+                        logger.info(
+                            "scope %r: non-required event %r (%s) has "
+                            "zero matches",
+                            event_scope.name,
+                            member.name,
+                            member.id,
+                        )
+        else:
+            event_match_counts: dict[str, int] = {}
+            for match in matches:
+                event_match_counts[match.event_name] = (
+                    event_match_counts.get(match.event_name, 0) + 1
+                )
+            for event in event_scope.events:
+                count = event_match_counts.get(event.name, 0)
+                matches_by_region.setdefault(event.region, 0)
+                matches_by_region[event.region] += count
+                scope_events.append(
+                    {
+                        "id": event.id,
+                        "name": event.name,
+                        "region": event.region,
+                        "matches": count,
+                    }
+                )
+                if count == 0:
+                    events_without_matches.append(event.id)
         root = Path(config_module.DEFAULT_CONFIG_PATH).parent.resolve()
         cache_db_rel = Path(
             os.path.relpath(event_scope.cache_db.resolve(), root)
@@ -1041,6 +1230,8 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
             "skipped_event_names": sorted(skipped_event_counts),
             "events_without_matches": events_without_matches,
         }
+        if extended_scope:
+            scope_summary["event_name_mismatches"] = name_mismatches
     else:
         matches, matches_skipped_out_of_scope = filter_matches_by_scope(
             matches, scope_from
@@ -1053,9 +1244,14 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
             )
     maps_df, maps_skipped_incomplete = build_maps_table(matches)
     if event_scope is not None:
-        matches_df, season_derivation = build_matches_table(
-            matches, region_by_event=event_scope.region_by_event_name()
-        )
+        if extended_scope:
+            matches_df, season_derivation = build_matches_table(
+                matches, region_by_match_id=region_by_match_id
+            )
+        else:
+            matches_df, season_derivation = build_matches_table(
+                matches, region_by_event=event_scope.region_by_event_name()
+            )
     else:
         matches_df, season_derivation = build_matches_table(
             matches, region=config.region
@@ -1098,11 +1294,18 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
         )
         return 1
     if event_scope is not None and events_without_matches:
-        names = [
-            event.name
-            for event in event_scope.events
-            if event.id in events_without_matches
-        ]
+        if extended_scope:
+            names = [
+                member.name
+                for member in scope_members
+                if member.id in events_without_matches
+            ]
+        else:
+            names = [
+                event.name
+                for event in event_scope.events
+                if event.id in events_without_matches
+            ]
         logger.error(
             "scope %r has event(s) with zero materialised completed "
             "matches: %s (ids: %s)",

@@ -1205,3 +1205,355 @@ def test_main_non_scoped_report_has_no_scope_key(tmp_path):
     assert "scope" not in report
     matches_df = pd.read_parquet(outdir / "v1" / "matches.parquet")
     assert list(matches_df["region"]) == ["emea"]
+
+
+# --------------------------------------------------------------------------
+# registry-extended scopes (P37)
+# --------------------------------------------------------------------------
+
+
+def _member(event_id, name, region, *, required=True):
+    """Build one ``ScopeMember`` for id-membership tests.
+
+    Args:
+        event_id: Numeric event id.
+        name: Member event name.
+        region: Member region string.
+        required: Whether zero matches for the member is an error.
+
+    Returns:
+        A :class:`drivers.event_registry.ScopeMember`.
+
+    Raises:
+        Nothing.
+    """
+    from drivers.event_registry import ScopeMember
+
+    return ScopeMember(
+        id=event_id,
+        name=name,
+        region=region,
+        completed_url=(
+            f"https://www.vlr.gg/event/matches/{event_id}/slug/"
+            "?group=completed"
+        ),
+        required=required,
+        refresh_listing=True,
+        scrape=True,
+    )
+
+
+def test_filter_matches_by_members_id_name_fallback_and_mismatch(caplog):
+    # Id-matched matches keep their member's region even when the page
+    # name differs (counted as a mismatch); a None event_id falls back
+    # to name; unknown ids and names are skipped.
+    caplog.set_level(logging.WARNING)
+    members = [
+        _member(100, "Event A", "emea"),
+        _member(200, "Event B", "china", required=False),
+    ]
+    m1 = _make_match("1", event_name="Page B")
+    m1.event_id = 200
+    m2 = _make_match("2", event_name="Event A")
+    m3 = _make_match("3", event_name="Event A")
+    m3.event_id = 999
+    m4 = _make_match("4", event_name="Out")
+    kept, skipped, regions, mismatches = (
+        materialize.filter_matches_by_members(
+            [m1, m2, m3, m4], members
+        )
+    )
+    assert [m.match_id for m in kept] == ["1", "2"]
+    assert regions == {"1": "china", "2": "emea"}
+    assert skipped == {"Event A": 1, "Out": 1}
+    assert mismatches == {"Event B": {"Page B": 1}}
+    assert "Page B" in caplog.text
+
+
+def test_build_matches_table_region_by_match_id_precedence():
+    # region_by_match_id wins over region_by_event per match and
+    # raises when a match id is absent.
+    m = _make_match("1", event_name="Event A")
+    df, _ = materialize.build_matches_table(
+        [m], region_by_match_id={"1": "china"}
+    )
+    assert list(df["region"]) == ["china"]
+    df, _ = materialize.build_matches_table(
+        [m],
+        region_by_event={"Event A": "emea"},
+        region_by_match_id={"1": "china"},
+    )
+    assert list(df["region"]) == ["china"]
+    with pytest.raises(ValueError, match="region_by_match_id"):
+        materialize.build_matches_table(
+            [m], region_by_match_id={"2": "china"}
+        )
+
+
+def _extended_scope_config(scope):
+    """Build a Config exposing ``scope`` under ``event_scopes["world"]``.
+
+    Args:
+        scope: The extended :class:`utils.config.EventScope`.
+
+    Returns:
+        A :class:`utils.config.Config` with only the world scope.
+
+    Raises:
+        Nothing.
+    """
+    eras = (
+        Era(
+            name="2026-abyss",
+            start=date(2026, 8, 17),
+            end=None,
+            map_pool=("Abyss", "Ascent"),
+        ),
+    )
+    return Config(
+        region="emea",
+        eras=eras,
+        active_era=eras[0],
+        event_urls=(
+            "https://www.vlr.gg/event/matches/100/a/?group=completed",
+        ),
+        event_scopes={"world": scope},
+    )
+
+
+def _write_extended_registry(tmp_path, events):
+    """Write a tmp registry JSON for extended-scope main tests.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        events: Sequence of ``(id, name, region, status)`` tuples.
+
+    Returns:
+        The written registry path.
+
+    Raises:
+        Nothing expected; propagates file-write errors.
+    """
+    payload = {
+        "schema_version": 1,
+        "events": [
+            {
+                "id": event_id,
+                "slug": f"event-{event_id}",
+                "name": name,
+                "region": region,
+                "kind": "regional",
+                "season": 2027,
+                "status": status,
+                "source": "discovered",
+            }
+            for event_id, name, region, status in events
+        ],
+    }
+    path = tmp_path / "tracked.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_main_extended_scope_reports_required_and_mismatches(
+    tmp_path, caplog
+):
+    # The extended scope keeps id-matched matches by id, reports
+    # required flags and mismatches, and a zero-match non-required
+    # member is not exit 4.
+    caplog.set_level(logging.INFO)
+    from utils.config import EventScope, ScopeEvent
+
+    db = tmp_path / "world.sqlite3"
+    seed = EventScope(
+        name="world",
+        cache_db=db,
+        events=(
+            ScopeEvent(
+                id=100,
+                name="Event A",
+                region="emea",
+                url=(
+                    "https://www.vlr.gg/event/matches/100/a/"
+                    "?group=completed"
+                ),
+            ),
+        ),
+        tracked_events_version="world",
+    )
+    registry = _write_extended_registry(
+        tmp_path,
+        [
+            (200, "Event B", "china", "completed"),
+            (300, "Event C", "pacific", "upcoming"),
+        ],
+    )
+    m1 = _make_match("1", event_name="Event A", scores=[(13, 11)])
+    m1.event_id = 100
+    m2 = _make_match("2", event_name="Page B", scores=[(13, 9)])
+    m2.event_id = 200
+    cache.set_cached_match(m1, db_path=db)
+    cache.set_cached_match(m2, db_path=db)
+    outdir = tmp_path / "out"
+    rc = materialize.main(
+        [
+            "--output-dir", str(outdir),
+            "--version", "world",
+            "--tracked-events", str(registry),
+        ],
+        config=_extended_scope_config(seed),
+    )
+    assert rc == 0
+    version_dir = outdir / "world"
+    matches_df = pd.read_parquet(version_dir / "matches.parquet")
+    assert list(matches_df["region"]) == ["emea", "china"]
+    report = json.loads((version_dir / "report.json").read_text())
+    block = report["scope"]
+    assert block["events"] == [
+        {
+            "id": 100,
+            "name": "Event A",
+            "region": "emea",
+            "matches": 1,
+            "required": True,
+        },
+        {
+            "id": 200,
+            "name": "Event B",
+            "region": "china",
+            "matches": 1,
+            "required": True,
+        },
+        {
+            "id": 300,
+            "name": "Event C",
+            "region": "pacific",
+            "matches": 0,
+            "required": False,
+        },
+    ]
+    assert block["events_without_matches"] == []
+    assert block["event_name_mismatches"] == {
+        "Event B": {"Page B": 1}
+    }
+    assert "non-required event" in caplog.text
+
+
+def test_main_extended_scope_missing_required_returns_4(tmp_path):
+    # A zero-match required registry event returns 4.
+    from utils.config import EventScope, ScopeEvent
+
+    db = tmp_path / "world.sqlite3"
+    seed = EventScope(
+        name="world",
+        cache_db=db,
+        events=(
+            ScopeEvent(
+                id=100,
+                name="Event A",
+                region="emea",
+                url=(
+                    "https://www.vlr.gg/event/matches/100/a/"
+                    "?group=completed"
+                ),
+            ),
+        ),
+        tracked_events_version="world",
+    )
+    registry = _write_extended_registry(
+        tmp_path, [(200, "Event B", "china", "completed")]
+    )
+    m1 = _make_match("1", event_name="Event A", scores=[(13, 11)])
+    m1.event_id = 100
+    cache.set_cached_match(m1, db_path=db)
+    outdir = tmp_path / "out"
+    rc = materialize.main(
+        [
+            "--output-dir", str(outdir),
+            "--version", "world",
+            "--tracked-events", str(registry),
+        ],
+        config=_extended_scope_config(seed),
+    )
+    assert rc == 4
+    report = json.loads(
+        (outdir / "world" / "report.json").read_text()
+    )
+    assert report["scope"]["events_without_matches"] == [200]
+
+
+def test_main_extended_scope_missing_optional_returns_0(tmp_path):
+    # A zero-match non-required event alone does not fail the run.
+    from utils.config import EventScope, ScopeEvent
+
+    db = tmp_path / "world.sqlite3"
+    seed = EventScope(
+        name="world",
+        cache_db=db,
+        events=(
+            ScopeEvent(
+                id=100,
+                name="Event A",
+                region="emea",
+                url=(
+                    "https://www.vlr.gg/event/matches/100/a/"
+                    "?group=completed"
+                ),
+            ),
+        ),
+        tracked_events_version="world",
+    )
+    registry = _write_extended_registry(
+        tmp_path, [(300, "Event C", "pacific", "upcoming")]
+    )
+    m1 = _make_match("1", event_name="Event A", scores=[(13, 11)])
+    m1.event_id = 100
+    cache.set_cached_match(m1, db_path=db)
+    outdir = tmp_path / "out"
+    rc = materialize.main(
+        [
+            "--output-dir", str(outdir),
+            "--version", "world",
+            "--tracked-events", str(registry),
+        ],
+        config=_extended_scope_config(seed),
+    )
+    assert rc == 0
+    report = json.loads(
+        (outdir / "world" / "report.json").read_text()
+    )
+    assert report["scope"]["events_without_matches"] == []
+
+
+def test_main_extended_scope_invalid_registry_returns_2(tmp_path):
+    # An invalid registry aborts with 2 before reading the cache.
+    from utils.config import EventScope, ScopeEvent
+
+    db = tmp_path / "world.sqlite3"
+    seed = EventScope(
+        name="world",
+        cache_db=db,
+        events=(
+            ScopeEvent(
+                id=100,
+                name="Event A",
+                region="emea",
+                url=(
+                    "https://www.vlr.gg/event/matches/100/a/"
+                    "?group=completed"
+                ),
+            ),
+        ),
+        tracked_events_version="world",
+    )
+    outdir = tmp_path / "out"
+    rc = materialize.main(
+        [
+            "--output-dir", str(outdir),
+            "--version", "world",
+            "--tracked-events", str(tmp_path / "missing.json"),
+        ],
+        config=_extended_scope_config(seed),
+    )
+    assert rc == 2
+    assert not (outdir / "world").exists()
