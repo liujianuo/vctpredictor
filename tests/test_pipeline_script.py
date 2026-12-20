@@ -1178,8 +1178,10 @@ def test_all_region_full_retrain_15_steps(tmp_path):
     assert by_module["drivers.model_provenance"] == [
         "drivers.model_provenance",
         "--drivers",
-        "train_model_form.py,train_conditional_logit_ban.py,"
-        "train_conditional_logit_pick.py",
+        (
+            "train_model_form.py,train_conditional_logit_ban.py,"
+            "train_conditional_logit_pick.py"
+        ),
         "--version", "world",
         "--output-dir", str(out),
     ]
