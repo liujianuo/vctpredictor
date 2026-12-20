@@ -1129,9 +1129,11 @@ def _matches_with_pending_fixture(
         a new ``pd.DataFrame`` with one appended placeholder row whose
         ``match_id`` is ``"pending:<team_a>:<team_b>:<as_of_date>"``,
         ``date``/``team1_id``/``team2_id``/``event_name``/``best_of``/
-        ``status`` (``"upcoming"``) set as described, and every other
-        column ``None``. Pre-existing string/object column dtypes are
-        preserved; numeric columns that cannot hold a missing marker
+        ``status`` (``"upcoming"``) set as described,
+        ``team1_name``/``team2_name`` set to ``"pending:<team_a>"`` /
+        ``"pending:<team_b>"`` when those columns exist, and every
+        other column ``None``. Pre-existing string/object column dtypes
+        are preserved; numeric columns that cannot hold a missing marker
         (e.g. ``int64`` score columns) widen to ``object`` in the copy.
 
     Raises:
@@ -1170,6 +1172,16 @@ def _matches_with_pending_fixture(
     one_row[asof.TEAM2_ID_COL] = team_b
     if "event_name" in matches_df.columns:
         one_row["event_name"] = event_name.strip()
+    # Task 124 D1: the pending row carries distinct non-null side
+    # names so ``features._shared._build_match_name_lookup``'s
+    # same-name collision guard never sees ``None == None`` (pandas 2
+    # keeps object ``None``; pandas 3 turns it into ``NaN``). These
+    # names are not real display names and every as-of history
+    # feature filters strictly ``<`` so they never reach a feature.
+    if "team1_name" in matches_df.columns:
+        one_row["team1_name"] = f"pending:{team_a}"
+    if "team2_name" in matches_df.columns:
+        one_row["team2_name"] = f"pending:{team_b}"
     if "best_of" in matches_df.columns:
         one_row["best_of"] = best_of
     if "status" in matches_df.columns:
