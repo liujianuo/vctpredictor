@@ -123,14 +123,22 @@ def _driver_argv(line):
 
 
 def test_refresh_argv_exact(tmp_path):
-    # The 7 refresh steps run in D1 order with exact argv.
+    # The 9 refresh steps run in D1 order with exact argv; discovery is
+    # first and scrape/scrape_fixtures receive the registry flags.
     out = tmp_path / "out"
     proc, log = _run(
         ["refresh", "--version", "v9", "--output-dir", str(out)], tmp_path
     )
     assert proc.returncode == 0
     expected = [
-        ["drivers.scrape"],
+        ["drivers.discover_events"],
+        [
+            "drivers.scrape",
+            "--tracked-events",
+            "tracked_events.json",
+            "--tracked-version",
+            "v9",
+        ],
         ["drivers.reparse_cache"],
         ["drivers.materialize", "--version", "v9", "--output-dir", str(out)],
         [
@@ -143,6 +151,8 @@ def test_refresh_argv_exact(tmp_path):
         ["drivers.labels", "--version", "v9", "--output-dir", str(out)],
         [
             "drivers.scrape_fixtures",
+            "--tracked-events",
+            "tracked_events.json",
             "--version",
             "v9",
             "--output-dir",
@@ -164,12 +174,13 @@ def test_refresh_argv_exact(tmp_path):
         ],
     ]
     assert [_driver_argv(line) for line in log] == expected
-    assert "[8/8]" in proc.stderr
-    assert "refresh ok (8 steps)" in proc.stderr
+    assert _driver_argv(log[0]) == ["drivers.discover_events"]
+    assert "[9/9]" in proc.stderr
+    assert "refresh ok (9 steps)" in proc.stderr
 
 
 def test_retrain_argv_exact(tmp_path):
-    # The 14 retrain steps run in item 2's order with exact argv.
+    # The 16 retrain steps run in item 2's order with exact argv.
     out = tmp_path / "out"
     proc, log = _run(
         ["retrain", "--version", "v9", "--output-dir", str(out)], tmp_path
@@ -177,6 +188,7 @@ def test_retrain_argv_exact(tmp_path):
     assert proc.returncode == 0
     modules = [_driver_argv(line)[0] for line in log]
     assert modules == [
+        "drivers.discover_events",
         "drivers.scrape",
         "drivers.reparse_cache",
         "drivers.materialize",
@@ -192,6 +204,14 @@ def test_retrain_argv_exact(tmp_path):
         "drivers.scrape_fixtures",
         "drivers.export_predictions",
         "drivers.append_forecast_log",
+    ]
+    scrape_argv = _driver_argv(log[1])
+    assert scrape_argv == [
+        "drivers.scrape",
+        "--tracked-events",
+        "tracked_events.json",
+        "--tracked-version",
+        "v9",
     ]
     # Ordering: the three dependent trainers precede the stamp, which
     # precedes the refresh tail (fixture scrape then export).
@@ -222,16 +242,24 @@ def test_retrain_argv_exact(tmp_path):
     ]
     # scrape runs exactly once (D5 avoids the double scrape).
     assert modules.count("drivers.scrape") == 1
-    assert "retrain ok (15 steps)" in proc.stderr
+    assert "retrain ok (16 steps)" in proc.stderr
 
 
 def test_refresh_defaults(tmp_path):
-    # Plain refresh threads the same defaults every driver uses.
+    # Plain refresh runs discovery first and threads the same defaults
+    # every driver uses.
     proc, log = _run(["refresh"], tmp_path)
     assert proc.returncode == 0
-    assert _driver_argv(log[0]) == ["drivers.scrape"]
-    assert _driver_argv(log[1]) == ["drivers.reparse_cache"]
-    assert _driver_argv(log[2]) == [
+    assert _driver_argv(log[0]) == ["drivers.discover_events"]
+    assert _driver_argv(log[1]) == [
+        "drivers.scrape",
+        "--tracked-events",
+        "tracked_events.json",
+        "--tracked-version",
+        "v1",
+    ]
+    assert _driver_argv(log[2]) == ["drivers.reparse_cache"]
+    assert _driver_argv(log[3]) == [
         "drivers.materialize",
         "--version",
         "v1",
@@ -268,13 +296,20 @@ def test_stop_on_failure(tmp_path, subcommand, fail_module, code):
     failing = "drivers." + fail_module
     assert failing in modules
     assert modules[modules.index(failing) + 1 :] == []
-    total = {"refresh": 8, "retrain": 15, "report": 19}[subcommand]
+    total = {"refresh": 9, "retrain": 16, "report": 19}[subcommand]
     failing_idx = modules.index(failing) + 1
-    args_part = (
-        ""
-        if fail_module == "scrape"
-        else f" --version v9 --output-dir {out}"
-    )
+    if fail_module == "scrape":
+        args_part = (
+            " --tracked-events tracked_events.json "
+            "--tracked-version v9"
+        )
+    elif fail_module == "scrape_fixtures":
+        args_part = (
+            " --tracked-events tracked_events.json "
+            f"--version v9 --output-dir {out}"
+        )
+    else:
+        args_part = f" --version v9 --output-dir {out}"
     expected_line = (
         f"pipeline: FAILED at [{failing_idx}/{total}] "
         f"{fail_module}{args_part} (exit {code})"
@@ -301,7 +336,7 @@ def test_scrape_exit_5_is_blocked_hard_stop_not_retried(
     assert "blocked or rate-limited" in proc.stderr
     assert "do not retry" in proc.stderr
     modules = [_driver_argv(line)[0] for line in log]
-    assert modules == ["drivers.scrape"]
+    assert modules == ["drivers.discover_events", "drivers.scrape"]
 
 
 def test_scrape_fixtures_failure_stops_export(tmp_path):
@@ -424,9 +459,16 @@ def test_flag_equals_form(tmp_path):
         ["refresh", "--version=v9", "--output-dir=" + str(out)], tmp_path
     )
     assert proc.returncode == 0
-    assert _driver_argv(log[0]) == ["drivers.scrape"]
-    assert _driver_argv(log[1]) == ["drivers.reparse_cache"]
-    assert _driver_argv(log[2]) == [
+    assert _driver_argv(log[0]) == ["drivers.discover_events"]
+    assert _driver_argv(log[1]) == [
+        "drivers.scrape",
+        "--tracked-events",
+        "tracked_events.json",
+        "--tracked-version",
+        "v9",
+    ]
+    assert _driver_argv(log[2]) == ["drivers.reparse_cache"]
+    assert _driver_argv(log[3]) == [
         "drivers.materialize",
         "--version",
         "v9",
@@ -468,11 +510,11 @@ def test_resolve_identities_failure_stops_refresh(tmp_path):
     )
     assert proc.returncode == 3
     modules = [_driver_argv(line)[0] for line in log]
-    assert modules.index("drivers.resolve_identities") == 3
+    assert modules.index("drivers.resolve_identities") == 4
     assert "drivers.labels" not in modules
     assert "drivers.export_predictions" not in modules
     assert "drivers.append_forecast_log" not in modules
-    assert "FAILED at [4/8] resolve_identities" in proc.stderr
+    assert "FAILED at [5/9] resolve_identities" in proc.stderr
 
 
 def _report_expected(version, output_dir):
@@ -633,6 +675,7 @@ def test_daily_check_exit_10_runs_tail_only(tmp_path):
     assert proc.returncode == 0
     modules = [_driver_argv(line)[0] for line in log]
     assert modules == [
+        "drivers.discover_events",
         "drivers.scrape",
         "drivers.reparse_cache",
         "drivers.materialize",
@@ -643,6 +686,8 @@ def test_daily_check_exit_10_runs_tail_only(tmp_path):
         "drivers.export_predictions",
         "drivers.append_forecast_log",
     ]
+    assert "[1/19] discover_events" in proc.stderr
+    assert "[10/19] append_forecast_log" in proc.stderr
     assert "retrained=no" in proc.stderr
     for module in (
         "drivers.splits",
@@ -665,6 +710,7 @@ def test_daily_check_exit_0_full_retrain(tmp_path):
     assert proc.returncode == 0
     modules = [_driver_argv(line)[0] for line in log]
     assert modules == [
+        "drivers.discover_events",
         "drivers.scrape",
         "drivers.reparse_cache",
         "drivers.materialize",
@@ -684,14 +730,27 @@ def test_daily_check_exit_0_full_retrain(tmp_path):
         "drivers.export_predictions",
         "drivers.append_forecast_log",
     ]
+    assert "[1/19] discover_events" in proc.stderr
+    assert "[19/19] append_forecast_log" in proc.stderr
     assert "retrained=yes" in proc.stderr
+    assert _driver_argv(log[1]) == [
+        "drivers.scrape",
+        "--tracked-events",
+        "tracked_events.json",
+        "--tracked-version",
+        "v9",
+    ]
     promo_argv = _driver_argv(
         log[modules.index("drivers.check_model_promotion")]
     )
     assert "--baseline-dir" in promo_argv
     for line in log:
         argv = _driver_argv(line)
-        if argv[0] in ("drivers.scrape", "drivers.reparse_cache"):
+        if argv[0] in (
+            "drivers.discover_events",
+            "drivers.scrape",
+            "drivers.reparse_cache",
+        ):
             continue
         assert "--version" in argv
         assert "v9" in argv
@@ -761,7 +820,12 @@ def test_daily_force_promote_passes_flags(tmp_path):
     )
     assert proc.returncode == 0
     assert "retrained=yes" in proc.stderr
-    check_argv = _driver_argv(log[5])
+    first_check_idx = next(
+        i
+        for i, line in enumerate(log)
+        if _driver_argv(line)[0] == "drivers.check_training_set"
+    )
+    check_argv = _driver_argv(log[first_check_idx])
     assert check_argv == [
         "drivers.check_training_set",
         "check",
@@ -846,3 +910,167 @@ def test_script_executable_in_git():
     if proc.returncode != 0 or not proc.stdout.strip():
         pytest.skip("not inside a git checkout")
     assert proc.stdout.split()[0] == "100755"
+
+
+# --------------------------------------------------------------------------
+# P36: --config-events legacy path and discovery hard stop
+# --------------------------------------------------------------------------
+
+
+def test_config_events_refresh_legacy_argv_exact(tmp_path):
+    # --config-events restores the old 8-step refresh chain and argv,
+    # with no discovery step and no registry flags.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh",
+            "--config-events",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
+        tmp_path,
+    )
+    assert proc.returncode == 0
+    expected = [
+        ["drivers.scrape"],
+        ["drivers.reparse_cache"],
+        ["drivers.materialize", "--version", "v9", "--output-dir", str(out)],
+        [
+            "drivers.resolve_identities",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
+        ["drivers.labels", "--version", "v9", "--output-dir", str(out)],
+        [
+            "drivers.scrape_fixtures",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
+        [
+            "drivers.export_predictions",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
+        [
+            "drivers.append_forecast_log",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
+    ]
+    assert [_driver_argv(line) for line in log] == expected
+    assert "refresh ok (8 steps)" in proc.stderr
+    assert all("tracked-events" not in line for line in log)
+    assert all("discover_events" not in line for line in log)
+
+
+def test_config_events_retrain_legacy_counts(tmp_path):
+    # --config-events restores the old 15-step retrain chain.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "retrain",
+            "--config-events",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
+        tmp_path,
+    )
+    assert proc.returncode == 0
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules == [
+        "drivers.scrape",
+        "drivers.reparse_cache",
+        "drivers.materialize",
+        "drivers.resolve_identities",
+        "drivers.labels",
+        "drivers.splits",
+        "drivers.train_ordinal_logit",
+        "drivers.train_temperature_scaling",
+        "drivers.train_conditional_logit_ban",
+        "drivers.train_conditional_logit_pick",
+        "drivers.train_bootstrap_replicates",
+        "drivers.model_provenance",
+        "drivers.scrape_fixtures",
+        "drivers.export_predictions",
+        "drivers.append_forecast_log",
+    ]
+    assert "retrain ok (15 steps)" in proc.stderr
+    assert all("tracked-events" not in line for line in log)
+
+
+def test_config_events_daily_legacy_counts(tmp_path):
+    # --config-events restores the old 18-step daily chain (and the
+    # 10/18 no-new tail denominator).
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "daily",
+            "--config-events",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
+        tmp_path,
+        FAKE_FAIL_MODULE="check_training_set",
+        FAKE_FAIL_CODE="10",
+    )
+    assert proc.returncode == 0
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules[0] == "drivers.scrape"
+    assert "drivers.discover_events" not in modules
+    assert "[1/18] scrape" in proc.stderr
+    assert "[9/18] append_forecast_log" in proc.stderr
+    assert "daily ok (9 steps, retrained=no)" in proc.stderr
+    assert all("tracked-events" not in line for line in log)
+
+    proc2, _log2 = _run(
+        [
+            "daily",
+            "--config-events",
+            "--version",
+            "v9",
+            "--output-dir",
+            str(out),
+        ],
+        tmp_path,
+    )
+    assert proc2.returncode == 0
+    assert "[18/18] append_forecast_log" in proc2.stderr
+    assert "daily ok (18 steps, retrained=yes)" in proc2.stderr
+
+
+def test_config_events_with_report_exits_64(tmp_path):
+    # --config-events is not valid with the report subcommand.
+    proc, log = _run(["report", "--config-events"], tmp_path)
+    assert proc.returncode == 64
+    assert log == []
+
+
+def test_discover_events_exit_5_stops_chain_with_5(tmp_path):
+    # A discovery block (exit 5) stops the chain immediately and
+    # propagates 5 with the do-not-retry STOP line.
+    out = tmp_path / "out"
+    proc, log = _run(
+        ["refresh", "--version", "v9", "--output-dir", str(out)],
+        tmp_path,
+        FAKE_FAIL_MODULE="discover_events",
+        FAKE_FAIL_CODE="5",
+    )
+    assert proc.returncode == 5
+    assert "pipeline: STOP:" in proc.stderr
+    assert "do not retry" in proc.stderr
+    modules = [_driver_argv(line)[0] for line in log]
+    assert modules == ["drivers.discover_events"]

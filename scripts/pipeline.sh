@@ -4,14 +4,14 @@
 #
 # Four entry points:
 #   refresh  the scheduled chain that runs against already-fitted
-#            artifacts: scrape, reparse_cache, materialize,
-#            resolve_identities, labels, scrape_fixtures,
-#            export_predictions, append_forecast_log (8 steps).
+#            artifacts: discover_events, scrape, reparse_cache,
+#            materialize, resolve_identities, labels, scrape_fixtures,
+#            export_predictions, append_forecast_log (9 steps).
 #   retrain  the explicitly-triggered chain that refits the five
 #            export-consumed trainers in a safe order, stamps
 #            model_provenance.json last, then runs the refresh tail
-#            (15 steps): scrape, reparse_cache, materialize,
-#            resolve_identities, labels, splits,
+#            (16 steps): discover_events, scrape, reparse_cache,
+#            materialize, resolve_identities, labels, splits,
 #            train_ordinal_logit, train_temperature_scaling,
 #            train_conditional_logit_ban, train_conditional_logit_pick,
 #            train_bootstrap_replicates, model_provenance,
@@ -29,6 +29,14 @@
 #            refits the two comparison-only trainers, then runs every
 #            evaluation/diagnostic driver and summarize_metrics last
 #            (19 steps). It never touches the provenance stamp.
+#
+# By default the refresh/retrain/daily chains use the committed event
+# registry: discover_events runs first (no --version/--output-dir),
+# scrape passes --tracked-events tracked_events.json --tracked-version
+# "$VERSION", and scrape_fixtures passes --tracked-events
+# tracked_events.json. --config-events restores the legacy
+# config.json event_urls/fixture_event_urls path: no discovery step, no
+# registry flags, and the old 8/15/18 step counts.
 #
 # The script only sequences the existing `python -m drivers.*` CLIs; it
 # stops at the first nonzero exit and propagates that code. The drivers
@@ -48,15 +56,17 @@ Usage: scripts/pipeline.sh <refresh|retrain|daily|report> \
 
 Sequence the existing python -m drivers.* CLIs end to end.
 
-  refresh  data head + fixture scrape + export + forecast log (8 steps)
-  retrain  data head, splits, the five export-consumed trainers, the
-           provenance stamp, then the refresh tail (15 steps)
-  daily    data head, training-set check, then (when new matches exist)
-           snapshot + retrain + promotion gate + stamp + provenance +
-           refresh tail, else refresh tail only. A rejected promotion
-           records it, restores the old models and runs the refresh
-           tail (retrained=rejected; --force-promote overrides a
-           metric-only rejection)
+  refresh  discovery + data head + fixture scrape + export + forecast
+           log (9 steps; 8 with --config-events)
+  retrain  discovery + data head, splits, the five export-consumed
+           trainers, the provenance stamp, then the refresh tail
+           (16 steps; 15 with --config-events)
+  daily    discovery + data head, training-set check, then (when new
+           matches exist) snapshot + retrain + promotion gate + stamp +
+           provenance + refresh tail, else refresh tail only. A rejected
+           promotion records it, restores the old models and runs the
+           refresh tail (retrained=rejected; --force-promote overrides
+           a metric-only rejection)
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
            (19 steps); run after retrain
@@ -68,11 +78,17 @@ Options:
                    the caller's working directory
   --force-promote  daily only: force a metric-only promotion and ignore
                    the sticky rejection record
+  --config-events  refresh/retrain/daily only: use the legacy
+                   config.json event_urls/fixture_event_urls path (no
+                   discovery step, no registry flags; 8/15/18 steps)
   -h, --help       print this help and exit 0
 
 Exit codes:
   0     success
   64    usage error
+  2     configuration error: robots.txt fetch failed, an event
+        registry/policy file is invalid, or another usage/config check
+        failed (see the FAILED line in the run log)
   5     vlr.gg blocked or rate-limited the scrape (403/429 or repeated
         5xx); the chain stops immediately and propagates 5. Do not
         retry in a loop: notify and inspect vlr.gg before a manual run
@@ -110,6 +126,7 @@ esac
 VERSION="v1"
 OUTPUT_DIR="data"
 FORCE_PROMOTE="no"
+CONFIG_EVENTS="no"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -119,6 +136,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --force-promote)
       FORCE_PROMOTE="yes"
+      shift
+      ;;
+    --config-events)
+      CONFIG_EVENTS="yes"
       shift
       ;;
     --version)
@@ -173,6 +194,11 @@ if [[ -z "$OUTPUT_DIR" || "$OUTPUT_DIR" == -* ]]; then
 fi
 if [[ "$FORCE_PROMOTE" == "yes" && "$SUBCOMMAND" != "daily" ]]; then
   printf 'pipeline: --force-promote is only valid with the daily subcommand\n' >&2
+  usage >&2
+  exit 64
+fi
+if [[ "$CONFIG_EVENTS" == "yes" && "$SUBCOMMAND" == "report" ]]; then
+  printf 'pipeline: --config-events is only valid with refresh, retrain or daily\n' >&2
   usage >&2
   exit 64
 fi
@@ -235,8 +261,25 @@ run_step() {
   fi
 }
 
+run_tail_step() {
+  local index="$1"
+  local total="$2"
+  local step="$3"
+  if [[ "$step" == "scrape_fixtures" && "$CONFIG_EVENTS" == "no" ]]; then
+    run_step "$index" "$total" "$step" \
+      --tracked-events tracked_events.json \
+      --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  else
+    run_step "$index" "$total" "$step" \
+      --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  fi
+}
+
 run_daily() {
-  local -a head=(scrape reparse_cache materialize resolve_identities labels)
+  local -a head=(
+    discover_events scrape reparse_cache materialize resolve_identities
+    labels
+  )
   local -a trainers=(
     splits train_ordinal_logit train_temperature_scaling
     train_conditional_logit_ban train_conditional_logit_pick
@@ -245,13 +288,26 @@ run_daily() {
   local -a tail=(scrape_fixtures export_predictions append_forecast_log)
   local retrained="no"
   local index=0
-  local total=18
+  local total=19
   local step
+  if [[ "$CONFIG_EVENTS" == "yes" ]]; then
+    head=(scrape reparse_cache materialize resolve_identities labels)
+    total=18
+  fi
 
   for step in "${head[@]}"; do
     index=$((index + 1))
-    if [[ "$step" == "scrape" || "$step" == "reparse_cache" ]]; then
+    if [[ "$step" == "discover_events" \
+        || "$step" == "reparse_cache" ]]; then
       run_step "$index" "$total" "$step"
+    elif [[ "$step" == "scrape" ]]; then
+      if [[ "$CONFIG_EVENTS" == "yes" ]]; then
+        run_step "$index" "$total" "$step"
+      else
+        run_step "$index" "$total" "$step" \
+          --tracked-events tracked_events.json \
+          --tracked-version "$VERSION"
+      fi
     else
       run_step "$index" "$total" "$step" \
         --version "$VERSION" --output-dir "$OUTPUT_DIR"
@@ -276,8 +332,7 @@ run_daily() {
     printf 'pipeline: daily: no new completed matches; refresh tail only\n' >&2
     for step in "${tail[@]}"; do
       index=$((index + 1))
-      run_step "$index" "$total" "$step" \
-        --version "$VERSION" --output-dir "$OUTPUT_DIR"
+      run_tail_step "$index" "$total" "$step"
     done
     printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
     return 0
@@ -351,8 +406,7 @@ run_daily() {
       --version "$VERSION" --output-dir "$OUTPUT_DIR"
     for step in "${tail[@]}"; do
       index=$((index + 1))
-      run_step "$index" "$total" "$step" \
-        --version "$VERSION" --output-dir "$OUTPUT_DIR"
+      run_tail_step "$index" "$total" "$step"
     done
     printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
     return 0
@@ -373,8 +427,7 @@ run_daily() {
 
   for step in "${tail[@]}"; do
     index=$((index + 1))
-    run_step "$index" "$total" "$step" \
-      --version "$VERSION" --output-dir "$OUTPUT_DIR"
+    run_tail_step "$index" "$total" "$step"
   done
 
   printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
@@ -401,7 +454,8 @@ run_chain() {
         && "$module" == "train_ordinal_logit" ]]; then
       rm_stale_stamp
     fi
-    if [[ "$module" == "scrape" || "$module" == "reparse_cache" ]]; then
+    if [[ "$module" == "scrape" || "$module" == "reparse_cache" \
+        || "$module" == "discover_events" ]]; then
       run_step "$index" "$total" "$module" ${extra[@]+"${extra[@]}"}
     else
       run_step "$index" "$total" "$module" ${extra[@]+"${extra[@]}"} \
@@ -411,17 +465,37 @@ run_chain() {
   printf 'pipeline: %s ok (%s steps)\n' "$subcommand" "$total" >&2
 }
 
-refresh_modules=(
-  scrape reparse_cache materialize resolve_identities labels
-  scrape_fixtures export_predictions append_forecast_log
-)
-retrain_modules=(
-  scrape reparse_cache materialize resolve_identities labels splits
-  train_ordinal_logit train_temperature_scaling
-  train_conditional_logit_ban train_conditional_logit_pick
-  train_bootstrap_replicates model_provenance
-  scrape_fixtures export_predictions append_forecast_log
-)
+if [[ "$CONFIG_EVENTS" == "yes" ]]; then
+  refresh_modules=(
+    scrape reparse_cache materialize resolve_identities labels
+    scrape_fixtures export_predictions append_forecast_log
+  )
+  retrain_modules=(
+    scrape reparse_cache materialize resolve_identities labels splits
+    train_ordinal_logit train_temperature_scaling
+    train_conditional_logit_ban train_conditional_logit_pick
+    train_bootstrap_replicates model_provenance
+    scrape_fixtures export_predictions append_forecast_log
+  )
+else
+  refresh_modules=(
+    discover_events
+    "scrape --tracked-events tracked_events.json --tracked-version $VERSION"
+    reparse_cache materialize resolve_identities labels
+    "scrape_fixtures --tracked-events tracked_events.json"
+    export_predictions append_forecast_log
+  )
+  retrain_modules=(
+    discover_events
+    "scrape --tracked-events tracked_events.json --tracked-version $VERSION"
+    reparse_cache materialize resolve_identities labels splits
+    train_ordinal_logit train_temperature_scaling
+    train_conditional_logit_ban train_conditional_logit_pick
+    train_bootstrap_replicates model_provenance
+    "scrape_fixtures --tracked-events tracked_events.json"
+    export_predictions append_forecast_log
+  )
+fi
 report_steps=(
   train_binary_logit
   train_multinomial_logit
