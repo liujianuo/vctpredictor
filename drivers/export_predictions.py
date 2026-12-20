@@ -2069,7 +2069,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             "all %d exported per_map entries carry intervals", total_maps
         )
 
-    attempted = stats.n_records - stats.n_dropped_past - dropped_upcoming
+    attempted = (
+        stats.n_records
+        - stats.n_dropped_past
+        - dropped_upcoming
+        - counts["excluded_unknown_team"]
+    )
     failed = stats.n_invalid + failures
     if attempted > 0 and failed / attempted > args.max_failure_fraction:
         raise ExportAbortedError(
