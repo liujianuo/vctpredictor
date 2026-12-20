@@ -476,6 +476,62 @@ def test_sampler_truncates_to_n_played_on_swept_bo3():
         assert sum(weight for _, weight in pairs) == pytest.approx(1.0)
 
 
+def test_sampler_forwards_series_stage(monkeypatch):
+    # The keyword-only series_stage is forwarded verbatim to
+    # sample_veto_sequences, and its default is None (strict
+    # alternation for existing callers).
+    import evaluation.stage_isolation as si
+
+    captured = []
+    sample = _hand_built_sample(
+        "Bo3",
+        [_ban(0, "Abyss"), _ban(1, "Ascent"), _pick(2, "Haven"),
+         _pick(3, "Lotus"), _ban(4, "Split"), _ban(5, "Summit"),
+         _decider(6, "Sunset")],
+    )
+
+    def capturing_sampler(*args, **kwargs):
+        """Capture sampler kwargs and return one valid Bo3 sequence.
+
+        Args:
+            args: Positional sampler arguments (ignored).
+            kwargs: Keyword sampler arguments (stored).
+
+        Returns:
+            A single-element list holding ``sample``.
+
+        Raises:
+            Nothing.
+        """
+        captured.append(kwargs)
+        return [sample]
+
+    monkeypatch.setattr(si, "sample_veto_sequences", capturing_sampler)
+    matches_df, maps_df, _, _ = _league_tables()
+    common = (
+        "m1", "A", "B", "Bo3", "2026-01-01T00:00:00",
+        matches_df, maps_df,
+        {"ban": _first_sorted_stub, "pick": _first_sorted_stub},
+    )
+    sample_predicted_map_identities(
+        *common,
+        n_samples=1,
+        rng=np.random.default_rng(0),
+        n_played=2,
+        map_pool=POOL,
+        series_stage="Playoffs: Grand Final",
+    )
+    sample_predicted_map_identities(
+        *common,
+        n_samples=1,
+        rng=np.random.default_rng(0),
+        n_played=2,
+        map_pool=POOL,
+    )
+    assert captured[0]["series_stage"] == "Playoffs: Grand Final"
+    assert captured[1]["series_stage"] is None
+
+
 def test_sampler_same_seed_reproducible_different_seeds_diverge():
     # Under the genuinely-random uniform step predictor, identical
     # (seed, inputs) must reproduce byte-identical identities across

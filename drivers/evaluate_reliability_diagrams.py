@@ -26,7 +26,10 @@ combined artifact:
   refactor, out of scope) over the M33a held-out
   ``split="test"`` series set via
   :func:`evaluation.series_evaluation.score_held_out_series` — one
-  veto-marginalization pass at ``n_samples=10`` (the same cost class
+  veto-marginalization pass at ``n_samples=10`` (each series'
+  ``series_stage`` is resolved from ``matches_df`` inside
+  ``make_series_model_fn`` (M47.1e; a Bo5 Grand Final samples
+  A A A B A B); the same cost class
   as ``evaluate_series.py``'s own single pass, NOT M37's larger
   variance-measurement ``n_samples``), then **groups the scored table
   per ``best_of``** (K varies across groups, so each group is reported
@@ -554,8 +557,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if len(subset) < args.n_bins_series:
             # Decision 9: a group too small to fill n_bins_series
             # quantile bins is omitted with a warning, never a hard
-            # error (the real v1 report legitimately has no Bo5 group)
-            # and never a silent skip.
+            # error (a best_of group may legitimately be absent) and
+            # never a silent skip.
             logger.warning(
                 "best_of group %s has %d held-out series, fewer than "
                 "--n-bins-series=%d: omitting it from the reliability "

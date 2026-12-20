@@ -24,7 +24,10 @@ they answer different questions:
   ordinal-logit closure as the Stage-2 four-way map model, and the
   fitted M27/M28 conditional-logit closures as the Stage-1 ban/pick
   veto-step predictors), with this driver's own ``--n-samples`` /
-  ``--seed`` pair for the veto sampler. This is the identical
+  ``--seed`` pair for the veto sampler. Each series' ``series_stage``
+  is resolved from ``matches_df`` inside ``make_series_model_fn``
+  (M47.1e; a Bo5 Grand Final samples A A A B A B). This is the
+  identical
   sampling workload ``drivers/evaluate_series.py`` runs, so its
   measured wall-clock figures apply: ~1.5-1.8 s per sampled sequence
   per series on real v1 fitted models, making :data:`DEFAULT_N_SAMPLES`
@@ -209,10 +212,9 @@ def _summarize_sweep_rate(sweep_report: dict) -> str:
     sweep rate and calibration gap, read from the
     :func:`evaluation.compounding_diagnostics.sweep_rate_report` dict.
     Groups are iterated in sorted order; the ``n_eval_total`` key (a
-    plain int, not a group block) is skipped. The real v1 report has
-    only a ``"Bo3"`` group (all 15 held-out test-split matches are
-    Bo3, per the M33b build notes), so a missing group can never raise
-    here — but the loop is written over whatever groups are present
+    plain int, not a group block) is skipped. A report may contain
+    only a subset of ``best_of`` groups, so a missing group can never
+    raise here — the loop is written over whatever groups are present
     rather than assuming any particular one.
 
     Args:

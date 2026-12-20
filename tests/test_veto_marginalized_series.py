@@ -26,6 +26,7 @@ import inspect
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -42,6 +43,7 @@ from evaluation.veto_marginalized_series import (
     _collapse_to_binary_a_win,
     _parse_best_of,
     _played_maps_in_order,
+    lookup_series_stage,
     make_series_model_fn,
     predict_series_outcome_via_veto_marginalization,
 )
@@ -866,6 +868,260 @@ def test_series_stage_forwarded_to_sampler(monkeypatch):
     assert captured["kwargs"]["series_stage"] == (
         "Playoffs: Grand Final"
     )
+
+
+# --------------------------------------------------------------------------
+# M47.1e: stage lookup and stage-aware series closure
+# --------------------------------------------------------------------------
+
+
+def test_lookup_series_stage_cases():
+    # Exact DD2 semantics: non-Bo5 and a missing series_stage column
+    # short-circuit to None; a Bo5 Grand Final normalises a messy label;
+    # null stages and no matching row give None; conflicting stages and
+    # a non-string stage raise ValueError.
+    cols = [
+        "match_id", "date", "team1_id", "team2_id", "best_of",
+        "series_stage",
+    ]
+    base = {
+        "match_id": "m1",
+        "date": QUERY_DATE,
+        "team1_id": "A",
+        "team2_id": "B",
+        "best_of": "Bo5",
+    }
+    gf_df = pd.DataFrame(
+        [{**base, "series_stage": "  Playoffs: \n\t Grand   Final  "}],
+        columns=cols,
+    )
+    assert lookup_series_stage(gf_df, "A", "B", QUERY_DATE, "Bo5") == (
+        "Playoffs: Grand Final"
+    )
+
+    bo3_df = pd.DataFrame(
+        [{
+            **base,
+            "best_of": "Bo3",
+            "series_stage": "Playoffs: Grand Final",
+        }],
+        columns=cols,
+    )
+    assert lookup_series_stage(bo3_df, "A", "B", QUERY_DATE, "Bo3") is None
+
+    no_col_df = pd.DataFrame(
+        [base], columns=cols[:-1]
+    )
+    assert lookup_series_stage(
+        no_col_df, "A", "B", QUERY_DATE, "Bo5"
+    ) is None
+
+    for null_stage in (np.nan, None):
+        null_df = pd.DataFrame(
+            [{**base, "series_stage": null_stage}], columns=cols
+        )
+        assert lookup_series_stage(
+            null_df, "A", "B", QUERY_DATE, "Bo5"
+        ) is None
+
+    assert lookup_series_stage(gf_df, "A", "Z", QUERY_DATE, "Bo5") is None
+
+    conflict_df = pd.DataFrame(
+        [
+            {**base, "match_id": "m1", "series_stage": "Playoffs: "
+             "Grand Final"},
+            {**base, "match_id": "m2", "series_stage": "Playoffs: "
+             "Lower Final"},
+        ],
+        columns=cols,
+    )
+    with pytest.raises(ValueError, match="conflicting"):
+        lookup_series_stage(conflict_df, "A", "B", QUERY_DATE, "Bo5")
+
+    non_str_df = pd.DataFrame(
+        [{**base, "series_stage": 5}], columns=cols
+    )
+    with pytest.raises(ValueError, match="series_stage"):
+        lookup_series_stage(non_str_df, "A", "B", QUERY_DATE, "Bo5")
+
+
+def test_make_series_model_fn_forwards_resolved_stage(monkeypatch):
+    # The closure resolves each series' stage and forwards it as
+    # series_stage: GF and LF Bo5 get their normalised labels, a Bo3
+    # gets None even with a Grand Final label in the table.
+    import evaluation.veto_marginalized_series as vms
+
+    captured = []
+
+    def capturing_predict(*args, **kwargs):
+        """Capture the forwarded series_stage keyword.
+
+        Args:
+            args: Positional prediction arguments (ignored).
+            kwargs: Keyword prediction arguments; ``series_stage`` is
+                recorded.
+
+        Returns:
+            A minimal prediction object whose ``as_tuple`` returns ``()``.
+
+        Raises:
+            Nothing.
+        """
+        captured.append(kwargs.get("series_stage"))
+        return SimpleNamespace(as_tuple=tuple)
+
+    monkeypatch.setattr(
+        vms, "predict_series_outcome_via_veto_marginalization",
+        capturing_predict,
+    )
+    cols = [
+        "match_id", "date", "team1_id", "team2_id", "best_of",
+        "series_stage",
+    ]
+    matches_df = pd.DataFrame(
+        [
+            {"match_id": "m1", "date": QUERY_DATE, "team1_id": "A",
+             "team2_id": "B", "best_of": "Bo5",
+             "series_stage": "Playoffs: Grand Final"},
+            {"match_id": "m2", "date": QUERY_DATE, "team1_id": "C",
+             "team2_id": "D", "best_of": "Bo5",
+             "series_stage": "Playoffs: Lower Final"},
+            {"match_id": "m3", "date": QUERY_DATE, "team1_id": "E",
+             "team2_id": "F", "best_of": "Bo3",
+             "series_stage": "Playoffs: Grand Final"},
+        ],
+        columns=cols,
+    )
+    maps_df = _maps_df([])
+    closure = make_series_model_fn(
+        _fixed_map_model_fn,
+        {"ban": _first_sorted_stub, "pick": _first_sorted_stub},
+        n_samples=1,
+        rng=np.random.default_rng(0),
+        map_pool=POOL,
+    )
+    assert closure(
+        "A", "B", "Bo5", QUERY_DATE, matches_df, maps_df
+    ) == ()
+    assert closure(
+        "C", "D", "Bo5", QUERY_DATE, matches_df, maps_df
+    ) == ()
+    assert closure(
+        "E", "F", "Bo3", QUERY_DATE, matches_df, maps_df
+    ) == ()
+    assert captured == [
+        "Playoffs: Grand Final", "Playoffs: Lower Final", None
+    ]
+
+
+def test_make_series_model_fn_bo5_grand_final_actor_order():
+    # End-to-end actor order through the closure: a Bo5 Grand Final
+    # records A A A B A B, and the same row without the series_stage
+    # column records strict alternation A B A B A B.
+    recorded = []
+
+    def recording_stub(
+        acting_team_id, action, remaining_maps, date, matches_df, maps_df
+    ):
+        """Record the acting team and pick the first sorted map.
+
+        Args:
+            acting_team_id: The acting team's stable id (recorded).
+            action: The step's action (ignored).
+            remaining_maps: The sorted remaining-maps list.
+            date: The as-of cutoff (ignored).
+            matches_df: The materialised matches table (ignored).
+            maps_df: The materialised maps table (ignored).
+
+        Returns:
+            A one-hot list with ``1.0`` on the first remaining map.
+
+        Raises:
+            Nothing.
+        """
+        recorded.append(acting_team_id)
+        probs = [0.0] * len(remaining_maps)
+        probs[0] = 1.0
+        return probs
+
+    cols = [
+        "match_id", "date", "team1_id", "team2_id", "best_of",
+        "series_stage",
+    ]
+    matches_df = pd.DataFrame(
+        [{
+            "match_id": "m1",
+            "date": QUERY_DATE,
+            "team1_id": "A",
+            "team2_id": "B",
+            "best_of": "Bo5",
+            "series_stage": "Playoffs: Grand Final",
+        }],
+        columns=cols,
+    )
+    maps_df = _maps_df([])
+    for df, expected in (
+        (matches_df, ["A", "A", "A", "B", "A", "B"]),
+        (
+            matches_df.drop(columns=["series_stage"]),
+            ["A", "B", "A", "B", "A", "B"],
+        ),
+    ):
+        recorded.clear()
+        closure = make_series_model_fn(
+            _fixed_map_model_fn,
+            {"ban": recording_stub, "pick": recording_stub},
+            n_samples=1,
+            rng=np.random.default_rng(0),
+            map_pool=POOL,
+        )
+        closure("A", "B", "Bo5", QUERY_DATE, df, maps_df)
+        assert recorded == expected
+
+
+def test_make_series_model_fn_rng_invariance_for_bo3_rows():
+    # Changing only the Grand Final's actor order must not shift the
+    # shared rng stream: scoring Bo3, Bo5 GF, Bo3 in order with one
+    # seeded closure gives exactly equal Bo3 probability tuples with
+    # and without the series_stage column.
+    cols = [
+        "match_id", "date", "team1_id", "team2_id", "best_of",
+        "series_stage",
+    ]
+    rows = [
+        {"match_id": "m1", "date": "2026-01-01T00:00:00",
+         "team1_id": "A", "team2_id": "B", "best_of": "Bo3",
+         "series_stage": None},
+        {"match_id": "m2", "date": "2026-01-02T00:00:00",
+         "team1_id": "C", "team2_id": "D", "best_of": "Bo5",
+         "series_stage": "Playoffs: Grand Final"},
+        {"match_id": "m3", "date": "2026-01-03T00:00:00",
+         "team1_id": "E", "team2_id": "F", "best_of": "Bo3",
+         "series_stage": None},
+    ]
+    with_stage = pd.DataFrame(rows, columns=cols)
+    without_stage = with_stage.drop(columns=["series_stage"])
+    calls = [
+        ("A", "B", "Bo3", "2026-01-01T00:00:00"),
+        ("C", "D", "Bo5", "2026-01-02T00:00:00"),
+        ("E", "F", "Bo3", "2026-01-03T00:00:00"),
+    ]
+    maps_df = _maps_df([])
+    results = []
+    for matches_df in (with_stage, without_stage):
+        closure = make_series_model_fn(
+            _fixed_map_model_fn,
+            {"ban": _two_sequence_stub, "pick": _two_sequence_stub},
+            n_samples=4,
+            rng=np.random.default_rng(2026),
+            map_pool=POOL,
+        )
+        results.append([
+            closure(t1, t2, best_of, date, matches_df, maps_df)
+            for t1, t2, best_of, date in calls
+        ])
+    assert results[0][0] == results[1][0]
+    assert results[0][2] == results[1][2]
 
 
 # --------------------------------------------------------------------------

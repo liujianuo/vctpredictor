@@ -126,7 +126,7 @@ plan's assumptions, restated for REVIEW):
    split="test")`` (the ~35 v1 test maps M34/M35 already evaluate
    over); series intervals over
    ``evaluation.series_evaluation.build_held_out_series(...,
-   split="test")`` (the 15 v1 Bo3 test series M33b already evaluates
+   split="test")`` (the 15 v1 test series M33b already evaluates
    over). Both reuse the identical fitted-model wiring
    ``drivers/evaluate_series.py`` established (``_load_fitted_models``
    — copied into this driver per the repo's convention that each
@@ -655,9 +655,12 @@ def main(argv: Sequence[str] | None = None) -> int:
        series replicate's Stage-2 closure scored through the full M31
        pipeline via :func:`_series_scoreline_vectors` (each with a
        freshly reconstructed ``--veto-seed`` rng — the fixed-veto-rng
-       mechanism), the per-category K-way bands computed per series,
-       and each series' actual played maps' ``n_games_backing`` values
-       attached (list-aligned with the series' played-map list).
+       mechanism; each series' ``series_stage`` is resolved from
+       ``matches_df`` inside ``make_series_model_fn`` (M47.1e; a Bo5
+       Grand Final samples A A A B A B)), the per-category K-way bands
+       computed per series, and each series' actual played maps'
+       ``n_games_backing`` values attached (list-aligned with the
+       series' played-map list).
 
     The combined report (``interval_definition`` caveat string, the
     ``config`` block with the replicate counts / convergence counts /

@@ -33,13 +33,23 @@ DEFAULT_SEED = evaluate_stage_isolation.DEFAULT_SEED
 # arbitrary — every stub model ignores the tables.
 _MATCH_ROWS = [
     {"match_id": "m1", "date": "2026-08-20T00:00:00", "team1_id": "A",
-     "team2_id": "B", "best_of": "Bo3", "status": "completed"},
+     "team2_id": "B", "best_of": "Bo3", "status": "completed",
+     "series_stage": None},
     {"match_id": "m2", "date": "2026-08-21T00:00:00", "team1_id": "A",
-     "team2_id": "B", "best_of": "Bo3", "status": "completed"},
+     "team2_id": "B", "best_of": "Bo3", "status": "completed",
+     "series_stage": None},
     {"match_id": "m3", "date": "2026-08-22T00:00:00", "team1_id": "C",
-     "team2_id": "D", "best_of": "Bo3", "status": "completed"},
+     "team2_id": "D", "best_of": "Bo3", "status": "completed",
+     "series_stage": "Playoffs: Upper Final"},
     {"match_id": "m4", "date": "2026-08-23T00:00:00", "team1_id": "E",
-     "team2_id": "F", "best_of": "Bo3", "status": "completed"},
+     "team2_id": "F", "best_of": "Bo3", "status": "completed",
+     "series_stage": None},
+    {"match_id": "m5", "date": "2026-08-24T00:00:00", "team1_id": "G",
+     "team2_id": "H", "best_of": "Bo5", "status": "completed",
+     "series_stage": "Playoffs: Grand Final"},
+    {"match_id": "m6", "date": "2026-08-25T00:00:00", "team1_id": "I",
+     "team2_id": "J", "best_of": "Bo5", "status": "completed",
+     "series_stage": "Playoffs: Lower Final"},
 ]
 
 # Two maps for the swept Bo3 matches, three for the full one; every
@@ -63,6 +73,26 @@ _MAP_ROWS = [
      "team1_score": 13, "team2_score": 6, "winner": "E"},
     {"match_id": "m4", "map_index": 1, "map_name": "Haven",
      "team1_score": 13, "team2_score": 7, "winner": "E"},
+    {"match_id": "m5", "map_index": 0, "map_name": "Bind",
+     "team1_score": 13, "team2_score": 5, "winner": "G"},
+    {"match_id": "m5", "map_index": 1, "map_name": "Haven",
+     "team1_score": 13, "team2_score": 6, "winner": "G"},
+    {"match_id": "m5", "map_index": 2, "map_name": "Split",
+     "team1_score": 13, "team2_score": 7, "winner": "G"},
+    {"match_id": "m5", "map_index": 3, "map_name": "Ascent",
+     "team1_score": 9, "team2_score": 13, "winner": "H"},
+    {"match_id": "m5", "map_index": 4, "map_name": "Icebox",
+     "team1_score": 13, "team2_score": 11, "winner": "G"},
+    {"match_id": "m6", "map_index": 0, "map_name": "Bind",
+     "team1_score": 8, "team2_score": 13, "winner": "J"},
+    {"match_id": "m6", "map_index": 1, "map_name": "Haven",
+     "team1_score": 13, "team2_score": 9, "winner": "I"},
+    {"match_id": "m6", "map_index": 2, "map_name": "Split",
+     "team1_score": 13, "team2_score": 10, "winner": "I"},
+    {"match_id": "m6", "map_index": 3, "map_name": "Ascent",
+     "team1_score": 13, "team2_score": 11, "winner": "I"},
+    {"match_id": "m6", "map_index": 4, "map_name": "Icebox",
+     "team1_score": 7, "team2_score": 13, "winner": "J"},
 ]
 
 _LABEL_ROWS = [
@@ -84,6 +114,26 @@ _LABEL_ROWS = [
      "outcome_ordinal": 0},
     {"match_id": "m4", "map_index": 1, "outcome_label": "A-OT",
      "outcome_ordinal": 1},
+    {"match_id": "m5", "map_index": 0, "outcome_label": "A-regulation",
+     "outcome_ordinal": 0},
+    {"match_id": "m5", "map_index": 1, "outcome_label": "A-OT",
+     "outcome_ordinal": 1},
+    {"match_id": "m5", "map_index": 2, "outcome_label": "A-regulation",
+     "outcome_ordinal": 0},
+    {"match_id": "m5", "map_index": 3, "outcome_label": "B-regulation",
+     "outcome_ordinal": 3},
+    {"match_id": "m5", "map_index": 4, "outcome_label": "A-OT",
+     "outcome_ordinal": 1},
+    {"match_id": "m6", "map_index": 0, "outcome_label": "B-OT",
+     "outcome_ordinal": 2},
+    {"match_id": "m6", "map_index": 1, "outcome_label": "A-regulation",
+     "outcome_ordinal": 0},
+    {"match_id": "m6", "map_index": 2, "outcome_label": "A-OT",
+     "outcome_ordinal": 1},
+    {"match_id": "m6", "map_index": 3, "outcome_label": "A-regulation",
+     "outcome_ordinal": 0},
+    {"match_id": "m6", "map_index": 4, "outcome_label": "B-regulation",
+     "outcome_ordinal": 3},
 ]
 
 _SPLIT_ROWS = [
@@ -91,6 +141,8 @@ _SPLIT_ROWS = [
     {"match_id": "m2", "split": "test"},
     {"match_id": "m3", "split": "test"},
     {"match_id": "m4", "split": "train"},
+    {"match_id": "m5", "split": "test"},
+    {"match_id": "m6", "split": "test"},
 ]
 
 
@@ -107,7 +159,10 @@ def _league_tables():
     """
     matches_df = pd.DataFrame(
         _MATCH_ROWS,
-        columns=["match_id", "date", "team1_id", "team2_id", "best_of", "status"],
+        columns=[
+            "match_id", "date", "team1_id", "team2_id", "best_of",
+            "status", "series_stage",
+        ],
     )
     maps_df = pd.DataFrame(
         _MAP_ROWS,
@@ -180,12 +235,42 @@ def stub_everything(monkeypatch):
         monkeypatch: pytest's built-in monkeypatch fixture.
 
     Returns:
-        Nothing (the patches are installed for the test's duration).
+        A dict with ``"series_stages"`` mapping each evaluated
+        ``match_id`` to the ``series_stage`` keyword the driver passed
+        to the Arm-B sampler.
 
     Raises:
         Nothing.
     """
     matches_df, maps_df, labels_df, splits_df = _league_tables()
+    call_state = {"series_stages": {}}
+    original_sample = (
+        evaluate_stage_isolation.stage_isolation
+        .sample_predicted_map_identities
+    )
+
+    def recording_sample(*args, **kwargs):
+        """Record the forwarded stage, then delegate to the real sampler.
+
+        Args:
+            args: Positional arguments; ``args[0]`` is the match id.
+            kwargs: Keyword arguments, including ``series_stage``.
+
+        Returns:
+            The real sampler's return value.
+
+        Raises:
+            ValueError / KeyError / TypeError: Propagated from the real
+                sampler.
+        """
+        call_state["series_stages"][args[0]] = kwargs.get("series_stage")
+        return original_sample(*args, **kwargs)
+
+    monkeypatch.setattr(
+        evaluate_stage_isolation.stage_isolation,
+        "sample_predicted_map_identities",
+        recording_sample,
+    )
     player_map_stats_df = pd.DataFrame(
         {"player_id": [], "map_name": [], "team_id": [], "n_wins": []}
     )
@@ -241,6 +326,7 @@ def stub_everything(monkeypatch):
         evaluate_stage_isolation.conditional_logit_pick, "make_veto_step_predictor_fn",
         lambda model: _stub_veto_predictor_fn,
     )
+    return call_state
 
 
 # --------------------------------------------------------------------------
@@ -284,7 +370,8 @@ def test_main_end_to_end_synthetic_report(tmp_path, stub_everything):
     # factory stubbed: the artifact is written with the two arm blocks
     # plus the gap block plus the n_samples/seed provenance keys, both
     # arms cover exactly the held-out map positions (m1:2 + m2:2 + m3:3
-    # = 7; m4 is train), every headline value is finite and in range,
+    # + m5:5 + m6:5 = 17; m4 is train), every headline value is finite
+    # and in range,
     # each gap equals predicted-minus-actual (exactly zero here: the
     # uniform stub model makes both arms' predictions identical), and
     # the file ends with the repo's trailing-newline convention.
@@ -311,7 +398,7 @@ def test_main_end_to_end_synthetic_report(tmp_path, stub_everything):
 
     for arm in ("actual_played_maps", "m29_predicted_maps"):
         block = report[arm]
-        assert block["n_eval"] == 7
+        assert block["n_eval"] == 17
         assert 0.0 <= block["mean_rps"] <= 3.0
         assert block["mean_log_loss"] >= 0.0
         assert 0.0 <= block["marginal_binary_accuracy"] <= 1.0
@@ -334,6 +421,25 @@ def test_main_end_to_end_synthetic_report(tmp_path, stub_everything):
         report["m29_predicted_maps"]["marginal_binary_accuracy"]
         - report["actual_played_maps"]["marginal_binary_accuracy"]
     )
+
+
+def test_main_forwards_series_stage_to_arm_b_sampler(
+    tmp_path, stub_everything
+):
+    # The driver resolves each held-out match's series_stage from
+    # matches_df: the Bo5 Grand Final and Lower Final get their
+    # normalised labels, while the Bo3 matches get None even when the
+    # table carries a stage label.
+    call_state = stub_everything
+    rc = evaluate_stage_isolation.main(
+        ["--output-dir", str(tmp_path), "--n-samples", "1", "--seed", "7"]
+    )
+    assert rc == 0
+    stages = call_state["series_stages"]
+    assert stages["m5"] == "Playoffs: Grand Final"
+    assert stages["m6"] == "Playoffs: Lower Final"
+    for match_id in ("m1", "m2", "m3"):
+        assert stages[match_id] is None
 
 
 # --------------------------------------------------------------------------

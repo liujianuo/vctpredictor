@@ -41,7 +41,8 @@ from models.ancestral_veto_sampler import (
     SampledVetoAction,
     SampledVetoSequence,
 )
-from utils import series_paths
+from tests._shared import copy_real_v1_to, real_v1_split_match_count
+from utils import series_paths, veto_format
 
 # The default knobs the parse_args defaults must match (referenced
 # through the module constants so this test never hardcodes a stale
@@ -55,13 +56,17 @@ DEFAULT_CI_LEVEL = ecv.DEFAULT_CI_LEVEL
 # arbitrary — every stub model ignores the tables.
 _MATCH_ROWS = [
     {"match_id": "m1", "date": "2026-01-01T00:00:00", "team1_id": "A",
-     "team2_id": "B", "best_of": "Bo3", "status": "completed"},
+     "team2_id": "B", "best_of": "Bo3", "status": "completed",
+     "series_stage": None},
     {"match_id": "m2", "date": "2026-01-02T00:00:00", "team1_id": "A",
-     "team2_id": "B", "best_of": "Bo3", "status": "completed"},
+     "team2_id": "B", "best_of": "Bo3", "status": "completed",
+     "series_stage": None},
     {"match_id": "m3", "date": "2026-01-03T00:00:00", "team1_id": "C",
-     "team2_id": "D", "best_of": "Bo5", "status": "completed"},
+     "team2_id": "D", "best_of": "Bo5", "status": "completed",
+     "series_stage": "Playoffs: Grand Final"},
     {"match_id": "m4", "date": "2026-01-04T00:00:00", "team1_id": "E",
-     "team2_id": "F", "best_of": "Bo3", "status": "completed"},
+     "team2_id": "F", "best_of": "Bo3", "status": "completed",
+     "series_stage": None},
 ]
 
 _MAP_ROWS = [
@@ -116,7 +121,10 @@ def _league_tables():
     """
     matches_df = pd.DataFrame(
         _MATCH_ROWS,
-        columns=["match_id", "date", "team1_id", "team2_id", "best_of", "status"],
+        columns=[
+            "match_id", "date", "team1_id", "team2_id", "best_of",
+            "status", "series_stage",
+        ],
     )
     maps_df = pd.DataFrame(
         _MAP_ROWS,
@@ -266,6 +274,7 @@ def _stub_predict(
     n_samples,
     rng,
     map_pool=None,
+    series_stage=None,
     call_state=None,
 ):
     """Stub replacement for the M31 veto-marginalized entry point.
@@ -293,9 +302,11 @@ def _stub_predict(
         rng: The driver's one sequential rng; asserted a Generator and
             recorded by identity, then consumed.
         map_pool: Unused; accepted for signature parity.
+        series_stage: The resolved stage forwarded by the driver; stored
+            in ``call_state["stages"]`` when call state is given.
         call_state: An optional dict whose ``"predict_calls"`` /
-            ``"rng_ids"`` keys record the call count and the rng
-            identities.
+            ``"rng_ids"`` / ``"stages"`` keys record the call count, the
+            rng identities and each series' forwarded stage.
 
     Returns:
         A hand-computable ``VetoMarginalizedSeriesPrediction`` (see
@@ -307,6 +318,7 @@ def _stub_predict(
     if call_state is not None:
         call_state["predict_calls"] += 1
         call_state["rng_ids"].append(id(rng))
+        call_state["stages"].append((best_of, series_stage))
     assert callable(map_model_fn)
     assert set(predictor_fn_by_action) == {"ban", "pick"}
     assert isinstance(rng, np.random.Generator)
@@ -342,7 +354,7 @@ def stub_everything(monkeypatch):
     player_map_stats_df = pd.DataFrame(
         {"player_id": [], "map_name": [], "team_id": [], "n_wins": []}
     )
-    call_state = {"predict_calls": 0, "rng_ids": []}
+    call_state = {"predict_calls": 0, "rng_ids": [], "stages": []}
 
     def stub_predict(
         team1_id,
@@ -356,6 +368,7 @@ def stub_everything(monkeypatch):
         n_samples,
         rng,
         map_pool=None,
+        series_stage=None,
     ):
         return _stub_predict(
             team1_id,
@@ -369,6 +382,7 @@ def stub_everything(monkeypatch):
             n_samples,
             rng,
             map_pool=map_pool,
+            series_stage=series_stage,
             call_state=call_state,
         )
 
@@ -546,6 +560,25 @@ def test_main_end_to_end_synthetic_report(tmp_path, stub_everything):
     json.dumps(report)
 
 
+def test_main_forwards_series_stage_per_series(tmp_path, stub_everything):
+    # The driver resolves each series' series_stage from matches_df and
+    # forwards it to the M31 pipeline: the Bo5 Grand Final gets its
+    # normalised label, both Bo3 series get None.
+    call_state = stub_everything
+    rc = ecv.main(
+        ["--output-dir", str(tmp_path),
+         "--n-samples", "2", "--seed", "2026", "--ci-level", "0.9"]
+    )
+    assert rc == 0
+    stages = call_state["stages"]
+    assert [stage for best_of, stage in stages if best_of == "Bo3"] == [
+        None, None
+    ]
+    assert [stage for best_of, stage in stages if best_of == "Bo5"] == [
+        "Playoffs: Grand Final"
+    ]
+
+
 # --------------------------------------------------------------------------
 # plan#6c: missing prerequisite artifact and invalid flag values
 # --------------------------------------------------------------------------
@@ -607,21 +640,20 @@ def _real_v1_available():
 @pytest.mark.skipif(
     not _real_v1_available(), reason="real v1 tables/artifacts not present"
 )
-def test_real_v1_smoke_finite_well_ordered_bands():
-    # A tiny real-v1 run (n_samples=2) against the real fitted models:
-    # the artifact must be written, every per-series band must be
-    # ordered lo <= hi with simplex-adjacent [0, 1] bounds (a finite,
-    # well-ordered band is guaranteed by construction only in that weak
-    # sense), the weighted moments must be finite and non-negative, the
-    # aggregate must be guarded for the real v1 report's legitimate
-    # Bo5-absence (Bo3 present, Bo5 absent — the plan's assumption-10
-    # guard), and every value must be plain json.dumps-serializable.
+def test_real_v1_smoke_finite_well_ordered_bands(tmp_path):
+    # A tiny real-v1 run (n_samples=2) against the real fitted models,
+    # writing to a tmp copy of data/v1 so the tracked report is never
+    # overwritten: every per-series band is ordered and in [0, 1], the
+    # data-derived Bo3/Bo5 group counts are present, and the Bo5 Grand
+    # Final 731401 is evaluated through the stage-aware path.
+    out = copy_real_v1_to(tmp_path)
     rc = ecv.main(
-        ["--n-samples", "2", "--seed", "2026", "--ci-level", "0.9"]
+        ["--n-samples", "2", "--seed", "2026", "--ci-level", "0.9",
+         "--output-dir", str(out)]
     )
     assert rc == 0
 
-    artifact_path = Path("data/v1/veto_conditional_variance_report.json")
+    artifact_path = out / "v1" / "veto_conditional_variance_report.json"
     assert artifact_path.exists()
     report = json.loads(artifact_path.read_text(encoding="utf-8"))
 
@@ -629,14 +661,34 @@ def test_real_v1_smoke_finite_well_ordered_bands():
     assert report["config"]["seed"] == 2026
     assert report["config"]["ci_level"] == 0.9
 
-    # The real v1 test split is 100% Bo3: the aggregate has a Bo3
-    # group and no Bo5 group (guarded, never a bare key index).
-    assert "Bo3" in report["aggregate_by_best_of"]
-    assert "Bo5" not in report["aggregate_by_best_of"]
-    assert report["aggregate_by_best_of"]["Bo3"]["n_series"] == 15
+    expected_series = real_v1_split_match_count("test")
+    expected_bo3 = real_v1_split_match_count("test", best_of="Bo3")
+    expected_bo5 = real_v1_split_match_count("test", best_of="Bo5")
+    assert report["aggregate_by_best_of"]["Bo3"]["n_series"] == expected_bo3
+    assert report["aggregate_by_best_of"]["Bo5"]["n_series"] == expected_bo5
     assert report["aggregate_by_best_of"]["Bo3"]["mean_mean_band_width"] >= 0.0
+    assert report["aggregate_by_best_of"]["Bo5"]["mean_mean_band_width"] >= 0.0
 
-    assert len(report["per_series"]) == 15
+    matches_df = pd.read_parquet(Path("data/v1/matches.parquet"))
+    splits_df = pd.read_parquet(Path("data/v1/splits.parquet"))
+    test_ids = set(
+        splits_df.loc[splits_df["split"] == "test", "match_id"]
+    )
+    advantage_ids = {
+        row.match_id
+        for row in matches_df[
+            matches_df["match_id"].isin(test_ids)
+        ].itertuples(index=False)
+        if veto_format.actor_order(row.best_of, row.series_stage)[1] == "a"
+    }
+    assert "731401" in advantage_ids
+
+    assert len(report["per_series"]) == expected_series
+    by_match = {entry["match_id"]: entry for entry in report["per_series"]}
+    for match_id in advantage_ids:
+        entry = by_match[match_id]
+        assert entry["best_of"] == "Bo5"
+        assert entry["best_of_int"] == 5
     for entry in report["per_series"]:
         k = entry["best_of_int"] + 1
         assert len(entry["unweighted_band_low"]) == k

@@ -34,7 +34,10 @@ validates):
   ``numpy.random.default_rng(seed)`` is constructed once and passed
   straight into ``make_series_model_fn``, whose returned closure
   consumes it sequentially across every held-out series — so a fixed
-  ``--seed`` reproduces the whole run byte-identically.
+  ``--seed`` reproduces the whole run byte-identically. Each series'
+  ``series_stage`` is resolved from ``matches_df`` inside
+  ``make_series_model_fn`` (M47.1e; a Bo5 Grand Final samples
+  A A A B A B).
 - **``flat_series_baseline``** — the M32 mapless baseline, adapted via
   :func:`evaluation.series_evaluation.flat_series_baseline_model`.
 
@@ -70,17 +73,17 @@ clock, a reasonable single CLI invocation. The measured per-sample
 cost and the chosen default are recorded in the ``tasks/036`` BUILD
 status note.
 
-**Bo5 sparsity is expected, not a bug.** M33a's build notes record that
-all 15 held-out v1 test-split matches are Bo3 (v1's ``matches.parquet``
-has 96 Bo3 rows and only 2 Bo5 rows total, across train+test), so the
-real v1 report legitimately has **no** ``"Bo5"`` key:
+**Bo5 sparsity is handled, not assumed.** v1's current held-out test
+split has 13 Bo3 and 2 Bo5 matches (one Bo5 Grand Final), so the real
+v1 report has a ``"Bo5"`` key; a dataset whose test split lacks Bo5
+omits the group.
 :func:`evaluation.series_evaluation.build_series_evaluation_report`
 omits an empty ``best_of`` group rather than erroring, and the delta
 block omits a group absent from either arm. The driver must not assume
 Bo5 is present — the summary-logging code guards with ``in`` / ``.get``
 checks, never a bare key index. The Bo5 branch of the two-arm report is
-exercised by a synthetic held-out table in
-``tests/test_evaluate_series.py`` instead of real v1 data.
+also exercised by a synthetic held-out table in
+``tests/test_evaluate_series.py``.
 
 Artifact written per run (scoped by dataset version):
 
@@ -208,9 +211,8 @@ def _summarize_group(report: dict, best_of: str) -> str:
     ``build_series_multi_arm_report`` dict. A ``best_of`` group that is
     absent from the delta block (present in only one arm) is rendered
     without a delta segment rather than raising — the same "never bare
-    key index" guard the module docstring requires, since the real v1
-    report has no ``Bo5`` group at all and the summary line must not
-    assume one.
+    key index" guard the module docstring requires, since a report may
+    have no ``Bo5`` group and the summary line must not assume one.
 
     Args:
         report: The ``build_series_multi_arm_report`` dict (with the
@@ -376,9 +378,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     newline), and a one-line summary is logged: per-``best_of``
     ``mean_rps`` / ``mean_log_loss`` / ``marginal_binary_accuracy``
     for both arms plus the veto arm's deltas vs the flat baseline —
-    guarded so a ``best_of`` group that is absent from the report (the
-    real v1 report legitimately has no ``Bo5`` group, plan assumption
-    6) simply does not appear in the summary line.
+    guarded so a ``best_of`` group that is absent from the report (a
+    group may legitimately be absent, plan assumption 6) simply does
+    not appear in the summary line.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -495,8 +497,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # One-line summary. Only best_of groups both arms actually contain
     # are summarized (guarded by an explicit membership check against
-    # the flat arm's report blocks), so the real v1 report's legitimate
-    # absence of a Bo5 group (plan assumption 6) never raises here.
+    # the flat arm's report blocks), so a report's legitimate absence
+    # of a Bo5 group (plan assumption 6) never raises here.
     groups_present = sorted(
         key
         for key in report["flat_series_baseline"]
