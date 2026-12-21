@@ -282,6 +282,12 @@ def test_guard_allows_site_paths_and_world_files():
         'allowed_log="data/${SITE_VERSION}/forecast_log.jsonl"'
         in block
     )
+    assert (
+        'allowed_branding="data/${SITE_VERSION}/team_branding.json"'
+        in block
+    )
+    assert '-e "$allowed_branding"' in block
+    assert "grep -vE '^web/public/logos/[0-9]+\\.png$'" in block
 
 
 def test_commit_step_adds_log_conditionally():
@@ -296,6 +302,13 @@ def test_commit_step_adds_log_conditionally():
         in block
     )
     assert 'git add "data/${SITE_VERSION}/forecast_log.jsonl"' in block
+    assert (
+        'if [[ -f "data/${SITE_VERSION}/team_branding.json" ]]; then'
+        in block
+    )
+    assert 'git add "data/${SITE_VERSION}/team_branding.json"' in block
+    assert "if [[ -d web/public/logos ]]; then" in block
+    assert "git add web/public/logos" in block
     assert "if [[ -f tracked_events.json ]]; then" in block
     assert "git add tracked_events.json" in block
     assert "git diff --cached --quiet" in block
@@ -620,6 +633,22 @@ def test_git_check_ignore_behaviour():
         check=False,
     )
     assert forecast_log_not_ignored.returncode == 1
+    branding_not_ignored = subprocess.run(
+        ["git", "check-ignore", "data/v1/team_branding.json"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert branding_not_ignored.returncode == 1
+    logo_not_ignored = subprocess.run(
+        ["git", "check-ignore", "web/public/logos/2593.png"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert logo_not_ignored.returncode == 1
     ignored_fixtures = subprocess.run(
         ["git", "check-ignore", "data/v1/upcoming_fixtures.json"],
         cwd=str(REPO_ROOT),

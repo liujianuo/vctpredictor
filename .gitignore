@@ -17,6 +17,7 @@ data/*/*
 !data/*/predictions.json
 !data/*/forecast_log.jsonl
 !data/*/results_archive.json
+!data/*/team_branding.json
 !data/*/training_set.json
 !data/*/promotion_rejected.json
 !data/*/metrics_summary.json
