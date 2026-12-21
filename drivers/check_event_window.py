@@ -1,27 +1,48 @@
-"""P25 event-window gate: decide whether the six-hourly cron should refresh.
+"""P42 event-window gate: decide whether a cadence tick should refresh.
 
 A companion to :mod:`drivers.check_artifact_delta`, with the roles
 reversed: this driver owns the ``event_window`` section of
-``automation.json`` and reads the committed ``predictions.json`` only
+``automation.json`` and reads the committed ``predictions.json``
 tolerantly (a missing/invalid artifact is a *skip reason*, never a
 traceback). It is the pure decision half of the two-stage workflow — the
-``gate`` job runs it every six hours, and only when it prints ``run``
-does the full ``refresh`` job start.
+``gate`` job runs it every 30 minutes (cron ``13,43 * * * *``), and only
+when it prints ``run`` does the full ``refresh`` job start.
 
-Decision rules (D1), evaluated in order; the first match wins:
+Decision rules (D6), evaluated in order; the first match wins:
 
-1.  Config ``event_window.enabled`` is false → skip, reason "disabled".
-2.  The committed artifact is missing, empty, not valid JSON, has a
-    non-object root, or lacks a ``fixtures`` list → skip, with the
-    reason. The weekly run bootstraps/repairs the artifact; the gate
-    never acts on an artifact it cannot read.
-3.  ``generated_at`` parses as UTC and is ``>= S`` (the window start) →
-    skip, reason "already refreshed this window". An unparseable
-    ``generated_at`` does *not* skip, because a refresh repairs it.
-4.  At least one fixture has a parseable ``scheduled_at`` in
-    ``[S + lead, S + lead + interval)`` → run. Otherwise → skip, reason
-    "no fixture in window" (plus the count of unparseable
-    ``scheduled_at`` values, when any).
+1.  Config ``event_window.enabled`` is false -> skip, reason "disabled"
+    (mode ``none``).
+2.  The artifact is missing, empty, invalid JSON, has a non-object root,
+    or lacks a ``fixtures`` list -> skip, with the reason (mode
+    ``none``). The weekly run bootstraps/repairs the artifact.
+3.  Backoff (mode ``backoff``): a failure stamp whose ``started_at``
+    parses backs off while its age is under ``blocked_backoff_hours``
+    (6 h) for a pipeline exit 5 (vlr.gg block) or under
+    ``failure_backoff_minutes`` (60 min) for any other failure.
+4.  Event active (D3), checking artifact fixtures in order, then
+    forecast-log entries in file order. The event is active when a
+    fixture with a parseable ``scheduled_at`` and a ``match_id`` not in
+    the artifact's ``results`` lies in
+    ``[now - active_tail_hours, now + active_lead_hours)`` (E1), or a
+    forecast-log entry with a parseable ``scheduled_at`` lies in
+    ``[now - active_tail_hours, now]`` and its ``match_id`` has no
+    result (E2). When a TBD sidecar entry has
+    ``now < scheduled_at <= now + tbd_horizon_hours`` (D4), the mode is
+    ``tbd`` with ``tbd_min_gap_minutes``; otherwise ``active`` with
+    ``active_min_gap_minutes``. This decision is final: when inside the
+    gap it skips with the "<mode> cadence" reason and never falls
+    through to the lead window.
+5.  Lead window (mode ``lead``): ``S = window_start(now,
+    cron_interval_hours)``. If ``last_success`` (the later of the
+    artifact's ``generated_at`` and a success stamp's ``started_at``) is
+    ``>= S`` -> skip "already refreshed this window"; otherwise a
+    fixture in ``[S + lead_hours, S + lead_hours +
+    cron_interval_hours)`` -> run "fixture in window".
+6.  Otherwise -> skip "no fixture in window", plus a count of
+    unparseable ``scheduled_at`` values when any (mode ``none``).
+
+Malformed TBD sidecar or forecast-log input is skipped leniently and
+adds a short note to the reason; a missing file is silent.
 
 Exit codes: 0 for any decision (run or skip), 1 for a configuration
 error (message on stderr), 2 for a usage error. The driver imports only
@@ -29,8 +50,8 @@ the standard library so the ``gate`` job needs no ``pip install``.
 
 The configuration lives in the repo-root ``automation.json`` alongside
 ``artifact_delta``. ``S`` is ``now`` floored to a multiple of
-``cron_interval_hours`` in UTC, and the runner clock (or ``--now``, for
-tests) is authoritative.
+``cron_interval_hours`` in UTC for the legacy lead window only, and the
+runner clock (or ``--now``, for tests) is authoritative.
 """
 
 from __future__ import annotations
@@ -181,6 +202,235 @@ def window_start(now: datetime, interval_hours: int) -> datetime:
     now_utc = now.astimezone(timezone.utc)  # noqa: UP017
     hour = (now_utc.hour // interval_hours) * interval_hours
     return now_utc.replace(hour=hour, minute=0, second=0, microsecond=0)
+
+
+def _format_wire_ts(value: datetime) -> str:
+    """Format an aware datetime as a naive-UTC second-precision string.
+
+    Args:
+        value: The parsed aware :class:`datetime.datetime`.
+
+    Returns:
+        A naive-UTC ISO-8601 string with second precision, matching the
+        wire format used by ``predictions.json`` and the sidecar.
+
+    Raises:
+        Nothing for a valid aware datetime.
+    """
+    return (
+        value.astimezone(timezone.utc)  # noqa: UP017
+        .replace(tzinfo=None)
+        .isoformat(timespec="seconds")
+    )
+
+
+def load_tbd_fixtures(
+    path: str,
+) -> tuple[list[tuple[str, datetime]], str | None]:
+    """Load the timestamp-free TBD sidecar tolerantly.
+
+    A missing file is normal before the first refresh and yields an
+    empty list with no note. Empty, unreadable, invalid JSON, an
+    unsupported schema version or a wrong root shape yields an empty
+    list and a short note. Malformed entries inside a valid list are
+    skipped and counted in the note; valid entries are de-duplicated by
+    ``match_id`` (first wins) and sorted by ``(scheduled_at,
+    match_id)``.
+
+    Args:
+        path: Path to the ``tbd_fixtures.json`` sidecar.
+
+    Returns:
+        A ``(entries, note)`` tuple where ``entries`` is a list of
+        ``(match_id, scheduled_at)`` pairs with aware-UTC datetimes and
+        ``note`` is ``None`` or a short one-line note string.
+
+    Raises:
+        Nothing; every read/parse/shape failure becomes an empty list
+        and a note.
+    """
+    sidecar = Path(path)
+    if not sidecar.exists():
+        return [], None
+    try:
+        text = sidecar.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [], f"tbd sidecar ignored: unreadable ({exc})"
+    if not text.strip():
+        return [], "tbd sidecar ignored: empty"
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return [], "tbd sidecar ignored: not valid JSON"
+    if not isinstance(data, dict):
+        return [], "tbd sidecar ignored: root is not an object"
+    if data.get("schema_version") != 1:
+        return [], "tbd sidecar ignored: unsupported schema_version"
+    entries = data.get("tbd_fixtures")
+    if not isinstance(entries, list):
+        return [], "tbd sidecar ignored: no tbd_fixtures list"
+    loaded: list[tuple[str, datetime]] = []
+    seen: set[str] = set()
+    malformed = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            malformed += 1
+            continue
+        match_id = entry.get("match_id")
+        scheduled = parse_utc_naive(entry.get("scheduled_at"))
+        if (
+            not isinstance(match_id, str)
+            or not match_id
+            or scheduled is None
+        ):
+            malformed += 1
+            continue
+        if match_id in seen:
+            continue
+        seen.add(match_id)
+        loaded.append((match_id, scheduled))
+    loaded.sort(key=lambda item: (item[1], item[0]))
+    note = None
+    if malformed:
+        note = f"tbd sidecar: {malformed} malformed entries skipped"
+    return loaded, note
+
+
+def load_forecast_entries(
+    path: str,
+) -> tuple[list[tuple[str, datetime]], str | None]:
+    """Load the committed forecast log tolerantly.
+
+    A missing file is normal before the first refresh and yields an
+    empty list with no note. Each non-empty line is parsed as a JSON
+    object; a line that is not JSON, not an object, lacks a string
+    ``match_id`` or has an unparseable ``scheduled_at`` is counted as
+    malformed and skipped. Valid entries are returned in file order.
+
+    Args:
+        path: Path to ``forecast_log.jsonl``.
+
+    Returns:
+        A ``(entries, note)`` tuple where ``entries`` is a list of
+        ``(match_id, scheduled_at)`` pairs with aware-UTC datetimes and
+        ``note`` is ``None`` or ``"forecast log: <N> malformed lines
+        skipped"``.
+
+    Raises:
+        Nothing; every read/parse/shape failure is counted or becomes a
+        note.
+    """
+    log_path = Path(path)
+    if not log_path.exists():
+        return [], None
+    try:
+        text = log_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [], f"forecast log ignored: unreadable ({exc})"
+    loaded: list[tuple[str, datetime]] = []
+    malformed = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            malformed += 1
+            continue
+        if not isinstance(obj, dict):
+            malformed += 1
+            continue
+        match_id = obj.get("match_id")
+        scheduled = parse_utc_naive(obj.get("scheduled_at"))
+        if (
+            not isinstance(match_id, str)
+            or not match_id
+            or scheduled is None
+        ):
+            malformed += 1
+            continue
+        loaded.append((match_id, scheduled))
+    note = None
+    if malformed:
+        note = f"forecast log: {malformed} malformed lines skipped"
+    return loaded, note
+
+
+def load_stamp(path: str) -> dict | None:
+    """Load the Actions-cache refresh stamp tolerantly (D7).
+
+    A missing, empty, unreadable, invalid or non-object stamp yields
+    ``None`` (fail-open: the caller falls back to ``generated_at``). A
+    valid object returns a normalised dict; an unknown ``outcome`` is
+    treated as ``None`` and an unparseable ``started_at`` as ``None``.
+
+    Args:
+        path: Path to ``.refresh-stamp/last_attempt.json``.
+
+    Returns:
+        ``None`` when the stamp is absent or unusable, otherwise a dict
+        with keys ``started_at`` (aware-UTC ``datetime | None``),
+        ``outcome`` (``"success"``, ``"failure"`` or ``None``) and
+        ``pipeline_rc`` (``str``, empty when absent).
+
+    Raises:
+        Nothing; every read/parse/shape failure becomes ``None`` or a
+        normalised value.
+    """
+    stamp_path = Path(path)
+    if not stamp_path.exists():
+        return None
+    try:
+        text = stamp_path.read_text(encoding="utf-8")
+        if not text.strip():
+            return None
+        data = json.loads(text)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    outcome = data.get("outcome")
+    if outcome not in ("success", "failure"):
+        outcome = None
+    started_at = parse_utc_naive(data.get("started_at"))
+    raw_rc = data.get("pipeline_rc")
+    if isinstance(raw_rc, str):
+        pipeline_rc = raw_rc
+    elif isinstance(raw_rc, int) and not isinstance(raw_rc, bool):
+        pipeline_rc = str(raw_rc)
+    else:
+        pipeline_rc = ""
+    return {
+        "started_at": started_at,
+        "outcome": outcome,
+        "pipeline_rc": pipeline_rc,
+    }
+
+
+def _results_ids(artifact: dict) -> set[str]:
+    """Extract the string match ids from an artifact's results list.
+
+    Args:
+        artifact: The parsed predictions.json dict.
+
+    Returns:
+        A set of string ``match_id`` values from ``artifact["results"]``;
+        non-list results and non-string ids are ignored.
+
+    Raises:
+        Nothing.
+    """
+    results = artifact.get("results")
+    if not isinstance(results, list):
+        return set()
+    ids: set[str] = set()
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        match_id = result.get("match_id")
+        if isinstance(match_id, str):
+            ids.add(match_id)
+    return ids
 
 
 def _is_bool(value: Any) -> bool:
@@ -366,57 +616,172 @@ def decide(
     config: dict,
     artifact: dict | str,
     now: datetime,
-) -> tuple[bool, str]:
-    """Decide run/skip under D1's four rules, in order.
+    *,
+    tbd_fixtures=(),
+    forecast_entries=(),
+    stamp=None,
+) -> tuple[bool, str, str]:
+    """Decide run/skip/mode under D6's rules, in order.
 
     ``artifact`` is either the parsed artifact dict (from
-    :func:`load_artifact`) or a pre-computed skip reason string (D1 rule
-    2). The rules are evaluated top to bottom and the first match wins.
+    :func:`load_artifact`) or a pre-computed skip reason string (D6
+    rule 2). The rules are evaluated top to bottom and the first match
+    wins. The active/TBD decision is final: it never falls through to
+    the lead window when inside its minimum gap.
 
     Args:
         config: The normalised config dict from :func:`load_config`.
         artifact: The parsed artifact dict, or a skip-reason string.
         now: The runner's clock (aware, any timezone).
+        tbd_fixtures: Pairs ``(match_id, scheduled_at)`` from
+            :func:`load_tbd_fixtures`; malformed or non-pair entries are
+            ignored.
+        forecast_entries: Pairs ``(match_id, scheduled_at)`` from
+            :func:`load_forecast_entries`, in file order.
+        stamp: The normalised dict from :func:`load_stamp`, or ``None``
+            when no stamp is available.
 
     Returns:
-        A ``(run, reason)`` tuple: ``run`` is ``True`` only for D1 rule
-        4's in-window match; ``reason`` is a one-line description.
+        A ``(run, reason, mode)`` tuple: ``run`` is ``True`` only when a
+        refresh should run; ``reason`` is a one-line description; and
+        ``mode`` is one of ``"backoff"``, ``"tbd"``, ``"active"``,
+        ``"lead"`` or ``"none"``.
 
     Raises:
         Nothing; total over valid config and the dict/str artifact union.
     """
     if not config["enabled"]:
-        return (False, "disabled")
+        return (False, "disabled", "none")
 
     if isinstance(artifact, str):
-        return (False, artifact)
+        return (False, artifact, "none")
+
+    now_utc = now.astimezone(timezone.utc)  # noqa: UP017
+
+    if isinstance(stamp, dict) and stamp.get("outcome") == "failure":
+        started = stamp.get("started_at")
+        if started is not None:
+            age = now_utc - started.astimezone(timezone.utc)  # noqa: UP017
+            pipeline_rc = stamp.get("pipeline_rc") or ""
+            if pipeline_rc == "5":
+                limit = timedelta(
+                    hours=config["blocked_backoff_hours"]
+                )
+                if age < limit:
+                    hours = age.total_seconds() / 3600
+                    reason = (
+                        "backoff: last attempt was blocked by vlr.gg "
+                        f"(exit 5) {hours:.1f}h ago"
+                    )
+                    return (False, reason, "backoff")
+            else:
+                limit = timedelta(
+                    minutes=config["failure_backoff_minutes"]
+                )
+                if age < limit:
+                    minutes = int(age.total_seconds() // 60)
+                    reason = (
+                        "backoff: last attempt failed "
+                        f"{minutes} min ago"
+                    )
+                    return (False, reason, "backoff")
+
+    generated = parse_utc_naive(artifact.get("generated_at"))
+    last_success = generated
+    if isinstance(stamp, dict) and stamp.get("outcome") == "success":
+        stamp_started = stamp.get("started_at")
+        if stamp_started is not None and (
+            last_success is None or stamp_started > last_success
+        ):
+            last_success = stamp_started
+
+    tail_lo = now_utc - timedelta(hours=config["active_tail_hours"])
+    lead_hi = now_utc + timedelta(hours=config["active_lead_hours"])
+    results_ids = _results_ids(artifact)
+    active_match = None
+    for fixture in artifact.get("fixtures", []):
+        if not isinstance(fixture, dict):
+            continue
+        match_id = fixture.get("match_id")
+        scheduled = parse_utc_naive(fixture.get("scheduled_at"))
+        if not isinstance(match_id, str) or scheduled is None:
+            continue
+        if match_id in results_ids:
+            continue
+        if tail_lo <= scheduled < lead_hi:
+            active_match = (match_id, scheduled)
+            break
+    if active_match is None:
+        for match_id, scheduled in forecast_entries:
+            if not isinstance(match_id, str) or scheduled is None:
+                continue
+            if match_id in results_ids:
+                continue
+            if tail_lo <= scheduled <= now_utc:
+                active_match = (match_id, scheduled)
+                break
+
+    if active_match is not None:
+        horizon_hi = now_utc + timedelta(hours=config["tbd_horizon_hours"])
+        tbd_match = None
+        for match_id, scheduled in tbd_fixtures:
+            if not isinstance(match_id, str) or scheduled is None:
+                continue
+            if now_utc < scheduled <= horizon_hi:
+                tbd_match = (match_id, scheduled)
+                break
+        if tbd_match is not None:
+            mode = "tbd"
+            gap = config["tbd_min_gap_minutes"]
+            run_reason = (
+                f"same-day TBD fixture {tbd_match[0]} at "
+                f"{_format_wire_ts(tbd_match[1])}; event active "
+                f"(match {active_match[0]} at "
+                f"{_format_wire_ts(active_match[1])})"
+            )
+        else:
+            mode = "active"
+            gap = config["active_min_gap_minutes"]
+            run_reason = (
+                f"event active (match {active_match[0]} at "
+                f"{_format_wire_ts(active_match[1])})"
+            )
+        if last_success is None or (
+            now_utc - last_success >= timedelta(minutes=gap)
+        ):
+            return (True, run_reason, mode)
+        minutes = int((now_utc - last_success).total_seconds() // 60)
+        skip_reason = (
+            f"{mode} cadence: refreshed {minutes} min ago "
+            f"(min gap {gap})"
+        )
+        return (False, skip_reason, mode)
 
     interval = config["cron_interval_hours"]
     lead = config["lead_hours"]
     start = window_start(now, interval)
-
-    generated = parse_utc_naive(artifact.get("generated_at"))
-    if generated is not None and generated >= start:
-        return (False, "already refreshed this window")
+    if last_success is not None and last_success >= start:
+        return (False, "already refreshed this window", "lead")
 
     window_lo = start + timedelta(hours=lead)
     window_hi = start + timedelta(hours=lead + interval)
     ignored = 0
     for fixture in artifact.get("fixtures", []):
         scheduled = parse_utc_naive(
-            fixture.get("scheduled_at") if isinstance(fixture, dict) else None
+            fixture.get("scheduled_at")
+            if isinstance(fixture, dict)
+            else None
         )
         if scheduled is None:
             ignored += 1
             continue
         if window_lo <= scheduled < window_hi:
-            return (True, "fixture in window")
+            return (True, "fixture in window", "lead")
 
     reason = "no fixture in window"
     if ignored:
         reason += f" ({ignored} unparseable scheduled_at)"
-    return (False, reason)
-
+    return (False, reason, "none")
 
 def _parse_now_arg(value: str) -> datetime:
     """Parse a ``--now`` value, raising an argparse usage error on bad input.
@@ -452,7 +817,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     Returns:
         An ``argparse.Namespace`` with ``artifact`` (``str``), ``config``
         (``str``), ``now`` (``datetime | None``), ``summary``
-        (``str | None``) and ``github_output`` (``str | None``).
+        (``str | None``), ``github_output`` (``str | None``),
+        ``tbd_fixtures`` (``str``), ``forecast_log`` (``str``) and
+        ``stamp`` (``str | None``).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behaviour,
@@ -460,10 +827,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(
         description=(
-            "Decide whether the six-hourly event-window cron should run "
-            "the refresh pipeline, under decision D1's rules, printing "
-            "one run/skip line and optionally appending GitHub-output "
-            "and summary lines."
+            "Decide whether a 30-minute event-window cadence tick should "
+            "run the refresh pipeline, under decision D6's rules, "
+            "printing one run/skip line and optionally appending "
+            "GitHub-output and summary lines."
         )
     )
     parser.add_argument(
@@ -494,8 +861,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--github-output",
         default=None,
-        help="optional file to append run= and reason= lines to "
+        help="optional file to append run=, reason= and mode= lines to "
         "(the $GITHUB_OUTPUT contract)",
+    )
+    parser.add_argument(
+        "--tbd-fixtures",
+        default="data/v1/tbd_fixtures.json",
+        help="path to the timestamp-free TBD sidecar "
+        "(default: data/v1/tbd_fixtures.json)",
+    )
+    parser.add_argument(
+        "--forecast-log",
+        default="data/v1/forecast_log.jsonl",
+        help="path to the committed forecast log "
+        "(default: data/v1/forecast_log.jsonl)",
+    )
+    parser.add_argument(
+        "--stamp",
+        default=None,
+        help="optional path to the Actions-cache refresh stamp; omitted "
+        "means no stamp is read",
     )
     return parser.parse_args(argv)
 
@@ -520,11 +905,13 @@ def _append_text(path: str, text: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Run the event-window gate and return its exit code.
 
-    Loads the config (exit 1 on error), loads the artifact tolerantly,
-    decides run/skip, prints one ``event-window: run|skip — reason`` line
-    on stdout, appends the same line to ``--summary`` and
-    ``run=``/``reason=`` lines to ``--github-output`` when asked, and
-    returns 0/1/2 per the module docstring.
+    Loads the config (exit 1 on error), loads the artifact, TBD
+    sidecar and forecast log tolerantly, loads the optional stamp,
+    decides run/skip/mode, appends any loader notes to the reason,
+    prints one ``event-window: run|skip — reason [mode]`` line on
+    stdout, appends the same line to ``--summary`` and
+    ``run=``/``reason=``/``mode=`` lines to ``--github-output`` when
+    asked, and returns 0/1/2 per the module docstring.
 
     Args:
         argv: The argument list; ``None`` uses ``sys.argv[1:]``.
@@ -556,11 +943,26 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     artifact = load_artifact(args.artifact)
-    run, reason = decide(config, artifact, now)
+    tbd_fixtures, tbd_note = load_tbd_fixtures(args.tbd_fixtures)
+    forecast_entries, forecast_note = load_forecast_entries(
+        args.forecast_log
+    )
+    stamp = load_stamp(args.stamp) if args.stamp is not None else None
+    run, reason, mode = decide(
+        config,
+        artifact,
+        now,
+        tbd_fixtures=tbd_fixtures,
+        forecast_entries=forecast_entries,
+        stamp=stamp,
+    )
+    for note in (tbd_note, forecast_note):
+        if note:
+            reason += f" ({note})"
     reason = _sanitize_reason(reason)
 
     decision = "run" if run else "skip"
-    line = f"event-window: {decision} — {reason}"
+    line = f"event-window: {decision} — {reason} [{mode}]"
     print(line)
 
     if args.summary:
@@ -568,7 +970,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.github_output:
         _append_text(
             args.github_output,
-            f"run={'true' if run else 'false'}\nreason={reason}\n",
+            f"run={'true' if run else 'false'}\n"
+            f"reason={reason}\nmode={mode}\n",
         )
 
     return _OK_EXIT
