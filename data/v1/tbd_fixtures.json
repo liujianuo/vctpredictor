@@ -1,0 +1,410 @@
+{
+  "schema_version": 1,
+  "tbd_fixtures": [
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800955",
+      "scheduled_at": "2027-01-13T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800956",
+      "scheduled_at": "2027-01-13T08:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800957",
+      "scheduled_at": "2027-01-14T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800958",
+      "scheduled_at": "2027-01-14T08:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800963",
+      "scheduled_at": "2027-01-15T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800964",
+      "scheduled_at": "2027-01-15T08:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800965",
+      "scheduled_at": "2027-01-16T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800966",
+      "scheduled_at": "2027-01-16T08:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801909",
+      "scheduled_at": "2027-01-16T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801910",
+      "scheduled_at": "2027-01-16T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801943",
+      "scheduled_at": "2027-01-16T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801944",
+      "scheduled_at": "2027-01-16T18:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800959",
+      "scheduled_at": "2027-01-17T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800960",
+      "scheduled_at": "2027-01-17T08:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801911",
+      "scheduled_at": "2027-01-17T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801912",
+      "scheduled_at": "2027-01-17T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801945",
+      "scheduled_at": "2027-01-17T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801946",
+      "scheduled_at": "2027-01-17T18:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800967",
+      "scheduled_at": "2027-01-19T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800968",
+      "scheduled_at": "2027-01-19T08:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800973",
+      "scheduled_at": "2027-01-20T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800974",
+      "scheduled_at": "2027-01-20T08:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800969",
+      "scheduled_at": "2027-01-21T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800970",
+      "scheduled_at": "2027-01-21T08:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801916",
+      "scheduled_at": "2027-01-21T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801917",
+      "scheduled_at": "2027-01-21T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801951",
+      "scheduled_at": "2027-01-21T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801952",
+      "scheduled_at": "2027-01-21T18:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801918",
+      "scheduled_at": "2027-01-22T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801919",
+      "scheduled_at": "2027-01-22T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801953",
+      "scheduled_at": "2027-01-22T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801954",
+      "scheduled_at": "2027-01-22T18:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800975",
+      "scheduled_at": "2027-01-23T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800976",
+      "scheduled_at": "2027-01-23T08:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801913",
+      "scheduled_at": "2027-01-23T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801914",
+      "scheduled_at": "2027-01-23T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801947",
+      "scheduled_at": "2027-01-23T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801948",
+      "scheduled_at": "2027-01-23T18:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800977",
+      "scheduled_at": "2027-01-24T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800978",
+      "scheduled_at": "2027-01-24T08:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801920",
+      "scheduled_at": "2027-01-24T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801921",
+      "scheduled_at": "2027-01-24T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801955",
+      "scheduled_at": "2027-01-24T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801956",
+      "scheduled_at": "2027-01-24T18:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800979",
+      "scheduled_at": "2027-01-27T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800961",
+      "scheduled_at": "2027-01-28T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800971",
+      "scheduled_at": "2027-01-28T08:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801926",
+      "scheduled_at": "2027-01-28T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801927",
+      "scheduled_at": "2027-01-28T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801961",
+      "scheduled_at": "2027-01-28T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801962",
+      "scheduled_at": "2027-01-28T18:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800972",
+      "scheduled_at": "2027-01-29T05:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800980",
+      "scheduled_at": "2027-01-29T08:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801922",
+      "scheduled_at": "2027-01-29T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801923",
+      "scheduled_at": "2027-01-29T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801957",
+      "scheduled_at": "2027-01-29T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801958",
+      "scheduled_at": "2027-01-29T18:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800981",
+      "scheduled_at": "2027-01-30T05:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801928",
+      "scheduled_at": "2027-01-30T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801929",
+      "scheduled_at": "2027-01-30T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801963",
+      "scheduled_at": "2027-01-30T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801964",
+      "scheduled_at": "2027-01-30T18:00:00"
+    },
+    {
+      "event": "VCT 2027: Pacific Kickoff",
+      "match_id": "800962",
+      "scheduled_at": "2027-01-31T05:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801930",
+      "scheduled_at": "2027-01-31T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801931",
+      "scheduled_at": "2027-01-31T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801965",
+      "scheduled_at": "2027-01-31T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801966",
+      "scheduled_at": "2027-01-31T18:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801959",
+      "scheduled_at": "2027-02-02T18:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801932",
+      "scheduled_at": "2027-02-03T11:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801967",
+      "scheduled_at": "2027-02-03T15:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801915",
+      "scheduled_at": "2027-02-04T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801924",
+      "scheduled_at": "2027-02-04T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801949",
+      "scheduled_at": "2027-02-04T15:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801925",
+      "scheduled_at": "2027-02-05T11:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801933",
+      "scheduled_at": "2027-02-05T14:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801960",
+      "scheduled_at": "2027-02-05T15:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801968",
+      "scheduled_at": "2027-02-05T18:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "801934",
+      "scheduled_at": "2027-02-06T11:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801969",
+      "scheduled_at": "2027-02-06T15:00:00"
+    },
+    {
+      "event": "VCT 2027: EMEA Kickoff",
+      "match_id": "802453",
+      "scheduled_at": "2027-02-07T11:00:00"
+    },
+    {
+      "event": "VCT 2027: Americas Kickoff",
+      "match_id": "801950",
+      "scheduled_at": "2027-02-07T15:00:00"
+    }
+  ]
+}
