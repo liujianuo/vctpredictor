@@ -48,7 +48,9 @@ export interface MethodologyBodyProps {
  * @returns The `PageShell` with the Methodology tab current, shared
  *   notices, the `<h1>` and the sections (architecture, forecasts, daily
  *   retrain, metrics or the empty state, the conditional specifics with
- *   `metricsPresent` tied to `summary !== null`, and the scale caveat).
+ *   `showDiscrepancy` true only for a v1-shaped summary (`summary !==
+ *   null && summary.map_model_form === undefined`), and the scale
+ *   caveat).
  * @throws Error - Propagated from `readMetricsSummary` when `metrics` is
  *   non-empty but malformed (a Python/TypeScript contract drift).
  */
@@ -85,7 +87,9 @@ export function MethodologyBody({
         nSamples={artifact.knobs.n_samples}
         topN={artifact.knobs.top_n}
         intervalsPresent={artifact.intervals_present}
-        metricsPresent={summary !== null}
+        showDiscrepancy={
+          summary !== null && summary.map_model_form === undefined
+        }
       />
 
       <ScaleCaveat summary={summary} />

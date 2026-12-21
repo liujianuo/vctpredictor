@@ -164,6 +164,34 @@ describe("MethodologyBody — mismatch note", () => {
   );
 });
 
+describe("MethodologyBody — model-form summary", () => {
+  it("shows the design paragraph, no mismatch note and no discrepancy item", () => {
+    const base = readArtifact("dev_artifact.json");
+    const artifact = {
+      ...base,
+      model_version: "abc1234",
+      metrics: {
+        ...base.metrics,
+        model_version: "deadbeef",
+        map_model_form: "m48_sep_wide",
+      },
+    };
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    const text = container.textContent ?? "";
+    expect(text).toContain(
+      "Computed on 2026-01-15 00:00 from matches held out from training: " +
+        "the most recent completed matches at that time. The model is " +
+        "refit each day on new results with the same design, and these " +
+        "numbers describe that design rather than any single day's refit.",
+    );
+    expect(text).not.toContain(
+      "These evaluation numbers were computed for a different model build",
+    );
+    expect(text).not.toContain("for dataset");
+    expect(container.querySelector('[data-specific="discrepancy"]')).toBeNull();
+  });
+});
+
 describe("MethodologyBody — conditional specifics", () => {
   it("hides the asymmetry item when intervals_present is false", () => {
     const artifact = readArtifact("edge_intervals_absent.json");

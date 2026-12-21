@@ -50,9 +50,12 @@ export interface MetricsTablesProps {
  *
  * @param props.summary - The narrowed summary.
  * @param props.artifactModelVersion - The artifact's model version.
- * @returns Three `<table>`s with `data-metrics-table` hooks, then a
- *   provenance paragraph and, when the model versions differ (and neither
- *   is "unstamped"), a muted mismatch note.
+ * @returns Three `<table>`s with `data-metrics-table` hooks, then the
+ *   provenance block: when `summary.map_model_form` is present, one
+ *   paragraph describing the model-form design (D5, replacing both the
+ *   dataset/model provenance line and the mismatch note); otherwise the
+ *   v1 provenance paragraph and, when the model versions differ (and
+ *   neither is "unstamped"), a muted mismatch note.
  * @throws Nothing — every value is already narrowed to a finite number.
  */
 export function MetricsTables({
@@ -228,16 +231,29 @@ export function MetricsTables({
         </tbody>
       </table>
 
-      <p className="text-sm text-muted">
-        Computed on {fmtSummarizedAt(summary.summarized_at)} for dataset{" "}
-        {summary.dataset_version}, model <code>{summary.model_version}</code>.
-      </p>
-      {showMismatch ? (
+      {summary.map_model_form !== undefined ? (
         <p className="text-sm text-muted">
-          These evaluation numbers were computed for a different model build
-          than the predictions on this site.
+          Computed on {fmtSummarizedAt(summary.summarized_at)} from matches
+          held out from training: the most recent completed matches at that
+          time. The model is refit each day on new results with the same
+          design, and these numbers describe that design rather than any
+          single day&apos;s refit.
         </p>
-      ) : null}
+      ) : (
+        <>
+          <p className="text-sm text-muted">
+            Computed on {fmtSummarizedAt(summary.summarized_at)} for dataset{" "}
+            {summary.dataset_version}, model{" "}
+            <code>{summary.model_version}</code>.
+          </p>
+          {showMismatch ? (
+            <p className="text-sm text-muted">
+              These evaluation numbers were computed for a different model
+              build than the predictions on this site.
+            </p>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }

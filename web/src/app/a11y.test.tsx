@@ -212,6 +212,29 @@ describe("axe-core audit", () => {
     await expectNoViolations(container);
   });
 
+  it("Methodology (temporary model-form metrics artifact) has no violations", async () => {
+    const artifact: Artifact = {
+      ...DEV,
+      model_version: "abc1234",
+      metrics: {
+        ...DEV.metrics,
+        model_version: "deadbeef",
+        map_model_form: "m48_sep_wide",
+      },
+    };
+    const dir = mkdtempSync(path.join(tmpdir(), "a11y-world-"));
+    const tempPath = path.join(dir, "artifact.json");
+    writeFileSync(tempPath, JSON.stringify(artifact));
+    try {
+      process.env.PRESENTATION_ARTIFACT_PATH = tempPath;
+      const { container } = render(await MethodologyPage());
+      await expectNoViolations(container);
+    } finally {
+      cleanup();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("Home (temporary window artifact) has no violations", async () => {
     const artifact: Artifact = {
       ...DEV,

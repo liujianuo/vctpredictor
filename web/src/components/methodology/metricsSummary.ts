@@ -9,6 +9,10 @@
  * naming the first bad path. Throwing fails `next build` loudly, the same
  * Q3 doctrine as a bad artifact — Python already validated this object,
  * so a throw here means the Python and TypeScript contracts have drifted.
+ *
+ * The optional `map_model_form` provenance key (task 133 D2) is passed
+ * through when present (string-checked); absent, the key is omitted from
+ * the narrowed object, so the v1 shape is unchanged.
  */
 
 import type { MetricsSummary } from "@/data/loadArtifact";
@@ -60,6 +64,11 @@ export interface MetricsSummaryV1 {
     seed: number;
     match_accuracy_se: number;
   };
+  /**
+   * Optional model-form design name the summary describes (e.g.
+   * "m48_sep_wide"); absent for the v1 shape.
+   */
+  map_model_form?: string;
   /** Veto step predictors vs their frequency baselines. */
   veto: {
     ban: { n_steps: number; model: VetoMetricBlock; baseline: VetoMetricBlock };
@@ -225,13 +234,14 @@ function checkVetoArm(
  * `{}` (no own keys) is the empty state and returns `null`. Any other
  * value must match the full v1 shape; the first mismatch throws an
  * `Error` naming the dotted path (so a Python/TypeScript contract drift
- * fails `next build`, never renders silently).
+ * fails `next build`, never renders silently). The optional
+ * `map_model_form` key is included when present and omitted otherwise.
  *
  * @param metrics - `artifact.metrics`, the open schema object.
  * @returns The typed summary, or `null` for the `{}` empty state.
  * @throws Error - When `metrics` is non-empty but malformed (a missing
- *   key, `schema_version !== 1`, a non-finite/boolean number, or a
- *   non-integer count).
+ *   key, `schema_version !== 1`, a non-finite/boolean number, a
+ *   non-integer count, or a non-string `map_model_form`).
  */
 export function readMetricsSummary(
   metrics: MetricsSummary,
@@ -249,7 +259,7 @@ export function readMetricsSummary(
   const series = checkRecord(metrics.series, "metrics.series");
   const veto = checkRecord(metrics.veto, "metrics.veto");
 
-  return {
+  const summary: MetricsSummaryV1 = {
     schema_version: 1,
     dataset_version: checkString(metrics.dataset_version, "metrics.dataset_version"),
     model_version: checkString(metrics.model_version, "metrics.model_version"),
@@ -282,4 +292,11 @@ export function readMetricsSummary(
       pick: checkVetoArm(veto.pick, "metrics.veto.pick"),
     },
   };
+  if (metrics.map_model_form !== undefined) {
+    summary.map_model_form = checkString(
+      metrics.map_model_form,
+      "metrics.map_model_form",
+    );
+  }
+  return summary;
 }

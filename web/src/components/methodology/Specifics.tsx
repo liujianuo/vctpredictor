@@ -16,8 +16,12 @@ export interface SpecificsProps {
   topN: number;
   /** `artifact.intervals_present` (whether bands ship). */
   intervalsPresent: boolean;
-  /** Whether a metrics summary is present (`summary !== null`). */
-  metricsPresent: boolean;
+  /**
+   * Whether the discrepancy item applies (a v1-shaped metrics summary
+   * is present, i.e. `summary !== null && summary.map_model_form ===
+   * undefined`); the item renders only when true.
+   */
+  showDiscrepancy: boolean;
 }
 
 /**
@@ -28,8 +32,9 @@ export interface SpecificsProps {
  * @param props.topN - `artifact.knobs.top_n`.
  * @param props.intervalsPresent - `artifact.intervals_present`; the
  *   asymmetry item renders only when this is true.
- * @param props.metricsPresent - whether a metrics summary is present;
- *   the discrepancy item renders only when this is true.
+ * @param props.showDiscrepancy - whether the discrepancy item applies
+ *   (a v1-shaped metrics summary is present); the item renders only
+ *   when this is true.
  * @returns A `<section aria-labelledby>` with an `<h2>`, the sampled,
  *   optional asymmetry, coverage and optional discrepancy `<h3>` items
  *   (each with a `data-specific` hook), then one post-paragraph.
@@ -39,7 +44,7 @@ export function Specifics({
   nSamples,
   topN,
   intervalsPresent,
-  metricsPresent,
+  showDiscrepancy,
 }: SpecificsProps): JSX.Element {
   return (
     <section aria-labelledby={SPECIFICS_HEADING_ID}>
@@ -79,7 +84,7 @@ export function Specifics({
         </p>
       </div>
 
-      {metricsPresent ? (
+      {showDiscrepancy ? (
         <div data-specific="discrepancy">
           <h3 className="text-base font-medium">
             Evaluation versus live discrepancy

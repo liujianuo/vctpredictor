@@ -86,6 +86,21 @@ describe("readMetricsSummary", () => {
     expect(summary?.veto.ban.n_steps).toBe(60);
   });
 
+  it("omits map_model_form when the input omits it", () => {
+    const summary = readMetricsSummary(readDevMetrics());
+    expect(summary).not.toBeNull();
+    expect(summary && "map_model_form" in summary).toBe(false);
+  });
+
+  it("passes through a present map_model_form string", () => {
+    const metrics = {
+      ...readDevMetrics(),
+      map_model_form: "m48_sep_wide",
+    };
+    const summary = readMetricsSummary(metrics);
+    expect(summary?.map_model_form).toBe("m48_sep_wide");
+  });
+
   it.each([
     ["missing series.match_accuracy_se", deletePath(readDevMetrics(), ["series", "match_accuracy_se"]), "match_accuracy_se"],
     ["schema_version 2", setPath(readDevMetrics(), ["schema_version"], 2), "schema_version"],
@@ -93,6 +108,8 @@ describe("readMetricsSummary", () => {
     ["a boolean count", setPath(readDevMetrics(), ["veto", "ban", "n_steps"], true), "n_steps"],
     ["NaN", setPath(readDevMetrics(), ["series", "match_accuracy_se"], NaN), "match_accuracy_se"],
     ["a non-integer n_eval", setPath(readDevMetrics(), ["series", "n_eval"], 15.5), "n_eval"],
+    ["a non-string map_model_form", setPath(readDevMetrics(), ["map_model_form"], 123), "map_model_form"],
+    ["a null map_model_form", setPath(readDevMetrics(), ["map_model_form"], null), "map_model_form"],
   ])("throws an Error naming the path for %s", (_label, metrics, pathPart) => {
     expect(() => readMetricsSummary(metrics)).toThrowError(pathPart);
   });
