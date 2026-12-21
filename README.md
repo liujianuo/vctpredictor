@@ -1605,15 +1605,32 @@ that look like bugs but aren't. It renders the held-out evaluation numbers only
 from `artifact.metrics` (the committed `metrics_summary.json`, P21a), and shows
 an empty state until that file is committed.
 
-**Results view (P34).** The home page pairs the fixture list with a Results
-section grouped by event (newest first), each row linking to the same
-`/match/<id>/` route fixtures use. A result page shows the actual score, the
-frozen forecast beside it, the predicted-vs-actual veto step by step, the
-series-score distribution with the actual score highlighted, and the per-map
-four-way prediction against each map result. Forecasts carry a `Live` or
-`Retrospective` badge with a one-line explanation, and the methodology page
-adds "How past forecasts were made" (stating the midnight-UTC day-before
-cutoff) and "The model retrains daily".
+**Results view (P34).** Completed matches are listed on the Past events page
+and on each event page, grouped by event (newest first), each row linking to
+the same `/match/<id>/` route fixtures use. A result page shows the actual
+score, the frozen forecast beside it, the predicted-vs-actual veto step by
+step, the series-score distribution with the actual score highlighted, and
+the per-map four-way prediction against each map result. The methodology
+page adds "How past forecasts were made" (stating the midnight-UTC
+day-before cutoff) and "The model retrains daily".
+
+**Site navigation (P41b).** Every page carries a header with a wordmark and a
+tab bar (**Home** `/`, **Events** `/events/`, **Past events** `/past/`,
+**Methodology** `/methodology/`), plus a skip link and wrapping tabs on
+narrow screens. Home lists `artifact.home.match_ids` in order under a heading
+chosen by `home.mode`: "This week" or "Next N days" for `window`, "Next
+fixtures" with the first-to-last date range for `next`, and an "Upcoming
+fixtures" empty state pointing at Events and Past events for `empty`. Events
+lists current then upcoming events with their fixtures; Past events lists
+completed events, each previewing its newest five results with an "All N
+results" link; `/events/<key>/` serves every event (fixtures and/or results)
+regardless of status, statically generated for each event key with a `_none`
+off-season placeholder. Event and match detail pages keep the same chrome:
+an event page marks Events current (`aria-current="true"`) or Past events
+when completed; a fixture page marks Events; a result page marks Events when
+its event is current or upcoming and Past events when it is completed or not
+found. The 404 page has the header with no tab current, and no page loads
+the artifact from the 404.
 
 Every screen also carries a client-side stale-data banner: when the artifact's
 `generated_at` is more than 14 days old against the viewer's clock, the page

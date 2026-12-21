@@ -6,7 +6,8 @@
 // instead). The expected result is zero violations; any violation found
 // here is a real accessibility bug to fix in the component.
 
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { cleanup, render } from "@testing-library/react";
@@ -16,10 +17,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FixtureRow } from "@/components/fixtures/FixtureRow";
 import type { Artifact } from "@/data/loadArtifact";
 
+import EventPage from "./events/[eventKey]/page";
+import EventsPage from "./events/page";
 import Home from "./page";
 import MatchPage from "./match/[matchId]/page";
 import MethodologyPage from "./methodology/page";
 import NotFound from "./not-found";
+import PastPage from "./past/page";
 
 /**
  * Reads one committed presentation fixture from the repo-root corpus.
@@ -30,11 +34,7 @@ import NotFound from "./not-found";
  * @throws Propagates the fs error / JSON.parse error on missing/malformed
  *   content.
  */
-function readArtifact(fileName: string): {
-  generated_at: string;
-  fixtures: Array<{ match_id: string }>;
-  results: Array<{ match_id: string }>;
-} {
+function readArtifact(fileName: string): Artifact {
   const fixturePath = path.join(
     process.cwd(),
     "..",
@@ -43,8 +43,10 @@ function readArtifact(fileName: string): {
     "presentation",
     fileName,
   );
-  return JSON.parse(readFileSync(fixturePath, "utf8"));
+  return JSON.parse(readFileSync(fixturePath, "utf8")) as Artifact;
 }
+
+const DEV = readArtifact("dev_artifact.json");
 
 /**
  * Points `getArtifact()` at one corpus fixture via the env override.
@@ -208,5 +210,71 @@ describe("axe-core audit", () => {
     setArtifact("edge_off_season.json");
     const { container } = render(await MethodologyPage());
     await expectNoViolations(container);
+  });
+
+  it("Home (temporary window artifact) has no violations", async () => {
+    const artifact: Artifact = {
+      ...DEV,
+      home: {
+        ...DEV.home,
+        mode: "window",
+        window_days: 7,
+        match_ids: ["9102", "9101"],
+      },
+      fixtures: DEV.fixtures.map((fixture) => ({
+        ...fixture,
+        in_home_window:
+          fixture.match_id === "9102" || fixture.match_id === "9101",
+      })),
+    };
+    const dir = mkdtempSync(path.join(tmpdir(), "a11y-window-"));
+    const tempPath = path.join(dir, "artifact.json");
+    writeFileSync(tempPath, JSON.stringify(artifact));
+    try {
+      process.env.PRESENTATION_ARTIFACT_PATH = tempPath;
+      const { container } = render(await Home());
+      await expectNoViolations(container);
+    } finally {
+      cleanup();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Events (dev_artifact.json) has no violations", async () => {
+    setArtifact("dev_artifact.json");
+    const { container } = render(await EventsPage());
+    await expectNoViolations(container);
+  });
+
+  it("Events (edge_off_season.json) has no violations", async () => {
+    setArtifact("edge_off_season.json");
+    const { container } = render(await EventsPage());
+    await expectNoViolations(container);
+  });
+
+  it("Past events (dev_artifact.json) has no violations", async () => {
+    setArtifact("dev_artifact.json");
+    const { container } = render(await PastPage());
+    await expectNoViolations(container);
+  });
+
+  it("Past events (edge_off_season.json) has no violations", async () => {
+    setArtifact("edge_off_season.json");
+    const { container } = render(await PastPage());
+    await expectNoViolations(container);
+  });
+
+  it("every event page (dev_artifact.json) has no violations", async () => {
+    setArtifact("dev_artifact.json");
+    const artifact = readArtifact("dev_artifact.json");
+    for (const event of artifact.events) {
+      cleanup();
+      const { container } = render(
+        await EventPage({
+          params: Promise.resolve({ eventKey: event.key }),
+        }),
+      );
+      await expectNoViolations(container);
+    }
   });
 });
