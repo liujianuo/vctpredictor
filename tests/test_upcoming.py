@@ -578,3 +578,59 @@ def test_scrape_fixtures_driver_has_no_drivers_import():
             continue
         assert not stripped.startswith("from drivers"), stripped
         assert not stripped.startswith("import drivers"), stripped
+
+
+def test_get_upcoming_fixtures_captures_sorted_deduped_tbd(monkeypatch):
+    # A TBD-team match is still tallied in excluded["tbd_team"] and is
+    # also captured as a TbdFixture; two listings for the same match id
+    # are de-duplicated (first wins) and the captured list is sorted by
+    # (scheduled_at, match_id).
+    from scraper.upcoming import TbdFixture
+
+    tbd_late_url = "https://www.vlr.gg/731409/tbd-late"
+    tbd_early_url = "https://www.vlr.gg/731408/tbd-early"
+    late_html = _rewrite_upcoming_utc(
+        _strip_team_href(UPCOMING_HTML, team_index=1),
+        "2026-08-29 10:00:00",
+    )
+    early_html = _strip_team_href(UPCOMING_HTML, team_index=1)
+    calls = []
+    html_by_url = {
+        EVENT_URL: _listing_html(
+            "/731409/tbd-late",
+            "/731408/tbd-early",
+        ),
+        EVENT_URL_2: _listing_html(
+            "/731408/tbd-early",
+        ),
+        tbd_late_url: late_html,
+        tbd_early_url: early_html,
+    }
+    _fetch_dict(monkeypatch, html_by_url, calls)
+    run = get_upcoming_fixtures(
+        [EVENT_URL, EVENT_URL_2], _permissive_robots(), sleep=_no_sleep
+    )
+    assert run.fixtures == []
+    assert run.excluded[ExclusionReason.TBD_TEAM] == ["731409", "731408"]
+    assert run.tbd_fixtures == [
+        TbdFixture(
+            match_id="731408",
+            event="VCT 2026: EMEA Stage 2",
+            scheduled_at="2026-08-28T10:00:00",
+        ),
+        TbdFixture(
+            match_id="731409",
+            event="VCT 2026: EMEA Stage 2",
+            scheduled_at="2026-08-29T10:00:00",
+        ),
+    ]
+    assert run.tbd_fixtures[0].to_record() == {
+        "event": "VCT 2026: EMEA Stage 2",
+        "match_id": "731408",
+        "scheduled_at": "2026-08-28T10:00:00",
+    }
+    assert list(run.tbd_fixtures[0].to_record()) == [
+        "event",
+        "match_id",
+        "scheduled_at",
+    ]

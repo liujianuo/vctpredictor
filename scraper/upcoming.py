@@ -130,6 +130,44 @@ class UpcomingFixture:
         }
 
 
+@dataclass(frozen=True)
+class TbdFixture:
+    """One scheduled TBD-team match captured for the refresh gate (P42).
+
+    vlr.gg lists a bracket slot such as "T1 vs TBD" as an scheduled
+    match whose second team has no id yet. The fixture scraper excludes
+    such a match from the exportable fixtures (``tbd_team``) but records
+    its schedule in the timestamp-free ``tbd_fixtures.json`` sidecar so
+    the event-window gate can see a same-day bracket slot.
+
+    Attributes:
+        match_id: The numeric vlr.gg match id as a string.
+        event: The event display name (``Match.event_name``).
+        scheduled_at: The naive-UTC scheduled start time as an ISO-8601
+            string with second precision.
+    """
+
+    match_id: str
+    event: str
+    scheduled_at: str
+
+    def to_record(self) -> dict:
+        """Serialize this TBD fixture to its sidecar record shape.
+
+        Returns:
+            A dict with keys ``event``, ``match_id`` and
+            ``scheduled_at`` in that order, suitable for ``json.dumps``.
+
+        Raises:
+            Nothing; pure dict construction.
+        """
+        return {
+            "event": self.event,
+            "match_id": self.match_id,
+            "scheduled_at": self.scheduled_at,
+        }
+
+
 def match_to_fixture(match: Match) -> UpcomingFixture | str:
     """Convert one parsed match to a fixture, or an exclusion reason.
 
@@ -199,6 +237,10 @@ class UpcomingRun:
             member of ``vlr.RECOVERABLE_EXCEPTIONS`` (isolated; other
             matches still resolve).
         disallowed_matches: Match URLs skipped by the robots gate.
+        tbd_fixtures: The scheduled TBD-team matches captured for the
+            refresh gate, de-duplicated by ``match_id`` (first wins) and
+            sorted by ``(scheduled_at, match_id)``. A TBD match is still
+            counted in ``excluded`` under ``tbd_team``.
     """
 
     fixtures: list[UpcomingFixture] = field(default_factory=list)
@@ -207,6 +249,7 @@ class UpcomingRun:
     disallowed_events: list[str] = field(default_factory=list)
     failed_matches: list[str] = field(default_factory=list)
     disallowed_matches: list[str] = field(default_factory=list)
+    tbd_fixtures: list[TbdFixture] = field(default_factory=list)
 
 
 def get_upcoming_fixtures(
@@ -231,9 +274,12 @@ def get_upcoming_fixtures(
     with :func:`scraper.vlr.parse_match`, and converted via
     :func:`match_to_fixture`. Per-match ``RECOVERABLE_EXCEPTIONS`` are
     isolated and recorded (other matches still resolve); excluded
-    matches are logged at INFO and tallied by reason. Fixtures are
-    de-duplicated by ``match_id`` (first occurrence wins) and sorted by
-    ``(scheduled_at, match_id)``. The injected ``sleep`` is called
+    matches are logged at INFO and tallied by reason. A match excluded
+    as ``tbd_team`` with a schedule is also recorded as a
+    :class:`TbdFixture` (still tallied under ``excluded``). Fixtures and
+    TBD fixtures are de-duplicated by ``match_id`` (first occurrence
+    wins) and sorted by ``(scheduled_at, match_id)``. The injected
+    ``sleep`` is called
     before every actual ``fetch_page`` except the first of the run
     (``vlr.POLITE_DELAY_SECONDS``); robots checks make no HTTP request
     and so never sleep.
@@ -252,8 +298,8 @@ def get_upcoming_fixtures(
 
     Returns:
         An :class:`UpcomingRun` with the resolved (deduped, sorted)
-        fixtures, the excluded tally, and the failed/disallowed URL
-        lists.
+        fixtures and TBD fixtures, the excluded tally, and the
+        failed/disallowed URL lists.
 
     Raises:
         Nothing — every expected failure mode is recorded in the
@@ -263,6 +309,7 @@ def get_upcoming_fixtures(
             (e.g. a ``TypeError``) still propagates.
     """
     fixtures_by_id: dict[str, UpcomingFixture] = {}
+    tbd_by_id: dict[str, TbdFixture] = {}
     excluded: dict[str, list[str]] = {}
     failed_events: list[str] = []
     disallowed_events: list[str] = []
@@ -323,12 +370,28 @@ def get_upcoming_fixtures(
                     "match %s excluded: %s", match.match_id, result
                 )
                 excluded.setdefault(result, []).append(match.match_id)
+                if (
+                    result == ExclusionReason.TBD_TEAM
+                    and match.date is not None
+                    and match.match_id not in tbd_by_id
+                ):
+                    tbd_by_id[match.match_id] = TbdFixture(
+                        match_id=match.match_id,
+                        event=match.event_name,
+                        scheduled_at=match.date.isoformat(
+                            timespec="seconds"
+                        ),
+                    )
                 continue
             if result.match_id not in fixtures_by_id:
                 fixtures_by_id[result.match_id] = result
 
     fixtures = sorted(
         fixtures_by_id.values(),
+        key=lambda fixture: (fixture.scheduled_at, fixture.match_id),
+    )
+    tbd_fixtures = sorted(
+        tbd_by_id.values(),
         key=lambda fixture: (fixture.scheduled_at, fixture.match_id),
     )
     return UpcomingRun(
@@ -338,4 +401,5 @@ def get_upcoming_fixtures(
         disallowed_events=disallowed_events,
         failed_matches=failed_matches,
         disallowed_matches=disallowed_matches,
+        tbd_fixtures=tbd_fixtures,
     )
