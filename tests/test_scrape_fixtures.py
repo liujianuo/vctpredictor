@@ -858,3 +858,177 @@ def test_tbd_sidecar_oserror_returns_1(monkeypatch, tmp_path):
         )
         == 1
     )
+
+
+class _FakeScopedConfig:
+    """Minimal ``config.ACTIVE`` stand-in exposing scoped cache DBs.
+
+    Args:
+        scopes: Mapping of scope name -> object with a ``cache_db`` path.
+    """
+
+    def __init__(self, scopes):
+        """Store the fake scopes mapping.
+
+        Args:
+            scopes: Mapping of scope name to a scope object.
+
+        Returns:
+            Nothing; only stores state.
+        """
+        self.event_scopes = dict(scopes)
+        self.fixture_event_urls = ()
+
+
+def test_parse_args_incremental_requires_scope():
+    # --incremental without --scope is a usage error (exit 2), while
+    # --scope plus --incremental parses.
+    with pytest.raises(SystemExit) as excinfo:
+        sf.parse_args(["--incremental"])
+    assert excinfo.value.code == 2
+    args = sf.parse_args(["--scope", "world", "--incremental"])
+    assert args.scope == "world"
+    assert args.incremental is True
+    assert sf.parse_args([]).incremental is False
+
+
+def test_unknown_scope_returns_2_before_http(monkeypatch, tmp_path):
+    # An unknown --scope logs and returns 2 without fetching robots.txt.
+    called = []
+
+    def recording_robots():
+        """Record a robots fetch (should never run)."""
+        called.append("robots")
+        return _permissive_robots()
+
+    monkeypatch.setattr(vlr, "fetch_robots_parser", recording_robots)
+    monkeypatch.setattr(
+        sf.config,
+        "ACTIVE",
+        _FakeScopedConfig(
+            {"world": type("S", (), {"cache_db": tmp_path / "c.db"})()}
+        ),
+    )
+    rc = sf.main(["--scope", "nope", "--output-dir", str(tmp_path)])
+    assert rc == 2
+    assert called == []
+
+
+def test_scope_passes_state_and_mode_and_saves_on_success(
+    monkeypatch, tmp_path
+):
+    # --scope reads the scope's state DB, passes state+mode to the
+    # resolver, and writes state updates only on the success path.
+    from scraper import cache
+
+    db = tmp_path / "c.sqlite3"
+    cache.set_upcoming_state(
+        {
+            "listing:old": {
+                "fingerprint": None,
+                "data": {"item_count": 0},
+                "fetched_at": "2027-01-11T00:00:00",
+            }
+        },
+        db_path=db,
+    )
+    monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(
+        sf.config,
+        "ACTIVE",
+        _FakeScopedConfig({"world": type("S", (), {"cache_db": db})()}),
+    )
+    seen = {}
+
+    def fake_resolver(event_urls, robots_parser, *, state=None, mode=None):
+        """Record state/mode and return one state update.
+
+        Args:
+            event_urls: Event URLs passed by the driver.
+            robots_parser: Robots parser passed by the driver.
+            state: Stored state mapping passed by the driver.
+            mode: Fetch mode passed by the driver.
+
+        Returns:
+            An UpcomingRun carrying one state update.
+
+        Raises:
+            Nothing.
+        """
+        seen["state"] = dict(state or {})
+        seen["mode"] = mode
+        return upcoming.UpcomingRun(
+            mode=mode or "full",
+            state_updates={
+                "match:1": {
+                    "fingerprint": "fp",
+                    "data": "not_upcoming",
+                    "fetched_at": "2027-01-11T01:00:00",
+                }
+            },
+        )
+
+    monkeypatch.setattr(sf.upcoming, "get_upcoming_fixtures", fake_resolver)
+    out = tmp_path / "up.json"
+    rc = sf.main(
+        [
+            "--scope",
+            "world",
+            "--incremental",
+            "--event-url",
+            EVENT_URL,
+            "--out",
+            str(out),
+        ]
+    )
+    assert rc == 0
+    assert seen["mode"] == "incremental"
+    assert "listing:old" in seen["state"]
+    assert cache.get_upcoming_state(["match:1"], db_path=db)[
+        "match:1"
+    ]["data"] == "not_upcoming"
+
+
+def test_scope_state_not_written_on_failure(monkeypatch, tmp_path):
+    # A failed run (blocked) leaves the existing state DB unchanged.
+    from scraper import cache
+
+    db = tmp_path / "c.sqlite3"
+    cache.set_upcoming_state(
+        {
+            "listing:old": {
+                "fingerprint": None,
+                "data": {"item_count": 0},
+                "fetched_at": "2027-01-11T00:00:00",
+            }
+        },
+        db_path=db,
+    )
+    monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(vlr, "reset_block_tracking", lambda: None)
+    monkeypatch.setattr(
+        sf.config,
+        "ACTIVE",
+        _FakeScopedConfig({"world": type("S", (), {"cache_db": db})()}),
+    )
+
+    def blocked_resolver(event_urls, robots_parser, *, state=None, mode=None):
+        """Raise a vlr.gg block to exercise the failure path."""
+        raise vlr.VlrBlockedError("HTTP 429")
+
+    monkeypatch.setattr(
+        sf.upcoming, "get_upcoming_fixtures", blocked_resolver
+    )
+    rc = sf.main(
+        [
+            "--scope",
+            "world",
+            "--incremental",
+            "--event-url",
+            EVENT_URL,
+            "--out",
+            str(tmp_path / "up.json"),
+        ]
+    )
+    assert rc == 5
+    assert set(cache.get_upcoming_state(db_path=db)) == {"listing:old"}

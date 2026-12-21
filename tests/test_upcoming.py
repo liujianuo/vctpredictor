@@ -17,6 +17,7 @@ from scraper import cache, vlr
 from scraper.models import Match, Team
 from scraper.upcoming import (
     ExclusionReason,
+    TbdFixture,
     UpcomingFixture,
     UpcomingRun,
     get_upcoming_fixtures,
@@ -585,8 +586,6 @@ def test_get_upcoming_fixtures_captures_sorted_deduped_tbd(monkeypatch):
     # also captured as a TbdFixture; two listings for the same match id
     # are de-duplicated (first wins) and the captured list is sorted by
     # (scheduled_at, match_id).
-    from scraper.upcoming import TbdFixture
-
     tbd_late_url = "https://www.vlr.gg/731409/tbd-late"
     tbd_early_url = "https://www.vlr.gg/731408/tbd-early"
     late_html = _rewrite_upcoming_utc(
@@ -634,3 +633,17 @@ def test_get_upcoming_fixtures_captures_sorted_deduped_tbd(monkeypatch):
         "match_id",
         "scheduled_at",
     ]
+
+
+def test_from_record_round_trips_fixture_and_tbd():
+    # Both record dataclasses round-trip through from_record/to_record
+    # so incremental reuse reconstructs identical outcomes.
+    fixture = match_to_fixture(_upcoming_match())
+    assert isinstance(fixture, UpcomingFixture)
+    assert UpcomingFixture.from_record(fixture.to_record()) == fixture
+    tbd = TbdFixture(
+        match_id="731408",
+        event="VCT 2026: EMEA Stage 2",
+        scheduled_at="2026-08-28T10:00:00",
+    )
+    assert TbdFixture.from_record(tbd.to_record()) == tbd

@@ -34,6 +34,7 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -41,7 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from drivers import event_registry as er
-from scraper import upcoming, vlr
+from scraper import cache, upcoming, vlr
 from utils import config
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
@@ -62,7 +63,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with eight attributes:
+        An ``argparse.Namespace`` with ten attributes:
         ``event_url`` (``list[str] | None``; ``None`` unless
         ``--event-url`` was given), ``output_dir`` (``str``, default
         ``"data"``), ``version`` (``str``, default ``"v1"``),
@@ -72,14 +73,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ``output_dir``/``version``/``UPCOMING_FIXTURES_FILENAME``),
         ``tracked_events`` (``str | None``; the ``--tracked-events``
         registry path or ``None``), ``event_policy`` (``str``; the
-        ``--event-policy`` policy path) and ``tbd_out``
+        ``--event-policy`` policy path), ``tbd_out``
         (``str | None``; the ``--tbd-out`` sidecar path or ``None``
-        when the sidecar is not requested).
+        when the sidecar is not requested), ``scope`` (``str | None``;
+        the ``--scope`` config event-scope name, enabling the
+        incremental state table, or ``None``) and ``incremental``
+        (``bool``; ``True`` when ``--incremental`` was passed; requires
+        ``--scope``).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior,
-            e.g. an unknown flag or ``--tracked-events`` combined with
-            ``--event-url``).
+            e.g. an unknown flag, ``--tracked-events`` combined with
+            ``--event-url``, or ``--incremental`` without ``--scope``).
     """
     parser = argparse.ArgumentParser(
         description=(
@@ -151,11 +156,30 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "sidecar (schema_version 1); written only on success"
         ),
     )
+    parser.add_argument(
+        "--scope",
+        default=None,
+        help=(
+            "config event-scope name whose cache DB stores the "
+            "incremental upcoming_state table (P42 D14); omitted means "
+            "no state is read or written"
+        ),
+    )
+    parser.add_argument(
+        "--incremental",
+        action="store_true",
+        help=(
+            "reuse fresh stored match outcomes and skip empty listings "
+            "(P42 D16); requires --scope"
+        ),
+    )
     args = parser.parse_args(argv)
     if args.tracked_events is not None and args.event_url is not None:
         parser.error(
             "--tracked-events and --event-url are mutually exclusive"
         )
+    if args.incremental and args.scope is None:
+        parser.error("--incremental requires --scope")
     return args
 
 
@@ -298,7 +322,9 @@ def _build_summary(
             records how many TBD fixtures were captured.
 
     Returns:
-        The formatted summary string.
+        The formatted summary string, including the incremental
+        ``fetched``/``reused``/``skipped_listings`` counters in
+        incremental mode or ``mode full`` in full mode.
 
     Raises:
         Nothing; pure string formatting.
@@ -334,6 +360,14 @@ def _build_summary(
         parts.append(f"{n} match {page_word} disallowed by robots")
     if tbd_out:
         parts.append(f"{len(run.tbd_fixtures)} tbd fixtures recorded")
+    if run.mode == "incremental":
+        parts.append(
+            f"incremental: {run.fetched_matches} fetched, "
+            f"{run.reused_matches} reused, "
+            f"{run.skipped_listings} empty listings skipped"
+        )
+    else:
+        parts.append("mode full")
     return "; ".join(parts)
 
 
@@ -373,14 +407,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             existing off-season path). When ``--tbd-out PATH`` is
             passed, the timestamp-free TBD sidecar is written there
             only after the fixtures file succeeds, and the success
-            summary includes the TBD count.
+            summary includes the TBD count. When ``--scope NAME`` is
+            passed, ``NAME`` is resolved in ``config.ACTIVE.event_scopes``
+            (an unknown scope logs and returns ``2`` before any HTTP);
+            the scope's cache DB is read for incremental state up front
+            and state updates are written there only on the success
+            path. ``--incremental`` (requires ``--scope``) reuses fresh
+            stored outcomes and skips recently-empty listings.
 
     Returns:
         ``0`` on success, ``1`` on a fetch/parse failure or an
-        ``OSError`` while writing the fixtures file or TBD sidecar,
-        ``2`` on robots.txt fetch failure or an invalid tracked-events
-        registry/policy, ``3`` on robots-disallowed-only, ``5`` when
-        vlr.gg blocks or rate-limits the run (do not retry).
+        ``OSError``/sqlite error while writing the fixtures file, TBD
+        sidecar or state, ``2`` on robots.txt fetch failure, an unknown
+        ``--scope``, an unreadable state DB, or an invalid
+        tracked-events registry/policy, ``3`` on robots-disallowed-only,
+        ``5`` when vlr.gg blocks or rate-limits the run (do not retry).
 
     Raises:
         Nothing; all expected failure modes are converted to exit
@@ -392,6 +433,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    scope = None
+    state_rows: dict[str, dict] | None = None
+    if args.scope is not None:
+        scopes = config.ACTIVE.event_scopes
+        scope = scopes.get(args.scope)
+        if scope is None:
+            logger.error(
+                "unknown --scope %r; known scopes: %s",
+                args.scope,
+                ", ".join(sorted(scopes)) or "(none configured)",
+            )
+            return 2
+        try:
+            state_rows = cache.get_upcoming_state(
+                None, db_path=scope.cache_db
+            )
+        except (OSError, sqlite3.Error) as exc:
+            logger.error(
+                "could not read upcoming state from %s: %s; nothing "
+                "scraped or written",
+                scope.cache_db,
+                exc,
+            )
+            return 2
 
     tracked_urls: tuple[str, ...] | None = None
     if args.tracked_events is not None:
@@ -444,7 +510,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     try:
-        run = upcoming.get_upcoming_fixtures(event_urls, robots_parser)
+        if scope is None:
+            run = upcoming.get_upcoming_fixtures(
+                event_urls, robots_parser
+            )
+        else:
+            run = upcoming.get_upcoming_fixtures(
+                event_urls,
+                robots_parser,
+                state=state_rows or {},
+                mode="incremental" if args.incremental else "full",
+            )
     except vlr.VlrBlockedError as exc:
         logger.error(
             "stopping immediately: vlr.gg blocked or rate-limited the "
@@ -515,6 +591,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             len(run.tbd_fixtures),
             args.tbd_out,
         )
+    if scope is not None and run.state_updates:
+        try:
+            cache.set_upcoming_state(
+                run.state_updates, db_path=scope.cache_db
+            )
+        except (OSError, sqlite3.Error) as exc:
+            logger.error(
+                "could not write upcoming state to %s: %s; summary: %s",
+                scope.cache_db,
+                exc,
+                _build_summary(
+                    run, len(event_urls), written=False,
+                    tbd_out=args.tbd_out is not None,
+                ),
+            )
+            return 1
     logger.info(
         "summary: %s",
         _build_summary(
