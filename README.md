@@ -1947,9 +1947,11 @@ metrics), mapped from the five raw evaluation reports by
 `metrics: {}` and logs a WARNING; when it is present but malformed the export
 aborts. Regenerating it is a manual step (see the runbook in §14.7).
 
-**Results block (P33).** The artifact carries `contract_version: 6` and a
+**Results block (P33).** The artifact carries `contract_version: 7` and a
 top-level `results` array alongside `fixtures` (every upcoming fixture now
-carries `status: "upcoming"`). Contract v6 adds `events`, `home`, and the
+carries `status: "upcoming"`). Contract v7 adds `display_levels`, plus
+`Fixture.data_backing` / `veto_impact` and `Forecast.data_backing` /
+`veto_impact` (see §14.5f). Contract v6 adds `events`, `home`, and the
 per-record `event_id`/`event_key` (plus `Fixture.in_home_window`) fields
 (see §14.5e). Contract v5 adds the required-nullable
 `Team.tag` / `Team.logo` / `Team.color` identity fields (see §14.5d); the
@@ -2296,6 +2298,76 @@ status. Everything is derived in `presentation/events.py`:
   `generated_at` (never the current time). It is idempotent and validates
   the result before writing atomically. The export itself accepts
   `--tracked-events` (default `<repo>/tracked_events.json`).
+
+### 14.5f Data backing and veto impact (P43/P44)
+
+Contract v7 ships two Python-computed display levels on every upcoming
+`Fixture` and every non-null results `Forecast`, plus a top-level
+`display_levels` object carrying the thresholds both levels use. The
+frontend maps the shipped levels to copy and never thresholds a number.
+
+**Inputs and cutoffs.** The counts are each team's completed matches
+(`utils.asof.matches_as_of`) and finished maps (`utils.asof.maps_as_of`)
+strictly before the record's cutoff, read from the identity-keyed dataset
+tables the predictor itself uses. Fixtures use the artifact's
+`generated_at`; results forecasts use the forecast's own `cutoff`. The
+record's team id is mapped through `identity_keys.feature_key_for_page`;
+when `team_identities.parquet` is absent the lookup falls back to raw page
+ids, and any other table-loading failure logs a WARNING and ships
+`data_backing: null` on every record (display-only, never aborts an
+export). `data_backing` carries counts and a level only, never a
+timestamp, so unchanged tables re-export identically and the artifact
+no-op gate still skips volatile-only runs. Null means "not computed",
+never zero history.
+
+**Level rules (`presentation/levels.py`, standard library only).**
+
+- `veto_impact` (`low` / `moderate` / `high`) from the forecast's
+  `overall.veto_sensitivity.mean_band_width`: `low` when the width is
+  below `moderate_from`, `moderate` below `high_from`, `high` at or above
+  it. The thresholds are `VETO_IMPACT_MODERATE_FROM = 0.02` and
+  `VETO_IMPACT_HIGH_FROM = 0.03`, the 0.005-rounded tertiles of the pooled
+  `mean_band_width` over live fixtures and results forecasts. On the live
+  artifact (46 values: live 0.0007–0.0263, results 0.0100–0.0447) the raw
+  tertiles were 0.01802 and 0.02787, rounding to 0.02 and 0.03. That gives
+  11 `low` and 1 `moderate` live fixture, and 5 `low`, 15 `moderate`, 14
+  `high` results.
+- `data_backing` (`solid` / `limited` / `no_history`) from the weaker
+  side's prior finished-map count: `no_history` when the minimum is zero
+  (a cold start is zero completed maps, even if the team has matches),
+  `limited` when it is below `DATA_BACKING_LIMITED_BELOW_MAPS = 20`, and
+  `solid` otherwise. The threshold is the median prior-map count per team
+  appearance in the live dataset's completed matches, rounded down to a
+  multiple of 5. The 1,004 team appearances in the 502 completed `world`
+  matches have median 21 (p10 2, p25 9, p33 13, p67 31, p75 37), rounding
+  to 20; 20 also sits inside the live pool's natural gap (12 to 32). On
+  the live artifact that gives 2 solid, 2 limited and 8 no-history
+  fixtures, and all 34 results solid.
+
+**Self-describing thresholds and checks.** `display_levels` ships
+`data_backing.limited_below_maps` and `veto_impact.moderate_from` /
+`high_from`. After schema validation, `presentation.contract.validate_artifact`
+checks that `moderate_from < high_from`, that every fixture's and
+non-null forecast's `veto_impact` equals
+`levels.veto_impact_level(mean_band_width, ...)`, and that every non-null
+`data_backing` has `cold_start == (maps == 0)` per side, zero maps when
+matches are zero, the top-level `cold_start` as the OR of both sides, and
+a `level` matching `levels.data_backing_level` under the shipped
+threshold. `overall.per_map[*].n_games_backing` remains the per-map
+backing figure; `data_backing` is team-level only.
+
+**Forecast log and regeneration.** `data_backing` and `veto_impact` are
+display-only, so `presentation/forecast_log.py::freeze_fixture` strips
+both before freezing and hashing; existing log entries and hashes are
+unchanged. `python -m drivers.rebrand_artifact --output-dir data
+--site-version v1 --tables-dir data` re-derives both levels,
+`display_levels` and the other display-only fields from the dataset
+tables under `<tables-dir>/<dataset_version>` using the artifact's own
+`generated_at` (the tables default to `data`, the parent of the dataset
+version). The frontend renders the grayscale `DataBackingBadge` in
+fixture rows, match pages and result forecasts, and the three-step
+`VetoImpactIndicator` (`Veto impact: <level>`) in fixture rows and on the
+match page's distribution chart.
 
 ### 14.6 Tests
 
