@@ -1,24 +1,34 @@
-# P9 — Design tokens and primitives
+# Design tokens and primitives
 
-This file is the authoritative §9 cross-reference for the design-token
-surface. It documents, per §9 failure mode and per §9 constraint: what
-fails, which token/rule avoids it, and which `tokens.test.ts` assertion
-guards it. Read it together with `tokens.css` (the source of truth) and
-`tokens.test.ts` (the regression guard).
+This file is the authoritative design-token cross-reference. It documents,
+per §9 failure mode and per §9 constraint: what fails, which token/rule
+avoids it, and which `tokens.test.ts` / `contrast.test.ts` assertion guards
+it. Read it together with `tokens.css` (the source of truth) and the tests
+(the regression guards).
 
 Reference points:
 
 - Tokens: `tokens.css` — raw `--vct-*` custom properties (light `:root` +
   dark `prefers-color-scheme` palettes), an `@theme inline` block
-  re-exposing them to Tailwind utilities, and the `.vct-side-*` /
-  `.vct-segment-*` primitive classes.
+  re-exposing them to Tailwind utilities, the `.vct-segment-*` primitives
+  and the section-3b team-colour plumbing (`--vct-team-*` properties,
+  `.vct-team-scope`, `.vct-team-mark`, `.vct-team-swatch`, `.vct-swatch-*`).
 - Globals: `globals.css` — imports `tokens.css`, points `body` at the
   semantic tokens, and holds the `:focus-visible` and
   `prefers-reduced-motion` rules.
-- Guard: `tokens.test.ts` — non-DOM Vitest reading both CSS files as text
-  (no jsdom), asserting token-group presence, primitive-class presence,
-  the two-channel overtime declarations, the global rules, the dark
-  palette block, and one deliberately narrow *absence* check (below).
+- Guards:
+  - `tokens.test.ts` — non-DOM Vitest reading both CSS files as text (no
+    jsdom), asserting token-group presence, primitive-class presence, the
+    two-channel overtime declarations, the team plumbing rules and their
+    dark-mode re-declarations, no text-colour use of team properties, the
+    global rules, the dark palette block, and narrow *absence* checks.
+  - `contrast.test.ts` — WCAG contrast ratios computed from `tokens.css`
+    for both palettes, the grayscale guard (every hex is R = G = B), the
+    surface envelope, the focus ring, and the shipped contract team
+    colours against both surfaces.
+  - `no-hardcoded-colour.test.ts` — fails on hex/rgb/hsl/oklch literals,
+    Tailwind palette utilities, removed token/class names, or team
+    variables used as text colour in `web/src` TS/TSX.
 
 ---
 
@@ -29,31 +39,56 @@ terracotta palettes." Cream/terracotta (and its close relatives — warm
 beige backgrounds, orange-brown accents) reads as marketing/broadcast
 graphics, the wrong vernacular for statistical reporting.
 
-**(b) Avoiding tokens.** The semantic palette register is *cool neutral
-slate grays plus a restrained hue pair for data channels and one deep
-ink-navy accent* — styled after statistical-report tables and plots, not
-marketing gradients:
+**(b) Avoiding tokens.** The palette is a **neutral monochrome grayscale
+register** — equal R = G = B values only — styled after statistical-report
+tables and plots. **The only hue on the site is team colour**, which comes
+from the contract v5 `Team.color.light` / `Team.color.dark` fields per
+fixture/result record and reaches the DOM through CSS custom properties
+(section 3b), never as a hard-coded value in the frontend:
 
-- `--vct-color-surface` / `--vct-color-surface-raised` — cool near-white
-  (slate) in light, slate-900/800 in dark; never a warm off-white.
+- `--vct-color-surface` / `--vct-color-surface-raised` — near-white grays
+  in light, near-black grays in dark.
 - `--vct-color-text` / `--vct-color-text-muted` / `--vct-color-border`.
-- `--vct-color-accent` — a deep ink-navy, **spent by the ranked veto
-  list** (P13a's `RankedVetoRow`; P13b extends the same element, the "one
-  bold element" §9 principle). It is applied to exactly one restrained
-  thing inside a row: the flip-favourite indicator ("Flips the favourite —
-  «team» favoured"), which only appears when that veto's `favorite_flips`
-  is true. The rank and the other row fields deliberately do NOT consume
-  it; spreading the accent across generic chrome would violate the
-  principle, and REVIEW should flag it if it ever appears elsewhere.
-- Both palettes are fully declared: every theme-dependent colour has a
-  light value at `:root` and a dark value under
-  `@media (prefers-color-scheme: dark)` — there is no
-  "light-only + grayscale" shortcut.
+- `--vct-color-accent` — max-contrast strong ink (black in light, white in
+  dark), **spent by the ranked veto list** (P13a's `RankedVetoRow`; P13b
+  extends the same element, the "one bold element" §9 principle). It is
+  applied to exactly one restrained thing inside a row: the flip-favourite
+  indicator ("Flips the favourite — «team» favoured"), which only appears
+  when that veto's `favorite_flips` is true. The rank and the other row
+  fields deliberately do NOT consume it; spreading the accent across
+  generic chrome would violate the principle, and REVIEW should flag it if
+  it ever appears elsewhere.
+- `--vct-color-regulation` / `--vct-color-overtime` — gray mark colours;
+  overtime pairs its gray with the hatch texture.
+- `--vct-color-team-neutral` — the neutral fallback (`#7a7a7a`, equal to
+  the Python `NEUTRAL_BASE`) for a record whose `color` is null, and the
+  default before any team scope is applied.
+- `--vct-logo-plate` — transparent in light, a light gray plate in dark,
+  behind VLR logo thumbnails so dark artwork stays legible on the dark
+  surface (no CSS filters/inversion; monogram fallbacks do not use it).
+
+**Surface envelope.** The shipped team colours are clamped by the export
+against a fixed contrast envelope: `color.light` clears 3:1 against any
+surface at least as light as `#f2f2f2`, and `color.dark` clears 3:1
+against any surface at most as light as `#2a2a2a`. The theme's surfaces
+therefore respect that envelope — light `surface` / `surface-raised`
+have relative luminance at least `#f2f2f2`'s, dark ones at most
+`#2a2a2a`'s. `contrast.test.ts` enforces both the envelope and the
+shipped-colour contrast.
+
+Both palettes are fully declared: every theme-dependent colour has a
+light value at `:root` and a dark value under
+`@media (prefers-color-scheme: dark)` — there is no "light-only" shortcut.
+Theme switching is `prefers-color-scheme` only (no toggle).
 
 **(c) Test pointer.** `tokens.test.ts` — the semantic palette group test
-(deletes-wholesale guard) and the dark-palette test (each semantic token
-must be declared at least twice across the file — once per theme — so a
-light-only regression fails).
+(deletes-wholesale guard) and the dark-palette test (each theme-dependent
+token must be declared at least twice across the file). `contrast.test.ts`
+— text tokens ≥ 4.5:1, mark tokens (team-neutral, regulation, overtime)
+≥ 3:1, grayscale guard, surface envelope, focus ring ≥ 3:1, and every
+shipped team colour ≥ 3:1 against both surfaces of its theme (and against
+the in-fill text ink). `no-hardcoded-colour.test.ts` — no colour literals
+or palette utilities in `web/src` TS/TSX.
 
 ---
 
@@ -96,7 +131,7 @@ raw material, not ten rounded cards.
 
 **(c) Test pointer.** No automated absence assertion — the guard is
 structural: `tokens.css` contains no element/component selector other
-than the four `.vct-*` primitives, and the token-group tests ensure the
+than the `.vct-*` primitives, and the token-group tests ensure the
 spacing/border raw materials exist for P10+ consumers. REVIEW checks the
 "no `.card`" convention by reading this doc and `tokens.css`.
 
@@ -155,27 +190,42 @@ slip in unnoticed.)
 
 §9 requires a second channel for both the A/B distinction and the
 regulation/overtime distinction. Each encoding is expressed as a
-**convention plus minimal utility classes** (not components) so it is
-greppable and testable before any screen consumes it.
+**convention plus minimal utility classes / plumbing** so it is
+greppable and testable.
 
-### A/B: colour + position + label
+### A/B: team colour + position + label
 
-- Colour channel: `--vct-color-team-a` / `--vct-color-team-b`, consumed
-  by `.vct-side-a` / `.vct-side-b` (each sets `color` only).
+- Colour channel: the per-record team colour from the contract
+  (`Team.color.light` / `.dark`), copied by TypeScript into inline
+  custom properties and resolved by CSS via section 3b:
+  - a `.vct-team-scope` element carries `--vct-team-a-light/-dark` and
+    `--vct-team-b-light/-dark`; CSS resolves them to `--vct-team-a` /
+    `--vct-team-b` per theme (`.vct-swatch-a` / `.vct-swatch-b` paint
+    swatches, and the four-way bar fills with `var(--vct-team-a/-b)`).
+  - a `.vct-team-mark` element carries `--vct-team-light/-dark`; CSS
+    resolves them to `--vct-team` (`.vct-team-swatch` paints the small
+    swatch beside the team name).
+  - A null colour (or an element outside any scope) falls back to
+    `--vct-color-team-neutral` (`#7a7a7a`).
+  - Team properties are **never** used for text colour: they feed
+    `background-color`, SVG `fill` of non-text shapes, and
+    `border-color` only.
 - Position channel (structural, not a token): team A is always
   left/first in DOM order and in any row layout; team B is always
   right/second. **Never swapped based on who is favoured.**
-- Label channel (required at point of use): a visible text label —
-  `"A"`, `"B"`, or the team display name — must sit adjacent to any use
-  of the classes.
+- Label channel (required at point of use): a visible team name (or a
+  short label) sits adjacent to any swatch or mark. `SideSwatch` is
+  `aria-hidden` decoration beside the named team; `TeamMark` renders the
+  swatch, the logo (or monogram fallback), and the visible name together.
 
-Explicit rule: **do not ship `.vct-side-a` / `.vct-side-b` without an
-adjacent text label; colour + class name alone is exactly the
-single-channel failure mode this encoding exists to prevent.**
+Explicit rule: **do not colour a team name or any other text with a team
+colour; team colour alone must never be the only carrier — position and
+the visible name always accompany it.**
 
 ### Regulation/overtime: colour + texture + label
 
-- Colour channel: `--vct-color-regulation` / `--vct-color-overtime`.
+- Colour channel: `--vct-color-regulation` / `--vct-color-overtime`
+  (both neutral grays).
 - Texture channel: `.vct-segment-overtime` declares **both**
   `background-color: var(--vct-color-overtime)` **and**
   `background-image: var(--vct-texture-overtime)` — the texture (a small
@@ -188,15 +238,18 @@ single-channel failure mode this encoding exists to prevent.**
   is still required wherever the class is used — texture supplies the
   second channel for anyone not visually parsing texture at all.
 
-Note for P10 (composition resolved at P10 build time, per the P10 plan's
-open call): the four-way distribution bar (A-regulation / A-OT / B-OT /
-B-regulation) composes these encodings as **A/B → colour channel** (the
-`--vct-color-team-a`/`-b` tokens as SVG fills) and **regulation/overtime →
-texture channel** (flat vs the hatch) — deliberately NOT colour →
-regulation/overtime with A/B left to position: the two OT segments are
-adjacent, so a shared amber+hatch treatment would erase the A-OT | B-OT
-boundary and collapse the bar to three readable states, failing §7.2's
-"four distinguishable states" requirement.
+The four-way distribution bar (A-regulation / A-OT / B-OT /
+B-regulation) composes these encodings as **A/B → team colour** (SVG
+fills `var(--vct-team-a)` / `var(--vct-team-b)`) and
+**regulation/overtime → texture** (flat vs the hatch) — deliberately NOT
+grayscale-regulation vs grayscale-overtime with A/B left to position: the
+two OT segments are adjacent, so a shared overtime treatment would erase
+the A-OT | B-OT boundary and collapse the bar to three readable states.
+Because a team colour can be similar on both sides (or both neutral),
+the bar also draws a thin separator line at each interior segment
+boundary (in `--vct-color-surface`), and the in-segment labels use the
+surface ink, which the contrast test checks clears 3:1 against every
+shipped team colour in both themes.
 
 Because `background-image` is a CSS box-model property that does not
 render on SVG shape elements, the chart primitives do NOT reuse
@@ -205,16 +258,16 @@ render on SVG shape elements, the chart primitives do NOT reuse
 surface-raised-at-55%-opacity stripe formula, painted as a `<pattern>`
 whose id is `useId()`-scoped per component instance — lives in
 `components/charts/svgSupport.tsx` (`OvertimeHatchPattern`), so the CSS
-texture is not orphaned by its absence from `.tsx` files. Consequence of
-the composition: the charts consume the A/B tokens and the hatch but not
-the amber `--vct-color-overtime` token, which remains the HTML-side
-overtime colour for non-chart consumers — both stay single-source in
-`tokens.css`.
+texture is not orphaned by its absence from `.tsx` files. The charts
+consume the team variables and the hatch; `--vct-color-overtime` remains
+the HTML-side overtime gray for non-chart consumers — both stay
+single-source in `tokens.css`. No `<text>` fill in the charts references
+a team variable.
 
 **(c) Test pointers.** `tokens.test.ts` — the primitive-class presence
-test (all four selectors) and the two-channel overtime test (the colour
-declaration and the `background-image` texture declaration are asserted
-as two independent matches, so deleting either one fails).
+and team-plumbing tests, the two-channel overtime test, and the
+no-team-text-colour test. `contrast.test.ts` — the shipped team colours
+clear 3:1 against the in-fill text ink.
 
 ---
 
@@ -223,12 +276,15 @@ as two independent matches, so deleting either one fails).
 Visible keyboard focus is provided by the `:focus-visible` rule in
 `globals.css`, consuming `--vct-focus-ring-color` /
 `--vct-focus-ring-width` from `tokens.css` (an outline, not a removal —
-the indicator stays visible for keyboard users). Per-component focus
-styling from P10+ should extend this rule, not replace it.
+the indicator stays visible for keyboard users). The focus-ring colour is
+max-contrast ink per theme and clears 3:1 against both surfaces.
+Per-component focus styling from P10+ should extend this rule, not
+replace it.
 
 **Test pointer.** `tokens.test.ts` — the `:focus-visible` test (rule
 exists in `globals.css` and references the focus-ring token) plus the
-focus-ring token-group test.
+focus-ring token-group test. `contrast.test.ts` — the focus-ring contrast
+test.
 
 ---
 
@@ -254,3 +310,4 @@ media-query test.
 | No step/counter/ordered-list primitive | Numbering is justified only for the veto sequence; P13a renders `veto.rank` as a labelled data field, not a numbered marker. |
 | No typeface decision | Geist stays wired (per plan); judging the typeface register is out of scope for a token-plumbing milestone. |
 | No `/tokens` preview route | Out of scope for an S milestone (per plan resolved question 7); CSS + doc + test are the reviewable surface. |
+| No team colour tokens with fixed values | Team colours are per record (contract v5) and enter through inline `--vct-team-*-light/-dark` properties; the CSS only defines the plumbing and the neutral fallback. |

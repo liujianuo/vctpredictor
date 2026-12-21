@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 //
 // Non-DOM test: reads tokens.css / globals.css as UTF-8 text via fs and
 // asserts (with named regexes/substrings) that the token groups, the
-// dual-channel primitive classes, the global focus/motion rules and the
-// dark palette block exist — plus two deliberately narrow, SELECTOR-
+// dual-channel primitive classes, the team colour plumbing, the global
+// focus/motion rules and the dark palette block exist — plus two deliberately narrow, SELECTOR-
 // SCOPED absence checks: no rule whose selector mentions an eyebrow
 // label, and no heading-tag or .vct-* selector that sets
 // text-transform: uppercase (see the last describe block). Legitimate
@@ -55,8 +55,8 @@ const TOKEN_GROUPS: ReadonlyArray<{
     ],
   },
   {
-    group: "A/B channel",
-    names: ["vct-color-team-a", "vct-color-team-b"],
+    group: "team colour fallback and logo plate",
+    names: ["vct-color-team-neutral", "vct-logo-plate"],
   },
   {
     group: "regulation/overtime channel",
@@ -118,7 +118,7 @@ function countDeclarations(css: string, name: string): number {
 
 /**
  * Extracts the body of a CSS rule whose selector starts a line in the
- * file (e.g. ".vct-side-a {").
+ * file (e.g. ".vct-segment-overtime {").
  *
  * The rule start is located with a line-anchored match rather than a
  * plain substring search so prose in comments that merely mentions a
@@ -129,14 +129,14 @@ function countDeclarations(css: string, name: string): number {
  *
  * @param css — the CSS file text to scan.
  * @param selector — the selector whose rule body to return (e.g.
- *   ".vct-side-a"; regex metacharacters are escaped internally).
+ *   ".vct-segment-overtime"; regex metacharacters are escaped internally).
  * @returns The text between the rule's opening `{` and its matching
  *   closing `}`. Returns an empty string when no line starts with the
  *   selector followed by `{`.
  * @throws Nothing.
  */
 function ruleBody(css: string, selector: string): string {
-  // Our selectors contain only literal dots (e.g. ".vct-side-a");
+  // Our selectors contain only literal dots (e.g. ".vct-segment-overtime");
   // escaping dots is therefore sufficient for the line-anchored match.
   const escaped = selector.replace(/\./g, "\\.");
   const ruleStart = new RegExp(`^${escaped}\\s*\\{`, "m").exec(css);
@@ -160,7 +160,7 @@ function ruleBody(css: string, selector: string): string {
 }
 
 interface CssRule {
-  /** Trimmed selector prelude, e.g. ".vct-side-a" or "@media (...)". */
+  /** Trimmed selector prelude, e.g. ".vct-segment-overtime" or "@media (...)". */
   selector: string;
   /** Raw text between the rule's opening "{" and matching "}". */
   body: string;
@@ -309,8 +309,8 @@ describe("token groups are declared in tokens.css", () => {
       "vct-color-text-muted",
       "vct-color-border",
       "vct-color-accent",
-      "vct-color-team-a",
-      "vct-color-team-b",
+      "vct-color-team-neutral",
+      "vct-logo-plate",
       "vct-color-regulation",
       "vct-color-overtime",
     ];
@@ -355,12 +355,10 @@ describe(
 describe("dual-channel primitive classes", () => {
   const tokensCss = readCss("tokens.css");
 
-  // A/B (colour half of colour + position + label) and regulation/overtime
-  // (colour + texture + label) must exist as greppable utility classes.
-  it("declares the four primitive class selectors", () => {
+  // Regulation/overtime (colour + texture + label) must exist as
+  // greppable utility classes.
+  it("declares the two segment primitive class selectors", () => {
     const expectedSelectors = [
-      ".vct-side-a",
-      ".vct-side-b",
       ".vct-segment-regulation",
       ".vct-segment-overtime",
     ];
@@ -368,13 +366,6 @@ describe("dual-channel primitive classes", () => {
       const escaped = selector.replace(/\./g, "\\.");
       expect(tokensCss, selector).toMatch(new RegExp(`${escaped}\\s*\\{`));
     }
-  });
-
-  it(".vct-side-a and .vct-side-b set the team colour only", () => {
-    const a = ruleBody(tokensCss, ".vct-side-a");
-    const b = ruleBody(tokensCss, ".vct-side-b");
-    expect(a).toContain("color: var(--vct-color-team-a)");
-    expect(b).toContain("color: var(--vct-color-team-b)");
   });
 
   // The overtime class must carry BOTH channels as independent
@@ -393,6 +384,68 @@ describe("dual-channel primitive classes", () => {
   it(".vct-segment-regulation declares a flat regulation colour", () => {
     const body = ruleBody(tokensCss, ".vct-segment-regulation");
     expect(body).toContain("background-color: var(--vct-color-regulation)");
+  });
+});
+
+describe("team colour plumbing (tokens.css section 3b)", () => {
+  const tokensCss = readCss("tokens.css");
+  const globalsCss = readCss("globals.css");
+
+  it("declares the section-3b selectors", () => {
+    for (const selector of [
+      ".vct-team-scope",
+      ".vct-team-mark",
+      ".vct-team-swatch",
+      ".vct-swatch-a",
+      ".vct-swatch-b",
+    ]) {
+      const escaped = selector.replace(/\./g, "\\.");
+      expect(tokensCss, selector).toMatch(new RegExp(`${escaped}\\s*\\{`));
+    }
+  });
+
+  it("resolves the scope/mark variables on the same element as inline inputs", () => {
+    const scope = ruleBody(tokensCss, ".vct-team-scope");
+    expect(scope).toContain("--vct-team-a: var(--vct-team-a-light)");
+    expect(scope).toContain("--vct-team-b: var(--vct-team-b-light)");
+    const mark = ruleBody(tokensCss, ".vct-team-mark");
+    expect(mark).toContain("--vct-team: var(--vct-team-light)");
+  });
+
+  it("paints swatches with background-color, never text color", () => {
+    expect(ruleBody(tokensCss, ".vct-team-swatch")).toContain(
+      "background-color: var(--vct-team)",
+    );
+    expect(ruleBody(tokensCss, ".vct-swatch-a")).toContain(
+      "background-color: var(--vct-team-a)",
+    );
+    expect(ruleBody(tokensCss, ".vct-swatch-b")).toContain(
+      "background-color: var(--vct-team-b)",
+    );
+  });
+
+  it("re-declares .vct-team-scope/.vct-team-mark inside a dark media block", () => {
+    const darkBlocks = tokensCss.split(
+      /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{/,
+    );
+    expect(darkBlocks.length).toBeGreaterThan(1);
+    const rest = darkBlocks.slice(1).join("\n");
+    expect(rest).toMatch(/\.vct-team-scope\s*\{/);
+    expect(rest).toContain("--vct-team-a: var(--vct-team-a-dark)");
+    expect(rest).toContain("--vct-team-b: var(--vct-team-b-dark)");
+    expect(rest).toMatch(/\.vct-team-mark\s*\{/);
+    expect(rest).toContain("--vct-team: var(--vct-team-dark)");
+  });
+
+  it("never declares text color from a team variable", () => {
+    const textColour = /(?<![-\w])color\s*:\s*var\(--vct-team/;
+    expect(tokensCss).not.toMatch(textColour);
+    expect(globalsCss).not.toMatch(textColour);
+  });
+
+  it("does not declare the removed A/B side selectors", () => {
+    expect(tokensCss).not.toMatch(/\.vct-side-[ab]\b/);
+    expect(globalsCss).not.toMatch(/\.vct-side-[ab]\b/);
   });
 });
 

@@ -1,7 +1,7 @@
 /*
- * tokens.css — P9 design tokens and primitives (roadmap P9; presentation
- * layer §9 design brief made concrete). Imported by globals.css after the
- * Tailwind import; globals.css itself stays a thin composition root.
+ * tokens.css — design tokens and primitives (P9; extended by P40).
+ * Imported by globals.css after the Tailwind import; globals.css itself
+ * stays a thin composition root.
  *
  * Layout of this file:
  *   1. raw token values as CSS custom properties (the source of truth
@@ -11,14 +11,23 @@
  *      (so `bg-surface`, `text-muted`, `gap-space-3`, … compile to the
  *      same values — mirroring the `@theme inline` pattern established in
  *      P8's globals.css),
- *   3. the dual-channel primitive classes (.vct-side-* / .vct-segment-*).
+ *   3. the dual-channel primitive classes (.vct-segment-*, …) and 3b the
+ *      team-colour plumbing custom properties (`.vct-team-*`,
+ *      `.vct-swatch-*`).
  *
- * The authoritative §9 cross-reference lives in tokens.md (same
- * directory); comments here restate the short version at each group.
- * Theme-dependent values are the semantic surface/text tokens plus the
- * A/B and regulation/overtime channel colours and the focus-ring colour —
- * two full palettes, light at `:root` and dark under the media query, so
- * nothing "falls through" to the wrong theme.
+ * The palette is a monochrome grayscale register: every non-team colour
+ * has R = G = B, so the only hue on the site is a team's own colour from
+ * the contract (Team.color.light / Team.color.dark). The authoritative
+ * design cross-reference lives in tokens.md (same directory); comments
+ * here restate the short version at each group.
+ *
+ * Theme-dependent values are the semantic surface/text tokens, the
+ * regulation/overtime mark colours, the team-neutral fallback, the logo
+ * plate and the focus-ring colour — two full palettes, light at `:root`
+ * and dark under the media query, so nothing "falls through" to the wrong
+ * theme. The light surfaces stay at least as light as #f2f2f2 and the
+ * dark surfaces at most as light as #2a2a2a, the contrast envelope the
+ * shipped team colours are clamped against (tokens.md "Palette").
  */
 
 /* ---------------------------------------------------------------------------
@@ -27,42 +36,47 @@
 
 :root {
   /* --- semantic surface/text tokens (statistical-reporting register) -----
-   * Cool neutral slate grays, NOT cream/terracotta (§9). See tokens.md
-   * "Palette" for the register statement and failure-mode mapping.
+   * Neutral grayscale only — no hue anywhere outside team colours. See
+   * tokens.md "Palette" for the register statement and surface envelope.
    */
-  --vct-color-surface: #f8fafc; /* slate-50 — page background */
+  --vct-color-surface: #fafafa; /* page background */
   --vct-color-surface-raised: #ffffff; /* cards/panels above the surface */
-  --vct-color-text: #0f172a; /* slate-900 — primary text */
-  --vct-color-text-muted: #64748b; /* slate-500 — secondary text */
-  --vct-color-border: #cbd5e1; /* slate-300 — hairlines between blocks */
-  --vct-color-accent: #1e3a5f; /* deep ink-navy — reserved for the ranked
-                                  veto list (the one bold element, §9);
-                                  do NOT spend on generic UI chrome. */
+  --vct-color-text: #171717; /* primary text — 17.2:1 on surface */
+  --vct-color-text-muted: #595959; /* secondary text — >= 6.7:1 */
+  --vct-color-border: #d4d4d4; /* decorative hairline */
+  --vct-color-accent: #000000; /* max-contrast ink, used once (ranked
+                                  veto flip line only; tokens.md "Palette") */
 
-  /* --- A/B channel: colour half of colour + position + label -------------
-   * Position (A = left/first, B = right/second — never swapped by who is
-   * favoured) and a visible text label are the other two channels; this
-   * token is only ever the colour half. See tokens.md "A/B".
+  /* --- team colour fallback ----------------------------------------------
+   * Team colours are per record (Team.color.light / .dark from contract
+   * v5) and arrive via inline custom properties on a .vct-team-scope or
+   * .vct-team-mark element (section 3b below). This neutral fallback is
+   * for a null-colour team and for components rendered outside a scope;
+   * it equals presentation/branding.py's NEUTRAL_BASE. Never used for
+   * text.
    */
-  --vct-color-team-a: #1d4ed8; /* blue-700 */
-  --vct-color-team-b: #b91c1c; /* red-700 */
+  --vct-color-team-neutral: #7a7a7a;
 
-  /* --- regulation/overtime channel: colour half of colour + texture + ---
-   * --- label --------------------------------------------------------------
-   * .vct-segment-overtime pairs the overtime colour with
+  /* --- logo plate (dark-mode legibility) ---------------------------------
+   * Transparent in light; a light plate in dark so dark VLR artwork stays
+   * visible on the dark surface (tokens.md "Palette" / "Team marks").
+   */
+  --vct-logo-plate: transparent;
+
+  /* --- regulation/overtime channel: colour + texture + label -------------
+   * .vct-segment-overtime pairs the overtime gray with
    * --vct-texture-overtime below (the texture IS the second channel, in
    * the CSS itself, not just documented); a text label is still required
    * at the point of use. See tokens.md "Regulation/overtime".
    */
-  --vct-color-regulation: #475569; /* slate-600 — quiet, majority mass */
-  --vct-color-overtime: #b45309; /* amber-700 — attention-getting sliver */
+  --vct-color-regulation: #737373; /* quiet, majority mass */
+  --vct-color-overtime: #404040; /* overtime mark — gray + hatch */
 
   /* --- overtime texture token --------------------------------------------
    * A small repeating-linear-gradient hatch, defined inline so it stays
    * inspectable as a token and needs no asset pipeline. The stripe colour
    * derives from --vct-color-surface-raised via color-mix, so the hatch
-   * re-tints itself automatically in dark mode (white-ish stripes on the
-   * light theme's amber fill, dark stripes on the dark theme's amber).
+   * re-tints itself automatically in dark mode.
    */
   --vct-texture-overtime: repeating-linear-gradient(
     135deg,
@@ -99,7 +113,7 @@
   --vct-space-8: 2rem; /* 32px */
 
   /* --- focus ring ---------------------------------------------------------- */
-  --vct-focus-ring-color: #2563eb; /* blue-600 (light theme value) */
+  --vct-focus-ring-color: #171717; /* max-contrast ink (light value) */
   --vct-focus-ring-width: 2px;
 
   /* --- motion ---------------------------------------------------------------
@@ -117,17 +131,17 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --vct-color-surface: #0f172a; /* slate-900 */
-    --vct-color-surface-raised: #1e293b; /* slate-800 */
-    --vct-color-text: #e2e8f0; /* slate-200 */
-    --vct-color-text-muted: #94a3b8; /* slate-400 */
-    --vct-color-border: #334155; /* slate-700 */
-    --vct-color-accent: #a3c1dd; /* lighter ink-blue for dark surfaces */
-    --vct-color-team-a: #60a5fa; /* blue-400 */
-    --vct-color-team-b: #f87171; /* red-400 */
-    --vct-color-regulation: #94a3b8; /* slate-400 */
-    --vct-color-overtime: #fbbf24; /* amber-400 */
-    --vct-focus-ring-color: #93c5fd; /* blue-300 */
+    --vct-color-surface: #121212;
+    --vct-color-surface-raised: #1c1c1c;
+    --vct-color-text: #ededed;
+    --vct-color-text-muted: #a3a3a3;
+    --vct-color-border: #3a3a3a;
+    --vct-color-accent: #ffffff;
+    --vct-color-team-neutral: #7a7a7a;
+    --vct-logo-plate: #e5e5e5;
+    --vct-color-regulation: #8c8c8c;
+    --vct-color-overtime: #c4c4c4;
+    --vct-focus-ring-color: #ededed;
   }
 }
 
@@ -138,8 +152,7 @@
  * pattern: values are inlined into generated utilities at build time, so
  * hand-written CSS (raw tokens) and Tailwind utilities stay on one source
  * of truth without emitting a second copy of the variable on :root.
- * Utilities are emitted on demand only — none are consumed by P9's
- * placeholder page, they exist for P10+ consumers. Font mappings
+ * Utilities are emitted on demand only. Font mappings
  * (--font-sans/--font-mono) remain in globals.css, fed by layout.tsx's
  * Geist variables.
  */
@@ -149,8 +162,6 @@
   --color-muted: var(--vct-color-text-muted);
   --color-border: var(--vct-color-border);
   --color-accent: var(--vct-color-accent);
-  --color-team-a: var(--vct-color-team-a);
-  --color-team-b: var(--vct-color-team-b);
   --color-regulation: var(--vct-color-regulation);
   --color-overtime: var(--vct-color-overtime);
   --spacing-space-1: var(--vct-space-1);
@@ -170,27 +181,11 @@
  * convention has a greppable, testable expression.
  * ------------------------------------------------------------------------- */
 
-/* --- A/B: colour + position + label ---------------------------------------
- * Sets the colour half only. Position (A = left/first in DOM and row
- * order, B = right/second — never swapped based on who is favoured) and a
- * visible text label are structural/required-at-point-of-use, not tokens.
- * Do NOT ship .vct-side-a/.vct-side-b without an adjacent text label:
- * colour + class name alone is exactly the single-channel failure mode
- * §9 says to avoid. See tokens.md "A/B".
- */
-.vct-side-a {
-  color: var(--vct-color-team-a);
-}
-
-.vct-side-b {
-  color: var(--vct-color-team-b);
-}
-
 /* --- regulation/overtime: colour + texture + label -------------------------
- * Regulation segments are a flat colour; overtime segments declare BOTH
- * a background-color AND the background-image hatch token — the texture
- * is the second channel and lives in the CSS itself, not just the docs.
- * A text label (e.g. "OT") is still required at the point of use. See
+ * Regulation segments are a flat gray; overtime segments declare BOTH a
+ * background-color AND the background-image hatch token — the texture is
+ * the second channel and lives in the CSS itself, not just the docs. A
+ * text label (e.g. "OT") is still required at the point of use. See
  * tokens.md "Regulation/overtime".
  */
 .vct-segment-regulation {
@@ -200,4 +195,54 @@
 .vct-segment-overtime {
   background-color: var(--vct-color-overtime);
   background-image: var(--vct-texture-overtime);
+}
+
+/* ---------------------------------------------------------------------------
+ * 3b. Team colour plumbing
+ *
+ * TypeScript copies the per-record contract colours into inline custom
+ * properties (`--vct-team-a-light` / `-dark`, `--vct-team-b-light` /
+ * `-dark`, or `--vct-team-light` / `-dark` for a TeamMark) and CSS picks
+ * the light or dark variant here. The resolved `--vct-team-a/-b` must be
+ * declared on the SAME element that carries the inline -light/-dark
+ * properties (the .vct-team-scope element); the :root declaration is only
+ * the neutral fallback outside any scope. Team properties feed
+ * background-color (and SVG fills), never `color` (text).
+ * ------------------------------------------------------------------------- */
+
+:root {
+  --vct-team-a: var(--vct-color-team-neutral);
+  --vct-team-b: var(--vct-color-team-neutral);
+}
+
+.vct-team-scope {
+  --vct-team-a: var(--vct-team-a-light);
+  --vct-team-b: var(--vct-team-b-light);
+}
+
+.vct-team-mark {
+  --vct-team: var(--vct-team-light);
+}
+
+@media (prefers-color-scheme: dark) {
+  .vct-team-scope {
+    --vct-team-a: var(--vct-team-a-dark);
+    --vct-team-b: var(--vct-team-b-dark);
+  }
+
+  .vct-team-mark {
+    --vct-team: var(--vct-team-dark);
+  }
+}
+
+.vct-team-swatch {
+  background-color: var(--vct-team);
+}
+
+.vct-swatch-a {
+  background-color: var(--vct-team-a);
+}
+
+.vct-swatch-b {
+  background-color: var(--vct-team-b);
 }
