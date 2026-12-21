@@ -6,10 +6,15 @@ from datetime import date
 import pandas as pd
 
 from drivers import check_map_pool_drift as drift_check
-from utils.config import Config, Era
+from utils.config import Config, Era, load_config
 
 POOL = (
     "Abyss", "Ascent", "Haven", "Lotus", "Split", "Summit", "Sunset",
+)
+
+# The 2027 Kickoff pool (Pearl replaces Sunset), live from 2027-01-01.
+PEARL_POOL = (
+    "Abyss", "Ascent", "Haven", "Lotus", "Pearl", "Split", "Summit",
 )
 
 
@@ -102,6 +107,44 @@ def test_match_before_active_era_start_is_ignored():
     ) == []
 
 
+def test_real_config_2027_pearl_pool_has_no_drift():
+    # M53: with the real config, a 2027-01-11 match vetoing the Pearl
+    # pool matches the active 2027-kickoff-pearl era.
+    matches_df, veto_df = _tables(
+        [("m1", "2027-01-11T10:00:00")], {"m1": PEARL_POOL}
+    )
+    assert drift_check.find_pool_drift(
+        matches_df, veto_df, load_config()
+    ) == []
+
+
+def test_real_config_2027_sunset_pool_is_drift():
+    # M53: a 2027-01-11 match still vetoing the retired Sunset pool is
+    # one drift entry naming the 2027-kickoff-pearl era.
+    matches_df, veto_df = _tables(
+        [("m1", "2027-01-11T10:00:00")], {"m1": POOL}
+    )
+    drift = drift_check.find_pool_drift(
+        matches_df, veto_df, load_config()
+    )
+    assert len(drift) == 1
+    assert drift[0]["match_id"] == "m1"
+    assert drift[0]["era"] == "2027-kickoff-pearl"
+    assert set(drift[0]["era_pool"]) == set(PEARL_POOL)
+
+
+def test_real_config_2026_december_match_skipped():
+    # Matches before active_era.start (2027-01-01) are skipped even if
+    # their pool differs from the active era's.
+    for pool in (POOL, PEARL_POOL):
+        matches_df, veto_df = _tables(
+            [("m1", "2026-12-15T10:00:00")], {"m1": pool}
+        )
+        assert drift_check.find_pool_drift(
+            matches_df, veto_df, load_config()
+        ) == []
+
+
 def test_missing_table_returns_2(tmp_path):
     # A missing version table is an input error (exit 2).
     assert drift_check.main(
@@ -133,7 +176,8 @@ def test_summary_file_contains_count_and_warns(tmp_path, caplog):
             "--version", "world",
             "--output-dir", str(tmp_path),
             "--summary", str(summary),
-        ]
+        ],
+        config=_config(),
     )
     assert rc == 0
     text = summary.read_text(encoding="utf-8")
@@ -194,7 +238,8 @@ def test_known_matches_excluded_from_count_and_warning(
             "--output-dir", str(tmp_path),
             "--automation", str(automation),
             "--summary", str(summary),
-        ]
+        ],
+        config=_config(),
     )
     assert rc == 0
     text = summary.read_text(encoding="utf-8")
@@ -230,7 +275,8 @@ def test_missing_automation_file_or_section_means_no_ignore(tmp_path):
             "--output-dir", str(tmp_path),
             "--automation", str(tmp_path / "missing.json"),
             "--summary", str(summary),
-        ]
+        ],
+        config=_config(),
     )
     assert rc == 0
     assert "map-pool drift: 2 match(es)" in summary.read_text(
@@ -245,7 +291,8 @@ def test_missing_automation_file_or_section_means_no_ignore(tmp_path):
             "--output-dir", str(tmp_path),
             "--automation", str(no_section),
             "--summary", str(summary2),
-        ]
+        ],
+        config=_config(),
     )
     assert rc == 0
     assert "known" not in summary2.read_text(encoding="utf-8")
@@ -300,7 +347,8 @@ def test_github_output_gets_unignored_drift_count(
             "--output-dir", str(tmp_path),
             "--automation", str(automation),
             "--summary", str(tmp_path / "summary.md"),
-        ]
+        ],
+        config=_config(),
     )
     assert rc == 0
     assert gh_out.read_text(encoding="utf-8").endswith(
@@ -326,7 +374,8 @@ def test_no_github_output_env_writes_nothing_extra(
             "--output-dir", str(tmp_path),
             "--automation", str(tmp_path / "missing.json"),
             "--summary", str(summary),
-        ]
+        ],
+        config=_config(),
     )
     assert rc == 0
     after = sorted(p.name for p in tmp_path.iterdir())
