@@ -16,6 +16,15 @@ Artifact written per run (scoped by dataset version):
   ``json.dumps(..., indent=2, sort_keys=True)`` plus a trailing newline
   (the repo-wide convention).
 
+**Live model-form check (D3, task 133).** After building the summary
+the driver compares the summary's optional ``map_model_form`` (or
+``None``) with the live ``model_form.json`` sidecar's
+``model_form.name`` (or ``None``) via
+:func:`drivers.evaluate.load_model_form_artifact`. A mismatch raises
+:class:`ValueError` naming both before anything is written, so a
+summary describing a model design that is no longer on disk can never
+be committed.
+
 Exit codes:
 
 - ``0`` — always. The hard failures are raises instead (a missing
@@ -33,7 +42,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
-from drivers import model_provenance
+from drivers import evaluate, model_provenance
 from presentation import metrics
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
@@ -147,10 +156,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     Logging is configured first. The five source reports are read, the
     model version is read softly via
     :func:`drivers.model_provenance.read_model_version`, the summary is
-    built and validated (:func:`presentation.metrics.build_metrics_summary`
-    then :func:`presentation.metrics.validate_metrics_summary`), the
-    file is written as
-    ``<output_dir>/<version>/metrics_summary.json``
+    built (:func:`presentation.metrics.build_metrics_summary`), its
+    optional ``map_model_form`` is checked against the live sidecar
+    (:func:`drivers.evaluate.load_model_form_artifact`'s
+    ``model_form.name``, or ``None`` when the sidecar is absent; a
+    mismatch raises ``ValueError`` naming both and writes nothing), the
+    summary is validated
+    (:func:`presentation.metrics.validate_metrics_summary`), the file is
+    written as ``<output_dir>/<version>/metrics_summary.json``
     (``json.dumps(..., indent=2, sort_keys=True)`` plus a trailing
     newline), and one INFO summary line is logged.
 
@@ -166,8 +179,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         json.JSONDecodeError: If a source report is not valid JSON.
         KeyError: If a source key path is missing from a report.
         TypeError: If a report node is not a mapping.
-        ValueError: If a report value is malformed, or the assembled
-            summary fails validation.
+        ValueError: If a report value is malformed, the assembled
+            summary fails validation, or the summary's
+            ``map_model_form`` does not equal the live sidecar's model
+            form name (message names both); also propagated from
+            :func:`drivers.evaluate.load_model_form_artifact` if
+            ``model_form.json`` exists but fails validation.
         OSError: If a report or the summary cannot be read/written.
     """
     args = parse_args(argv)
@@ -188,6 +205,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         model_version=model_version,
         summarized_at=summarized_at,
     )
+    form_artifact = evaluate.load_model_form_artifact(
+        output_dir, args.version
+    )
+    live_form = (
+        None
+        if form_artifact is None
+        else form_artifact["model_form"]["name"]
+    )
+    summary_form = summary.get("map_model_form")
+    if summary_form != live_form:
+        raise ValueError(
+            "metrics summary describes model form "
+            f"{summary_form!r} but the live sidecar model form is "
+            f"{live_form!r}; re-run the evaluation drivers for "
+            f"{args.version!r} or remove the stale reports"
+        )
     metrics.validate_metrics_summary(summary)
 
     path = output_dir / args.version / metrics.SUMMARY_FILENAME

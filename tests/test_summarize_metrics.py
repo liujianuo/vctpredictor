@@ -9,12 +9,15 @@ from drivers import summarize_metrics as sm
 from presentation import metrics
 
 
-def _write_reports(tmp_path, version="v1"):
+def _write_reports(tmp_path, version="v1", model_form=None):
     """Write the five synthetic source reports to ``tmp_path/<v>/``.
 
     Args:
         tmp_path: The pytest temporary directory.
         version: The version subdirectory name.
+        model_form: When given, the optional ``map_model_form`` value
+            written into both the per-map model report and the series
+            report; ``None`` (the default) leaves the key absent.
 
     Returns:
         A dict mapping each source-report filename to its synthetic
@@ -84,6 +87,13 @@ def _write_reports(tmp_path, version="v1"):
             },
         },
     }
+    if model_form is not None:
+        reports["eval_report_ordinal_logit_temperature.json"][
+            "map_model_form"
+        ] = model_form
+        reports["series_evaluation_report.json"][
+            "map_model_form"
+        ] = model_form
     version_dir = tmp_path / version
     version_dir.mkdir(parents=True, exist_ok=True)
     for filename, report in reports.items():
@@ -130,3 +140,83 @@ def test_main_returns_zero_and_logs_summary(tmp_path, caplog):
     code = sm.main(["--output-dir", str(tmp_path), "--version", "v1"])
     assert code == 0
     assert "wrote" in caplog.text
+
+
+def _write_sidecar(tmp_path, version, name):
+    """Write a minimal valid ``model_form.json`` sidecar.
+
+    Args:
+        tmp_path: The pytest temporary directory holding the version
+            subdirectory.
+        version: The version subdirectory name.
+        name: The model-form name recorded in ``model_form.name``.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        OSError: If the sidecar cannot be written.
+    """
+    path = tmp_path / version / "model_form.json"
+    path.write_text(
+        json.dumps(
+            {
+                "artifact": "model_form",
+                "schema": 1,
+                "feature_names": [],
+                "region_spec": {},
+                "model_form": {"name": name},
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_main_writes_matching_map_model_form_with_sidecar(
+    tmp_path, monkeypatch
+):
+    # A sidecar and both reports carrying the same form name: the
+    # summary is written with the key.
+    _write_reports(tmp_path, model_form="m48_sep_wide")
+    _write_sidecar(tmp_path, "v1", "m48_sep_wide")
+    monkeypatch.setattr(sm, "_utc_now_iso", lambda: "2026-09-15T00:00:00")
+    code = sm.main(["--output-dir", str(tmp_path), "--version", "v1"])
+    assert code == 0
+    written = json.loads(
+        (tmp_path / "v1" / metrics.SUMMARY_FILENAME).read_text(
+            encoding="utf-8"
+        )
+    )
+    assert written["map_model_form"] == "m48_sep_wide"
+
+
+def test_main_sidecar_without_summary_form_raises_and_writes_nothing(
+    tmp_path,
+):
+    # Sidecar present but reports carry no form key -> ValueError naming
+    # both, and no summary file is written.
+    _write_reports(tmp_path)
+    _write_sidecar(tmp_path, "v1", "m48_sep_wide")
+    with pytest.raises(ValueError, match="None.*m48_sep_wide"):
+        sm.main(["--output-dir", str(tmp_path), "--version", "v1"])
+    assert not (tmp_path / "v1" / metrics.SUMMARY_FILENAME).exists()
+
+
+def test_main_summary_form_without_sidecar_raises(tmp_path):
+    # Reports carry a form key but there is no sidecar -> ValueError.
+    _write_reports(tmp_path, model_form="m48_sep_wide")
+    with pytest.raises(ValueError, match="m48_sep_wide.*None"):
+        sm.main(["--output-dir", str(tmp_path), "--version", "v1"])
+    assert not (tmp_path / "v1" / metrics.SUMMARY_FILENAME).exists()
+
+
+def test_main_mismatched_model_form_raises_naming_both(tmp_path):
+    # Sidecar and summary names differ -> ValueError naming both values.
+    _write_reports(tmp_path, model_form="m48_other")
+    _write_sidecar(tmp_path, "v1", "m48_sep_wide")
+    with pytest.raises(ValueError, match="m48_other.*m48_sep_wide"):
+        sm.main(["--output-dir", str(tmp_path), "--version", "v1"])
+    assert not (tmp_path / "v1" / metrics.SUMMARY_FILENAME).exists()
