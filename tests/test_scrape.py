@@ -1200,3 +1200,62 @@ def test_main_scope_world2026_kwargs_unchanged(monkeypatch):
     )
     assert scrape.main(["--scope", "world2026"]) == 0
     assert all("refresh_listing" not in r for r in records)
+
+
+def test_parse_args_cached_completed_listings_flag():
+    # The P42 flag is off by default and on only when passed.
+    assert scrape.parse_args([]).cached_completed_listings is False
+    assert (
+        scrape.parse_args(["--cached-completed-listings"])
+        .cached_completed_listings
+        is True
+    )
+
+
+def test_cached_completed_listings_only_affects_completed_registry_member(
+    monkeypatch, caplog, tmp_path
+):
+    # With the flag, a completed registry member gets
+    # refresh_listing=False while an ongoing member stays True; without
+    # the flag the completed member keeps its True.
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _world_config())
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(scrape, "_sleep", lambda _: None)
+    registry_path = _registry_with_status(tmp_path, 3176, "completed")
+    data = json.loads(registry_path.read_text(encoding="utf-8"))
+    for event in data["events"]:
+        if event["id"] == 3178:
+            event["status"] = "ongoing"
+    registry_path.write_text(json.dumps(data), encoding="utf-8")
+    records = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
+    )
+    assert scrape.main(
+        [
+            "--scope", "world",
+            "--tracked-events", str(registry_path),
+            "--cached-completed-listings",
+        ]
+    ) == 0
+    by_url = {r["url"]: r for r in records}
+    completed_url = (
+        "https://www.vlr.gg/event/matches/3176/"
+        "vct-2027-emea-kickoff/?group=completed"
+    )
+    ongoing_url = (
+        "https://www.vlr.gg/event/matches/3178/"
+        "vct-2027-americas-kickoff/?group=completed"
+    )
+    assert by_url[completed_url]["refresh_listing"] is False
+    assert by_url[ongoing_url]["refresh_listing"] is True
+    records.clear()
+    assert scrape.main(
+        [
+            "--scope", "world",
+            "--tracked-events", str(registry_path),
+        ]
+    ) == 0
+    by_url = {r["url"]: r for r in records}
+    assert by_url[completed_url]["refresh_listing"] is True

@@ -143,9 +143,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ``--include-history`` was passed, ``False`` otherwise;
         ``scope`` (``Optional[str]``): the ``--scope`` name or
         ``None``; ``event_ids`` (``list[int]``): the repeatable
-        ``--event-id`` ids (empty when omitted); and ``delay``
+        ``--event-id`` ids (empty when omitted); ``delay``
         (``float``): the polite delay in seconds between uncached
-        match fetches (default ``POLITE_DELAY_SECONDS``, minimum 1.0).
+        match fetches (default ``POLITE_DELAY_SECONDS``, minimum 1.0);
+        and ``cached_completed_listings`` (``bool``): ``True`` when
+        ``--cached-completed-listings`` was passed, forcing completed
+        registry members to use their cached listing (P42 D17).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior,
@@ -203,6 +206,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help=(
             "polite delay in seconds between uncached match fetches "
             f"(default {vlr.POLITE_DELAY_SECONDS}; minimum 1.0)"
+        ),
+    )
+    parser.add_argument(
+        "--cached-completed-listings",
+        action="store_true",
+        help=(
+            "for registry scope members whose status is completed, use "
+            "the cached listing instead of refreshing it (P42 D17)"
         ),
     )
     parser.add_argument(
@@ -397,8 +408,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             the registry (``--tracked-events``, default the repo file)
             and policy are loaded first, members come from
             :func:`drivers.event_registry.scope_members`, and each
-            event forwards its ``refresh_listing`` flag; an
-            ``EventRegistryError`` logs and returns ``2`` before any
+            event forwards its ``refresh_listing`` flag; with
+            ``--cached-completed-listings`` a registry member whose
+            status is ``completed`` is forced to ``refresh_listing=False``
+            (ongoing members keep refreshing, upcoming stay unscraped);
+            an ``EventRegistryError`` logs and returns ``2`` before any
             HTTP. Default mode never reads ``event_scopes`` and
             forwards no ``db_path``. When ``--tracked-events`` is
             passed (with ``--tracked-version``), the registry and
@@ -466,6 +480,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     scope = None
     scope_members_list = None
+    completed_ids: set[int] = set()
     if args.scope is not None:
         scopes = config.ACTIVE.event_scopes
         scope = scopes.get(args.scope)
@@ -495,6 +510,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             try:
                 policy = er.load_policy(args.event_policy)
                 registry = er.load_registry(registry_path)
+                completed_ids = {
+                    event.id
+                    for event in registry
+                    if event.status == "completed"
+                }
                 scope_members_list = er.scope_members(
                     scope, registry, policy
                 )
@@ -577,7 +597,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         if scope.tracked_events_version is not None:
             refresh_listing_by_url = {
-                member.completed_url: member.refresh_listing
+                member.completed_url: (
+                    False
+                    if (
+                        args.cached_completed_listings
+                        and member.id in completed_ids
+                    )
+                    else member.refresh_listing
+                )
                 for member in selected_members
             }
     else:
