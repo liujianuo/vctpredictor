@@ -155,6 +155,7 @@ EVALUATION_MODULES = (
 # silently grow or shrink with the filesystem.
 PRESENTATION_MODULES = (
     "__init__.py",
+    "branding.py",
     "contract.py",
     "derived.py",
     "forecast_log.py",
