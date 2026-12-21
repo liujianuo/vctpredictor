@@ -1,6 +1,60 @@
 {
-  "contract_version": 5,
+  "contract_version": 6,
   "dataset_version": "world",
+  "events": [
+    {
+      "event_id": 3181,
+      "first_match_at": "2027-01-11T05:00:00",
+      "key": "3181",
+      "kind": "regional",
+      "last_match_at": "2027-01-12T08:00:00",
+      "n_fixtures": 4,
+      "n_results": 0,
+      "name": "VCT 2027: Pacific Kickoff",
+      "region": "pacific",
+      "season": 2027,
+      "status": "upcoming"
+    },
+    {
+      "event_id": 3176,
+      "first_match_at": "2027-01-14T11:00:00",
+      "key": "3176",
+      "kind": "regional",
+      "last_match_at": "2027-01-15T14:00:00",
+      "n_fixtures": 4,
+      "n_results": 0,
+      "name": "VCT 2027: EMEA Kickoff",
+      "region": "emea",
+      "season": 2027,
+      "status": "upcoming"
+    },
+    {
+      "event_id": 3178,
+      "first_match_at": "2027-01-14T15:00:00",
+      "key": "3178",
+      "kind": "regional",
+      "last_match_at": "2027-01-15T18:00:00",
+      "n_fixtures": 4,
+      "n_results": 0,
+      "name": "VCT 2027: Americas Kickoff",
+      "region": "americas",
+      "season": 2027,
+      "status": "upcoming"
+    },
+    {
+      "event_id": 2766,
+      "first_match_at": "2026-09-24T05:00:00",
+      "key": "2766",
+      "kind": "champions",
+      "last_match_at": "2026-10-18T02:00:00",
+      "n_fixtures": 0,
+      "n_results": 34,
+      "name": "Valorant Champions 2026",
+      "region": "international",
+      "season": 2026,
+      "status": "completed"
+    }
+  ],
   "fixtures": [
     {
       "best_of": "Bo3",
@@ -8,6 +62,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.005281981850315259,
       "event": "VCT 2027: Pacific Kickoff",
+      "event_id": 3181,
+      "event_key": "3181",
+      "in_home_window": false,
       "map_leverage": [],
       "match_id": "800951",
       "narrative": "Gen.G is favoured at 57%.",
@@ -1274,6 +1331,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.005507208621012837,
       "event": "VCT 2027: Pacific Kickoff",
+      "event_id": 3181,
+      "event_key": "3181",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -2568,6 +2628,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.004054627479103435,
       "event": "VCT 2027: Pacific Kickoff",
+      "event_id": 3181,
+      "event_key": "3181",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -3871,6 +3934,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.006533963084640384,
       "event": "VCT 2027: Pacific Kickoff",
+      "event_id": 3181,
+      "event_key": "3181",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -5165,6 +5231,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.003773744926792654,
       "event": "VCT 2027: EMEA Kickoff",
+      "event_id": 3176,
+      "event_key": "3176",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -6468,6 +6537,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.002015453988654744,
       "event": "VCT 2027: EMEA Kickoff",
+      "event_id": 3176,
+      "event_key": "3176",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -7771,6 +7843,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.010388876979068585,
       "event": "VCT 2027: Americas Kickoff",
+      "event_id": 3178,
+      "event_key": "3178",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -9056,6 +9131,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.003053269860508207,
       "event": "VCT 2027: Americas Kickoff",
+      "event_id": 3178,
+      "event_key": "3178",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -10350,6 +10428,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.004245267672716199,
       "event": "VCT 2027: EMEA Kickoff",
+      "event_id": 3176,
+      "event_key": "3176",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -11644,6 +11725,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.0064131624800712215,
       "event": "VCT 2027: EMEA Kickoff",
+      "event_id": 3176,
+      "event_key": "3176",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -12938,6 +13022,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.0048382811451290215,
       "event": "VCT 2027: Americas Kickoff",
+      "event_id": 3178,
+      "event_key": "3178",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -14250,6 +14337,9 @@
       "bo5_unvalidated": false,
       "coverage_mass": 0.003492411299112582,
       "event": "VCT 2027: Americas Kickoff",
+      "event_id": 3178,
+      "event_key": "3178",
+      "in_home_window": false,
       "map_leverage": [
         {
           "flips_favorite": false,
@@ -15549,6 +15639,26 @@
     }
   ],
   "generated_at": "2026-12-21T17:17:15",
+  "home": {
+    "match_ids": [
+      "800951",
+      "800952",
+      "800953",
+      "800954",
+      "801905",
+      "801906",
+      "801939",
+      "801940",
+      "801907",
+      "801908",
+      "801941",
+      "801942"
+    ],
+    "mode": "next",
+    "window_days": 7,
+    "window_end": "2026-12-28T17:17:15",
+    "window_start": "2026-12-21T17:17:15"
+  },
   "intervals_present": false,
   "knobs": {
     "ci_level": 0.9,
@@ -15716,6 +15826,8 @@
         "veto_steps_matched": 3
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": true,
         "coverage_mass": 0.010754217849767066,
@@ -17629,6 +17741,8 @@
         "veto_steps_matched": 0
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": true,
         "coverage_mass": 0.006496584716979655,
@@ -19553,6 +19667,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.006194626725671044,
@@ -21112,6 +21228,8 @@
         "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.007947850447499186,
@@ -22644,6 +22762,8 @@
         "veto_steps_matched": 3
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.008402112488037319,
@@ -24151,6 +24271,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.009804713099962926,
@@ -25629,6 +25751,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.00874383113553179,
@@ -27151,6 +27275,8 @@
         "veto_steps_matched": 0
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.018461028355515188,
@@ -28679,6 +28805,8 @@
         "veto_steps_matched": 3
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.0067624295713535265,
@@ -30225,6 +30353,8 @@
         "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.012641870556795732,
@@ -31761,6 +31891,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.009245121008815567,
@@ -33249,6 +33381,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.007065272244069031,
@@ -34769,6 +34903,8 @@
         "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.012177570698298334,
@@ -36289,6 +36425,8 @@
         "veto_steps_matched": 4
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.012960408838935355,
@@ -37795,6 +37933,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.010633514792558425,
@@ -39310,6 +39450,8 @@
         "veto_steps_matched": 0
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.009333083975736317,
@@ -40841,6 +40983,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.01107098077478291,
@@ -42353,6 +42497,8 @@
         "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.00870598520047907,
@@ -43871,6 +44017,8 @@
         "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.006768674657228342,
@@ -45373,6 +45521,8 @@
         "veto_steps_matched": 0
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.005665464272541513,
@@ -46884,6 +47034,8 @@
         "veto_steps_matched": 4
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.009591174361863773,
@@ -48406,6 +48558,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.005861971377213297,
@@ -49917,6 +50071,8 @@
         "veto_steps_matched": 0
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.009699700667384282,
@@ -51423,6 +51579,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.008493544906620278,
@@ -52941,6 +53099,8 @@
         "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.01286158629540493,
@@ -54473,6 +54633,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.0128470932573037,
@@ -55994,6 +56156,8 @@
         "veto_steps_matched": 0
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.008426035737014082,
@@ -57514,6 +57678,8 @@
         "veto_steps_matched": 1
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.006491578357816617,
@@ -59029,6 +59195,8 @@
         "veto_steps_matched": 0
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.007230716302747924,
@@ -60551,6 +60719,8 @@
         "veto_steps_matched": 0
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.005460697074133418,
@@ -62058,6 +62228,8 @@
         "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.007951103416682584,
@@ -63550,6 +63722,8 @@
         "veto_steps_matched": 0
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.0104070419823721,
@@ -65070,6 +65244,8 @@
         "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.009969293405489354,
@@ -66592,6 +66768,8 @@
         "veto_steps_matched": 2
       },
       "event": "Valorant Champions 2026",
+      "event_id": 2766,
+      "event_key": "2766",
       "forecast": {
         "bo5_unvalidated": false,
         "coverage_mass": 0.007213917675984922,
