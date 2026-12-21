@@ -1,17 +1,20 @@
-"""SQLite-backed local cache: raw HTML pages and parsed Match objects.
+"""SQLite-backed local cache: raw HTML pages, Match objects and state.
 
 All cache-related code lives here. This module must NOT import
 ``requests`` or ``BeautifulSoup`` — it only knows how to store and
-retrieve strings and ``Match`` objects, never how to fetch or parse.
+retrieve strings, ``Match`` objects and small JSON state rows, never
+how to fetch or parse. The ``upcoming_state`` table is a separate
+fixture-scraper state store, deliberately never read by
+:func:`get_cached_match` or the event scraper.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Union
 
 from .models import IllegalScoreError, Match
 
@@ -35,7 +38,16 @@ CREATE TABLE IF NOT EXISTS matches (
 )
 """
 
-_DB_PATH_T = Union[str, Path, None]
+_UPCOMING_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS upcoming_state (
+    key TEXT PRIMARY KEY,
+    fingerprint TEXT,
+    data TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+)
+"""
+
+_DB_PATH_T = str | Path | None
 
 
 def _now_iso() -> str:
@@ -45,7 +57,7 @@ def _now_iso() -> str:
         The current time (timezone-aware, UTC) formatted via
         ``datetime.isoformat()``.
     """
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
 
 def get_connection(db_path: _DB_PATH_T = None) -> sqlite3.Connection:
@@ -53,8 +65,8 @@ def get_connection(db_path: _DB_PATH_T = None) -> sqlite3.Connection:
 
     Creates the parent directory of ``db_path`` if it does not exist,
     opens (or creates) the SQLite database file, and issues
-    ``CREATE TABLE IF NOT EXISTS`` for both the ``pages`` and
-    ``matches`` tables before returning the connection.
+    ``CREATE TABLE IF NOT EXISTS`` for the ``pages``, ``matches`` and
+    ``upcoming_state`` tables before returning the connection.
 
     Args:
         db_path: Path to the SQLite database file. ``None`` (the
@@ -64,9 +76,9 @@ def get_connection(db_path: _DB_PATH_T = None) -> sqlite3.Connection:
             ``str | Path | None``.
 
     Returns:
-        An open ``sqlite3.Connection`` with the ``pages`` and
-        ``matches`` tables guaranteed to exist. The caller is
-        responsible for closing it.
+        An open ``sqlite3.Connection`` with the ``pages``,
+        ``matches`` and ``upcoming_state`` tables guaranteed to exist.
+        The caller is responsible for closing it.
 
     Raises:
         sqlite3.OperationalError: If the database file cannot be
@@ -81,11 +93,14 @@ def get_connection(db_path: _DB_PATH_T = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path))
     conn.execute(_PAGES_SCHEMA)
     conn.execute(_MATCHES_SCHEMA)
+    conn.execute(_UPCOMING_STATE_SCHEMA)
     conn.commit()
     return conn
 
 
-def get_cached_page(url: str, db_path: _DB_PATH_T = None) -> Optional[str]:
+def get_cached_page(
+    url: str, db_path: _DB_PATH_T = None
+) -> str | None:
     """Look up the raw HTML previously cached for a URL.
 
     Opens its own connection (via :func:`get_connection`) and closes
@@ -151,7 +166,9 @@ def set_cached_page(url: str, html: str, db_path: _DB_PATH_T = None) -> None:
         conn.close()
 
 
-def get_cached_match(match_id: str, db_path: _DB_PATH_T = None) -> Optional[Match]:
+def get_cached_match(
+    match_id: str, db_path: _DB_PATH_T = None
+) -> Match | None:
     """Look up a previously cached, parsed match by its id.
 
     A corrupt cached row (unparseable JSON, JSON that fails to
@@ -290,7 +307,129 @@ def list_cached_match_ids(db_path: _DB_PATH_T = None) -> list[str]:
     return [row[0] for row in rows]
 
 
-def is_stale(timestamp: Optional[Union[datetime, str]], ttl_seconds: Optional[int]) -> bool:
+def get_upcoming_state(
+    keys: Sequence[str] | None = None,
+    *,
+    db_path: _DB_PATH_T = None,
+) -> dict[str, dict]:
+    """Read fixture-scraper incremental state rows by key (P42 D14).
+
+    The ``upcoming_state`` table is the fixture scraper's private
+    ``match:<id>`` / ``listing:<url>`` state store. It is never read by
+    :func:`get_cached_match` or the completed-match scraper, so an
+    upcoming page stored here can never poison a completed match.
+
+    Args:
+        keys: The state keys to read, or ``None`` (the default) to
+            return every row in the table.
+        db_path: Path to the SQLite database file, forwarded to
+            :func:`get_connection`. ``None`` uses the default path.
+
+    Returns:
+        A ``key -> row`` mapping where each row has ``fingerprint``
+        (``str | None``), ``data`` (the decoded JSON value) and
+        ``fetched_at`` (``str``). A row whose stored JSON is corrupt is
+        treated as missing (omitted), so the caller re-fetches.
+
+    Raises:
+        sqlite3.OperationalError: If the database cannot be opened or
+            queried.
+        OSError: If the database's parent directory cannot be created
+            (propagated from :func:`get_connection`).
+    """
+    conn = get_connection(db_path)
+    try:
+        if keys is None:
+            raw_rows = conn.execute(
+                "SELECT key, fingerprint, data, fetched_at "
+                "FROM upcoming_state"
+            ).fetchall()
+        else:
+            key_list = list(keys)
+            if not key_list:
+                return {}
+            placeholders = ",".join("?" for _ in key_list)
+            raw_rows = conn.execute(
+                "SELECT key, fingerprint, data, fetched_at "
+                f"FROM upcoming_state WHERE key IN ({placeholders})",
+                key_list,
+            ).fetchall()
+    finally:
+        conn.close()
+    state: dict[str, dict] = {}
+    for key, fingerprint, data_text, fetched_at in raw_rows:
+        try:
+            data = json.loads(data_text)
+        except (TypeError, ValueError):
+            continue
+        state[key] = {
+            "fingerprint": fingerprint,
+            "data": data,
+            "fetched_at": fetched_at,
+        }
+    return state
+
+
+def set_upcoming_state(
+    rows: Mapping[str, dict],
+    *,
+    db_path: _DB_PATH_T = None,
+) -> None:
+    """Upsert fixture-scraper incremental state rows in one transaction.
+
+    Every row in ``rows`` is written (``INSERT ... ON CONFLICT(key) DO
+    UPDATE``) and committed together, so a failed run cannot leave a
+    half-updated state table behind.
+
+    Args:
+        rows: A ``key -> row`` mapping where each row is a dict with an
+            optional ``fingerprint`` (``str | None``), a required
+            JSON-serializable ``data`` value and a required
+            ``fetched_at`` naive-UTC string.
+        db_path: Path to the SQLite database file, forwarded to
+            :func:`get_connection`. ``None`` uses the default path.
+
+    Returns:
+        None.
+
+    Raises:
+        KeyError: If a row is missing ``data`` or ``fetched_at``.
+        TypeError: If a row's ``data`` is not JSON-serializable
+            (propagated from ``json.dumps``).
+        sqlite3.OperationalError: If the database cannot be opened or
+            written to.
+        OSError: If the database's parent directory cannot be created
+            (propagated from :func:`get_connection`).
+    """
+    conn = get_connection(db_path)
+    try:
+        for key, row in rows.items():
+            conn.execute(
+                "INSERT INTO upcoming_state "
+                "(key, fingerprint, data, fetched_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "fingerprint = excluded.fingerprint, "
+                "data = excluded.data, "
+                "fetched_at = excluded.fetched_at",
+                (
+                    key,
+                    row.get("fingerprint"),
+                    json.dumps(row["data"], sort_keys=True),
+                    row["fetched_at"],
+                ),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def is_stale(
+    timestamp: datetime | str | None, ttl_seconds: int | None
+) -> bool:
     """Check whether a cached timestamp is older than a TTL.
 
     - ``ttl_seconds is None`` -> never stale (no expiry configured).
@@ -329,6 +468,8 @@ def is_stale(timestamp: Optional[Union[datetime, str]], ttl_seconds: Optional[in
             f"timestamp must be datetime or ISO-8601 str, got {type(timestamp).__name__}"
         )
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    age_seconds = (datetime.now(timezone.utc) - ts).total_seconds()
+        ts = ts.replace(tzinfo=timezone.utc)  # noqa: UP017
+    age_seconds = (
+        datetime.now(timezone.utc) - ts  # noqa: UP017
+    ).total_seconds()
     return age_seconds > ttl_seconds

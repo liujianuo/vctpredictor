@@ -262,7 +262,9 @@ def test_list_cached_match_ids_after_overwrite_no_duplicate(tmp_path):
 
 def test_is_stale_no_ttl_never_stale():
     assert cache.is_stale(None, None) is False
-    assert cache.is_stale(datetime.now(timezone.utc), None) is False
+    assert cache.is_stale(
+        datetime.now(timezone.utc), None  # noqa: UP017
+    ) is False
 
 
 def test_is_stale_missing_timestamp_is_stale():
@@ -270,17 +272,130 @@ def test_is_stale_missing_timestamp_is_stale():
 
 
 def test_is_stale_fresh_within_ttl():
-    assert cache.is_stale(datetime.now(timezone.utc), 60) is False
-    assert cache.is_stale(datetime.now(timezone.utc).isoformat(), 60) is False
+    now = datetime.now(timezone.utc)  # noqa: UP017
+    assert cache.is_stale(now, 60) is False
+    assert cache.is_stale(now.isoformat(), 60) is False
 
 
 def test_is_stale_past_ttl():
-    old = datetime.now(timezone.utc) - timedelta(seconds=120)
+    old = (
+        datetime.now(timezone.utc)  # noqa: UP017
+        - timedelta(seconds=120)
+    )
     assert cache.is_stale(old, 60) is True
     assert cache.is_stale(old.isoformat(), 60) is True
 
 
 def test_is_stale_naive_timestamp_assumed_utc():
     # A naive timestamp in the past still counts as stale.
-    naive = datetime.utcnow() - timedelta(seconds=120)
+    naive = (
+        datetime.now(timezone.utc).replace(tzinfo=None)  # noqa: UP017
+        - timedelta(seconds=120)
+    )
     assert cache.is_stale(naive, 60) is True
+
+
+# P42 D14: upcoming_state table and accessors.
+def test_get_connection_creates_upcoming_state_table(tmp_path):
+    db = tmp_path / "c.sqlite3"
+    conn = cache.get_connection(db)
+    try:
+        tables = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+    finally:
+        conn.close()
+    assert {"pages", "matches", "upcoming_state"} <= tables
+
+
+def test_upcoming_state_round_trip_and_keys_filter(tmp_path):
+    db = tmp_path / "c.sqlite3"
+    cache.set_upcoming_state(
+        {
+            "match:1": {
+                "fingerprint": "abc",
+                "data": {"match_id": "1", "best_of": "Bo3"},
+                "fetched_at": "2027-01-11T03:00:00",
+            },
+            "listing:https://x": {
+                "fingerprint": None,
+                "data": {"item_count": 0},
+                "fetched_at": "2027-01-11T03:00:00",
+            },
+        },
+        db_path=db,
+    )
+    all_rows = cache.get_upcoming_state(db_path=db)
+    assert set(all_rows) == {"match:1", "listing:https://x"}
+    assert all_rows["match:1"] == {
+        "fingerprint": "abc",
+        "data": {"match_id": "1", "best_of": "Bo3"},
+        "fetched_at": "2027-01-11T03:00:00",
+    }
+    assert all_rows["listing:https://x"]["fingerprint"] is None
+    only = cache.get_upcoming_state(["match:1"], db_path=db)
+    assert set(only) == {"match:1"}
+    assert cache.get_upcoming_state([], db_path=db) == {}
+    assert cache.get_upcoming_state(["missing"], db_path=db) == {}
+
+
+def test_upcoming_state_overwrite_updates_row(tmp_path):
+    db = tmp_path / "c.sqlite3"
+    cache.set_upcoming_state(
+        {
+            "match:1": {
+                "fingerprint": "old",
+                "data": "not_upcoming",
+                "fetched_at": "2027-01-11T03:00:00",
+            }
+        },
+        db_path=db,
+    )
+    cache.set_upcoming_state(
+        {
+            "match:1": {
+                "fingerprint": "new",
+                "data": {"match_id": "1"},
+                "fetched_at": "2027-01-11T04:00:00",
+            }
+        },
+        db_path=db,
+    )
+    row = cache.get_upcoming_state(["match:1"], db_path=db)["match:1"]
+    assert row["fingerprint"] == "new"
+    assert row["data"] == {"match_id": "1"}
+    assert row["fetched_at"] == "2027-01-11T04:00:00"
+
+
+def test_upcoming_state_corrupt_data_row_treated_as_missing(tmp_path):
+    db = tmp_path / "c.sqlite3"
+    conn = cache.get_connection(db)
+    try:
+        conn.execute(
+            "INSERT INTO upcoming_state "
+            "(key, fingerprint, data, fetched_at) VALUES (?, ?, ?, ?)",
+            ("match:1", None, "{not json", "2027-01-11T03:00:00"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    assert cache.get_upcoming_state(db_path=db) == {}
+
+
+def test_upcoming_state_does_not_leak_into_match_cache(tmp_path):
+    # The fixture-scraper state table is never read by get_cached_match.
+    db = tmp_path / "c.sqlite3"
+    cache.set_upcoming_state(
+        {
+            "match:1": {
+                "fingerprint": "f",
+                "data": make_match("1").to_dict(),
+                "fetched_at": "2027-01-11T03:00:00",
+            }
+        },
+        db_path=db,
+    )
+    assert cache.get_cached_match("1", db_path=db) is None
