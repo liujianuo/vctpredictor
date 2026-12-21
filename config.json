@@ -1,6 +1,6 @@
 {
   "region": "emea",
-  "active_era": "2026-abyss",
+  "active_era": "2027-kickoff-pearl",
   "eras": [
     {
       "name": "2024-s1",
@@ -131,7 +131,7 @@
     {
       "name": "2026-abyss",
       "start": "2026-08-17",
-      "end": null,
+      "end": "2027-01-01",
       "map_pool": [
         "Abyss",
         "Ascent",
@@ -140,6 +140,20 @@
         "Split",
         "Summit",
         "Sunset"
+      ]
+    },
+    {
+      "name": "2027-kickoff-pearl",
+      "start": "2027-01-01",
+      "end": null,
+      "map_pool": [
+        "Abyss",
+        "Ascent",
+        "Haven",
+        "Lotus",
+        "Pearl",
+        "Split",
+        "Summit"
       ]
     }
   ],

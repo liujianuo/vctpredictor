@@ -16,7 +16,16 @@ from utils.config import Config, ConfigError, Era, load_config, normalize_map_na
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REAL_CONFIG = REPO_ROOT / "config.json"
 
-EXPECTED_ACTIVE_POOL = ("Abyss", "Ascent", "Haven", "Lotus", "Split", "Summit", "Sunset")
+# The retired 2026-abyss pool (Sunset in, Pearl out), used by the tmp
+# base_config_data() eras and every historical assertion.
+ABYSS_ERA_POOL = (
+    "Abyss", "Ascent", "Haven", "Lotus", "Split", "Summit", "Sunset"
+)
+
+# The pool live from 2027-01-01 (M53): Pearl replaces Sunset.
+EXPECTED_ACTIVE_POOL = (
+    "Abyss", "Ascent", "Haven", "Lotus", "Pearl", "Split", "Summit"
+)
 
 
 # --------------------------------------------------------------------------
@@ -40,7 +49,7 @@ def base_config_data():
                 "name": "2026-abyss",
                 "start": "2026-07-15",
                 "end": None,
-                "map_pool": ["Abyss", "Ascent", "Haven", "Lotus", "Split", "Summit", "Sunset"],
+                "map_pool": list(ABYSS_ERA_POOL),
             },
         ],
         "event_urls": [
@@ -63,7 +72,7 @@ def write_json(tmp_path, data, filename="config.json"):
 def test_real_config_loads():
     cfg = load_config()
     assert cfg.region == "emea"
-    assert cfg.active_era.name == "2026-abyss"
+    assert cfg.active_era.name == "2027-kickoff-pearl"
     assert cfg.active_era.map_pool == EXPECTED_ACTIVE_POOL
     assert len(cfg.event_urls) == 2
     assert all(u.startswith("https://www.vlr.gg/event/") for u in cfg.event_urls)
@@ -72,7 +81,7 @@ def test_real_config_loads():
 def test_module_level_active_matches_real_config():
     assert config.ACTIVE.region == "emea"
     assert config.ACTIVE.active_era.map_pool == EXPECTED_ACTIVE_POOL
-    assert config.ACTIVE.active_era.name == "2026-abyss"
+    assert config.ACTIVE.active_era.name == "2027-kickoff-pearl"
 
 
 def test_active_is_lazy_and_cached(monkeypatch):
@@ -95,14 +104,14 @@ def test_active_is_lazy_and_cached(monkeypatch):
     assert len(calls) == 1
 
 
-def test_real_config_has_ten_eras_and_rotation():
+def test_real_config_has_eleven_eras_and_rotation():
     # The 2024-2026 window straddles real pool rotations; each era must
     # exist so every match date resolves to its pool. The five
     # pre-2026 eras come from veto evidence (M43c2), 2026-s1-pre from
     # M47.1a Masters Santiago evidence, and the four 2026 Stage eras are
     # otherwise unchanged.
     cfg = load_config()
-    assert len(cfg.eras) == 10
+    assert len(cfg.eras) == 11
     pools = {e.name: e.map_pool for e in cfg.eras}
     assert pools["2024-s1"] == (
         "Ascent", "Bind", "Breeze", "Icebox", "Lotus", "Split", "Sunset"
@@ -131,7 +140,11 @@ def test_real_config_has_ten_eras_and_rotation():
     assert pools["2026-s2-breeze"] == (
         "Ascent", "Breeze", "Haven", "Lotus", "Split", "Summit", "Sunset"
     )
-    assert pools["2026-abyss"] == EXPECTED_ACTIVE_POOL
+    assert pools["2026-abyss"] == ABYSS_ERA_POOL
+    assert pools["2027-kickoff-pearl"] == EXPECTED_ACTIVE_POOL
+    by_name = {e.name: e for e in cfg.eras}
+    assert by_name["2026-abyss"].end == date(2027, 1, 1)
+    assert by_name["2027-kickoff-pearl"].end is None
 
 
 # --------------------------------------------------------------------------
@@ -152,12 +165,29 @@ def test_normalize_map_name_case_and_whitespace():
 # --------------------------------------------------------------------------
 
 
-def test_is_active_map():
+def test_is_active_map(monkeypatch):
     cfg = load_config()
+
+    class FakeDate(date):
+        _today = None
+
+        @classmethod
+        def today(cls):
+            return cls._today
+
+    monkeypatch.setattr(config, "date", FakeDate)
+
+    FakeDate._today = FakeDate(2026, 12, 31)  # last day of 2026-abyss
     assert cfg.is_active_map("Breeze") is False
     assert cfg.is_active_map("abyss") is True
     assert cfg.is_active_map("ABYSS") is True
     assert cfg.is_active_map(" sunset ") is True
+    assert cfg.is_active_map("Pearl") is False
+
+    FakeDate._today = FakeDate(2027, 1, 1)  # 2027-kickoff-pearl
+    assert cfg.is_active_map("Pearl") is True
+    assert cfg.is_active_map("Sunset") is False
+    assert cfg.is_active_map("Breeze") is False
 
 
 def test_contains_map_normalises():
@@ -182,6 +212,23 @@ def test_era_as_of_inside_window():
     assert cfg.era_as_of(date(2026, 8, 17)).name == "2026-abyss"
     assert cfg.era_as_of(date(2026, 8, 23)).name == "2026-abyss"
     assert cfg.era_as_of(date(2026, 12, 31)).name == "2026-abyss"
+    assert cfg.era_as_of(date(2027, 1, 1)).name == "2027-kickoff-pearl"
+    assert cfg.era_as_of(date(2027, 1, 11)).name == "2027-kickoff-pearl"
+
+
+def test_era_as_of_2027_kickoff_swaps_pearl_for_sunset():
+    # M53: the 2027 Kickoff pool brings Pearl in and drops Sunset.
+    cfg = load_config()
+    new = cfg.era_as_of(date(2027, 1, 11))
+    old = cfg.era_as_of(date(2026, 12, 31))
+    assert new.contains_map("Pearl") is True
+    assert new.contains_map("Sunset") is False
+    assert old.contains_map("Sunset") is True
+    assert old.contains_map("Pearl") is False
+    removed = set(old.map_pool) - set(new.map_pool)
+    added = set(new.map_pool) - set(old.map_pool)
+    assert removed == {"Sunset"}
+    assert added == {"Pearl"}
 
 
 def test_era_as_of_raises_outside_window():
@@ -585,7 +632,7 @@ def test_valid_temp_config_loads(tmp_path):
     cfg = load_config(write_json(tmp_path, base_config_data()))
     assert cfg.region == "emea"
     assert cfg.active_era.name == "2026-abyss"
-    assert cfg.active_era.map_pool == EXPECTED_ACTIVE_POOL
+    assert cfg.active_era.map_pool == ABYSS_ERA_POOL
     assert cfg.eras[0].name == "2026-s1"
 
 
@@ -650,6 +697,11 @@ def test_era_as_of_aware_datetime_uses_utc_date():
     # 02:30 CEST Aug 17 == 00:30 UTC Aug 17 -> Abyss pool.
     early_local = datetime(2026, 8, 17, 2, 30, tzinfo=timezone(timedelta(hours=2)))
     assert cfg.era_as_of(early_local).name == "2026-abyss"
+    # 00:30 at UTC+2 on 2027-01-01 == 22:30 UTC on 2026-12-31 -> old era.
+    new_year_local = datetime(
+        2027, 1, 1, 0, 30, tzinfo=timezone(timedelta(hours=2))
+    )
+    assert cfg.era_as_of(new_year_local).name == "2026-abyss"
 
 
 def test_era_as_of_empty_eras_raises_configerror():
