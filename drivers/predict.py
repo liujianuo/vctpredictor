@@ -479,8 +479,9 @@ M39.4 fold of the exact top-veto listing into ``predict()``.**
   persists across calls (D6 idempotence is unchanged), and outside a
   scope the builders behave exactly as before.
 
-**P35b — model-form serving path (task 117).** The Stage-2 map model
-is still :data:`drivers.evaluate.MODEL_REGISTRY`'s
+**P35b — model-form serving path (task 117) and M52 intervals.** The
+Stage-2 map model is still
+:data:`drivers.evaluate.MODEL_REGISTRY`'s
 ``"ordinal_logit_temperature"`` factory (D3), so this module's
 ``predict()`` signature, result dataclasses, field order and per-map
 vector order are unchanged. The factory itself reads the optional
@@ -489,11 +490,17 @@ serves the extended region feature set recorded in the sidecar
 (``models._shared.build_region_feature_vector``) and routes cross-region
 rows through ``models.temperature_scaling.select_temperature``; when
 absent (every v1 artifact) the historical 13-feature path is untouched.
-Because the persisted bootstrap replicates are 13-feature raw ordinal
-models and would be inconsistent with an extended point model,
-``make_predictor`` raises ``ValueError`` when a ``model_form.json``
-sidecar is present **and** the resolved ``bootstrap_models`` is
-non-empty (a guard that never fires for v1).
+Since M52 a model-form version auto-loads
+``model_form_bootstrap_replicates.json`` when present, enforcing a
+base-file fingerprint staleness rule: absent logs INFO and gives no
+intervals, a mismatching fingerprint logs a WARNING naming
+``train_bootstrap_replicates.py`` and gives no intervals without
+raising, and a malformed file raises ``ValueError``. Explicit
+``bootstrap_models`` sequences are accepted on a model-form version
+(each goes through the model-form replicate path; a feature-name
+mismatch raises ``ValueError``). The v1 13-feature replicate path is
+unchanged, and a model-form version ignores
+``ordinal_bootstrap_replicates.json``.
 
 **Probability order.** Every per-map 4-vector and every interval band
 in this module is in :data:`models._shared.OUTCOME_LABELS` order —
@@ -510,15 +517,18 @@ B's).
 ``materialize.py`` and the four training drivers have been run). A
 missing artifact raises ``FileNotFoundError`` unchanged — the standard
 "run the prerequisite first" signal. Since M39.3, the *optional*
-``ordinal_bootstrap_replicates.json`` (produced by
+``ordinal_bootstrap_replicates.json`` (v1, produced by
 ``drivers/train_bootstrap_replicates.py``) is additionally auto-loaded
 by default (D10) when present — the one **soft**-missing input in this
 module: its absence is silently treated as "no replicate models"
 (``None`` closed over, ``interval_* = None``), while its presence is
 enforced against the base model's thresholds by the D10 staleness
-guard. ``bootstrap_models`` (D4), when explicitly supplied, are
-caller-supplied already-fitted raw ordinal replicates; they are never
-fitted or persisted here.
+guard. A model-form version (M52) instead auto-loads the optional
+``model_form_bootstrap_replicates.json`` with the fingerprint-based
+soft-staleness rule described above and ignores
+``ordinal_bootstrap_replicates.json``. ``bootstrap_models`` (D4), when
+explicitly supplied, are caller-supplied already-fitted replicates; they
+are never fitted or persisted here.
 
 Exit codes (CLI):
 
@@ -553,6 +563,7 @@ from models import (
     conditional_logit_pick,
     greedy_veto_simulator,
     ordinal_logit,
+    temperature_scaling,
 )
 from models.greedy_veto_simulator import SimulatedVetoAction
 from models.ordinal_logit import OrdinalLogitModel
@@ -1281,6 +1292,110 @@ def _veto_sensitivity_from_prediction(
     )
 
 
+def _replicate_rows_fn_for_models(
+    output_dir: Path,
+    version: str,
+    form_artifact: dict | None,
+    bootstrap_models: Sequence[OrdinalLogitModel] | None,
+    player_map_stats_df: pd.DataFrame,
+):
+    """Build the closed-over per-map replicate rows callable.
+
+    Returns ``None`` when no replicate models are in effect. For a v1
+    version (``form_artifact is None``) the callable loops
+    :func:`models.ordinal_logit.make_model_fn` per replicate exactly as
+    the historical comprehension did, so output is byte-identical. For
+    a model-form version it loads the base temperature artifact and
+    delegates to :func:`drivers.evaluate.model_form_replicate_rows_fn`,
+    which validates every replicate's feature names against the
+    sidecar and computes the shared region feature vector once per
+    call.
+
+    Args:
+        output_dir: The parent directory the version subdirectory
+            lives under.
+        version: The dataset version subdirectory name.
+        form_artifact: The validated ``model_form.json`` dict, or
+            ``None`` for a v1 version.
+        bootstrap_models: The resolved replicate models, or ``None``/
+            empty for no intervals.
+        player_map_stats_df: The loaded ``player_map_stats`` table.
+
+    Returns:
+        ``None`` or a 6-argument callable
+        ``(team_a, team_b, map_name, as_of_date, matches_df, maps_df)
+        -> list[tuple[float, float, float, float]]``.
+
+    Raises:
+        ValueError: If a model-form replicate's feature names do not
+            match the sidecar (propagated from
+            :func:`drivers.evaluate.model_form_replicate_rows_fn`).
+        FileNotFoundError: If the model-form temperature artifact is
+            missing.
+        KeyError / ValueError: If the temperature artifact is malformed
+            (propagated from :func:`models.temperature_scaling
+            .from_dict`).
+    """
+    if bootstrap_models is None:
+        models: tuple[OrdinalLogitModel, ...] = ()
+    else:
+        models = tuple(bootstrap_models)
+    if not models:
+        return None
+    if form_artifact is not None:
+        temp_path = (
+            output_dir / version / "temperature_scaling_model.json"
+        )
+        with open(temp_path, encoding="utf-8") as handle:
+            temp_model = temperature_scaling.from_dict(json.load(handle))
+        return evaluate.model_form_replicate_rows_fn(
+            models, temp_model, player_map_stats_df, form_artifact
+        )
+
+    def replicate_rows_fn(
+        team_a: str,
+        team_b: str,
+        map_name: str,
+        as_of_date: str,
+        matches_df: pd.DataFrame,
+        maps_df: pd.DataFrame,
+    ) -> list[tuple[float, float, float, float]]:
+        """Predict one raw-ordinal four-way vector per v1 replicate.
+
+        Args:
+            team_a: The queried team A's identity feature key.
+            team_b: The queried team B's identity feature key.
+            map_name: The map to predict for.
+            as_of_date: The as-of cutoff.
+            matches_df: The full materialised ``matches`` table.
+            maps_df: The full materialised ``maps`` table.
+
+        Returns:
+            One four-way tuple per replicate model in input order.
+
+        Raises:
+            ValueError: Propagated from
+                :func:`models.ordinal_logit.make_model_fn`'s closure.
+        """
+        return [
+            tuple(
+                ordinal_logit.make_model_fn(
+                    bootstrap_model, player_map_stats_df
+                )(
+                    team_a,
+                    team_b,
+                    map_name,
+                    as_of_date,
+                    matches_df,
+                    maps_df,
+                )
+            )
+            for bootstrap_model in models
+        ]
+
+    return replicate_rows_fn
+
+
 def make_predictor(
     output_dir,
     version: str,
@@ -1334,21 +1449,27 @@ def make_predictor(
         bootstrap_models: The replicate models the per-map epistemic
             intervals are computed over (D4). The **signature default
             is ``None`` and does not change** (M39.3/D10), but ``None``
-            now means "auto-load the persisted
-            ``<output_dir>/<version>/ordinal_bootstrap_replicates.json``
-            artifact": if that file exists, its ``"replicates"``
-            entries are deserialized via
-            ``models.ordinal_logit.from_dict`` and used exactly as if
-            the caller had passed the resulting list explicitly; if it
-            does not exist, ``None`` is closed over and every
+            now means "auto-load the persisted replicate artifact": on
+            v1 that is
+            ``<output_dir>/<version>/ordinal_bootstrap_replicates.json``,
+            whose ``"replicates"`` entries are deserialized via
+            ``models.ordinal_logit.from_dict``; on a model-form
+            version it is ``model_form_bootstrap_replicates.json``
+            with a fingerprint staleness rule (absent: INFO, no
+            intervals; stale: WARNING naming
+            ``train_bootstrap_replicates.py``, no intervals, never
+            raise; malformed: ``ValueError``). If the file is absent,
+            ``None`` is closed over and every
             ``per_map[i].interval_*`` is ``None`` (the roadmap's soft
             missing-artifact case — never a ``FileNotFoundError``).
             An explicit empty sequence ``()`` **still means "no
             interval"** — it skips the auto-load entirely and must
             not be conflated with ``None``. An explicit non-empty
             sequence still overrides — the auto-load runs only when
-            ``bootstrap_models is None``. Replicate models are
-            consumed, never fitted or persisted here.
+            ``bootstrap_models is None`` — and on a model-form version
+            each model goes through the model-form replicate path
+            (feature-name mismatches raise ``ValueError``). Replicate
+            models are consumed, never fitted or persisted here.
 
     Returns:
         The ``predict(team_a, team_b, best_of, map_pool, as_of_date,
@@ -1375,11 +1496,14 @@ def make_predictor(
         ValueError: If ``ci_level`` is not in ``(0, 1)``; if the
             temperature-scaling artifact was calibrated against a
             different base ordinal artifact (the staleness guard in
-            the registry factory); if a ``model_form.json`` sidecar is
-            present together with a non-empty resolved
-            ``bootstrap_models`` (bootstrap replicate intervals are
-            not supported for a model-form artifact); or if any
-            artifact dict is malformed (propagated from the
+            the registry factory); if a model-form replicates artifact
+            is malformed (bad JSON/schema/keys or feature-name
+            mismatch, propagated from
+            :func:`drivers.evaluate.load_model_form_replicates`); if an
+            explicit model-form replicate sequence carries mismatched
+            feature names (propagated from
+            :func:`drivers.evaluate.model_form_replicate_rows_fn`); or
+            if any artifact dict is malformed (propagated from the
             ``from_dict`` calls).
         KeyError: If any artifact dict lacks a required key (propagated
             from the ``from_dict`` calls).
@@ -1431,69 +1555,93 @@ def make_predictor(
         "pick": conditional_logit_pick.make_veto_step_predictor_fn(pick_model),
     }
 
-    # M39.3 (D10): the auto-load default. bootstrap_models=None (the
-    # parameter default, unchanged) now means "attempt to load the
-    # persisted per-map replicate artifact produced by
-    # drivers/train_bootstrap_replicates.py"; an explicit empty
-    # sequence () remains the documented "no interval" escape hatch
-    # and an explicit non-empty sequence still overrides — auto-load
-    # runs only when bootstrap_models is None, never for () or a
-    # caller-supplied sequence. A missing artifact is the roadmap's
-    # *soft* case: None stays closed over (interval_* = None), never
-    # a FileNotFoundError.
+    form_artifact = evaluate.load_model_form_artifact(
+        output_dir, version
+    )
+    # M39.3 (D10) and M52: the auto-load default. bootstrap_models=None
+    # means "attempt to load the persisted replicate artifact"; an
+    # explicit empty sequence () remains the documented "no interval"
+    # escape hatch and an explicit non-empty sequence still overrides —
+    # auto-load runs only when bootstrap_models is None, never for ()
+    # or a caller-supplied sequence. A missing artifact is the
+    # roadmap's *soft* case: None stays closed over (interval_* =
+    # None), never a FileNotFoundError. On a model-form version the
+    # artifact is model_form_bootstrap_replicates.json, with a
+    # fingerprint staleness rule: absent -> INFO + no intervals; stale
+    # -> WARNING + no intervals + never raise; malformed -> ValueError.
     if bootstrap_models is None:
-        replicate_artifact_path = (
-            output_dir / version / "ordinal_bootstrap_replicates.json"
-        )
-        if replicate_artifact_path.exists():
-            replicate_artifact = json.loads(
-                replicate_artifact_path.read_text(encoding="utf-8")
+        if form_artifact is not None:
+            load_result = evaluate.load_model_form_replicates(
+                output_dir, version
             )
-            # D10's staleness guard, mirroring decision E's
-            # temperature/base-model guard exactly: the artifact's
-            # base_ordinal_thresholds provenance copy must
-            # np.allclose-match the base ordinal model actually on
-            # disk, or the persisted replicates were fit against a
-            # different base model and are silently stale. The base
-            # model is deliberately loaded afresh here (a small,
-            # redundant-but-necessary third direct load of the same
-            # artifact — the registry factory's internally-loaded copy
-            # is not exposed to this scope; and since that factory
-            # already loaded it successfully above, this load cannot
-            # fail with a missing-file error on this path).
-            base_model_path = (
-                output_dir / version / "ordinal_logit_model.json"
+            if load_result.status == "absent":
+                logger.info(
+                    "no model-form bootstrap replicates for %s/%s; "
+                    "intervals off",
+                    output_dir,
+                    version,
+                )
+            elif load_result.status == "stale":
+                logger.warning(
+                    "model-form bootstrap replicates for %s/%s are "
+                    "stale (base_fingerprint mismatch); intervals off. "
+                    "Re-run drivers/train_bootstrap_replicates.py",
+                    output_dir,
+                    version,
+                )
+            else:
+                bootstrap_models = list(load_result.replicates)
+        else:
+            replicate_artifact_path = (
+                output_dir
+                / version
+                / "ordinal_bootstrap_replicates.json"
             )
-            with open(base_model_path, encoding="utf-8") as handle:
-                base_ordinal_model = ordinal_logit.from_dict(
-                    json.load(handle)
+            if replicate_artifact_path.exists():
+                replicate_artifact = json.loads(
+                    replicate_artifact_path.read_text(encoding="utf-8")
                 )
-            if not np.allclose(
-                replicate_artifact["base_ordinal_thresholds"],
-                base_ordinal_model.thresholds,
-            ):
-                raise ValueError(
-                    "ordinal_bootstrap_replicates.json was fit against "
-                    "a different ordinal_logit_model.json; re-run "
-                    "train_bootstrap_replicates.py"
+                # D10's staleness guard, mirroring decision E's
+                # temperature/base-model guard exactly: the artifact's
+                # base_ordinal_thresholds provenance copy must
+                # np.allclose-match the base ordinal model actually on
+                # disk, or the persisted replicates were fit against a
+                # different base model and are silently stale. The base
+                # model is deliberately loaded afresh here (a small,
+                # redundant-but-necessary third direct load of the same
+                # artifact — the registry factory's internally-loaded
+                # copy is not exposed to this scope; and since that
+                # factory already loaded it successfully above, this
+                # load cannot fail with a missing-file error on this
+                # path).
+                base_model_path = (
+                    output_dir / version / "ordinal_logit_model.json"
                 )
-            bootstrap_models = [
-                ordinal_logit.from_dict(entry)
-                for entry in replicate_artifact["replicates"]
-            ]
+                with open(base_model_path, encoding="utf-8") as handle:
+                    base_ordinal_model = ordinal_logit.from_dict(
+                        json.load(handle)
+                    )
+                if not np.allclose(
+                    replicate_artifact["base_ordinal_thresholds"],
+                    base_ordinal_model.thresholds,
+                ):
+                    raise ValueError(
+                        "ordinal_bootstrap_replicates.json was fit "
+                        "against a different ordinal_logit_model.json; "
+                        "re-run train_bootstrap_replicates.py"
+                    )
+                bootstrap_models = [
+                    ordinal_logit.from_dict(entry)
+                    for entry in replicate_artifact["replicates"]
+                ]
 
-    # P35b (D9): the persisted bootstrap replicates are 13-feature raw
-    # ordinal models and would be inconsistent with an extended
-    # model-form point model, so reject any non-empty resolved
-    # bootstrap_models when a model_form.json sidecar is present. This
-    # guard never fires for v1 (no sidecar).
-    if bootstrap_models and (
-        evaluate.load_model_form_artifact(output_dir, version) is not None
-    ):
-        raise ValueError(
-            "bootstrap replicate intervals are not supported for a "
-            "model-form artifact (model_form.json present)"
-        )
+    replicate_rows_fn = _replicate_rows_fn_for_models(
+        output_dir,
+        version,
+        form_artifact,
+        bootstrap_models,
+        player_map_stats_df,
+    )
 
     def _predict_impl(
         team_a: str,
@@ -1635,26 +1783,18 @@ def make_predictor(
                     maps_df,
                 )
             )
-            if bootstrap_models:
-                # D4: the interval is over the raw ordinal replicates'
-                # four-way predictions (M36's definition), while the
-                # point estimate above is temperature-scaled (D3) —
-                # the same asymmetry M36 records; kept and stated here.
-                replicate_rows = [
-                    tuple(
-                        ordinal_logit.make_model_fn(
-                            bootstrap_model, player_map_stats_df
-                        )(
-                            team_a,
-                            team_b,
-                            map_name,
-                            as_of_date,
-                            call_matches_df,
-                            maps_df,
-                        )
-                    )
-                    for bootstrap_model in bootstrap_models
-                ]
+            if replicate_rows_fn is not None:
+                # D4/M52: the replicate rows come from the closed-over
+                # callable (v1 raw ordinal replicates or the model-form
+                # shared-temperature batched builder).
+                replicate_rows = replicate_rows_fn(
+                    team_a,
+                    team_b,
+                    map_name,
+                    as_of_date,
+                    call_matches_df,
+                    maps_df,
+                )
                 bands = bootstrap_intervals.replicate_matrix_intervals(
                     replicate_rows, ci_level=ci_level
                 )
@@ -1752,7 +1892,7 @@ def make_predictor(
             best_of_int,
             outcome_order,
             ci_level,
-            bootstrap_models,
+            replicate_rows_fn,
         )
 
         return PredictionResult(
@@ -1994,7 +2134,7 @@ def _build_ranked_veto_entries(
     best_of_int: int,
     outcome_order: tuple[tuple[int, int], ...],
     ci_level: float,
-    bootstrap_models: Sequence[OrdinalLogitModel] | None,
+    replicate_rows_fn,
 ) -> tuple[RankedVetoPrediction, ...]:
     """Build one ``RankedVetoPrediction`` per already-ranked veto sequence.
 
@@ -2020,12 +2160,11 @@ def _build_ranked_veto_entries(
     gets a temperature-scaled :class:`PerMapPrediction` from the
     passed ``map_model_fn`` (the same D3 model both factories close
     over) with its ``n_games_backing`` via
-    :func:`_n_games_backing_for_map` and, when ``bootstrap_models``
-    were supplied, the same D4 epistemic interval over the raw
-    ordinal replicate models' four-way predictions (the caller passes
-    its own ``bootstrap_models`` — for ``predict`` that is the
-    auto-load-capable D10 variable, G5; for ``top_vetos`` it is the
-    no-auto-load M39.3 note's ``None``); the ``series`` is the exact
+    :func:`_n_games_backing_for_map` and, when
+    ``replicate_rows_fn`` is not ``None``, the same D4 epistemic
+    interval over its replicate probability rows (the caller resolves
+    the callable — for ``predict`` it reflects the auto-load, G5; for
+    ``top_vetos`` only explicit sequences); the ``series`` is the exact
     M30 conditional recursion (each played map's four-way vector
     collapses to its A-win probability
     ``probabilities[0] + probabilities[1]`` in
@@ -2056,9 +2195,9 @@ def _build_ranked_veto_entries(
         maps_df: The full materialised ``maps`` table the caller
             closed over.
         player_map_stats_df: The full materialised
-            ``player_map_stats`` table the caller closed over (only
-            read when ``bootstrap_models`` is non-empty, via
-            ``ordinal_logit.make_model_fn``).
+            ``player_map_stats`` table the caller closed over (kept for
+            signature stability; the resolved ``replicate_rows_fn``
+            closes over it).
         map_model_fn: The 6-argument temperature-scaled Stage-2 map
             model the caller closed over (D3) — called once per
             played map per sequence for the point probabilities.
@@ -2072,15 +2211,15 @@ def _build_ranked_veto_entries(
         ci_level: The interval level in ``(0, 1)`` for the per-map
             epistemic bands (D4), passed through to
             :func:`evaluation.bootstrap_intervals
-            .replicate_matrix_intervals` when ``bootstrap_models`` is
-            non-empty.
-        bootstrap_models: The replicate models the per-map epistemic
-            intervals are computed over, exactly as the calling
-            closure received them (D4): ``None`` or an empty sequence
-            means ``per_map[i].interval_*`` is ``None``; a non-empty
-            sequence lands the D4 bands. The helper never auto-loads
-            anything itself — whether the caller's variable was
-            auto-loaded (``predict``, D10) or stays ``None``
+            .replicate_matrix_intervals` when ``replicate_rows_fn`` is
+            not ``None``.
+        replicate_rows_fn: The resolved 6-argument callable returning
+            one probability 4-tuple per replicate, or ``None`` when no
+            intervals are in effect: ``None`` means
+            ``per_map[i].interval_*`` is ``None``; otherwise the D4
+            bands are computed from its rows. The helper never
+            auto-loads anything itself — whether the callable reflects
+            an auto-load (``predict``, D10) or only explicit sequences
             (``top_vetos``) is the caller's semantics, passed through
             unchanged.
 
@@ -2132,27 +2271,15 @@ def _build_ranked_veto_entries(
                     maps_df,
                 )
             )
-            if bootstrap_models:
-                # D4: the interval is over the raw ordinal replicates'
-                # four-way predictions while the point estimate above
-                # is temperature-scaled (D3) — the same asymmetry the
-                # greedy per-map path documents; duplicated here as
-                # the shared F6 body always has.
-                replicate_rows = [
-                    tuple(
-                        ordinal_logit.make_model_fn(
-                            bootstrap_model, player_map_stats_df
-                        )(
-                            team_a,
-                            team_b,
-                            map_name,
-                            as_of_date,
-                            matches_df,
-                            maps_df,
-                        )
-                    )
-                    for bootstrap_model in bootstrap_models
-                ]
+            if replicate_rows_fn is not None:
+                replicate_rows = replicate_rows_fn(
+                    team_a,
+                    team_b,
+                    map_name,
+                    as_of_date,
+                    matches_df,
+                    maps_df,
+                )
                 bands = bootstrap_intervals.replicate_matrix_intervals(
                     replicate_rows, ci_level=ci_level
                 )
@@ -2251,17 +2378,18 @@ def make_top_vetos_fn(
         ci_level: The interval level in ``(0, 1)`` for the per-map
             epistemic bands (D4 — default :data:`DEFAULT_CI_LEVEL`);
             validated here at factory time.
-        bootstrap_models: The optional already-fitted raw ordinal
-            bootstrap replicate models (D4) the per-map epistemic
-            intervals are computed over; ``None`` (the default) or an
-            empty sequence means ``per_map[i].interval_*`` is
-            ``None``. Replicate models are consumed, never fitted or
-            persisted here. **M39.3/D10 note:** unlike
+        bootstrap_models: The optional already-fitted replicate models
+            (D4) the per-map epistemic intervals are computed over;
+            ``None`` (the default) or an empty sequence means
+            ``per_map[i].interval_*`` is ``None``. On a model-form
+            version explicit non-empty sequences go through the
+            model-form replicate path (feature-name mismatches raise
+            ``ValueError``). Replicate models are consumed, never fitted
+            or persisted here. **M39.3/D10 note:** unlike
             :func:`make_predictor`, this factory performs **no**
             artifact auto-load — ``bootstrap_models=None`` here still
-            means "no interval" and never reads
-            ``ordinal_bootstrap_replicates.json`` (the D10 auto-load
-            is :func:`make_predictor`-only).
+            means "no interval" and never reads the replicates
+            artifact (the auto-load is :func:`make_predictor`-only).
 
     Returns:
         The 6-argument ``top_vetos(team_a, team_b, best_of, map_pool,
@@ -2309,6 +2437,16 @@ def make_top_vetos_fn(
     # point probabilities of every enumerated veto's played maps.
     map_model_fn = evaluate.MODEL_REGISTRY[_TEMPERATURE_MAP_MODEL_KEY](
         output_dir, version
+    )
+    form_artifact = evaluate.load_model_form_artifact(
+        output_dir, version
+    )
+    replicate_rows_fn = _replicate_rows_fn_for_models(
+        output_dir,
+        version,
+        form_artifact,
+        bootstrap_models,
+        player_map_stats_df,
     )
 
     # The fitted Stage-1 predictors the exact enumeration consumes per
@@ -2429,7 +2567,7 @@ def make_top_vetos_fn(
             best_of_int,
             outcome_order,
             ci_level,
-            bootstrap_models,
+            replicate_rows_fn,
         )
 
     def top_vetos(
@@ -2639,21 +2777,23 @@ class Predictor:
                 :data:`DEFAULT_CI_LEVEL`); validated at factory time.
             bootstrap_models: The replicate models the per-map epistemic
                 intervals are computed over (D4); forwarded unchanged to
-                :func:`make_predictor`, which applies the M39.3/D10
-                semantics. The **signature default is ``None`` and does
-                not change**, but ``None`` now means "auto-load the
-                persisted ``<output_dir>/<version>/
-                ordinal_bootstrap_replicates.json`` artifact": if that
-                file exists, its ``"replicates"`` entries are
-                deserialized via ``models.ordinal_logit.from_dict`` and
-                used exactly as if the caller had passed the resulting
-                list explicitly; if it does not exist, ``None`` is
-                closed over and every ``per_map[i].interval_*`` is
-                ``None`` (the roadmap's soft missing-artifact case —
-                never a ``FileNotFoundError``). An explicit empty
-                sequence ``()`` **still means "no interval"** — it
-                skips the auto-load entirely and must not be conflated
-                with ``None``. An explicit non-empty sequence still
+                :func:`make_predictor`, which applies the M39.3/D10 and
+                M52 semantics. The **signature default is ``None`` and
+                does not change**, but ``None`` now means "attempt to
+                auto-load the persisted replicate artifact": the v1
+                ``ordinal_bootstrap_replicates.json`` or the model-form
+                ``model_form_bootstrap_replicates.json`` (with the
+                model-form fingerprint staleness rule: absent -> INFO,
+                stale -> WARNING naming
+                ``train_bootstrap_replicates.py`` and no intervals,
+                malformed -> ``ValueError``). If it does not exist,
+                ``None`` is closed over and every
+                ``per_map[i].interval_*`` is ``None`` (the roadmap's
+                soft missing-artifact case — never a
+                ``FileNotFoundError``). An explicit empty sequence
+                ``()`` **still means "no interval"** — it skips the
+                auto-load entirely and must not be conflated with
+                ``None``. An explicit non-empty sequence still
                 overrides — the auto-load runs only when
                 ``bootstrap_models is None``. Replicate models are
                 consumed, never fitted or persisted here.
@@ -2666,10 +2806,11 @@ class Predictor:
                 exist for the requested version (propagated unchanged
                 from :func:`make_predictor`).
             ValueError: If ``ci_level`` is not in ``(0, 1)``, the
-                temperature/base staleness guard fires, or a
-                ``model_form.json`` sidecar is combined with a
-                non-empty ``bootstrap_models`` (all propagated
-                unchanged from :func:`make_predictor`).
+                temperature/base staleness guard fires, a model-form
+                replicates artifact is malformed, or an explicit
+                model-form replicate sequence has mismatched feature
+                names (all propagated unchanged from
+                :func:`make_predictor`).
             KeyError / TypeError: Propagated unchanged from
                 :func:`make_predictor` for malformed artifacts or
                 invalid input types.
