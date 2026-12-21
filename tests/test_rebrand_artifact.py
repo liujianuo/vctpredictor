@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from drivers import rebrand_artifact
-from presentation import contract, levels
+from presentation import contract, levels, metrics
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = REPO_ROOT / "tests" / "fixtures" / "export_golden_artifact.json"
@@ -273,7 +273,7 @@ def _golden_identity_inputs(tmp_path):
         },
     )
     logo_root = tmp_path / "public"
-    logo_root.mkdir()
+    logo_root.mkdir(exist_ok=True)
     return branding_path, overrides_path, logo_root
 
 
@@ -438,6 +438,13 @@ def test_rebrand_parse_args_defaults():
     )
     assert args.logo_root == str(REPO_ROOT / "web" / "public")
     assert args.tracked_events == str(REPO_ROOT / "tracked_events.json")
+    assert args.metrics is False
+
+
+def test_rebrand_parse_args_metrics_flag_sets_true():
+    # --metrics sets the metrics flag to True.
+    args = rebrand_artifact.parse_args(["--metrics"])
+    assert args.metrics is True
 
 
 def test_rebrand_v6_artifact_derives_v7_levels(tmp_path):
@@ -553,3 +560,266 @@ def test_rebrand_missing_tables_dir_ships_null_backing(tmp_path):
         fixture["veto_impact"] == "high"
         for fixture in new["fixtures"]
     )
+
+
+# --------------------------------------------------------------------------
+# Opt-in --metrics flag (task 133 D11)
+# --------------------------------------------------------------------------
+
+
+def _valid_metrics_summary(model_form=None):
+    """Return a minimal, shape-valid metrics summary dict.
+
+    Args:
+        model_form: When given, the optional ``map_model_form`` value to
+            include; ``None`` leaves the key absent.
+
+    Returns:
+        A dict matching
+        :func:`presentation.metrics.validate_metrics_summary`.
+
+    Raises:
+        Nothing.
+    """
+    summary = {
+        "schema_version": 1,
+        "dataset_version": "v1",
+        "model_version": "abc1234",
+        "summarized_at": "2026-09-15T00:00:00",
+        "source_reports": list(metrics.SOURCE_REPORTS),
+        "per_map": {
+            "n_eval": 35,
+            "model": {
+                "mean_rps": 0.12,
+                "mean_log_loss": 0.45,
+                "marginal_binary_accuracy": 0.71,
+            },
+            "baseline": {
+                "mean_rps": 0.13,
+                "mean_log_loss": 0.48,
+                "marginal_binary_accuracy": 0.68,
+            },
+        },
+        "series": {
+            "n_eval": 15,
+            "two_stage": {
+                "mean_rps": 0.20,
+                "mean_log_loss": 0.55,
+                "marginal_binary_accuracy": 0.60,
+            },
+            "flat_baseline": {
+                "mean_rps": 0.22,
+                "mean_log_loss": 0.58,
+                "marginal_binary_accuracy": 0.53,
+            },
+            "n_samples": 50,
+            "seed": 2026,
+            "match_accuracy_se": 0.126,
+        },
+        "veto": {
+            "ban": {
+                "n_steps": 20,
+                "model": {
+                    "mean_cross_entropy": 1.2,
+                    "top1_accuracy": 0.5,
+                    "top3_accuracy": 0.8,
+                },
+                "baseline": {
+                    "mean_cross_entropy": 1.5,
+                    "top1_accuracy": 0.4,
+                    "top3_accuracy": 0.7,
+                },
+            },
+            "pick": {
+                "n_steps": 18,
+                "model": {
+                    "mean_cross_entropy": 1.1,
+                    "top1_accuracy": 0.55,
+                    "top3_accuracy": 0.85,
+                },
+                "baseline": {
+                    "mean_cross_entropy": 1.4,
+                    "top1_accuracy": 0.45,
+                    "top3_accuracy": 0.75,
+                },
+            },
+        },
+    }
+    if model_form is not None:
+        summary["map_model_form"] = model_form
+    return summary
+
+
+def _write_tables_metrics(tables_dir, summary, sidecar_name=None):
+    """Write a metrics summary (and optional sidecar) under tables_dir/v1.
+
+    Args:
+        tables_dir: The ``--tables-dir`` parent directory.
+        summary: The summary dict to write as ``metrics_summary.json``.
+        sidecar_name: When given, write a minimal valid
+            ``model_form.json`` carrying this ``model_form.name``;
+            ``None`` writes no sidecar.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        OSError: If a file cannot be written.
+    """
+    version_dir = tables_dir / "v1"
+    _write_json(version_dir / "metrics_summary.json", summary)
+    if sidecar_name is not None:
+        _write_json(
+            version_dir / "model_form.json",
+            {
+                "artifact": "model_form",
+                "schema": 1,
+                "feature_names": [],
+                "region_spec": {},
+                "model_form": {"name": sidecar_name},
+            },
+        )
+
+
+def _golden_rebrand_argv(tmp_path, tables_dir, extra=()):
+    """Build a rebrand argv reproducing the golden team identity.
+
+    Args:
+        tmp_path: The pytest tmp dir (also holds the written branding
+            inputs from :func:`_golden_identity_inputs`).
+        tables_dir: The ``--tables-dir`` value to pass.
+        extra: Extra CLI flags appended at the end.
+
+    Returns:
+        The argv list for :func:`rebrand_artifact.main`.
+
+    Raises:
+        OSError: If the branding input files cannot be written.
+    """
+    _branding_path, overrides, logo_root = _golden_identity_inputs(
+        tmp_path
+    )
+    return [
+        "--output-dir",
+        str(tmp_path),
+        "--site-version",
+        "v1",
+        "--tables-dir",
+        str(tables_dir),
+        "--branding-overrides",
+        str(overrides),
+        "--logo-root",
+        str(logo_root),
+        "--tracked-events",
+        str(tmp_path / "missing_registry.json"),
+        *extra,
+    ]
+
+
+def test_rebrand_without_metrics_flag_leaves_metrics_untouched(tmp_path):
+    # Without --metrics the artifact's metrics block is not touched and
+    # the sidecar/form check does not run, even when they would differ.
+    old = _v5_shaped_artifact()
+    existing = _valid_metrics_summary()
+    old["metrics"] = existing
+    version_dir = tmp_path / "v1"
+    _write_json(version_dir / "predictions.json", old)
+    tables_dir = tmp_path / "tables"
+    _write_tables_metrics(
+        tables_dir,
+        _valid_metrics_summary(model_form="m48_other"),
+        sidecar_name="m48_sep_wide",
+    )
+    assert rebrand_artifact.main(
+        _golden_rebrand_argv(tmp_path, tables_dir)
+    ) == 0
+    new = json.loads(
+        (version_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert new["metrics"] == existing
+    assert contract.validate_artifact(new) is None
+
+
+def test_rebrand_metrics_flag_replaces_only_metrics(tmp_path):
+    # With --metrics the metrics block becomes the committed summary
+    # while every other key is identical to a flag-less run.
+    old = _v5_shaped_artifact()
+    version_dir = tmp_path / "v1"
+    _write_json(version_dir / "predictions.json", old)
+    assert rebrand_artifact.main(
+        _golden_rebrand_argv(tmp_path, tmp_path / "none_tables")
+    ) == 0
+    baseline = json.loads(
+        (version_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    _write_json(version_dir / "predictions.json", old)
+    tables_dir = tmp_path / "tables"
+    summary = _valid_metrics_summary(model_form="m48_sep_wide")
+    _write_tables_metrics(
+        tables_dir, summary, sidecar_name="m48_sep_wide"
+    )
+    assert rebrand_artifact.main(
+        _golden_rebrand_argv(tmp_path, tables_dir, ["--metrics"])
+    ) == 0
+    new = json.loads(
+        (version_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert new["metrics"] == summary
+    assert contract.validate_artifact(new) is None
+    baseline_rest = copy.deepcopy(baseline)
+    new_rest = copy.deepcopy(new)
+    baseline_rest.pop("metrics")
+    new_rest.pop("metrics")
+    assert new_rest == baseline_rest
+
+
+def test_rebrand_metrics_flag_is_byte_identical_on_second_run(tmp_path):
+    # A second --metrics run over its own output produces identical bytes.
+    old = _v5_shaped_artifact()
+    version_dir = tmp_path / "v1"
+    _write_json(version_dir / "predictions.json", old)
+    tables_dir = tmp_path / "tables"
+    summary = _valid_metrics_summary(model_form="m48_sep_wide")
+    _write_tables_metrics(
+        tables_dir, summary, sidecar_name="m48_sep_wide"
+    )
+    argv = _golden_rebrand_argv(tmp_path, tables_dir, ["--metrics"])
+    assert rebrand_artifact.main(argv) == 0
+    first = (version_dir / "predictions.json").read_bytes()
+    assert rebrand_artifact.main(argv) == 0
+    second = (version_dir / "predictions.json").read_bytes()
+    assert second == first
+
+
+def test_rebrand_metrics_flag_missing_summary_raises(tmp_path):
+    # --metrics with no committed summary raises FileNotFoundError
+    # naming the path and leaves predictions.json untouched.
+    old = _v5_shaped_artifact()
+    version_dir = tmp_path / "v1"
+    _write_json(version_dir / "predictions.json", old)
+    before = (version_dir / "predictions.json").read_bytes()
+    tables_dir = tmp_path / "tables"
+    (tables_dir / "v1").mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="metrics_summary.json"):
+        rebrand_artifact.main(
+            _golden_rebrand_argv(tmp_path, tables_dir, ["--metrics"])
+        )
+    assert (version_dir / "predictions.json").read_bytes() == before
+
+
+def test_rebrand_metrics_flag_form_mismatch_raises(tmp_path):
+    # --metrics with a summary whose map_model_form differs from the
+    # live sidecar raises ValueError naming both.
+    old = _v5_shaped_artifact()
+    version_dir = tmp_path / "v1"
+    _write_json(version_dir / "predictions.json", old)
+    tables_dir = tmp_path / "tables"
+    _write_tables_metrics(
+        tables_dir,
+        _valid_metrics_summary(model_form="m48_other"),
+        sidecar_name="m48_sep_wide",
+    )
+    with pytest.raises(ValueError, match="m48_other.*m48_sep_wide"):
+        rebrand_artifact.main(
+            _golden_rebrand_argv(tmp_path, tables_dir, ["--metrics"])
+        )
