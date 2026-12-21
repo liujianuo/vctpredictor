@@ -87,6 +87,7 @@ export function MethodologyBody({
         nSamples={artifact.knobs.n_samples}
         topN={artifact.knobs.top_n}
         intervalsPresent={artifact.intervals_present}
+        ciLevel={artifact.knobs.ci_level}
         showDiscrepancy={
           summary !== null && summary.map_model_form === undefined
         }

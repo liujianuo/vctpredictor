@@ -16,6 +16,8 @@ export interface SpecificsProps {
   topN: number;
   /** `artifact.intervals_present` (whether bands ship). */
   intervalsPresent: boolean;
+  /** `artifact.knobs.ci_level` (the band confidence level, e.g. 0.9). */
+  ciLevel: number;
   /**
    * Whether the discrepancy item applies (a v1-shaped metrics summary
    * is present, i.e. `summary !== null && summary.map_model_form ===
@@ -31,7 +33,9 @@ export interface SpecificsProps {
  * @param props.nSamples - `artifact.knobs.n_samples`.
  * @param props.topN - `artifact.knobs.top_n`.
  * @param props.intervalsPresent - `artifact.intervals_present`; the
- *   asymmetry item renders only when this is true.
+ *   uncertainty-bands item renders only when this is true.
+ * @param props.ciLevel - `artifact.knobs.ci_level`; rendered as the
+ *   integer percentage in the uncertainty-bands copy.
  * @param props.showDiscrepancy - whether the discrepancy item applies
  *   (a v1-shaped metrics summary is present); the item renders only
  *   when this is true.
@@ -44,6 +48,7 @@ export function Specifics({
   nSamples,
   topN,
   intervalsPresent,
+  ciLevel,
   showDiscrepancy,
 }: SpecificsProps): JSX.Element {
   return (
@@ -64,11 +69,16 @@ export function Specifics({
 
       {intervalsPresent ? (
         <div data-specific="asymmetry">
-          <h3 className="text-base font-medium">Interval asymmetry</h3>
+          <h3 className="text-base font-medium">Uncertainty bands</h3>
           <p className="text-sm text-muted">
-            Headline probabilities are temperature-scaled. The uncertainty
-            bands come from bootstrap replicates of the uncalibrated ordinal
-            model, so a band can sit slightly off-centre from its point.
+            Each map&apos;s band spans the middle{" "}
+            {Math.round(ciLevel * 100)}% of the map model&apos;s bootstrap
+            refits: the model refitted on training matches resampled with
+            replacement, each refit using the same temperature as the headline
+            probability. The headline comes from the model fitted on all
+            training matches, so a band can sit slightly off-centre from its
+            point. Bands describe uncertainty in the fitted model only, not
+            in the veto.
           </p>
         </div>
       ) : null}

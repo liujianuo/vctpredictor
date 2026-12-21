@@ -193,18 +193,43 @@ describe("MethodologyBody — model-form summary", () => {
 });
 
 describe("MethodologyBody — conditional specifics", () => {
-  it("hides the asymmetry item when intervals_present is false", () => {
+  it("hides the uncertainty-bands item when intervals_present is false", () => {
     const artifact = readArtifact("edge_intervals_absent.json");
     const { container } = render(<MethodologyBody artifact={artifact} />);
     expect(container.querySelector('[data-specific="asymmetry"]')).toBeNull();
     expect(container.textContent).not.toContain("This build ships no bands.");
+    expect(container.textContent).not.toContain("Uncertainty bands");
   });
 
-  it("shows the asymmetry item when intervals_present is true", () => {
+  it("shows the uncertainty-bands item with the ci_level percent", () => {
     const base = readArtifact("dev_artifact.json");
     const { container } = render(<MethodologyBody artifact={base} />);
-    expect(container.querySelector('[data-specific="asymmetry"]')).not.toBeNull();
-    expect(container.textContent).toContain("Interval asymmetry");
+    const block = container.querySelector('[data-specific="asymmetry"]');
+    expect(block).not.toBeNull();
+    const ci = Math.round(base.knobs.ci_level * 100);
+    const text = block?.textContent ?? "";
+    expect(text).toContain("Uncertainty bands");
+    expect(text).toContain(`spans the middle ${ci}%`);
+    expect(text).toContain("training matches resampled with replacement");
+    expect(text).toContain(
+      "each refit using the same temperature as the headline probability",
+    );
+    expect(text).toContain(
+      "Bands describe uncertainty in the fitted model only, not in the veto.",
+    );
+    expect(text).not.toContain("uncalibrated");
+  });
+
+  it("uses artifact.knobs.ci_level rather than a hard-coded percent", () => {
+    const base = readArtifact("dev_artifact.json");
+    const artifact = {
+      ...base,
+      knobs: { ...base.knobs, ci_level: 0.8 },
+    };
+    const { container } = render(<MethodologyBody artifact={artifact} />);
+    const text =
+      container.querySelector('[data-specific="asymmetry"]')?.textContent ?? "";
+    expect(text).toContain("spans the middle 80%");
   });
 
   it("hides the discrepancy item when metrics are empty", () => {

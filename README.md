@@ -1316,6 +1316,24 @@ Reproduce with `python -m drivers.evaluate_bootstrap_intervals
 --n-samples 30`. Both drivers accept smaller replicate and sample counts, which
 run far faster but do not reproduce the widths above.
 
+**World model (model-form) intervals.** The live world model ships per-map
+epistemic bands from the persisted `data/world/model_form_bootstrap_replicates.json`
+(K=12 match-block-bootstrap refits at seed 2026, one shared base temperature per
+replicate from `temperature_scaling_model.json`; the headline probability is the
+temperature-scaled model fitted on all training matches). `drivers.predict`
+auto-loads the file when present (absent logs INFO and gives no bands; a stale
+base fingerprint logs a WARNING naming `train_bootstrap_replicates.py` and
+suppresses bands without raising). `python -m
+drivers.train_bootstrap_replicates --version world` produces or refreshes it;
+CI runs that step only on the promoted daily branch with `--only-if-present`
+(the tracked file's existence is the opt-in switch). Coverage is measured with
+`python -m drivers.evaluate_bootstrap_intervals --version world --output-dir data
+--n-sim <S>` (default 50, simulation seed 135); the driver writes
+`bootstrap_intervals_report.json` with the C1 simulation-coverage, C2
+real-held-out point-in-band and C3 finite-replicate gates and an overall
+`passed` flag. The coverage numbers stay out of `metrics_summary.json` and the
+site artifact (`ci_level` remains 0.90).
+
 The decomposition is the most consequential finding in the project. Epistemic
 spread, at roughly 0.04 either side at 90%, is real but second-order. Structural
 spread, at roughly 0.004, is an order of magnitude smaller still. The dominant
@@ -1788,12 +1806,25 @@ python -m drivers.train_temperature_scaling    --version v1   # must follow the 
 python -m drivers.train_conditional_logit_ban  --version v1
 python -m drivers.train_conditional_logit_pick --version v1
 python -m drivers.train_bootstrap_replicates   --version v1   # must follow every retrain
+
+# world model-form replicate refresh (M52; run after train_model_form)
+python -m drivers.train_bootstrap_replicates   --version world
+# CI uses --only-if-present on the promoted daily branch: the tracked
+# data/world/model_form_bootstrap_replicates.json file's existence is
+# the opt-in switch, so a missing file is a no-op and never created.
 ```
 
 Two ordering rules are enforced in code, not merely documented. The temperature
 artifact and the bootstrap-replicate artifact each store a provenance copy of the
 base model's thresholds and **raise** rather than silently pairing with a
-retrained base model.
+retrained base model. In model-form mode the replicate file instead carries a
+SHA-256 fingerprint of `ordinal_logit_model.json`,
+`temperature_scaling_model.json` and `model_form.json`: a mismatch logs a
+WARNING naming `train_bootstrap_replicates.py` and suppresses intervals
+(never raises), and the artifact is written atomically. The model-form
+replicates reproduce the served point model's temperature scaling by using
+one shared base temperature per replicate (`temperature = "shared_base"`)
+rather than raw uncalibrated probabilities or a per-replicate temperature.
 
 ### 14.3 Evaluation and diagnostics
 
@@ -1932,8 +1963,10 @@ site directory (a historical name) and the live export is
 `"world"` and `model_version` comes from
 `data/world/model_provenance.json`. For a model-form version (a
 `model_form.json` sidecar) the null-interval count is logged at INFO with
-"model-form version: bootstrap intervals are not produced" instead of the
-v1 WARNING naming `train_bootstrap_replicates.py`.
+"model-form version: bootstrap intervals are not produced" when no
+`model_form_bootstrap_replicates.json` exists; when that file exists but
+intervals are still null (a stale fingerprint / soft suppression) it is logged
+at WARNING naming `train_bootstrap_replicates.py`.
 
 `--team-a`/`--team-b` are vlr.gg **page ids**; the predictor maps each to
 its identity feature key at the as-of date (same-date side, else the
@@ -2464,8 +2497,8 @@ Contract and options:
   path instead of the event registry and skips discovery.
 - `--all-region` selects the world chain for `daily` and `refresh`.
   `daily --all-region` without `--site-version` is the P37 shadow chain
-  (15/8/14 steps, no live tail). `daily --all-region --site-version S`
-  appends the three-step live tail (18/11/17 steps);
+  (16/8/14 steps, no live tail). `daily --all-region --site-version S`
+  appends the four-step live tail (20/12/18 steps);
   `refresh --all-region --site-version S` runs the 10-step world head plus
   live tail. `refresh --all-region` without `--site-version`, any
   `--site-version` without `--all-region`, and `retrain`/`report` with
@@ -2825,12 +2858,12 @@ The steps and gates, in order:
    other than `data/v1/predictions.json`,
    `data/v1/forecast_log.jsonl`, `data/v1/tbd_fixtures.json`,
    `data/v1/team_branding.json`, `web/public/logos/<id>.png`,
-   `tracked_events.json`, and the eight world files
+   `tracked_events.json`, and the nine world files
    `data/world/{ordinal_logit_model.json,temperature_scaling_model.json,
-   model_form.json,conditional_logit_ban_model.json,
-   conditional_logit_pick_model.json,model_provenance.json,
-   training_set.json,promotion_rejected.json}`. v1 model files are no
-   longer allowed to change.
+   model_form.json,model_form_bootstrap_replicates.json,
+   conditional_logit_ban_model.json,conditional_logit_pick_model.json,
+   model_provenance.json,training_set.json,promotion_rejected.json}`. v1
+   model files are no longer allowed to change.
 7. **delta** — `python -m drivers.check_artifact_delta --version v1
    --provenance-version world --tracked-events tracked_events.json
    --registry-version site …` classifies the old→new site change (rules
@@ -2845,7 +2878,7 @@ The steps and gates, in order:
 10. **commit** — stage the site files (`data/v1/predictions.json` and, when
     present, `data/v1/forecast_log.jsonl`, `data/v1/tbd_fixtures.json`,
     `data/v1/team_branding.json`), `web/public/logos/*.png`,
-    `tracked_events.json` and the seven world model files (each when
+    `tracked_events.json` and the eight world model files (each when
     present), and stage an add/modify or a deletion of
     `data/world/promotion_rejected.json`. It writes `committed=false` on
     the no-staged-changes and volatile-only skip paths and
@@ -3180,23 +3213,25 @@ consecutive events in scope mode (not before the first). The chain uses
 `--delay 3`.
 
 **`scripts/pipeline.sh` world modes.** The P37 shadow chain remains
-`daily --all-region` without `--site-version` (15/8/14 steps, no live
-tail). The live modes are:
+`daily --all-region` without `--site-version` (16/8/14 steps, no live
+tail; the promoted branch ends with the optional
+`train_bootstrap_replicates --only-if-present` step after
+`model_provenance`). The live modes are:
 
-- `daily --all-region --site-version S` — the 15 world steps plus the
-  three-step live tail (`scrape_fixtures --select-version site`,
-  `export_predictions --version world --site-version S`,
-  `append_forecast_log --version S`): 18 steps on retrain, 11 when up to
-  date, 17 on a rejection.
+- `daily --all-region --site-version S` — the 16 world steps plus the
+  four-step live tail (`scrape_fixtures --select-version site`,
+  `fetch_team_branding`, `export_predictions --version world
+  --site-version S`, `append_forecast_log --version S`): 20 steps on
+  retrain, 12 when up to date, 18 on a rejection.
 - `refresh --all-region --site-version S` — the world data head
   (`discover_events`, scoped `scrape --delay 3`, `reparse_cache`,
   `materialize`, `resolve_identities`, `labels`,
-  `check_map_pool_drift`) plus the same live tail: 10 steps, ending
-  `refresh ok (10 steps)`.
+  `check_map_pool_drift`) plus the same live tail: 11 steps, ending
+  `refresh ok (11 steps)`.
 - `refresh --all-region` without `--site-version`, or `--site-version`
   without `--all-region`, exits `64`.
 
-Steps (daily live full retrain, 18):
+Steps (daily live full retrain, 20):
 
 1. `discover_events`
 2. `scrape --scope $V --tracked-events tracked_events.json --delay 3`
@@ -3205,21 +3240,26 @@ Steps (daily live full retrain, 18):
 5. `resolve_identities --version $V --output-dir $D --overrides team_identity_overrides.$V.json`
 6. `labels --version $V --output-dir $D`
 7. `check_map_pool_drift --version $V --output-dir $D`
-8. `check_training_set check` (exit `10` → live tail; `daily ok (11 steps,
+8. `check_training_set check` (exit `10` → live tail; `daily ok (12 steps,
    retrained=no)`) — then snapshot the fitted files
 9. `splits --version $V --output-dir $D`
 10. `train_model_form --model-form adopted` (the `model_form.json` sidecar)
 11. `train_conditional_logit_ban --multi-region`
 12. `train_conditional_logit_pick --multi-region`
 13. `check_model_promotion` (exit `4` → restore, `check_training_set
-    reject`, live tail, `daily ok (17 steps, retrained=rejected)`)
+    reject`, live tail, `daily ok (18 steps, retrained=rejected)`)
 14. `check_training_set stamp`
 15. `model_provenance --drivers
     train_model_form.py,train_conditional_logit_ban.py,train_conditional_logit_pick.py`
-16. `scrape_fixtures --tracked-events tracked_events.json --version $V
+16. `train_bootstrap_replicates --only-if-present --version $V --output-dir $D`
+    (optional: a failure logs a WARNING and the chain continues; the
+    tracked file's existence is the opt-in switch)
+17. `scrape_fixtures --tracked-events tracked_events.json --version $V
     --select-version site --output-dir $D`
-17. `export_predictions --version $V --site-version $S --output-dir $D`
-18. `append_forecast_log --version $S --output-dir $D`
+18. `fetch_team_branding --version $V --site-version $S --output-dir $D`
+    (optional)
+19. `export_predictions --version $V --site-version $S --output-dir $D`
+20. `append_forecast_log --version $S --output-dir $D`
 
 The snapshot includes `model_form.json` and the existing `rm_stale_stamp`
 rule runs before step 10; `--force-promote` adds `--ignore-rejected` to
@@ -3229,8 +3269,9 @@ their old counts (9/16/19 and 8/15/18 with `--config-events`).
 **Model-form promotion gate.** `check_model_promotion.py` detects
 model-form mode by `model_form.json` in the candidate directory: it
 requires ordinal, temperature, ban, pick and the sidecar, and **no**
-`ordinal_bootstrap_replicates.json` (model-form versions ship no
-replicates); other directories keep the historical file list. It scores
+`ordinal_bootstrap_replicates.json` (the v1 replicate file is excluded;
+the optional `model_form_bootstrap_replicates.json` is not part of the
+gate's required list); other directories keep the historical file list. It scores
 each directory's served model on the M10 test split through the new
 public `evaluate.model_form_model_fn_from_dir(model_dir,
 player_map_stats_df)` (which loads flat artifacts, enforces the
@@ -3243,8 +3284,10 @@ the raw ordinal path. The report gains the additive
 `ordinal_logit_model.json`, `temperature_scaling_model.json`,
 `model_form.json`, `conditional_logit_ban_model.json`,
 `conditional_logit_pick_model.json`, `model_provenance.json`,
-`training_set.json` and, on a rejection, `promotion_rejected.json`
-(`.gitignore` negates `!data/*/model_form.json`). The live refresh job
+`training_set.json`, the optional
+`model_form_bootstrap_replicates.json` (only after the coverage gate
+passed; `.gitignore` negates `!data/*/model_form_bootstrap_replicates.json`)
+and, on a rejection, `promotion_rejected.json`. The live refresh job
 exports `data/v1/predictions.json` and appends `data/v1/forecast_log.jsonl`
 from these models; no v1 model file is retrained by the schedule.
 
