@@ -10,7 +10,10 @@
 #            --all-region --site-version S (P38) it runs the world data
 #            head (discover, scoped scrape/reparse, materialize,
 #            identities, labels, map-pool drift check) then the live
-#            tail (10 steps). refresh --all-region without
+#            tail (11 steps: site fixtures, team branding, world
+#            export to the site dir, forecast log; team branding is an
+#            optional step whose nonzero exit logs a WARNING and lets
+#            the chain continue). refresh --all-region without
 #            --site-version is a usage error.
 #   retrain  the explicitly-triggered chain that refits the five
 #            export-consumed trainers in a safe order, stamps
@@ -33,10 +36,10 @@
 #            shadow all-region chain instead: 15 steps ending at
 #            model_provenance with no refresh tail (8 steps when up to
 #            date, 14 on a rejection). With --all-region
-#            --site-version S (P38) it appends the three-step live tail
-#            (site fixtures, world export to the site dir, forecast
-#            log), totalling 18/11/17 steps on retrain/up-to-date/
-#            rejected.
+#            --site-version S (P38) it appends the four-step live tail
+#            (site fixtures, team branding, world export to the site
+#            dir, forecast log), totalling 19/12/18 steps on
+#            retrain/up-to-date/rejected.
 #   report   the reproducible-results chain (M42), run after `retrain`:
 #            refits the two comparison-only trainers, then runs every
 #            evaluation/diagnostic driver and summarize_metrics last
@@ -71,7 +74,7 @@ Sequence the existing python -m drivers.* CLIs end to end.
 
   refresh  discovery + data head + fixture scrape + export + forecast
            log (9 steps; 8 with --config-events). With --all-region
-           --site-version S: world data head + live tail (10 steps);
+           --site-version S: world data head + live tail (11 steps);
            --all-region requires --site-version here
   retrain  discovery + data head, splits, the five export-consumed
            trainers, the provenance stamp, then the refresh tail
@@ -87,8 +90,8 @@ Sequence the existing python -m drivers.* CLIs end to end.
                    labels, drift check). daily without --site-version is
                    the P37 shadow chain (15 steps, no refresh tail;
                    8/14 when up to date/rejected). daily with
-                   --site-version S appends the live tail (18/11/17
-                   steps). refresh requires --site-version S (10 steps)
+                   --site-version S appends the live tail (19/12/18
+                   steps). refresh requires --site-version S (11 steps)
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
            (19 steps); run after retrain
@@ -285,6 +288,9 @@ fi
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # D3: allow a test/CI/venv override of the interpreter.
 PY="${PYTHON:-python}"
+# Number of steps in the all-region live tail (scrape_fixtures,
+# fetch_team_branding, export_predictions, append_forecast_log).
+LIVE_TAIL_STEPS=4
 
 # The daily chain's snapshot state (created lazily in run_daily). These
 # are global so the EXIT trap below can restore the snapshot on any
@@ -336,6 +342,30 @@ run_step() {
     fi
     exit "$rc"
   fi
+}
+
+run_optional_step() {
+  local index="$1"
+  local total="$2"
+  local module="$3"
+  shift 3
+  local -a argv=("$@")
+  local args_label=""
+  if (( ${#argv[@]} > 0 )); then
+    args_label=" ${argv[*]}"
+  fi
+  printf 'pipeline: [%s/%s] %s%s\n' \
+    "$index" "$total" "$module" "$args_label" >&2
+  local rc=0
+  "$PY" -m "drivers.$module" ${argv[@]+"${argv[@]}"} || rc=$?
+  if (( rc != 0 )); then
+    printf 'pipeline: WARNING: optional step [%s/%s] %s failed (exit %s); continuing\n' \
+      "$index" "$total" "$module" "$rc" >&2
+    if (( rc == 5 )); then
+      printf 'pipeline: WARNING: vlr.gg blocked the logo fetch; do not retry\n' >&2
+    fi
+  fi
+  return 0
 }
 
 run_tail_step() {
@@ -518,6 +548,10 @@ run_live_tail() {
     --tracked-events tracked_events.json \
     --version "$VERSION" --select-version site --output-dir "$OUTPUT_DIR"
   index=$((index + 1))
+  run_optional_step "$index" "$total" fetch_team_branding \
+    --version "$VERSION" --site-version "$SITE_VERSION" \
+    --output-dir "$OUTPUT_DIR"
+  index=$((index + 1))
   run_step "$index" "$total" export_predictions \
     --version "$VERSION" --site-version "$SITE_VERSION" \
     --output-dir "$OUTPUT_DIR"
@@ -532,7 +566,7 @@ run_refresh_all_region() {
     labels check_map_pool_drift
   )
   local index=0
-  local total=10
+  local total=11
   local step
 
   for step in "${head[@]}"; do
@@ -561,7 +595,7 @@ run_refresh_all_region() {
     esac
   done
   run_live_tail "$index" "$total"
-  index=$((index + 3))
+  index=$((index + LIVE_TAIL_STEPS))
   printf 'pipeline: refresh ok (%s steps)\n' "$index" >&2
 }
 
@@ -575,7 +609,7 @@ run_daily_all_region() {
   local total=15
   local step
   if [[ -n "$SITE_VERSION" ]]; then
-    total=18
+    total=19
   fi
 
   for step in "${head[@]}"; do
@@ -621,7 +655,7 @@ run_daily_all_region() {
     printf 'pipeline: daily: no new completed matches; all-region models unchanged\n' >&2
     if [[ -n "$SITE_VERSION" ]]; then
       run_live_tail "$index" "$total"
-      index=$((index + 3))
+      index=$((index + LIVE_TAIL_STEPS))
     fi
     printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
     return 0
@@ -698,7 +732,7 @@ run_daily_all_region() {
       --version "$VERSION" --output-dir "$OUTPUT_DIR"
     if [[ -n "$SITE_VERSION" ]]; then
       run_live_tail "$index" "$total"
-      index=$((index + 3))
+      index=$((index + LIVE_TAIL_STEPS))
     fi
     printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
     return 0
@@ -720,7 +754,7 @@ run_daily_all_region() {
     --version "$VERSION" --output-dir "$OUTPUT_DIR"
   if [[ -n "$SITE_VERSION" ]]; then
     run_live_tail "$index" "$total"
-    index=$((index + 3))
+    index=$((index + LIVE_TAIL_STEPS))
   fi
   printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
 }
