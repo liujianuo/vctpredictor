@@ -11,9 +11,12 @@
 #            head (discover, scoped scrape/reparse, materialize,
 #            identities, labels, map-pool drift check) then the live
 #            tail (11 steps: site fixtures, team branding, world
-#            export to the site dir, forecast log; team branding is an
-#            optional step whose nonzero exit logs a WARNING and lets
-#            the chain continue). refresh --all-region without
+#            export to the site dir, forecast log; the fixture scrape
+#            also writes the timestamp-free TBD sidecar
+#            <output-dir>/<site-version>/tbd_fixtures.json for the
+#            event-window gate; team branding is an optional step whose
+#            nonzero exit logs a WARNING and lets the chain continue).
+#            refresh --all-region without
 #            --site-version is a usage error.
 #   retrain  the explicitly-triggered chain that refits the five
 #            export-consumed trainers in a safe order, stamps
@@ -546,7 +549,8 @@ run_live_tail() {
   index=$((index + 1))
   run_step "$index" "$total" scrape_fixtures \
     --tracked-events tracked_events.json \
-    --version "$VERSION" --select-version site --output-dir "$OUTPUT_DIR"
+    --version "$VERSION" --select-version site --output-dir "$OUTPUT_DIR" \
+    --tbd-out "$OUTPUT_DIR/$SITE_VERSION/tbd_fixtures.json"
   index=$((index + 1))
   run_optional_step "$index" "$total" fetch_team_branding \
     --version "$VERSION" --site-version "$SITE_VERSION" \
