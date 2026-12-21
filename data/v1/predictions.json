@@ -15638,7 +15638,7 @@
       ]
     }
   ],
-  "generated_at": "2026-12-21T17:17:15",
+  "generated_at": "2026-12-21T17:35:34",
   "home": {
     "match_ids": [
       "800951",
@@ -15656,8 +15656,8 @@
     ],
     "mode": "next",
     "window_days": 7,
-    "window_end": "2026-12-28T17:17:15",
-    "window_start": "2026-12-21T17:17:15"
+    "window_end": "2026-12-28T17:35:34",
+    "window_start": "2026-12-21T17:35:34"
   },
   "intervals_present": false,
   "knobs": {
