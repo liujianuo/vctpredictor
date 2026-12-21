@@ -1132,6 +1132,116 @@
         }
       }
     },
+    "EventSummary": {
+      "type": "object",
+      "description": "One event listed in the artifact (contract v6): exactly the events that have at least one upcoming fixture or completed result in this artifact. status follows the D4 rules relative to generated_at: completed when there are no fixtures and the catalog status is not ongoing/upcoming (necessarily >=1 result); current when there are no fixtures but the catalog status is ongoing/upcoming, or when results exist or the catalog status is ongoing, or when the earliest parseable fixture scheduled_at is within IMMINENT_DAYS = 7 days of generated_at (inclusive); upcoming otherwise. Invariants: completed => n_fixtures == 0 and n_results >= 1; upcoming => n_results == 0 and n_fixtures >= 1. season and kind are inferred from the name when no catalog source supplies them; region is never inferred. first_match_at/last_match_at are the original scheduled_at strings of the earliest/latest parseable fixture or result; last_match_at of a current event is the last known match (unlisted TBD bracket matches are not counted); null only when no record parses.",
+      "required": [
+        "key",
+        "event_id",
+        "name",
+        "kind",
+        "region",
+        "season",
+        "status",
+        "first_match_at",
+        "last_match_at",
+        "n_fixtures",
+        "n_results"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^([1-9][0-9]*|n-([a-z0-9]+-)*[0-9a-f]{8})$",
+          "description": "Stable event key: str(event_id) when resolved, else the name-derived fallback key."
+        },
+        "event_id": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "Resolved VLR event id (>0), or null when unresolved."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Catalog name for resolved events, else the whitespace-normalised record event name."
+        },
+        "kind": {
+          "type": ["string", "null"],
+          "enum": ["regional", "masters", "champions", "other", null],
+          "description": "Event kind from the catalog, else inferred from the name (Champions -> champions, Masters -> masters, 'VCT 20xx: <region> ...' -> regional), else null."
+        },
+        "region": {
+          "type": ["string", "null"],
+          "enum": ["emea", "americas", "pacific", "china", "international", null],
+          "description": "Event region from the catalog; never inferred (null when no source supplies it)."
+        },
+        "season": {
+          "type": ["integer", "null"],
+          "description": "Event season from the catalog, else the first 20xx year token in the name, else null."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["current", "upcoming", "completed"],
+          "description": "Event status computed in Python relative to generated_at with IMMINENT_DAYS = 7 (completed/current/upcoming per the D4 rules). Never computed in the frontend."
+        },
+        "first_match_at": {
+          "type": ["string", "null"],
+          "description": "Original scheduled_at string of the earliest parseable fixture or result, or null when none parses."
+        },
+        "last_match_at": {
+          "type": ["string", "null"],
+          "description": "Original scheduled_at string of the latest parseable fixture or result (the last known match for a current event; unlisted TBD bracket matches are not counted), or null when none parses."
+        },
+        "n_fixtures": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of upcoming fixture records in this artifact belonging to this event."
+        },
+        "n_results": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of completed result records in this artifact belonging to this event."
+        }
+      }
+    },
+    "HomeWindow": {
+      "type": "object",
+      "description": "Which fixtures the Home page lists (contract v6), computed in Python relative to generated_at with HOME_WINDOW_DAYS = 7. window_start/window_end always describe the strict window (generated_at through generated_at + 7 days inclusive). mode 'window': at least one fixture has in_home_window true and match_ids are exactly those fixtures; mode 'next': the strict window is empty but future fixtures exist and match_ids are the first week of upcoming fixtures from the earliest candidate (F0 <= scheduled_at <= F0 + 7 days); mode 'empty': no candidate fixtures. match_ids are ordered by (scheduled_at, match_id) and unique. The frontend lists home.match_ids in order and never computes dates.",
+      "required": [
+        "window_days",
+        "window_start",
+        "window_end",
+        "mode",
+        "match_ids"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "window_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Length of the strict home window in days (HOME_WINDOW_DAYS = 7)."
+        },
+        "window_start": {
+          "type": "string",
+          "description": "Start of the strict window: the artifact's generated_at, verbatim."
+        },
+        "window_end": {
+          "type": "string",
+          "description": "End of the strict window: generated_at + window_days, ISO-8601 seconds."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["window", "next", "empty"],
+          "description": "Which selection rule produced match_ids: strict window, first week of upcoming fixtures fallback, or empty state."
+        },
+        "match_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string" },
+          "description": "Fixture match_ids the Home page lists, in display order (ordered by (scheduled_at, match_id))."
+        }
+      }
+    },
     "Result": {
       "type": "object",
       "description": "Actual result of a completed match, oriented to the CompletedFixture's team_a/team_b (forecast orientation when a forecast is used, else matches team1/team2). Null means not computable, never zero.",
