@@ -1180,6 +1180,8 @@ def score_veto_steps(
     maps_df: pd.DataFrame,
     map_pool=None,
     actions_to_score: set[str] | None = None,
+    *,
+    pool_source: str = "era",
 ) -> pd.DataFrame:
     """Teacher-forced per-step scoring of a predictor over held-out vetoes.
 
@@ -1225,6 +1227,11 @@ def score_veto_steps(
             whose action is not in the set are skipped from scoring
             like deciders, but are still consumed for ``remaining``
             bookkeeping by the shared walk.
+        pool_source: One of :data:`POOL_SOURCES` (keyword-only):
+            ``"era"`` (default, v1) uses ``map_pool`` or the config
+            era pool; ``"observed"`` uses each match's own observed
+            veto map set. Passed through to
+            :func:`_iter_teacher_forced_steps`.
 
     Returns:
         A ``pandas.DataFrame`` with exactly :data:`SCORED_STEP_COLUMNS`
@@ -1250,7 +1257,10 @@ def score_veto_steps(
             :meth:`utils.config.Config.era_as_of` /
             :func:`utils.config.load_config`); or if ``date`` is
             null/unparseable/timezone-aware (propagated from
-            :func:`utils.asof.parse_query_date`).
+            :func:`utils.asof.parse_query_date`); if ``pool_source``
+            is not in :data:`POOL_SOURCES` or ``pool_source ==
+            "observed"`` conflicts with an explicit ``map_pool``
+            (propagated from :func:`_iter_teacher_forced_steps`).
         KeyError: If ``held_out_df`` lacks a required column or a
             required table column is missing (propagated from pandas
             and the predictor's own lookups).
@@ -1259,7 +1269,11 @@ def score_veto_steps(
     """
     rows: list[dict] = []
     for step in _iter_teacher_forced_steps(
-        held_out_df, matches_df, maps_df, map_pool
+        held_out_df,
+        matches_df,
+        maps_df,
+        map_pool,
+        pool_source=pool_source,
     ):
         action = step["action"]
         if action == "decider":

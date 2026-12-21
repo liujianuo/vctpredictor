@@ -657,6 +657,74 @@ def test_score_veto_steps_config_era_pool_resolution():
     assert default.equals(explicit)
 
 
+def test_score_veto_steps_observed_pool_equals_era_when_sets_match():
+    # On a fixture whose observed map set equals the eras pool the
+    # explicit pool_source="observed" path yields the identical frame
+    # as the default era path.
+    held = _held_out_frame(
+        [
+            dict(
+                zip(
+                    (
+                        "match_id",
+                        "step_index",
+                        "team_id",
+                        "action",
+                        "map_name",
+                        "date",
+                    ),
+                    row,
+                )
+            )
+            for row in _SYN_BO3_ROWS
+        ]
+    )
+    empty_matches = _matches_df([])
+    empty_maps = _maps_df([])
+    default = ve.score_veto_steps(
+        _uniform_stub, held, empty_matches, empty_maps
+    )
+    observed = ve.score_veto_steps(
+        _uniform_stub,
+        held,
+        empty_matches,
+        empty_maps,
+        pool_source="observed",
+    )
+    assert observed.equals(default)
+
+
+def test_score_veto_steps_rejects_unknown_pool_source():
+    # An unknown pool_source is rejected (propagated from the shared
+    # teacher-forced walk).
+    held = _held_out_frame(
+        [
+            dict(
+                zip(
+                    (
+                        "match_id",
+                        "step_index",
+                        "team_id",
+                        "action",
+                        "map_name",
+                        "date",
+                    ),
+                    row,
+                )
+            )
+            for row in _SYN_BO3_ROWS
+        ]
+    )
+    with pytest.raises(ValueError, match="pool_source"):
+        ve.score_veto_steps(
+            _uniform_stub,
+            held,
+            _matches_df([]),
+            _maps_df([]),
+            pool_source="bogus",
+        )
+
+
 # --------------------------------------------------------------------------
 # plan#15f: report builders
 # --------------------------------------------------------------------------
