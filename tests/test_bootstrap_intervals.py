@@ -204,3 +204,104 @@ def test_n_games_backing_rejects_negative():
         bootstrap_intervals.n_games_backing(-1, 5)
     with pytest.raises(ValueError, match="non-negative"):
         bootstrap_intervals.n_games_backing(5, -1)
+
+
+# --------------------------------------------------------------------------
+# plan#4: block_bootstrap_row_indices, coverage_hit_counts,
+# wilson_interval
+# --------------------------------------------------------------------------
+
+
+def test_block_bootstrap_row_indices_matches_v1_choice_draw():
+    # Same seed gives the same drawn ids as v1's rng.choice over the
+    # same first-appearance ordered ids.
+    row_ids = ["m2", "m1", "m2", "m3", "m1"]
+    ordered = ["m2", "m1", "m3"]
+    seed = 2026
+    expected_rng = np.random.default_rng(seed)
+    expected_drawn = expected_rng.choice(
+        np.asarray(ordered), size=len(ordered), replace=True
+    )
+    idx = bootstrap_intervals.block_bootstrap_row_indices(
+        row_ids, np.random.default_rng(seed)
+    )
+    block_lens = {"m2": 2, "m1": 2, "m3": 1}
+    pos = 0
+    drawn_ids = []
+    while pos < len(idx):
+        mid = row_ids[idx[pos]]
+        drawn_ids.append(mid)
+        pos += block_lens[mid]
+    assert drawn_ids == list(expected_drawn)
+
+
+def test_block_bootstrap_row_indices_blocks_contiguous_complete():
+    # Blocks are contiguous and complete: each drawn id contributes its
+    # whole original row block in draw order, and the total length
+    # matches the input.
+    row_ids = ["b", "a", "a", "c", "b"]
+    idx = bootstrap_intervals.block_bootstrap_row_indices(
+        row_ids, np.random.default_rng(7)
+    )
+    blocks = {"a": [1, 2], "b": [0, 4], "c": [3]}
+    pos = 0
+    while pos < len(idx):
+        mid = row_ids[idx[pos]]
+        block = blocks[mid]
+        assert list(idx[pos:pos + len(block)]) == block
+        pos += len(block)
+    assert pos == len(idx)
+
+
+def test_block_bootstrap_row_indices_deterministic():
+    # Same seed -> identical indices; empty input raises ValueError.
+    row_ids = ["x", "y", "x", "z"]
+    first = bootstrap_intervals.block_bootstrap_row_indices(
+        row_ids, np.random.default_rng(11)
+    )
+    second = bootstrap_intervals.block_bootstrap_row_indices(
+        row_ids, np.random.default_rng(11)
+    )
+    assert np.array_equal(first, second)
+    with pytest.raises(ValueError, match="at least one row"):
+        bootstrap_intervals.block_bootstrap_row_indices(
+            [], np.random.default_rng(11)
+        )
+
+
+def test_coverage_hit_counts_hand_computed():
+    # Two points, two categories: truth [0.2, 0.8] inside and
+    # [0.5, 0.5] on the boundary (inclusive); [0.9, 0.1] outside.
+    truth = np.asarray([[0.2, 0.8], [0.9, 0.1], [0.5, 0.5]])
+    low = np.asarray([[0.1, 0.1], [0.1, 0.1], [0.5, 0.4]])
+    high = np.asarray([[0.5, 0.9], [0.5, 0.9], [0.6, 0.5]])
+    counts = bootstrap_intervals.coverage_hit_counts(truth, low, high)
+    assert list(counts) == [2, 3]
+
+
+def test_coverage_hit_counts_rejects_bad_shapes():
+    # Shape mismatch and empty inputs are hard errors.
+    with pytest.raises(ValueError, match="shapes must match"):
+        bootstrap_intervals.coverage_hit_counts(
+            np.zeros((2, 2)), np.zeros((2, 3)), np.zeros((2, 2))
+        )
+    with pytest.raises(ValueError, match="at least one point"):
+        bootstrap_intervals.coverage_hit_counts(
+            np.zeros((0, 2)), np.zeros((0, 2)), np.zeros((0, 2))
+        )
+
+
+def test_wilson_interval_edge_cases():
+    # 0/n -> low 0; n/n -> high 1; n=0 raises.
+    low0, high0 = bootstrap_intervals.wilson_interval(0, 10, 0.90)
+    assert low0 == 0.0
+    assert 0.0 < high0 < 1.0
+    low1, high1 = bootstrap_intervals.wilson_interval(10, 10, 0.90)
+    assert 0.0 < low1 < 1.0
+    assert high1 == 1.0
+    with pytest.raises(ValueError, match="positive"):
+        bootstrap_intervals.wilson_interval(0, 0, 0.90)
+    with pytest.raises(ValueError, match="successes"):
+        bootstrap_intervals.wilson_interval(11, 10, 0.90)
+    with pytest.raises(ValueError, match="level"):
+        bootstrap_intervals.wilson_interval(5, 10, 1.0)

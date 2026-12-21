@@ -279,3 +279,159 @@ def n_games_backing(games_a: int, games_b: int) -> int:
             f"games_b={games_b!r}"
         )
     return min(ga, gb)
+
+
+def block_bootstrap_row_indices(
+    row_match_ids: Sequence[object],
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Draw match-level block-bootstrap row indices.
+
+    Implements the D1 resampling scheme shared by v1 and the
+    model-form replicate fitter: walk ``row_match_ids`` in row order,
+    record every unique match id in first-appearance order, draw
+    ``len(unique_ids)`` ids with one ``rng.choice(..., replace=True)``
+    call, and concatenate each drawn id's original row indices in draw
+    order. A match drawn more than once contributes its full contiguous
+    row block once per draw, so the returned index array has the same
+    length as the input.
+
+    Args:
+        row_match_ids: The match id of each design-matrix row, in row
+            order (any hashable values, e.g. a list or numpy array).
+        rng: The ``numpy.random.Generator`` consumed by exactly one
+            ``rng.choice`` call per invocation.
+
+    Returns:
+        A 1-D ``int64`` numpy array of row indices into the input row
+            order, in draw order (length equals ``len(row_match_ids)``).
+
+    Raises:
+        ValueError: If ``row_match_ids`` is empty (there is nothing to
+            resample).
+    """
+    ids = list(row_match_ids)
+    if not ids:
+        raise ValueError(
+            "block_bootstrap_row_indices requires at least one row"
+        )
+    rows_by_id: dict[object, list[int]] = {}
+    ordered_ids: list[object] = []
+    for row_index, match_id in enumerate(ids):
+        if match_id not in rows_by_id:
+            rows_by_id[match_id] = []
+            ordered_ids.append(match_id)
+        rows_by_id[match_id].append(row_index)
+    drawn = rng.choice(
+        np.asarray(ordered_ids),
+        size=len(ordered_ids),
+        replace=True,
+    )
+    parts = [
+        np.asarray(rows_by_id[drawn_id], dtype=np.int64)
+        for drawn_id in drawn
+    ]
+    return np.concatenate(parts)
+
+
+def coverage_hit_counts(
+    truth_rows: np.ndarray,
+    low_rows: np.ndarray,
+    high_rows: np.ndarray,
+) -> np.ndarray:
+    """Count truth points inside ``[low, high]`` bands per category.
+
+    Elementwise inclusion test ``low <= truth <= high`` over a
+    ``(n_points, n_categories)`` array, summed over points to return
+    one hit count per category.
+
+    Args:
+        truth_rows: The true probability matrix, shape
+            ``(n_points, n_categories)``.
+        low_rows: The lower band endpoints, same shape as
+            ``truth_rows``.
+        high_rows: The upper band endpoints, same shape as
+            ``truth_rows``.
+
+    Returns:
+        A 1-D ``int64`` numpy array of length ``n_categories``: the
+            number of points whose truth value lies inside the band for
+            each category.
+
+    Raises:
+        ValueError: If any input is not 2-D, the three shapes differ,
+            or there are zero points or zero categories.
+    """
+    truth = np.asarray(truth_rows, dtype=float)
+    low = np.asarray(low_rows, dtype=float)
+    high = np.asarray(high_rows, dtype=float)
+    if truth.ndim != 2 or low.ndim != 2 or high.ndim != 2:
+        raise ValueError(
+            "coverage_hit_counts expects 2-D arrays for truth, low and "
+            "high"
+        )
+    if truth.shape != low.shape or truth.shape != high.shape:
+        raise ValueError(
+            "coverage_hit_counts shapes must match: "
+            f"truth={truth.shape}, low={low.shape}, high={high.shape}"
+        )
+    if truth.shape[0] == 0 or truth.shape[1] == 0:
+        raise ValueError(
+            "coverage_hit_counts requires at least one point and one "
+            "category"
+        )
+    hits = (truth >= low) & (truth <= high)
+    return hits.sum(axis=0).astype(np.int64)
+
+
+def wilson_interval(
+    successes: int,
+    n: int,
+    level: float = 0.90,
+) -> tuple[float, float]:
+    """Return the Wilson score interval for a binomial proportion.
+
+    Args:
+        successes: The number of successes; must satisfy
+            ``0 <= successes <= n``.
+        n: The number of trials; must be positive.
+        level: The confidence level in ``(0, 1)`` (default ``0.90``).
+
+    Returns:
+        A ``(low, high)`` pair of floats clamped to ``[0, 1]``.
+
+    Raises:
+        ValueError: If ``n <= 0``, ``successes`` is not an integer in
+            ``[0, n]``, or ``level`` is not strictly between 0 and 1.
+    """
+    if isinstance(n, bool) or isinstance(successes, bool):
+        raise ValueError("n and successes must be integers, not bools")
+    n_int = int(n)
+    k_int = int(successes)
+    if n_int != n or k_int != successes:
+        raise ValueError("n and successes must be integers")
+    if n_int <= 0:
+        raise ValueError(f"n must be positive, got {n_int}")
+    if k_int < 0 or k_int > n_int:
+        raise ValueError(
+            f"successes must be in [0, n], got {k_int} with n={n_int}"
+        )
+    if not (0.0 < float(level) < 1.0):
+        raise ValueError(
+            f"level must be strictly between 0 and 1, got {level!r}"
+        )
+    from statistics import NormalDist
+
+    z = NormalDist().inv_cdf(0.5 + float(level) / 2.0)
+    p = k_int / n_int
+    z2 = z * z
+    denom = 1.0 + z2 / n_int
+    center = (p + z2 / (2.0 * n_int)) / denom
+    half = (
+        z
+        * np.sqrt(p * (1.0 - p) / n_int + z2 / (4.0 * n_int * n_int))
+        / denom
+    )
+    low = max(0.0, float(center - half))
+    high = min(1.0, float(center + half))
+    return low, high
