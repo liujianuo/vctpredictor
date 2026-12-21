@@ -65,7 +65,8 @@ out of scope (it is not produced or persisted by this driver).
 
 Artifact written per run (scoped by dataset version):
 
-- ``data/<version>/ordinal_bootstrap_replicates.json`` — a dict with
+- **v1 (no ``model_form.json`` sidecar):**
+  ``data/<version>/ordinal_bootstrap_replicates.json`` — a dict with
   keys ``"config"`` (``{"n_bootstrap_map": int, "bootstrap_seed":
   int}``), ``"replicates"`` (a list of
   :func:`models.ordinal_logit.to_dict` dicts with the derived
@@ -73,14 +74,40 @@ Artifact written per run (scoped by dataset version):
   ignores that key on read regardless, so stripping it only shrinks
   the file, and ``to_dict``'s signature/behavior is unchanged) and
   ``"base_ordinal_thresholds"`` (the loaded base model's 3 thresholds,
-  a provenance copy). Written with ``json.dumps(..., indent=2,
-  sort_keys=True)`` plus a trailing newline (the repo-wide artifact
-  convention).
+  a provenance copy).
+- **Model-form (``model_form.json`` sidecar present, M52):**
+  ``data/<version>/model_form_bootstrap_replicates.json`` — schema 1
+  with ``artifact`` (``"model_form_bootstrap_replicates"``),
+  ``schema`` (1), ``model_form`` (the sidecar's form name), ``config``
+  (``n_bootstrap_map``, ``bootstrap_seed``, ``resample_unit`` =
+  ``"match"``, ``temperature`` = ``"shared_base"``),
+  ``base_fingerprint`` (canonical-JSON SHA-256 of the three base
+  files), ``base_trained_at`` (from ``model_provenance.json`` if
+  present, else ``null``), ``n_train``, ``n_train_matches``,
+  ``n_converged`` and ``replicates`` (stripped ``to_dict`` entries).
+  The replicates resample the model-form train rows with the match
+  block bootstrap, build the 14-column region feature matrix once and
+  index it, and refit with the form's ``l2_lambda``/feature names/
+  penalty vector. The loaded base temperature artifact supplies one
+  shared base temperature for every replicate (no per-replicate
+  temperature refit).
+
+Both artifacts are written with ``json.dumps(..., indent=2,
+sort_keys=True)`` plus a trailing newline via an atomic temp-file +
+fsync + ``os.replace`` write (no stray temp file on failure).
+
+**``--only-if-present`` (M52 opt-in switch).** When set, if the
+target replicate artifact does not already exist the driver logs
+``intervals not enabled for <version>; skipping`` at INFO and exits 0
+without writing anything. The tracked file's existence is the opt-in
+switch: CI never creates it when the coverage gate kept it
+uncommitted. It applies symmetrically to the v1 and model-form modes.
 
 Exit codes:
 
-- ``0`` — always. The hard failures are raises instead, mirroring the
-  rest of ``drivers/``'s raise-for-invariant-break doctrine.
+- ``0`` — always on success (including the ``--only-if-present``
+  skip). The hard failures are raises instead, mirroring the rest of
+  ``drivers/``'s raise-for-invariant-break doctrine.
 """
 
 from __future__ import annotations
@@ -88,13 +115,15 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
 
-from drivers import evaluate, training_data
+from drivers import evaluate, train_model_form, training_data
 from models import ordinal_logit
 from models.ordinal_logit import OrdinalLogitModel
 from utils.table_io import DEFAULT_OUTPUT_DIR
@@ -126,15 +155,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with four attributes: ``version``
+        An ``argparse.Namespace`` with five attributes: ``version``
         (``str``, the input/output subdirectory name, default
         ``"v1"``), ``output_dir`` (``str``, the parent directory the
         version subdirectory lives under, default ``"data"``),
         ``n_bootstrap_map`` (``int``, the per-map replicate count,
-        default :data:`DEFAULT_N_BOOTSTRAP_MAP`) and
-        ``bootstrap_seed`` (``int``, the seed for the single
+        default :data:`DEFAULT_N_BOOTSTRAP_MAP`), ``bootstrap_seed``
+        (``int``, the seed for the single
         ``numpy.random.default_rng`` driving the match-resampling
-        draws, default :data:`DEFAULT_BOOTSTRAP_SEED`). Together they
+        draws, default :data:`DEFAULT_BOOTSTRAP_SEED`) and
+        ``only_if_present`` (``bool``, default ``False`` — skip when
+        the target replicate artifact is absent). Together they
         locate the five input tables, the base
         ``ordinal_logit_model.json`` artifact and the output artifact
         ``<output_dir>/<version>/ordinal_bootstrap_replicates.json``.
@@ -195,7 +226,195 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             f"default: {DEFAULT_BOOTSTRAP_SEED})"
         ),
     )
+    parser.add_argument(
+        "--only-if-present",
+        action="store_true",
+        default=False,
+        help=(
+            "skip without writing when the replicate artifact does not "
+            "already exist (M52 opt-in switch for CI: the tracked "
+            "file's existence enables interval refreshes)"
+        ),
+    )
     return parser.parse_args(argv)
+
+
+def _write_json_atomic(path: Path, obj: dict) -> None:
+    """Write one JSON artifact atomically with the repo format.
+
+    Serializes ``json.dumps(obj, indent=2, sort_keys=True) + "\n"``
+    into a temporary file in the destination directory, flushes and
+    fsyncs it, then ``os.replace``s it onto ``path``; removes the temp
+    file in a ``finally`` if the replace never happened.
+
+    Args:
+        path: The destination artifact path; its parent is created if
+            missing.
+        obj: The JSON-serializable dict to write.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        TypeError: If ``obj`` is not JSON-serializable.
+        OSError: If the directory cannot be created, the temp file
+            cannot be written, or the replace fails.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(obj, indent=2, sort_keys=True) + "\n"
+    fd = None
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(
+            dir=path.parent, prefix=path.name + ".", suffix=".tmp"
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = None
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp_path is not None:
+            try:
+                os.remove(tmp_path)
+            except FileNotFoundError:
+                pass
+
+
+def _run_model_form(
+    args: argparse.Namespace,
+    output_dir: Path,
+    form_artifact: dict,
+) -> int:
+    """Produce and persist the model-form bootstrap replicates.
+
+    Loads the five input tables, the base ordinal artifact
+    (``ordinal_logit_model.json``) and the base temperature artifact
+    (``temperature_scaling_model.json``) first so missing files fail
+    fast. Builds the shared model-form design, checks its row count
+    against the base model's ``n_train``, refits the base on the full
+    design and ``np.allclose``-checks coefficients and thresholds,
+    then fits the K block-bootstrap replicates (seed
+    ``args.bootstrap_seed``) and writes the schema-1 artifact
+    atomically.
+
+    Args:
+        args: The parsed CLI arguments.
+        output_dir: The resolved ``--output-dir`` path.
+        form_artifact: The validated ``model_form.json`` sidecar dict.
+
+    Returns:
+        ``0`` on success.
+
+    Raises:
+        ValueError: If the local tables differ from the base model's
+            training data, the base refit disagrees with the stored
+            coefficients/thresholds, or a replicate has non-finite
+            parameters.
+        FileNotFoundError: If a table or base artifact is missing.
+        OSError / TypeError: If the artifact cannot be written.
+    """
+    version_dir = output_dir / args.version
+    matches_df = evaluate.load_feature_matches_table(
+        output_dir, args.version
+    )
+    maps_df = evaluate.load_maps_table(output_dir, args.version)
+    labels_df = evaluate.load_labels_table(output_dir, args.version)
+    splits_df = evaluate.load_splits_table(output_dir, args.version)
+    player_map_stats_df = evaluate.load_player_map_stats_table(
+        output_dir, args.version
+    )
+    base_path = version_dir / "ordinal_logit_model.json"
+    with open(base_path, encoding="utf-8") as handle:
+        base_model = ordinal_logit.from_dict(json.load(handle))
+    temp_path = version_dir / "temperature_scaling_model.json"
+    with open(temp_path, encoding="utf-8") as handle:
+        json.load(handle)
+    design = train_model_form.build_model_form_design(
+        form_artifact["model_form"]["name"],
+        matches_df,
+        maps_df,
+        labels_df,
+        splits_df,
+        player_map_stats_df,
+    )
+    if len(design.rows) != base_model.n_train:
+        raise ValueError(
+            "local tables differ from the base model's training data"
+        )
+    refit = ordinal_logit.fit(
+        design.X,
+        design.y,
+        l2_lambda=design.l2_lambda,
+        feature_names=design.feature_names,
+        penalty_weights=design.penalty_weights,
+    )
+    if not (
+        np.allclose(refit.coefficients, base_model.coefficients)
+        and np.allclose(refit.thresholds, base_model.thresholds)
+    ):
+        raise ValueError(
+            "local tables differ from the base model's training data"
+        )
+    rng = np.random.default_rng(args.bootstrap_seed)
+    replicate_models = train_model_form.fit_model_form_replicates(
+        design, args.n_bootstrap_map, rng
+    )
+    n_converged = sum(int(m.converged) for m in replicate_models)
+    provenance_path = version_dir / "model_provenance.json"
+    base_trained_at = None
+    if provenance_path.exists():
+        with open(provenance_path, encoding="utf-8") as handle:
+            base_trained_at = json.load(handle).get("trained_at")
+    artifact = {
+        "artifact": "model_form_bootstrap_replicates",
+        "schema": 1,
+        "model_form": form_artifact["model_form"]["name"],
+        "config": {
+            "n_bootstrap_map": args.n_bootstrap_map,
+            "bootstrap_seed": args.bootstrap_seed,
+            "resample_unit": "match",
+            "temperature": "shared_base",
+        },
+        "base_fingerprint": evaluate.model_form_base_fingerprint(
+            version_dir
+        ),
+        "base_trained_at": base_trained_at,
+        "n_train": len(design.rows),
+        "n_train_matches": int(design.rows["match_id"].nunique()),
+        "n_converged": n_converged,
+        "replicates": [
+            {
+                key: value
+                for key, value in ordinal_logit.to_dict(model).items()
+                if key != "coefficient_report"
+            }
+            for model in replicate_models
+        ],
+    }
+    artifact_path = (
+        version_dir / evaluate.MODEL_FORM_REPLICATES_FILENAME
+    )
+    _write_json_atomic(artifact_path, artifact)
+    logger.info(
+        "persisted model-form bootstrap replicates for form %s: "
+        "K=%d (%d/%d converged), seed=%d, n_train=%d, to %s (%s/%s)",
+        form_artifact["model_form"]["name"],
+        args.n_bootstrap_map,
+        n_converged,
+        args.n_bootstrap_map,
+        args.bootstrap_seed,
+        len(design.rows),
+        artifact_path,
+        output_dir,
+        args.version,
+    )
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -203,7 +422,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Logging is configured first so the summary line is visible from the
     CLI. The ``--n-bootstrap-map`` flag is validated (positive) before
-    any I/O, the five input tables are loaded for the requested version
+    any I/O; the optional ``model_form.json`` sidecar is loaded and,
+    when present, the model-form branch (``_run_model_form``) runs
+    instead of the v1 path below. In either mode ``--only-if-present``
+    skips with an INFO log when the target replicate artifact is
+    absent. On the v1 path the five input tables are loaded for the
+    requested version
     (matches/maps/labels/splits/player_map_stats via the
     ``drivers.evaluate`` helpers), the base M20 artifact is loaded next
     (``ordinal_logit_model.json`` via
@@ -234,19 +458,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             ``None`` means ``sys.argv[1:]``.
 
     Returns:
-        ``0`` always. There is no nonzero exit-code path: the hard
-            failures are raises that propagate to the caller, matching
-            the rest of ``drivers/``'s doctrine.
+        ``0`` always on success, including the ``--only-if-present``
+            skip (no artifact written). There is no nonzero exit-code
+            path: the hard failures are raises that propagate to the
+            caller, matching the rest of ``drivers/``'s doctrine.
 
     Raises:
-        ValueError: If ``n_bootstrap_map`` is not positive, or if any
-            input artifact/table is malformed (propagated from
-            :func:`models.ordinal_logit.from_dict` / the feature
+        ValueError: If ``n_bootstrap_map`` is not positive; in
+            model-form mode if the local tables differ from the base
+            model's training data (row-count or base-refit mismatch);
+            or if any input artifact/table is malformed (propagated
+            from :func:`models.ordinal_logit.from_dict` / the feature
             modules / ``models.ordinal_logit.fit``, e.g. an empty
             resampled label vector).
         FileNotFoundError: If any of the five input tables or the base
-            ``ordinal_logit_model.json`` artifact does not exist for
-            the requested version (i.e. ``materialize.py`` /
+            ``ordinal_logit_model.json`` artifact (or, in model-form
+            mode, ``temperature_scaling_model.json``) does not exist
+            for the requested version (i.e. ``materialize.py`` /
             ``labels.py`` / ``splits.py`` / ``train_ordinal_logit.py``
             have not been run for it) — propagated unchanged as a clear
             "run the prerequisite first" signal. The base artifact is
@@ -256,7 +484,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             key/column (propagated from the feature modules / the
             ``from_dict`` call).
         OSError / TypeError: If the artifact cannot be written
-            (propagated from ``json.dumps`` / ``Path.write_text``).
+            (propagated from ``json.dumps`` / the atomic temp write).
     """
     args = parse_args(argv)
     logging.basicConfig(
@@ -271,6 +499,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     output_dir = Path(args.output_dir)
+    version_dir = output_dir / args.version
+    form_artifact = evaluate.load_model_form_artifact(
+        output_dir, args.version
+    )
+    if form_artifact is not None:
+        replicate_path = (
+            version_dir / evaluate.MODEL_FORM_REPLICATES_FILENAME
+        )
+        if args.only_if_present and not replicate_path.exists():
+            logger.info(
+                "intervals not enabled for %s; skipping", args.version
+            )
+            return 0
+        return _run_model_form(args, output_dir, form_artifact)
+    if args.only_if_present and not (
+        version_dir / "ordinal_bootstrap_replicates.json"
+    ).exists():
+        logger.info(
+            "intervals not enabled for %s; skipping", args.version
+        )
+        return 0
     matches_df = evaluate.load_feature_matches_table(output_dir, args.version)
     maps_df = evaluate.load_maps_table(output_dir, args.version)
     labels_df = evaluate.load_labels_table(output_dir, args.version)
@@ -341,11 +590,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     artifact_path = (
         output_dir / args.version / "ordinal_bootstrap_replicates.json"
     )
-    artifact_path.parent.mkdir(parents=True, exist_ok=True)
-    artifact_path.write_text(
-        json.dumps(report, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    _write_json_atomic(artifact_path, report)
 
     logger.info(
         "persisted %d per-map bootstrap replicates (%d/%d converged) "

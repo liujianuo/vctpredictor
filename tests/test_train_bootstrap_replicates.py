@@ -313,6 +313,7 @@ def test_parse_args_defaults():
     assert args.output_dir == "data"
     assert args.n_bootstrap_map == DEFAULT_N_BOOTSTRAP_MAP
     assert args.bootstrap_seed == DEFAULT_BOOTSTRAP_SEED
+    assert args.only_if_present is False
     assert DEFAULT_N_BOOTSTRAP_MAP == 12
     assert DEFAULT_BOOTSTRAP_SEED == 2026
 
@@ -322,9 +323,11 @@ def test_parse_args_flag_overrides():
     # rejected by argparse (SystemExit).
     args = tbr.parse_args(
         ["--version", "v2", "--output-dir", "out",
-         "--n-bootstrap-map", "3", "--bootstrap-seed", "7"]
+         "--n-bootstrap-map", "3", "--bootstrap-seed", "7",
+         "--only-if-present"]
     )
     assert args.version == "v2"
+    assert args.only_if_present is True
     assert args.output_dir == "out"
     assert args.n_bootstrap_map == 3
     assert args.bootstrap_seed == 7
@@ -577,3 +580,328 @@ def test_real_v1_driver_and_predict_auto_load_smoke(tmp_path):
         assert all(0.0 <= p <= 1.0 for p in entry.probabilities)
     json.dumps(result.to_dict())
     assert driver_elapsed > 0.0
+
+
+# --------------------------------------------------------------------------
+# plan#6: model-form mode, --only-if-present, atomic write
+# --------------------------------------------------------------------------
+
+
+def _synthetic_world_tables():
+    """Build a 60-match synthetic world-style table set.
+
+    Generates internally valid regulation maps (scores, round detail,
+    roster stats with mirrored first-blood conservation) over four
+    teams and 60 dated matches, all in the train split, with labels
+    cycling over all four outcome ordinals so walk-forward folds and
+    bootstrap resamples carry every category.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A ``(matches_df, maps_df, labels_df, splits_df, pms_df)`` tuple.
+
+    Raises:
+        Nothing.
+    """
+    from datetime import datetime, timedelta
+
+    team_ids = ["A", "B", "C", "D"]
+    team_names = {"A": "Alpha", "B": "Beta", "C": "Gamma", "D": "Delta"}
+    map_names = ["Haven", "Bind", "Ascent", "Split"]
+    matches_rows = []
+    maps_rows = []
+    labels_rows = []
+    pms_rows = []
+    start = datetime(2026, 1, 1, 10, 0, 0)
+    for i in range(60):
+        mid = f"m{i + 1}"
+        date = (start + timedelta(days=2 * i)).isoformat()
+        t1 = team_ids[i % 4]
+        t2 = team_ids[(i + 1) % 4]
+        matches_rows.append(
+            {
+                "match_id": mid,
+                "date": date,
+                "team1_id": t1,
+                "team2_id": t2,
+                "team1_name": team_names[t1],
+                "team2_name": team_names[t2],
+                "event_name": "VCT 2026: EMEA Stage 1",
+                "status": "completed",
+            }
+        )
+        map_name = map_names[i % 4]
+        if i % 2 == 0:
+            t1s, t2s, winner = 13, 8, "team1"
+        else:
+            t1s, t2s, winner = 8, 13, "team2"
+        maps_rows.append(
+            {
+                "match_id": mid,
+                "map_index": 0,
+                "map_name": map_name,
+                "team1_score": t1s,
+                "team2_score": t2s,
+                "winner": winner,
+                "team1_first_half_rounds": 0.0,
+                "team1_second_half_rounds": 0.0,
+                "team2_first_half_rounds": 0.0,
+                "team2_second_half_rounds": 0.0,
+                "team1_atk_rounds": 6,
+                "team1_def_rounds": t1s - 6,
+                "team2_atk_rounds": t2s - 3,
+                "team2_def_rounds": 3,
+            }
+        )
+        labels_rows.append(
+            {
+                "match_id": mid,
+                "map_index": 0,
+                "outcome_ordinal": i % 4,
+            }
+        )
+        k = 5 + (i % 5)
+        m = 4 + (i % 4)
+        pms_rows.append(
+            {
+                "match_id": mid,
+                "map_index": 0,
+                "player_name": f"p1_{i}",
+                "team_name": team_names[t1],
+                "rating": 1.0 + 0.01 * (i % 10),
+                "acs": 180.0 + (i % 20),
+                "first_kills": k,
+                "first_deaths": m,
+            }
+        )
+        pms_rows.append(
+            {
+                "match_id": mid,
+                "map_index": 0,
+                "player_name": f"p2_{i}",
+                "team_name": team_names[t2],
+                "rating": 0.95 + 0.01 * (i % 7),
+                "acs": 170.0 + (i % 15),
+                "first_kills": m,
+                "first_deaths": k,
+            }
+        )
+    matches_df = pd.DataFrame(matches_rows)
+    maps_df = pd.DataFrame(maps_rows)
+    labels_df = pd.DataFrame(labels_rows)
+    splits_df = pd.DataFrame(
+        {
+            "match_id": matches_df["match_id"].tolist(),
+            "split": ["train"] * len(matches_df),
+        }
+    )
+    pms_df = pd.DataFrame(pms_rows)
+    return matches_df, maps_df, labels_df, splits_df, pms_df
+
+
+def _write_synthetic_world_dir(tmp_path: Path) -> Path:
+    """Write synthetic tables and a base model trained by train_model_form.
+
+    Args:
+        tmp_path: Temporary root to write ``world/`` under.
+
+    Returns:
+        The ``world`` version directory path.
+
+    Raises:
+        Nothing (propagates trainer failures).
+    """
+    from drivers import train_model_form
+
+    tables = _synthetic_world_tables()
+    version_dir = tmp_path / "world"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    names = (
+        "matches",
+        "maps",
+        "labels",
+        "splits",
+        "player_map_stats",
+    )
+    for name, frame in zip(names, tables):
+        frame.to_parquet(version_dir / f"{name}.parquet", index=False)
+    matches_df = tables[0]
+    identity_rows = []
+    for row in matches_df.itertuples(index=False):
+        identity_rows.append(
+            {
+                "match_id": row.match_id,
+                "side": 1,
+                "team_id": row.team1_id,
+                "team_identity_id": row.team1_id,
+            }
+        )
+        identity_rows.append(
+            {
+                "match_id": row.match_id,
+                "side": 2,
+                "team_id": row.team2_id,
+                "team_identity_id": row.team2_id,
+            }
+        )
+    pd.DataFrame(identity_rows).to_parquet(
+        version_dir / "team_identities.parquet", index=False
+    )
+    rc = train_model_form.main(
+        [
+            "--version",
+            "world",
+            "--output-dir",
+            str(tmp_path),
+            "--model-form",
+            "m48_sep_wide",
+        ]
+    )
+    assert rc == 0
+    return version_dir
+
+
+def test_model_form_mode_writes_schema_fingerprint_and_is_byte_identical(
+    tmp_path, caplog
+):
+    # Model-form mode writes the schema-1 artifact with the base
+    # fingerprint and is byte-identical on a rerun.
+    from drivers import evaluate
+
+    version_dir = _write_synthetic_world_dir(tmp_path)
+    caplog.set_level(logging.INFO, logger="drivers.train_bootstrap_replicates")
+    args = [
+        "--version",
+        "world",
+        "--output-dir",
+        str(tmp_path),
+        "--n-bootstrap-map",
+        "3",
+        "--bootstrap-seed",
+        "2026",
+    ]
+    assert tbr.main(args) == 0
+    artifact_path = (
+        version_dir / evaluate.MODEL_FORM_REPLICATES_FILENAME
+    )
+    first_text = artifact_path.read_text(encoding="utf-8")
+    report = json.loads(first_text)
+    assert report["artifact"] == "model_form_bootstrap_replicates"
+    assert report["schema"] == 1
+    assert report["model_form"] == "m48_sep_wide"
+    assert report["config"] == {
+        "n_bootstrap_map": 3,
+        "bootstrap_seed": 2026,
+        "resample_unit": "match",
+        "temperature": "shared_base",
+    }
+    assert report["base_fingerprint"] == (
+        evaluate.model_form_base_fingerprint(version_dir)
+    )
+    assert set(report["base_fingerprint"]) == {
+        "ordinal_logit_model.json",
+        "temperature_scaling_model.json",
+        "model_form.json",
+    }
+    assert report["n_train"] == 60
+    assert report["n_train_matches"] == 60
+    assert len(report["replicates"]) == 3
+    assert all(
+        "coefficient_report" not in entry
+        for entry in report["replicates"]
+    )
+    assert isinstance(report["n_converged"], int)
+    assert not list(version_dir.glob("*.tmp"))
+    assert tbr.main(args) == 0
+    assert artifact_path.read_text(encoding="utf-8") == first_text
+    assert "persisted model-form bootstrap replicates" in caplog.text
+
+
+def test_model_form_mode_n_train_mismatch_raises(tmp_path):
+    # A stored n_train that differs from the local design raises the
+    # documented ValueError.
+    version_dir = _write_synthetic_world_dir(tmp_path)
+    base_path = version_dir / "ordinal_logit_model.json"
+    document = json.loads(base_path.read_text(encoding="utf-8"))
+    document["n_train"] = 999
+    base_path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(
+        ValueError,
+        match="local tables differ from the base model's training data",
+    ):
+        tbr.main(
+            [
+                "--version",
+                "world",
+                "--output-dir",
+                str(tmp_path),
+                "--n-bootstrap-map",
+                "1",
+            ]
+        )
+
+
+def test_model_form_mode_base_refit_mismatch_raises(tmp_path):
+    # Perturbing a stored coefficient makes the base refit check raise.
+    version_dir = _write_synthetic_world_dir(tmp_path)
+    base_path = version_dir / "ordinal_logit_model.json"
+    document = json.loads(base_path.read_text(encoding="utf-8"))
+    document["coefficients"][0] = document["coefficients"][0] + 1.0
+    base_path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(
+        ValueError,
+        match="local tables differ from the base model's training data",
+    ):
+        tbr.main(
+            [
+                "--version",
+                "world",
+                "--output-dir",
+                str(tmp_path),
+                "--n-bootstrap-map",
+                "1",
+            ]
+        )
+
+
+def test_only_if_present_model_form_no_op(tmp_path, caplog):
+    # --only-if-present in model-form mode skips without writing when
+    # the replicate file is absent (INFO log, exit 0).
+    from drivers import evaluate
+
+    version_dir = _write_synthetic_world_dir(tmp_path)
+    caplog.set_level(logging.INFO, logger="drivers.train_bootstrap_replicates")
+    rc = tbr.main(
+        [
+            "--version",
+            "world",
+            "--output-dir",
+            str(tmp_path),
+            "--only-if-present",
+        ]
+    )
+    assert rc == 0
+    assert not (
+        version_dir / evaluate.MODEL_FORM_REPLICATES_FILENAME
+    ).exists()
+    assert "intervals not enabled for world; skipping" in caplog.text
+
+
+def test_only_if_present_v1_no_op(tmp_path, caplog):
+    # --only-if-present in v1 mode also skips when the v1 replicate
+    # file is absent.
+    caplog.set_level(logging.INFO, logger="drivers.train_bootstrap_replicates")
+    rc = tbr.main(
+        [
+            "--output-dir",
+            str(tmp_path),
+            "--only-if-present",
+        ]
+    )
+    assert rc == 0
+    assert not (
+        tmp_path / "v1" / "ordinal_bootstrap_replicates.json"
+    ).exists()
+    assert "intervals not enabled for v1; skipping" in caplog.text
