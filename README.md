@@ -2491,11 +2491,35 @@ after a retrain and re-evaluation:
 2. `scripts/pipeline.sh report`
 3. commit `data/v1/metrics_summary.json`
 
-This runbook produces v1 metrics, which the live site does not read: the
-live export reads `data/world/metrics_summary.json` (see §14.8). Publishing
-world held-out metrics is a later milestone (P38 U10). Until that file is
-committed for the predicting dataset, every export ships `metrics: {}` and
-logs a WARNING (see §14.5).
+**World (live) summary.** The live site reads
+`data/world/metrics_summary.json` (see §14.8); the v1 summary from the runbook
+above is not read by the live export. Regenerate the world summary by hand
+after a world retrain, running the five evaluation drivers detached on a
+frozen copy of `data/world` plus a `git archive` of the code (the series
+driver takes about 1–1.5 h; the fixed copy stops a concurrent retrain from
+mixing model builds):
+
+```bash
+T=$(mktemp -d)   # holds $T/code (git archive) and $T/data/world (cp -r)
+python -m drivers.evaluate --model four_way_baseline --version world --output-dir "$T/data"
+python -m drivers.evaluate --model ordinal_logit_temperature --version world --output-dir "$T/data"
+python -m drivers.evaluate_conditional_logit_ban --multi-region --version world --output-dir "$T/data"
+python -m drivers.evaluate_conditional_logit_pick --multi-region --version world --output-dir "$T/data"
+python -m drivers.evaluate_series --version world --output-dir "$T/data"
+python -m drivers.summarize_metrics --version world --output-dir "$T/data"
+```
+
+Copy the resulting `metrics_summary.json` into `data/world/` and commit
+`data/world/metrics_summary.json`.
+`python -m drivers.rebrand_artifact --tables-dir data --metrics` re-embeds the
+committed summary into `predictions.json` without re-exporting.
+`summarize_metrics` refuses (`ValueError`) a summary whose optional
+`map_model_form` differs from the live `model_form.json` sidecar, and the
+export ships `metrics: {}` with a warning when the committed summary's
+`map_model_form` differs from the live sidecar. The world summary is not
+regenerated in CI: the full run takes 1–1.5 h (mostly the series harness) and
+a cheap subset would leave one summary describing two model builds under one
+`model_version`.
 
 ### 14.8 Scheduled refresh workflow — live all-region job
 
