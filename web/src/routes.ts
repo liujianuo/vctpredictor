@@ -37,7 +37,50 @@ export function matchHref(matchId: string): string {
 export const METHODOLOGY_HREF = "/methodology/";
 
 /**
+ * The absolute href of the Home page (P41b).
+ *
+ * A constant (not a function) because the route has no parameters, and
+ * the trailing slash matches `next.config.ts`'s `trailingSlash: true`.
+ */
+export const HOME_HREF = "/";
+
+/**
+ * The absolute href of the Events index page (P41b).
+ *
+ * A constant (not a function) because the route has no parameters, and
+ * the trailing slash matches `next.config.ts`'s `trailingSlash: true`.
+ */
+export const EVENTS_HREF = "/events/";
+
+/**
+ * The absolute href of the Past events index page (P41b).
+ *
+ * A constant (not a function) because the route has no parameters, and
+ * the trailing slash matches `next.config.ts`'s `trailingSlash: true`.
+ */
+export const PAST_EVENTS_HREF = "/past/";
+
+/**
+ * Builds the href for one event's static detail page (P41b).
+ *
+ * Event keys are already URL-safe in the wire contract, but the key is
+ * still percent-encoded so a future key containing a metacharacter cannot
+ * break the route or produce an ambiguous URL. The trailing slash matches
+ * `next.config.ts`'s `trailingSlash: true` (a static export resolves
+ * `/events/3181/` as `out/events/3181/index.html`).
+ *
+ * @param key - The event's `key` wire value.
+ * @returns The absolute-path href `/events/<encoded key>/`.
+ * @throws URIError — from `encodeURIComponent` only for a malformed
+ *   UTF-16 string (a lone surrogate). Event keys are ASCII-safe, so this
+ *   cannot occur in practice.
+ */
+export function eventHref(key: string): string {
+  return `/events/${encodeURIComponent(key)}/`;
+}
+
+/**
  * The absolute href of the methodology page's "past forecasts" anchor
- * (P34). Used by the home Results link and each result match page.
+ * (P34). Used by the Past events intro link and each result match page.
  */
 export const PAST_FORECASTS_HREF = "/methodology/#past-forecasts";
