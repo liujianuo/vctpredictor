@@ -68,6 +68,7 @@ from pathlib import Path
 # filesystem.
 UTILS_MODULES = (
     "asof.py",
+    "color.py",
     "config.py",
     "scoring.py",
     "season.py",
