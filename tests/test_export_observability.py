@@ -999,3 +999,69 @@ def test_null_interval_model_form_logs_info_not_warning(
     assert "1 of 1 exported per_map entries carry null intervals" in (
         infos[0].message
     )
+
+
+def test_null_interval_model_form_with_replicate_file_logs_warning(
+    tmp_path, monkeypatch, caplog
+):
+    # M52 D37: a model-form version whose replicate file exists but
+    # still exports null intervals (stale) logs a WARNING naming
+    # train_bootstrap_replicates.py, not the INFO D37 text.
+    result = _make_result(
+        per_map=(_make_per_map_pred((0.5, 0.1, 0.1, 0.3)),)
+    )
+    stub = _StubPredictor(results=[result])
+    fixtures_path = tmp_path / "fixtures.json"
+    _write_json(fixtures_path, {"fixtures": [_good_record("1")]})
+    monkeypatch.setattr(
+        ep.evaluate,
+        "load_matches_table",
+        partial(_load_matches_table_stub, _stub_matches_df()),
+    )
+    monkeypatch.setattr(ep.predict, "Predictor", stub)
+    world_dir = tmp_path / "world"
+    world_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(
+        world_dir / "model_form.json",
+        {
+            "artifact": "model_form",
+            "schema": 1,
+            "feature_names": ["f1"],
+            "region_spec": {},
+            "model_form": {"name": "m48_sep_wide"},
+        },
+    )
+    _write_json(
+        world_dir / "model_form_bootstrap_replicates.json",
+        {"artifact": "model_form_bootstrap_replicates"},
+    )
+    with caplog.at_level(logging.INFO):
+        ep.main(
+            [
+                "--output-dir", str(tmp_path),
+                "--version", "world",
+                "--tracked-events",
+                str(tmp_path / "no_such_tracked_events.json"),
+                "--fixtures", str(fixtures_path),
+                "--as-of-date", "2026-09-01T00:00:00",
+                "--branding-overrides",
+                str(tmp_path / "no_such_overrides.json"),
+                "--logo-root",
+                str(tmp_path / "no_such_logo_root"),
+            ]
+        )
+    warnings = [
+        r for r in caplog.records
+        if r.levelname == "WARNING" and "null intervals" in r.message
+    ]
+    assert len(warnings) == 1
+    assert "train_bootstrap_replicates.py" in warnings[0].message
+    assert "1 of 1 exported per_map entries carry null intervals" in (
+        warnings[0].message
+    )
+    infos = [
+        r for r in caplog.records
+        if "model-form version: bootstrap intervals are not produced"
+        in r.message
+    ]
+    assert infos == []

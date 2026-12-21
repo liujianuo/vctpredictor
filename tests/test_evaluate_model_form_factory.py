@@ -327,9 +327,11 @@ def test_v1_has_no_model_form_artifact():
     assert not (_REPO_ROOT / "data" / "v1" / "model_form.json").exists()
 
 
-# make_predictor rejects a non-empty bootstrap_models sequence when a
-# model_form.json sidecar is present, and accepts the empty sequence.
-def test_make_predictor_rejects_replicates_with_model_form(
+# Intent changed in M52: an explicit 14-feature bootstrap_models sequence
+# is now accepted on a model-form version (it goes through the
+# model-form replicate path), a 13-feature one raises a feature-name
+# mismatch, and () still means no intervals.
+def test_make_predictor_accepts_model_form_replicates_and_validates(
     tmp_path, monkeypatch
 ):
     import pandas as pd
@@ -365,28 +367,45 @@ def test_make_predictor_rejects_replicates_with_model_form(
         "_load_veto_models",
         lambda output_dir, version: (None, None),
     )
+    names14 = _shared.region_feature_names(
+        _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    )
     tiny = ordinal_logit.OrdinalLogitModel(
         coefficients=np.zeros(14, dtype=float),
         thresholds=_THRESHOLDS,
         standardizer_means=_MEANS_14,
         standardizer_stds=_STDS_14,
-        feature_names=_shared.region_feature_names(
-            _shared.M48_FEATURE_SPECS["m48_sep_wide"]
-        ),
+        feature_names=names14,
         converged=True,
         n_iter=1,
         final_loss=1.0,
         n_train=10,
         l2_lambda=1.0,
     )
-    with pytest.raises(ValueError, match="model_form"):
-        predict.make_predictor(
-            tmp_path, "mtest", bootstrap_models=[tiny]
-        )
     factory = predict.make_predictor(
-        tmp_path, "mtest", bootstrap_models=()
+        tmp_path, "mtest", bootstrap_models=[tiny]
     )
     assert callable(factory)
+    bad = ordinal_logit.OrdinalLogitModel(
+        coefficients=np.zeros(13, dtype=float),
+        thresholds=_THRESHOLDS,
+        standardizer_means=np.linspace(-1.0, 1.0, 13),
+        standardizer_stds=np.linspace(1.0, 2.0, 13),
+        feature_names=tuple(_shared.FEATURE_NAMES),
+        converged=True,
+        n_iter=1,
+        final_loss=1.0,
+        n_train=10,
+        l2_lambda=1.0,
+    )
+    with pytest.raises(ValueError, match="feature_names"):
+        predict.make_predictor(
+            tmp_path, "mtest", bootstrap_models=[bad]
+        )
+    factory_empty = predict.make_predictor(
+        tmp_path, "mtest", bootstrap_models=()
+    )
+    assert callable(factory_empty)
 
 
 # model_form_model_fn_from_dir returns a callable for a model-form dir.
@@ -546,3 +565,160 @@ def test_main_omits_map_model_form_key_for_four_way_baseline(
         monkeypatch, tmp_path, model_name="four_way_baseline"
     )
     assert "map_model_form" not in report
+
+
+# M52: the batched model-form rows function equals the per-replicate
+# _model_form_model_fn output exactly.
+def test_model_form_replicate_rows_equal_per_replicate_model_fn(
+    tmp_path, monkeypatch
+):
+    import pandas as pd
+
+    _write_model(tmp_path / "wtest", 14)
+    version_dir = tmp_path / "wtest"
+    base = ordinal_logit.from_dict(
+        json.loads(
+            (version_dir / "ordinal_logit_model.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    )
+    temp_model = temperature_scaling.from_dict(
+        json.loads(
+            (
+                version_dir / "temperature_scaling_model.json"
+            ).read_text(encoding="utf-8")
+        )
+    )
+    form_artifact = evaluate.load_model_form_artifact(tmp_path, "wtest")
+    monkeypatch.setattr(
+        _shared,
+        "build_region_feature_vector",
+        lambda *args, **kwargs: _X14.copy(),
+    )
+    pms = pd.DataFrame()
+    replicates = [
+        base,
+        ordinal_logit.OrdinalLogitModel(
+            coefficients=base.coefficients + 0.05,
+            thresholds=base.thresholds,
+            standardizer_means=base.standardizer_means,
+            standardizer_stds=base.standardizer_stds,
+            feature_names=base.feature_names,
+            converged=True,
+            n_iter=1,
+            final_loss=1.0,
+            n_train=10,
+            l2_lambda=1.0,
+        ),
+    ]
+    rows_fn = evaluate.model_form_replicate_rows_fn(
+        replicates, temp_model, pms, form_artifact
+    )
+    rows = rows_fn(
+        "a", "b", "Ascent", "2026-09-24T00:00:00", None, None
+    )
+    assert len(rows) == 2
+    for index, replicate in enumerate(replicates):
+        single = evaluate._model_form_model_fn(
+            replicate, temp_model, pms, form_artifact
+        )("a", "b", "Ascent", "2026-09-24T00:00:00", None, None)
+        assert rows[index] == single
+
+
+# M52: the model-form replicate loader distinguishes absent/stale/ok
+# and rejects malformed documents.
+def test_load_model_form_replicates_statuses_and_malformed(tmp_path):
+    _write_model(tmp_path / "world", 14)
+    version_dir = tmp_path / "world"
+    assert evaluate.load_model_form_replicates(
+        tmp_path, "world"
+    ).status == "absent"
+    base = ordinal_logit.from_dict(
+        json.loads(
+            (version_dir / "ordinal_logit_model.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    )
+    document = {
+        "artifact": "model_form_bootstrap_replicates",
+        "schema": 1,
+        "model_form": "m48_sep_wide",
+        "config": {
+            "n_bootstrap_map": 1,
+            "bootstrap_seed": 2026,
+            "resample_unit": "match",
+            "temperature": "shared_base",
+        },
+        "base_fingerprint": evaluate.model_form_base_fingerprint(
+            version_dir
+        ),
+        "base_trained_at": None,
+        "n_train": 10,
+        "n_train_matches": 5,
+        "n_converged": 1,
+        "replicates": [
+            {
+                key: value
+                for key, value in ordinal_logit.to_dict(base).items()
+                if key != "coefficient_report"
+            }
+        ],
+    }
+    path = version_dir / evaluate.MODEL_FORM_REPLICATES_FILENAME
+    path.write_text(json.dumps(document), encoding="utf-8")
+    ok = evaluate.load_model_form_replicates(tmp_path, "world")
+    assert ok.status == "ok"
+    assert len(ok.replicates) == 1
+    # Stale: fingerprint no longer matches.
+    temp_path = version_dir / "temperature_scaling_model.json"
+    temp_doc = json.loads(temp_path.read_text(encoding="utf-8"))
+    temp_doc["temperature"] = 0.99
+    temp_path.write_text(json.dumps(temp_doc), encoding="utf-8")
+    assert evaluate.load_model_form_replicates(
+        tmp_path, "world"
+    ).status == "stale"
+    temp_doc["temperature"] = 0.5
+    temp_path.write_text(json.dumps(temp_doc), encoding="utf-8")
+    # Malformed cases raise ValueError.
+    path.write_text("{bad json", encoding="utf-8")
+    with pytest.raises(ValueError):
+        evaluate.load_model_form_replicates(tmp_path, "world")
+    bad_artifact = dict(document, artifact="nope")
+    path.write_text(json.dumps(bad_artifact), encoding="utf-8")
+    with pytest.raises(ValueError, match="artifact"):
+        evaluate.load_model_form_replicates(tmp_path, "world")
+    bad_schema = dict(document, schema=2)
+    path.write_text(json.dumps(bad_schema), encoding="utf-8")
+    with pytest.raises(ValueError, match="schema"):
+        evaluate.load_model_form_replicates(tmp_path, "world")
+    missing_key = {
+        key: value for key, value in document.items()
+        if key != "n_train"
+    }
+    path.write_text(json.dumps(missing_key), encoding="utf-8")
+    with pytest.raises(ValueError, match="missing required"):
+        evaluate.load_model_form_replicates(tmp_path, "world")
+    bad_features = dict(document)
+    bad_features["replicates"] = [{
+        key: value
+        for key, value in ordinal_logit.to_dict(
+            ordinal_logit.OrdinalLogitModel(
+                coefficients=np.zeros(13),
+                thresholds=_THRESHOLDS,
+                standardizer_means=np.linspace(-1.0, 1.0, 13),
+                standardizer_stds=np.linspace(1.0, 2.0, 13),
+                feature_names=tuple(_shared.FEATURE_NAMES),
+                converged=True,
+                n_iter=1,
+                final_loss=1.0,
+                n_train=10,
+                l2_lambda=1.0,
+            )
+        ).items()
+        if key != "coefficient_report"
+    }]
+    path.write_text(json.dumps(bad_features), encoding="utf-8")
+    with pytest.raises(ValueError, match="feature_names"):
+        evaluate.load_model_form_replicates(tmp_path, "world")

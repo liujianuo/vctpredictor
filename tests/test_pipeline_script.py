@@ -1123,9 +1123,9 @@ def test_all_region_check_exit_10_runs_head_only(tmp_path):
     assert "daily ok (8 steps, retrained=no)" in proc.stderr
 
 
-def test_all_region_full_retrain_15_steps(tmp_path):
-    # Full retrain runs 15 steps with model-form and multi-region
-    # trainers and no refresh tail.
+def test_all_region_full_retrain_16_steps(tmp_path):
+    # Full retrain runs 16 steps with model-form and multi-region
+    # trainers, the optional replicate refresh, and no refresh tail.
     out = tmp_path / "out"
     proc, log = _run(
         [
@@ -1152,8 +1152,9 @@ def test_all_region_full_retrain_15_steps(tmp_path):
         "drivers.check_model_promotion",
         "drivers.check_training_set",
         "drivers.model_provenance",
+        "drivers.train_bootstrap_replicates",
     ]
-    assert "daily ok (15 steps, retrained=yes)" in proc.stderr
+    assert "daily ok (16 steps, retrained=yes)" in proc.stderr
     by_module = {
         _driver_argv(line)[0]: _driver_argv(line) for line in log
     }
@@ -1185,10 +1186,15 @@ def test_all_region_full_retrain_15_steps(tmp_path):
         "--version", "world",
         "--output-dir", str(out),
     ]
+    assert by_module["drivers.train_bootstrap_replicates"] == [
+        "drivers.train_bootstrap_replicates",
+        "--only-if-present",
+        "--version", "world",
+        "--output-dir", str(out),
+    ]
     for forbidden in (
         "drivers.train_ordinal_logit",
         "drivers.train_temperature_scaling",
-        "drivers.train_bootstrap_replicates",
         "drivers.scrape_fixtures",
         "drivers.export_predictions",
         "drivers.append_forecast_log",
@@ -1418,11 +1424,11 @@ def test_daily_all_region_site_version_up_to_date_12_steps(tmp_path):
     assert argvs[7][0] == "drivers.check_training_set"
     assert argvs[8:] == _live_tail_expected("world", "v1", out)
     assert "daily ok (12 steps, retrained=no)" in proc.stderr
-    assert "[12/19]" in proc.stderr
+    assert "[12/20]" in proc.stderr
 
 
-def test_daily_all_region_site_version_full_retrain_19_steps(tmp_path):
-    # Full retrain with --site-version: 15 world steps + 4 tail = 19.
+def test_daily_all_region_site_version_full_retrain_20_steps(tmp_path):
+    # Full retrain with --site-version: 16 world steps + 4 tail = 20.
     out = tmp_path / "out"
     proc, log = _run(
         [
@@ -1433,12 +1439,18 @@ def test_daily_all_region_site_version_full_retrain_19_steps(tmp_path):
     )
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
-    assert len(argvs) == 19
+    assert len(argvs) == 20
     assert argvs[13][0] == "drivers.check_training_set"
     assert argvs[14][0] == "drivers.model_provenance"
-    assert argvs[15:] == _live_tail_expected("world", "v1", out)
-    assert "daily ok (19 steps, retrained=yes)" in proc.stderr
-    assert "[19/19]" in proc.stderr
+    assert argvs[15] == [
+        "drivers.train_bootstrap_replicates",
+        "--only-if-present",
+        "--version", "world",
+        "--output-dir", str(out),
+    ]
+    assert argvs[16:] == _live_tail_expected("world", "v1", out)
+    assert "daily ok (20 steps, retrained=yes)" in proc.stderr
+    assert "[20/20]" in proc.stderr
 
 
 def test_daily_all_region_site_version_rejected_18_steps(tmp_path):
@@ -1460,7 +1472,11 @@ def test_daily_all_region_site_version_rejected_18_steps(tmp_path):
     assert argvs[13][0] == "drivers.check_training_set"
     assert argvs[14:] == _live_tail_expected("world", "v1", out)
     assert "daily ok (18 steps, retrained=rejected)" in proc.stderr
-    assert "[18/19]" in proc.stderr
+    assert "[18/20]" in proc.stderr
+    assert not any(
+        argv[0] == "drivers.train_bootstrap_replicates"
+        for argv in argvs
+    )
 
 
 @pytest.mark.parametrize(
@@ -1602,3 +1618,109 @@ def test_incremental_usage_errors_exit_64(args, tmp_path):
     assert "--incremental is only valid with refresh --all-region" in (
         proc.stderr
     )
+
+
+def test_daily_all_region_replicates_optional_failure_continues(tmp_path):
+    # A failing promote-branch replicate refresh logs a WARNING and the
+    # chain continues through the live tail.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "daily", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+        FAKE_FAIL_MODULE="train_bootstrap_replicates",
+        FAKE_FAIL_CODE="1",
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert len(argvs) == 20
+    assert argvs[15] == [
+        "drivers.train_bootstrap_replicates",
+        "--only-if-present",
+        "--version", "world",
+        "--output-dir", str(out),
+    ]
+    assert argvs[16:] == _live_tail_expected("world", "v1", out)
+    assert "optional step [16/20] train_bootstrap_replicates failed" in (
+        proc.stderr
+    )
+    assert "daily ok (20 steps, retrained=yes)" in proc.stderr
+
+
+def test_reject_up_to_date_and_refresh_never_invoke_replicates(tmp_path):
+    # Up-to-date daily --all-region --site-version, rejected promotion
+    # and refresh --all-region (with and without --incremental) never
+    # invoke train_bootstrap_replicates.
+    out = tmp_path / "out"
+    cases = [
+        (
+            "up",
+            [
+                "daily", "--all-region", "--version", "world",
+                "--site-version", "v1", "--output-dir", str(out),
+            ],
+            {"FAKE_FAIL_MODULE": "check_training_set",
+             "FAKE_FAIL_CODE": "10"},
+        ),
+        (
+            "rejected",
+            [
+                "daily", "--all-region", "--version", "world",
+                "--site-version", "v1", "--output-dir", str(out),
+            ],
+            {"FAKE_FAIL_MODULE": "check_model_promotion",
+             "FAKE_FAIL_CODE": "4"},
+        ),
+        (
+            "refresh",
+            [
+                "refresh", "--all-region", "--version", "world",
+                "--site-version", "v1", "--output-dir", str(out),
+            ],
+            {},
+        ),
+        (
+            "refresh-incr",
+            [
+                "refresh", "--all-region", "--version", "world",
+                "--site-version", "v1", "--output-dir", str(out),
+                "--incremental",
+            ],
+            {},
+        ),
+    ]
+    for name, args, env in cases:
+        run_dir = tmp_path / name
+        run_dir.mkdir()
+        proc, log = _run(args, run_dir, **env)
+        assert proc.returncode == 0
+        assert not any(
+            _driver_argv(line)[0] == "drivers.train_bootstrap_replicates"
+            for line in log
+        )
+
+
+def test_v1_chains_invoke_replicates_without_only_if_present(tmp_path):
+    # The v1 retrain and daily chains keep their required
+    # train_bootstrap_replicates step without --only-if-present.
+    for subcommand in ("retrain", "daily"):
+        run_dir = tmp_path / subcommand
+        run_dir.mkdir()
+        out = run_dir / "out"
+        proc, log = _run(
+            [subcommand, "--version", "v1", "--output-dir", str(out)],
+            run_dir,
+        )
+        assert proc.returncode == 0
+        argvs = [_driver_argv(line) for line in log]
+        tbr = [
+            argv for argv in argvs
+            if argv[0] == "drivers.train_bootstrap_replicates"
+        ]
+        assert tbr == [[
+            "drivers.train_bootstrap_replicates",
+            "--version", "v1",
+            "--output-dir", str(out),
+        ]]

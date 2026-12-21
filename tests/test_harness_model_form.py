@@ -9,7 +9,6 @@ resolver, and read-only real-data parity checks for v1 and world.
 
 import ast
 import json
-import logging
 from pathlib import Path
 
 import numpy as np
@@ -191,38 +190,42 @@ def test_harness_map_model_fn_with_sidecar_uses_form_loader(
     assert recorded == [(world_dir, pms)]
 
 
-def test_bootstrap_main_skips_model_form_version_cleanly(
-    tmp_path, monkeypatch, caplog
+def test_bootstrap_main_delegates_model_form_to_coverage(
+    tmp_path, monkeypatch
 ):
-    # A valid sidecar makes the bootstrap driver return 0 with one
-    # warning naming the version and form, write no report, and skip
-    # before any model/table load.
+    # M52: a valid sidecar makes the bootstrap driver delegate to the
+    # model-form coverage path instead of skipping (the tiny synthetic
+    # coverage run lives in tests/test_evaluate_bootstrap_intervals.py).
     world_dir = tmp_path / "world"
     _write_model_form(world_dir, name="m48_sep_wide")
+    recorded = {}
 
-    def fail_load(output_dir, version):
-        """Fail if artifact loading is reached on the skip path.
+    def fake_coverage(args, output_dir, form_artifact):
+        """Record the delegation call and return 0.
 
         Args:
-            output_dir: The output directory argument (unused).
-            version: The version argument (unused).
+            args: The parsed CLI namespace.
+            output_dir: The resolved output directory path.
+            form_artifact: The validated sidecar dict.
+
+        Returns:
+            ``0``.
 
         Raises:
-            AssertionError: Always, proving the skip happens first.
+            Nothing.
         """
-        raise AssertionError("model loading must not run on skip")
+        recorded["args"] = args
+        recorded["output_dir"] = output_dir
+        recorded["form"] = form_artifact["model_form"]["name"]
+        return 0
 
-    monkeypatch.setattr(ebi, "_load_fitted_models", fail_load)
-    with caplog.at_level(logging.WARNING):
-        rc = ebi.main(
-            ["--output-dir", str(tmp_path), "--version", "world"]
-        )
+    monkeypatch.setattr(ebi, "_run_model_form_coverage", fake_coverage)
+    rc = ebi.main(
+        ["--output-dir", str(tmp_path), "--version", "world"]
+    )
     assert rc == 0
-    assert not (
-        world_dir / "bootstrap_intervals_report.json"
-    ).exists()
-    assert "bootstrap intervals skipped" in caplog.text
-    assert "m48_sep_wide" in caplog.text
+    assert recorded["output_dir"] == tmp_path
+    assert recorded["form"] == "m48_sep_wide"
 
 
 def test_scoring_drivers_use_harness_resolver_statically():

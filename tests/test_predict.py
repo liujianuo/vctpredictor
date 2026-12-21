@@ -48,6 +48,7 @@ import contextlib
 import inspect
 import io
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -4167,3 +4168,345 @@ def test_real_v1_grand_final_advantage_actor_order():
     assert teams[3] == teams[5]
     assert teams[0] != teams[3]
     assert teams[6] is None
+
+
+# --------------------------------------------------------------------------
+# plan#7 / M52: model-form bootstrap replicate auto-load and staleness
+# --------------------------------------------------------------------------
+
+
+def _model_form_region_names():
+    """Return the 14 extended region feature names.
+
+    Returns:
+        The ordered feature-name tuple for ``m48_sep_wide``.
+
+    Raises:
+        Nothing.
+    """
+    return _shared.region_feature_names(
+        _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    )
+
+
+def _model_form_replicate(offset: float) -> OrdinalLogitModel:
+    """Build one 14-feature model-form replicate model.
+
+    Args:
+        offset: A small shift added to the coefficient vector so
+            replicates differ.
+
+    Returns:
+        A valid :class:`OrdinalLogitModel` with 14 features.
+
+    Raises:
+        Nothing.
+    """
+    names = _model_form_region_names()
+    return OrdinalLogitModel(
+        coefficients=np.linspace(-0.3, 0.4, 14) + offset,
+        thresholds=np.asarray([-0.5, 0.0, 0.6]),
+        standardizer_means=np.linspace(-1.0, 1.0, 14),
+        standardizer_stds=np.linspace(1.0, 2.0, 14),
+        feature_names=names,
+        converged=True,
+        n_iter=2,
+        final_loss=0.5,
+        n_train=20,
+        l2_lambda=1.0,
+    )
+
+
+def _write_model_form_version(
+    tmp_path,
+    name: str = "mtest",
+    write_replicates: bool = True,
+    replicates=None,
+) -> Path:
+    """Write a minimal model-form version directory at ``tmp_path/name``.
+
+    Args:
+        tmp_path: Temporary root directory.
+        name: Version subdirectory name.
+        write_replicates: Whether to write the model-form replicate
+            artifact with a valid fingerprint.
+        replicates: Optional replicate model list (defaults to two
+            distinct 14-feature models).
+
+    Returns:
+        The version directory path.
+
+    Raises:
+        Nothing.
+    """
+    from drivers import evaluate, train_model_form
+    from models import temperature_scaling
+
+    version_dir = tmp_path / name
+    version_dir.mkdir(parents=True, exist_ok=True)
+    base = _model_form_replicate(0.0)
+    (version_dir / "ordinal_logit_model.json").write_text(
+        json.dumps(ordinal_logit.to_dict(base), indent=2, sort_keys=True)
+        + "\n",
+        encoding="utf-8",
+    )
+    temp_model = temperature_scaling.TemperatureScaledModel(
+        temperature=0.5,
+        thresholds=base.thresholds,
+        n_calibration=2,
+        oof_coverage={},
+        t_grid_min=0.05,
+        t_grid_max=20.0,
+        calibration_nll_at_t1=1.0,
+        calibration_nll_at_t_star=0.9,
+    )
+    (version_dir / "temperature_scaling_model.json").write_text(
+        json.dumps(
+            temperature_scaling.to_dict(temp_model),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (version_dir / "model_form.json").write_text(
+        json.dumps(
+            train_model_form.model_form_artifact("m48_sep_wide"),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    if write_replicates:
+        models = replicates or [
+            _model_form_replicate(0.0),
+            _model_form_replicate(0.05),
+        ]
+        document = {
+            "artifact": "model_form_bootstrap_replicates",
+            "schema": 1,
+            "model_form": "m48_sep_wide",
+            "config": {
+                "n_bootstrap_map": len(models),
+                "bootstrap_seed": 2026,
+                "resample_unit": "match",
+                "temperature": "shared_base",
+            },
+            "base_fingerprint": evaluate.model_form_base_fingerprint(
+                version_dir
+            ),
+            "base_trained_at": None,
+            "n_train": 20,
+            "n_train_matches": 10,
+            "n_converged": len(models),
+            "replicates": [
+                {
+                    key: value
+                    for key, value in ordinal_logit.to_dict(model).items()
+                    if key != "coefficient_report"
+                }
+                for model in models
+            ],
+        }
+        (
+            version_dir / evaluate.MODEL_FORM_REPLICATES_FILENAME
+        ).write_text(
+            json.dumps(document, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    return version_dir
+
+
+def _stub_region_vector(monkeypatch):
+    """Patch the region feature builder to a fixed 14-vector.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        Nothing.
+    """
+    monkeypatch.setattr(
+        _shared,
+        "build_region_feature_vector",
+        lambda *args, **kwargs: np.linspace(-2.0, 3.0, 14),
+    )
+
+
+def _assert_all_intervals(result, expected_present: bool):
+    """Assert every greedy and ranked per-map interval state.
+
+    Args:
+        result: A :class:`PredictionResult` from a stubbed predict call.
+        expected_present: Whether intervals must be non-null.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        AssertionError: If any interval is missing/malformed or wrongly
+            present.
+    """
+    entries = list(result.per_map)
+    for ranked in result.top_vetos:
+        entries.extend(ranked.result.per_map)
+    for entry in entries:
+        if expected_present:
+            assert entry.interval_low is not None
+            assert entry.interval_high is not None
+            assert len(entry.interval_low) == 4
+            assert len(entry.interval_high) == 4
+            for low, high in zip(
+                entry.interval_low, entry.interval_high
+            ):
+                assert low <= high
+        else:
+            assert entry.interval_low is None
+            assert entry.interval_high is None
+
+
+# auto-load ok: model-form replicate file gives non-null intervals.
+def test_model_form_autoload_ok_gives_intervals(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    _stub_region_vector(monkeypatch)
+    _write_model_form_version(tmp_path)
+    predictor = pred.make_predictor(
+        tmp_path, "mtest", n_samples=3
+    )
+    result = predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=2
+    )
+    _assert_all_intervals(result, True)
+
+
+# stale fingerprint: WARNING naming train_bootstrap_replicates.py,
+# null intervals, never raises.
+def test_model_form_autoload_stale_warns_and_suppresses(
+    tmp_path, stub_predictor_wiring, monkeypatch, caplog
+):
+    _stub_region_vector(monkeypatch)
+    version_dir = _write_model_form_version(tmp_path)
+    temp_path = version_dir / "temperature_scaling_model.json"
+    doc = json.loads(temp_path.read_text(encoding="utf-8"))
+    doc["temperature"] = 0.9
+    temp_path.write_text(json.dumps(doc), encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        predictor = pred.make_predictor(
+            tmp_path, "mtest", n_samples=3
+        )
+    warnings = [
+        r.message for r in caplog.records
+        if r.levelname == "WARNING"
+    ]
+    assert any("train_bootstrap_replicates.py" in m for m in warnings)
+    result = predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=2
+    )
+    _assert_all_intervals(result, False)
+
+
+# absent replicate file: null intervals, no raise.
+def test_model_form_autoload_absent_gives_no_intervals(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    _stub_region_vector(monkeypatch)
+    _write_model_form_version(tmp_path, write_replicates=False)
+    predictor = pred.make_predictor(
+        tmp_path, "mtest", n_samples=3
+    )
+    result = predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=2
+    )
+    _assert_all_intervals(result, False)
+
+
+# malformed replicate file raises ValueError.
+def test_model_form_autoload_malformed_raises(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    _stub_region_vector(monkeypatch)
+    version_dir = _write_model_form_version(tmp_path)
+    (version_dir / "model_form_bootstrap_replicates.json").write_text(
+        "{not json", encoding="utf-8"
+    )
+    with pytest.raises(ValueError):
+        pred.make_predictor(tmp_path, "mtest", n_samples=3)
+
+
+# explicit 14-feature sequence accepted; explicit 13-feature raises.
+def test_model_form_explicit_sequence_feature_validation(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    _stub_region_vector(monkeypatch)
+    _write_model_form_version(tmp_path, write_replicates=False)
+    models = [_model_form_replicate(0.0), _model_form_replicate(0.05)]
+    predictor = pred.make_predictor(
+        tmp_path, "mtest", n_samples=3, bootstrap_models=models
+    )
+    result = predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=1
+    )
+    _assert_all_intervals(result, True)
+    bad = OrdinalLogitModel(
+        coefficients=np.zeros(13),
+        thresholds=np.asarray([-1.0, 0.0, 1.0]),
+        standardizer_means=np.zeros(13),
+        standardizer_stds=np.ones(13),
+        feature_names=tuple(_shared.FEATURE_NAMES),
+        converged=True,
+        n_iter=1,
+        final_loss=1.0,
+        n_train=10,
+        l2_lambda=1.0,
+    )
+    with pytest.raises(ValueError, match="feature_names"):
+        pred.make_predictor(
+            tmp_path, "mtest", n_samples=3, bootstrap_models=[bad]
+        )
+
+
+# explicit () gives no intervals on a model-form version.
+def test_model_form_explicit_empty_sequence_gives_none(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    _stub_region_vector(monkeypatch)
+    _write_model_form_version(tmp_path)
+    predictor = pred.make_predictor(
+        tmp_path, "mtest", n_samples=3, bootstrap_models=()
+    )
+    result = predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=1
+    )
+    _assert_all_intervals(result, False)
+
+
+# a model-form version with only ordinal_bootstrap_replicates.json
+# ignores it (bad v1 guard would otherwise raise).
+def test_model_form_ignores_v1_ordinal_replicates(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    _stub_region_vector(monkeypatch)
+    version_dir = _write_model_form_version(
+        tmp_path, write_replicates=False
+    )
+    (version_dir / "ordinal_bootstrap_replicates.json").write_text(
+        json.dumps(
+            {
+                "base_ordinal_thresholds": [9.0, 9.5, 10.0],
+                "replicates": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    predictor = pred.make_predictor(
+        tmp_path, "mtest", n_samples=3
+    )
+    result = predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=1
+    )
+    _assert_all_intervals(result, False)

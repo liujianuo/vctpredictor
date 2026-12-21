@@ -360,14 +360,16 @@ def test_pipeline_step_selects_daily_via_env():
 
 
 def test_guard_allowlist_adds_world_files():
-    # The tracked-guard allowlist always includes the 8 world files;
-    # v1 model files are no longer allowed.
+    # The tracked-guard allowlist always includes the 9 world files
+    # (including the M52 replicate file); v1 model files are no longer
+    # allowed.
     text = _load()
     block = _step_block_by_id(text, "tracked-guard")
     for name in (
         "ordinal_logit_model.json",
         "temperature_scaling_model.json",
         "model_form.json",
+        "model_form_bootstrap_replicates.json",
         "conditional_logit_ban_model.json",
         "conditional_logit_pick_model.json",
         "model_provenance.json",
@@ -380,16 +382,17 @@ def test_guard_allowlist_adds_world_files():
 
 
 def test_commit_step_stages_world_files_and_message():
-    # commit adds the 7 world files unconditionally, stages a deletion
-    # of promotion_rejected.json, reads generated_at from the site
-    # artifact and branches the message (retrain: / retrain-rejected: /
-    # refresh:).
+    # commit adds the 8 world files unconditionally (including the M52
+    # replicate file), stages a deletion of promotion_rejected.json,
+    # reads generated_at from the site artifact and branches the message
+    # (retrain: / retrain-rejected: / refresh:).
     text = _load()
     block = _step_block_by_id(text, "commit")
     for name in (
         "ordinal_logit_model.json",
         "temperature_scaling_model.json",
         "model_form.json",
+        "model_form_bootstrap_replicates.json",
         "conditional_logit_ban_model.json",
         "conditional_logit_pick_model.json",
         "model_provenance.json",
@@ -1061,3 +1064,31 @@ def test_pipeline_uses_incremental_only_in_event_window_branch():
         in block
     )
     assert "${{" not in _run_blocks(block)[0]
+
+
+def test_model_form_replicates_not_gitignored():
+    # M52: data/*/model_form_bootstrap_replicates.json is committed with
+    # the model JSONs, so the negation makes it addable.
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git not available")
+    inside = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if inside.returncode != 0:
+        pytest.skip("not inside a git work tree")
+    result = subprocess.run(
+        [
+            "git", "check-ignore", "-q",
+            "data/world/model_form_bootstrap_replicates.json",
+        ],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 1
