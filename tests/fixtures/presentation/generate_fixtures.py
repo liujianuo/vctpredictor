@@ -62,7 +62,7 @@ import pandas as pd
 from drivers import export_predictions as ep
 from drivers import predict
 from models.greedy_veto_simulator import SimulatedVetoAction
-from presentation import branding, forecast_log, metrics, results
+from presentation import branding, events, forecast_log, metrics, results
 from tests._presentation_fixture_builders import (
     _make_per_map,
     _make_ranked_entry,
@@ -270,7 +270,7 @@ def _make_veto_sequence(pick_a, pick_b, decider, *, team_a_id="A",
 
 def _export_artifact(
     entries, team_names, *, generated_at, output_name, metrics=None,
-    results=None, branding_doc=None
+    results=None, branding_doc=None, event_catalog=None
 ):
     """Run the real P5 assembly chain for one artifact and write it.
 
@@ -308,6 +308,10 @@ def _export_artifact(
             fixtures and results with ``logo_root=None`` (so every
             logo is null); ``None`` (the edge files) leaves teams
             unbranded (null tag/logo/color).
+        event_catalog: Optional :class:`presentation.events.EventCatalog`
+            passed to :func:`drivers.export_predictions.build_artifact`;
+            ``None`` (the edge files) resolves no events (all get
+            ``n-`` fallback keys).
 
     Returns:
         The written artifact's path (``FIXTURE_DIR / output_name``).
@@ -357,6 +361,7 @@ def _export_artifact(
         intervals_present=intervals_present,
         metrics=metrics,
         results=results,
+        event_catalog=event_catalog,
     )
     path = FIXTURE_DIR / output_name
     ep.write_artifact(artifact, path)
@@ -773,7 +778,8 @@ def generate_stale_generated_at():
 
 
 def _dev_fixture(match_id, scheduled_at, team_a_id, team_b_id, best_of,
-                 best_of_int, overall_series, overall_per_map, listing):
+                 best_of_int, overall_series, overall_per_map, listing,
+                 event="VCT 2026 EMEA — Stage 3"):
     """Assemble one ordinary dev-artifact fixture from literal inputs.
 
     Builds a canned ``PredictionResult`` for one dev fixture whose
@@ -801,6 +807,8 @@ def _dev_fixture(match_id, scheduled_at, team_a_id, team_b_id, best_of,
             ``(pick_a, pick_b, decider)`` triple (converted to a veto
             sequence below) and ``per_map`` is empty for entries with
             no per-map records.
+        event: The fixture's event display string (defaults to the
+            dev Stage 3 event).
 
     Returns:
         A ``(spec, result)`` pair ready for :func:`_export_artifact`.
@@ -844,7 +852,7 @@ def _dev_fixture(match_id, scheduled_at, team_a_id, team_b_id, best_of,
         team_a_id=team_a_id,
         team_b_id=team_b_id,
         scheduled_at=scheduled_at,
-        event="VCT 2026 EMEA — Stage 3",
+        event=event,
     )
     return spec, result
 
@@ -964,7 +972,7 @@ def _dev_results(base_result):
     )
     match_9202 = {
         "match_id": "9202",
-        "event_name": "VCT 2026 EMEA — Stage 3",
+        "event_name": "VCT 2026 EMEA — Stage 2",
         "scheduled_at_iso": "2026-08-29T15:00:00",
         "team1_id": "103",
         "team2_id": "104",
@@ -1092,6 +1100,46 @@ def dev_metrics_summary():
     )
 
 
+def _dev_event_catalog():
+    """Build the dev artifact's synthetic in-code event catalog (P41a).
+
+    No file is read: the two dev events are literal registry-style
+    :class:`presentation.events.EventMeta` entries merged through
+    :func:`presentation.events.build_event_catalog`. Stage 3 resolves
+    to id 9301 (regional, emea, 2026, status ``ongoing``) and Stage 2
+    to id 9300 (regional, emea, 2026, status ``completed``). The
+    Masters Example fixture stays unresolved (``n-`` fallback key)
+    with kind/season inferred from its name.
+
+    Returns:
+        The synthetic :class:`presentation.events.EventCatalog`.
+
+    Raises:
+        Nothing.
+    """
+    registry = [
+        events.EventMeta(
+            event_id=9301,
+            name="VCT 2026 EMEA — Stage 3",
+            kind="regional",
+            region="emea",
+            season=2026,
+            tracked_status="ongoing",
+            source="registry",
+        ),
+        events.EventMeta(
+            event_id=9300,
+            name="VCT 2026 EMEA — Stage 2",
+            kind="regional",
+            region="emea",
+            season=2026,
+            tracked_status="completed",
+            source="registry",
+        ),
+    ]
+    return events.build_event_catalog(registry, [])
+
+
 def generate_dev_artifact():
     """Generate ``dev_artifact.json``: the ordinary four-fixture artifact.
 
@@ -1110,9 +1158,14 @@ def generate_dev_artifact():
     :mod:`presentation.branding` pass from the in-code synthetic
     :data:`_DEV_BRANDING_TEAMS` with ``logo_root=None`` (all logos
     null), so the artifact exercises brand colours, secondary resolution,
-    rule-4 neutrals, colourless teams and null tags. Produced through
-    the same real ``export_fixtures``/``build_artifact``/
-    ``write_artifact`` chain as every other artifact.
+    rule-4 neutrals, colourless teams and null tags. The event index
+    (P41a/v6) uses a synthetic in-code catalog resolving Stage 3 (current,
+    id 9301) and Stage 2 (completed, id 9300, result 9202); fixture 9104
+    is the unresolved ``Valorant Masters Example 2026`` (upcoming,
+    ``n-`` fallback key, kind/season inferred), and the home window
+    falls back to mode ``next``. Produced through the same real
+    ``export_fixtures``/``build_artifact``/``write_artifact`` chain as
+    every other artifact.
 
     Args:
         Nothing.
@@ -1286,6 +1339,7 @@ def generate_dev_artifact():
                 (("Haven", "Split", "Abyss"), (0.08, 0.12, 0.15, 0.18,
                  0.20, 0.27), 0.10, ()),
             ],
+            event="Valorant Masters Example 2026",
         ),
     ]
     return _export_artifact(
@@ -1296,6 +1350,7 @@ def generate_dev_artifact():
         metrics=dev_metrics_summary(),
         results=_dev_results(entries[0][1]),
         branding_doc=_DEV_BRANDING_TEAMS,
+        event_catalog=_dev_event_catalog(),
     )
 
 

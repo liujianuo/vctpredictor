@@ -1,8 +1,16 @@
 {
-  "contract_version": 5,
+  "contract_version": 6,
   "dataset_version": "v1",
+  "events": [],
   "fixtures": [],
   "generated_at": "2026-08-01T00:00:00",
+  "home": {
+    "match_ids": [],
+    "mode": "empty",
+    "window_days": 7,
+    "window_end": "2026-08-08T00:00:00",
+    "window_start": "2026-08-01T00:00:00"
+  },
   "intervals_present": false,
   "knobs": {
     "ci_level": 0.9,

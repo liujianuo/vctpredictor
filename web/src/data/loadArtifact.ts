@@ -251,12 +251,88 @@ export interface MapLeverage {
   n_vetos_backing: number;
 }
 
+/** Event status computed in Python relative to generated_at (contract v6). */
+export type EventStatus = "current" | "upcoming" | "completed";
+
+/** Event kind vocabulary (contract v6). */
+export type EventKind = "regional" | "masters" | "champions" | "other";
+
+/** Event region vocabulary (contract v6). */
+export type EventRegion =
+  | "emea"
+  | "americas"
+  | "pacific"
+  | "china"
+  | "international";
+
+/** Home-window selection mode computed in Python (contract v6). */
+export type HomeMode = "window" | "next" | "empty";
+
+/**
+ * One event listed in the artifact (contract v6).
+ *
+ * Only events with at least one fixture or result are listed, ordered
+ * current, then upcoming, then completed. `status` is computed in Python
+ * relative to `generated_at` (IMMINENT_DAYS = 7); the frontend never
+ * computes dates or statuses.
+ */
+export interface EventSummary {
+  /** Stable event key: str(event_id) when resolved, else n-<slug>-<sha8>. */
+  key: string;
+  /** Resolved VLR event id, or null when the event name is unresolved. */
+  event_id: number | null;
+  /** Catalog name for resolved events, else the normalised record name. */
+  name: string;
+  /** Event kind (catalog or inferred from the name), or null. */
+  kind: EventKind | null;
+  /** Event region (catalog only; never inferred), or null. */
+  region: EventRegion | null;
+  /** Event season, or null. */
+  season: number | null;
+  /** "current" | "upcoming" | "completed", computed in Python. */
+  status: EventStatus;
+  /** Original scheduled_at of the earliest match, or null. */
+  first_match_at: string | null;
+  /** Original scheduled_at of the latest known match, or null. */
+  last_match_at: string | null;
+  /** Number of fixture records for this event. */
+  n_fixtures: number;
+  /** Number of completed result records for this event. */
+  n_results: number;
+}
+
+/**
+ * Which fixtures the Home page lists (contract v6).
+ *
+ * `window_days` (7), `window_start`, `window_end`, `mode` and `match_ids`
+ * are all computed in Python; the frontend lists `match_ids` in order and
+ * never computes a window or falls back on its own.
+ */
+export interface HomeWindow {
+  /** Length of the strict home window in days (HOME_WINDOW_DAYS = 7). */
+  window_days: number;
+  /** Start of the strict window (the artifact's generated_at). */
+  window_start: string;
+  /** End of the strict window (generated_at + window_days). */
+  window_end: string;
+  /** "window" | "next" | "empty", computed in Python. */
+  mode: HomeMode;
+  /** Fixture match ids to list on Home, in display order. */
+  match_ids: string[];
+}
+
 /** One upcoming fixture's self-contained prediction record (§6). */
 export interface Fixture {
   /** Stable match id. */
   match_id: string;
   /** Event display name. */
   event: string;
+  /** Resolved VLR event id, or null when unresolved. */
+  event_id: number | null;
+  /** Stable event key (resolved id string or n- fallback key). */
+  event_key: string;
+  /** Whether the fixture is inside the strict 7-day home window. */
+  in_home_window: boolean;
   /** ISO-8601 scheduled start. */
   scheduled_at: string;
   /** "Bo1" | "Bo3" | "Bo5" (typed as string: see Q1 supertype note). */
@@ -448,6 +524,10 @@ export interface CompletedFixture {
   match_id: string;
   /** Event display name. */
   event: string;
+  /** Resolved VLR event id, or null when unresolved. */
+  event_id: number | null;
+  /** Stable event key (resolved id string or n- fallback key). */
+  event_key: string;
   /** Actual match date, ISO-8601. */
   scheduled_at: string;
   /** "Bo1" | "Bo3" | "Bo5" (typed as string: Q1 supertype rule). */
@@ -477,7 +557,7 @@ export interface CompletedFixture {
 
 /** Top-level artifact written atomically by the export driver (§5.3). */
 export interface Artifact {
-  /** Wire contract version (5 for this schema). */
+  /** Wire contract version (6 for this schema). */
   contract_version: number;
   /** ISO-8601 export run time (== as_of_date). */
   generated_at: string;
@@ -495,6 +575,10 @@ export interface Artifact {
   results: CompletedFixture[];
   /** Headline evaluation numbers (open object per decision D). */
   metrics: MetricsSummary;
+  /** Events with at least one fixture or result, in display order. */
+  events: EventSummary[];
+  /** Which fixtures the Home page lists (computed in Python). */
+  home: HomeWindow;
 }
 
 /**

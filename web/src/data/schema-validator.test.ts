@@ -81,11 +81,25 @@ interface MutableTeam {
 interface MutableRecord {
   team_a: MutableTeam;
   team_b: MutableTeam;
+  event_key?: string;
+  in_home_window?: boolean;
+}
+
+interface MutableEvent {
+  status?: string;
+  key?: string;
+}
+
+interface MutableHome {
+  mode?: string;
+  match_ids?: string[];
 }
 
 interface MutableArtifact {
   fixtures: MutableRecord[];
   results: MutableRecord[];
+  events?: MutableEvent[];
+  home?: MutableHome;
 }
 
 function clonePlaceholderArtifact(): MutableArtifact {
@@ -128,5 +142,79 @@ describe("Team identity schema rules (contract v5)", () => {
       artifact.fixtures[0].team_a.logo = badLogo;
       expect(validate(artifact)).toBe(false);
     }
+  });
+});
+
+
+describe("Event index and home window schema rules (contract v6)", () => {
+  // The placeholder has events of all three statuses and a next-mode
+  // home window whose match_ids are a subset of the fixture ids.
+  it("placeholder has all three event statuses and a next home window", () => {
+    const artifact = clonePlaceholderArtifact();
+    const statuses = new Set(
+      (artifact.events ?? []).map((event) => event.status),
+    );
+    expect(statuses).toEqual(
+      new Set(["current", "upcoming", "completed"]),
+    );
+    expect(artifact.home?.mode).toBe("next");
+    const fixtureIds = new Set(
+      artifact.fixtures.map(
+        (fixture) => (fixture as unknown as { match_id: string }).match_id,
+      ),
+    );
+    for (const matchId of artifact.home?.match_ids ?? []) {
+      expect(fixtureIds.has(matchId)).toBe(true);
+    }
+  });
+
+  // Every fixture and result event_key must name a listed event.
+  it("every fixture and result event_key is in events", () => {
+    const artifact = clonePlaceholderArtifact();
+    const keys = new Set(
+      (artifact.events ?? []).map((event) => event.key),
+    );
+    for (const record of [
+      ...artifact.fixtures,
+      ...artifact.results,
+    ]) {
+      expect(keys.has(record.event_key)).toBe(true);
+    }
+  });
+
+  // Missing events/home and invalid v6 fields are rejected by ajv.
+  it("rejects missing events", () => {
+    const validate = compileCanonicalSchema();
+    const artifact = clonePlaceholderArtifact();
+    delete artifact.events;
+    expect(validate(artifact)).toBe(false);
+  });
+
+  it("rejects missing home", () => {
+    const validate = compileCanonicalSchema();
+    const artifact = clonePlaceholderArtifact();
+    delete artifact.home;
+    expect(validate(artifact)).toBe(false);
+  });
+
+  it("rejects a bad event status", () => {
+    const validate = compileCanonicalSchema();
+    const artifact = clonePlaceholderArtifact();
+    artifact.events![0].status = "finished";
+    expect(validate(artifact)).toBe(false);
+  });
+
+  it("rejects a bad event_key", () => {
+    const validate = compileCanonicalSchema();
+    const artifact = clonePlaceholderArtifact();
+    artifact.fixtures[0].event_key = "Bad Key";
+    expect(validate(artifact)).toBe(false);
+  });
+
+  it("rejects a fixture missing in_home_window", () => {
+    const validate = compileCanonicalSchema();
+    const artifact = clonePlaceholderArtifact();
+    delete artifact.fixtures[0].in_home_window;
+    expect(validate(artifact)).toBe(false);
   });
 });

@@ -349,9 +349,9 @@ def test_metrics_block_populated_only_in_dev_artifact():
             assert artifact["metrics"] == {}
 
 
-def test_every_artifact_has_contract_version_5():
-    # P39b: every committed corpus artifact carries contract_version 5.
-    assert contract.CONTRACT_VERSION == 5
+def test_every_artifact_has_contract_version_6():
+    # P41a: every committed corpus artifact carries contract_version 6.
+    assert contract.CONTRACT_VERSION == 6
     for name in _ARTIFACT_NAMES:
         artifact = _load_artifact(name)
         assert artifact["contract_version"] == contract.CONTRACT_VERSION
@@ -455,3 +455,42 @@ def test_edge_artifacts_have_unbranded_null_identity():
                 assert team["tag"] is None
                 assert team["logo"] is None
                 assert team["color"] is None
+
+
+def test_dev_artifact_has_event_index_and_next_home_window():
+    # P41a D13: dev has >=1 event of each status, >=1 resolved and >=1
+    # unresolved event, and home.mode == "next".
+    artifact = _load_artifact("dev_artifact.json")
+    statuses = {event["status"] for event in artifact["events"]}
+    assert statuses == {"current", "upcoming", "completed"}
+    assert any(event["event_id"] is not None
+               for event in artifact["events"])
+    assert any(event["event_id"] is None for event in artifact["events"])
+    assert artifact["home"]["mode"] == "next"
+    fixture_ids = {f["match_id"] for f in artifact["fixtures"]}
+    assert set(artifact["home"]["match_ids"]) <= fixture_ids
+
+
+def test_edge_off_season_has_empty_events_and_home():
+    # P41a D13: the off-season artifact lists no events and an empty
+    # home window.
+    artifact = _load_artifact("edge_off_season.json")
+    assert artifact["events"] == []
+    assert artifact["home"]["mode"] == "empty"
+    assert artifact["home"]["match_ids"] == []
+
+
+def test_edge_artifacts_use_fallback_event_keys():
+    # The edge files pass no catalog, so every event key is an n-
+    # fallback key and every record resolves against its event entry.
+    for name in _ARTIFACT_NAMES:
+        if name in ("dev_artifact.json", "edge_off_season.json"):
+            continue
+        artifact = _load_artifact(name)
+        keys = {event["key"] for event in artifact["events"]}
+        assert keys
+        assert all(key.startswith("n-") for key in keys)
+        for record in artifact["fixtures"]:
+            assert record["event_key"] in keys
+        for record in artifact["results"]:
+            assert record["event_key"] in keys

@@ -1,4 +1,8 @@
-import type { Artifact } from "./loadArtifact";
+import type {
+  Artifact,
+  EventSummary,
+  HomeWindow,
+} from "./loadArtifact";
 import bundledArtifactJson from "./placeholder-artifact.json";
 
 /**
@@ -25,4 +29,25 @@ import bundledArtifactJson from "./placeholder-artifact.json";
  * needs to exist in the TypeScript project so the compiler checks it.
  * Tests import it so the guard is also part of Vitest's module graph.
  */
-export const driftGuardArtifact: Artifact = bundledArtifactJson;
+export const driftGuardArtifact: Artifact = {
+  ...bundledArtifactJson,
+  // JSON imports widen string literals to string; the v6 enum-valued
+  // fields are narrowed back to their schema unions here (their values
+  // are enforced at runtime by ajv in loadArtifact.ts).
+  events: (bundledArtifactJson.events as ReadonlyArray<
+    Omit<EventSummary, "status" | "kind" | "region"> & {
+      status: string;
+      kind: string | null;
+      region: string | null;
+    }
+  >).map((event) => ({
+    ...event,
+    status: event.status as EventSummary["status"],
+    kind: event.kind as EventSummary["kind"],
+    region: event.region as EventSummary["region"],
+  })),
+  home: {
+    ...bundledArtifactJson.home,
+    mode: bundledArtifactJson.home.mode as HomeWindow["mode"],
+  },
+};
