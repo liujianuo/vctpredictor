@@ -186,6 +186,14 @@ Artifact written per run (scoped by dataset version):
   sort_keys=True)`` plus a trailing newline (the repo-wide
   convention).
 
+**Model-form versions are skipped.** This driver refits the
+13-feature ordinal design matrix itself rather than loading a served
+map closure, so it cannot bootstrap a version carrying a
+``model_form.json`` sidecar (the world model has no model-form
+bootstrap replicates, task 120 R2). When the sidecar is present the
+driver logs one warning naming the version and model form, writes no
+report (leaving any existing file untouched), and returns ``0``.
+
 Exit codes:
 
 - ``0`` — always. The hard failures are raises instead, mirroring the
@@ -625,7 +633,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the bootstrap prediction-interval report end to end.
 
     Logging is configured first so the summary line is visible from the
-    CLI. The three fitted model artifacts are loaded first
+    CLI. After argument validation the optional ``model_form.json``
+    sidecar is checked; when present (a model-form version this driver
+    cannot bootstrap) one warning is logged naming the version and form
+    and the function returns ``0`` without writing any report or loading
+    any model or table. Otherwise the three fitted model artifacts are
+    loaded first
     (:func:`_load_fitted_models` — a missing artifact raises
     ``FileNotFoundError`` as the "run the training drivers first"
     signal), the five input tables are loaded for the requested version
@@ -678,9 +691,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             ``None`` means ``sys.argv[1:]``.
 
     Returns:
-        ``0`` always. There is no nonzero exit-code path: the hard
-            failures are raises that propagate to the caller, matching
-            the rest of ``drivers/``'s doctrine.
+        ``0`` both after a normal report run and on the model-form skip
+            path (no report written). There is no nonzero exit-code
+            path: the hard failures are raises that propagate to the
+            caller, matching the rest of ``drivers/``'s doctrine.
 
     Raises:
         FileNotFoundError: If any of the three fitted model artifacts
@@ -689,7 +703,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             ``materialize.py`` / ``splits.py`` / ``labels.py`` have not
             been run for it) — propagated unchanged as a clear "run the
             prerequisite first" signal.
-        ValueError: If ``n_bootstrap_map`` / ``n_bootstrap_series`` are
+        ValueError: If ``model_form.json`` exists but fails schema
+            validation (propagated from
+            :func:`drivers.evaluate.load_model_form_artifact`); if
+            ``n_bootstrap_map`` / ``n_bootstrap_series`` are
             not positive or ``ci_level`` is not in ``(0, 1)``; if the
             test split's held-out map/series set is empty (from the
             harness); if a replicate fit's label vector is empty or a
@@ -729,6 +746,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     output_dir = Path(args.output_dir)
+    form_artifact = evaluate.load_model_form_artifact(
+        output_dir, args.version
+    )
+    if form_artifact is not None:
+        logger.warning(
+            "bootstrap intervals skipped for %s/%s: model_form.json "
+            "(form %s) is present; this driver refits the 13-feature "
+            "ordinal design matrix and cannot bootstrap a model-form "
+            "artifact (no model-form bootstrap replicates, task 120 "
+            "R2); no report written",
+            output_dir,
+            args.version,
+            form_artifact["model_form"]["name"],
+        )
+        return 0
     _ordinal_model, ban_model, pick_model = _load_fitted_models(
         output_dir, args.version
     )
