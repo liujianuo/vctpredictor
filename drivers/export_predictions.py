@@ -53,11 +53,14 @@ to ``--version``. The site version supplies the output
 ``metrics_summary.json``, the default fixtures path and
 ``dataset_version``. With the default value behaviour is unchanged.
 
-**Design note D37 — null-interval log level.** When
-:func:`drivers.evaluate.load_model_form_artifact` is not ``None`` for
-the dataset version, the null-interval count is logged at INFO with
-"model-form version: bootstrap intervals are not produced" instead of
-the D19 WARNING naming ``train_bootstrap_replicates.py``. v1 keeps D19.
+**Design note D37 — null-interval log level (M52 update).** On a
+model-form version (``model_form.json`` present) the null-interval
+count is logged at INFO with "model-form version: bootstrap intervals
+are not produced" when no
+``model_form_bootstrap_replicates.json`` file exists; when that file
+exists but intervals are still null (stale fingerprint or soft
+suppression) it is logged at WARNING naming
+``train_bootstrap_replicates.py``. v1 keeps D19.
 
 **``map_pool``, ``event_name`` and ``bootstrap_models`` (D10/P17b,
 task 134 D2).**
@@ -191,7 +194,9 @@ never written into the artifact (§8):
   ``interval_low`` and ``interval_high`` are both ``None``. Reported
   at WARNING (naming ``train_bootstrap_replicates.py`` as the fix)
   when the count is nonzero, else INFO (D19); for a model-form version
-  it is logged at INFO instead (D37).
+  without a replicate file it is logged at INFO instead, and with a
+  replicate file present (stale) at WARNING naming
+  ``train_bootstrap_replicates.py`` (D37).
 - **Coverage diagnostic** (:func:`coverage_diagnostic`, D20): the §8
   reconciliation gap between the coverage-weighted average of the
   ranked entries' ``p_a_wins_series`` and the overall value, logged at
@@ -2237,7 +2242,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     gap, one INFO line per fixture), the D19 null-interval verdict is
     logged (WARNING naming ``train_bootstrap_replicates.py`` when any
     null intervals are present, else INFO; model-form versions log INFO
-    with the D37 text), D14's threshold abort is
+    with the D37 text when no replicate file exists, and WARNING naming
+    ``train_bootstrap_replicates.py`` when a replicate file exists but
+    intervals are null), D14's threshold abort is
     applied, team identities are loaded and applied (D38: the site's
     ``team_branding.json`` plus the overrides file, fail-soft, branding
     both fixtures and results), the event catalog is loaded fail-soft
@@ -2534,10 +2541,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                 diagnostic.gap,
             )
 
-    if null_maps > 0 and model_form is not None:
+    replicates_path = (
+        output_dir / args.version / evaluate.MODEL_FORM_REPLICATES_FILENAME
+    )
+    if (
+        null_maps > 0
+        and model_form is not None
+        and not replicates_path.exists()
+    ):
         logger.info(
             "%d of %d exported per_map entries carry null intervals; "
             "model-form version: bootstrap intervals are not produced",
+            null_maps,
+            total_maps,
+        )
+    elif null_maps > 0 and model_form is not None:
+        logger.warning(
+            "%d of %d exported per_map entries carry null intervals; "
+            "model-form replicate file present but intervals are null "
+            "(stale fingerprint or suppressed); run "
+            "drivers/train_bootstrap_replicates.py to refresh it",
             null_maps,
             total_maps,
         )
