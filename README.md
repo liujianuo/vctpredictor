@@ -2610,6 +2610,83 @@ Actions minutes are free. Set `event_window.enabled: false` in
 `automation.json` to turn the cadence decisions off without editing the
 YAML.
 
+**Fetch budget (Amendment 1, D13–D19).** A one-day, 8-match synthetic
+Kickoff simulation (4 regions, known feeder + TBD later same day, 30-minute
+ticks, `drivers/check_event_window.decide`) gives 4 runs/day today
+(3 lead + 1 daily), 41 runs/day under P42 without the fetch amendment and
+the same 41 runs/day with it (40 cadence + 1 daily). The offline
+request-count simulator (`tests/test_incremental_fetch_budget.py`, V10)
+uses the saved upcoming-listing and match fixtures; a real one-off
+`scrape_fixtures` run (V8, 2026-12-21) measured the full fetch directly:
+
+| source (per refresh run) | full mode | incremental cadence (V12 measured) | notes |
+|---|---:|---:|---|
+| robots.txt | ~4 | ~4 | one per driver; scrape_fixtures itself uses 1 |
+| discover_events season hubs | ~1–2 | ~1–2 | always run so Kickoff flips to ongoing |
+| scrape: completed listings | ~2–6 | 0–2 | completed registry members use the cached listing; ongoing still refresh |
+| scrape: new completed match pages | ~0–2 | ~0–2 | fetched once, then cached |
+| scrape_fixtures: upcoming listings | 7 | 3 fetched + 4 skipped | empty listings (Masters/Champions 2027) are skipped for 6 h |
+| scrape_fixtures: match pages | 93 | 0 (93 reused) | every listed upcoming page was re-fetched uncached before |
+| **total** | **~110** (V8 scrape_fixtures alone: 101 = 1 robots + 7 listings + 93 match pages) | **~11–16** (V12 scrape_fixtures alone: 4 = 1 robots + 3 listings) | |
+
+The V10 synthetic fixture has one listing with 31 match pages: a full run
+is 33 requests (1 robots + 1 listing + 31 matches), an unchanged immediate
+incremental run is 2 (listing + robots), and a hot TBD or one resolved card
+is 3. From those counts the V11 simulation gives 132 requests/day today
+(4 full runs), 1,353/day for P42 before the amendment (41 full runs), and
+136/day with the amendment (1 full daily + 40 incremental cadence runs,
+counting 23 hot-TBD runs at 3 requests). Calibrating to the real
+`scrape_fixtures` measurement (full 101, incremental 4) and the measured
+workflow floor (~11–16 requests per cadence run) gives roughly **600–750
+requests/day typical and ~900 at peak**, about 1.5–2× today against 8–12×
+without the amendment. Exact day totals depend on the match schedule.
+
+**Full vs incremental (D13).** `full` is today's behaviour and runs on the
+daily retrain, the weekly run, manual dispatch, and any run with missing
+incremental state. `incremental` runs only on `event-window` cadence ticks
+(including `workflow_dispatch` with `cadence=true`): the workflow passes
+`--incremental` to `scripts/pipeline.sh refresh --all-region ...`,
+`pipeline.sh` forwards `--incremental --scope "$VERSION"` to
+`scrape_fixtures` and `--cached-completed-listings` to the head `scrape`.
+Any other `--incremental` combination is a usage error (exit 64). Both
+modes write state, so a full run re-baselines it.
+
+**Incremental state (D14).** `scraper/cache.py` adds a dedicated
+`upcoming_state` table (key `match:<id>` or `listing:<url>`, nullable
+fingerprint, JSON data, naive-UTC `fetched_at`) in the scope's cache DB
+(`cache/vlr_cache_world.sqlite3`). It is **never** read by `get_match` or
+`get_matches_from_event`; P17 kept the fixture scraper off `pages`/`matches`
+precisely so an upcoming page can never poison a later completed-match
+cache lookup. An empty table (cold CI cache) is a safe full run.
+
+**Incremental rules and correctness (D15/D16).**
+`scraper.vlr.parse_event_listing_items` adds a SHA-256 fingerprint per
+listing card over the two team names, match time, nearest preceding
+`wf-label mod-large` date header, `.ml-status`,
+`.match-item-event-series` and `.match-item-event`; ETA/countdown text,
+scores and VODs are excluded, and any missing field yields `None`
+("unknown → fetch"). A listing is fetched unless its stored `item_count`
+was 0 and it was fetched under 6 h ago. A match page is re-fetched when
+there is no stored `match:<id>` row, either fingerprint is `None` or
+changed, the stored outcome is a TBD record due within 3 h or already
+past, the stored `fetched_at` is at least 24 h old, or the stored data is
+malformed; otherwise the stored outcome (fixture record, TBD record or
+exclusion reason) is reused with no request, robots check or delay. State
+is written in one transaction only after the fixtures and sidecar writes
+succeed; a failed run (`VlrBlockedError`, fetch/parse failure, exit 2/3/5)
+leaves the old state. Correctness guarantee: a fixture whose teams or time
+change changes its listing card fingerprint and is re-fetched in the same
+run (~30–60 min worst case); TBD slots near start and `best_of`-only
+changes are caught by the 3 h hot check and 24 h max age, with the daily
+and weekly full runs as backstops. Politeness is unchanged: every real
+fetch still checks robots.txt, sleeps `POLITE_DELAY_SECONDS`, increments
+the 5xx counter and stops on exit 5. Reused outcomes make no request and
+so need no delay.
+
+**Follow-ups (out of scope).** Getting below the ~8 listing pages + 4
+robots.txt requests per cadence run would need either a lower cadence or
+switching to vlr.gg's global `/matches` page; both are left for later.
+
 The steps and gates, in order:
 
 1. **attempt** — records `started_at` (UTC, second precision) first for
