@@ -1333,6 +1333,7 @@ def _live_tail_expected(version, site_version, out):
             "--version", version,
             "--select-version", "site",
             "--output-dir", str(out),
+            "--tbd-out", f"{out}/{site_version}/tbd_fixtures.json",
         ],
         [
             "drivers.fetch_team_branding",
