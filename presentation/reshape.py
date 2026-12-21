@@ -192,7 +192,11 @@ def resolve_team(team_id: str, team_names: Mapping[str, str]) -> contract.Team:
             :func:`build_team_name_map`).
 
     Returns:
-        A ``Team`` dict ``{"id": team_id, "name": <display name>}``.
+        A ``Team`` dict ``{"id": team_id, "name": <display name>,
+        "tag": None, "logo": None, "color": None}`` — the identity
+        fields default to ``None`` (identity is filled by the export's
+        branding pass, P39b) so every Team producer stays valid under
+        the v5 required-nullable keys.
 
     Raises:
         UnknownTeamError: If ``team_id`` is absent from ``team_names``
@@ -206,7 +210,13 @@ def resolve_team(team_id: str, team_names: Mapping[str, str]) -> contract.Team:
             f"team_id {team_id!r} has no display name in the matches "
             "table"
         ) from exc
-    return {"id": team_id, "name": name}
+    return {
+        "id": team_id,
+        "name": name,
+        "tag": None,
+        "logo": None,
+        "color": None,
+    }
 
 
 def _reshape_veto_action(

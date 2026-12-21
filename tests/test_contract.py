@@ -234,8 +234,20 @@ def _fixture(
         "best_of": "Bo3",
         "best_of_int": 3,
         "bo5_unvalidated": False,
-        "team_a": {"id": "397", "name": "Team A"},
-        "team_b": {"id": "398", "name": "Team B"},
+        "team_a": {
+            "id": "397",
+            "name": "Team A",
+            "tag": None,
+            "logo": None,
+            "color": None,
+        },
+        "team_b": {
+            "id": "398",
+            "name": "Team B",
+            "tag": None,
+            "logo": None,
+            "color": None,
+        },
         "outcome_order": [[2, 0], [2, 1], [1, 2], [0, 2]],
         "scoreline_labels": ["2-0", "2-1", "1-2", "0-2"],
         "status": "upcoming",
@@ -471,8 +483,20 @@ def _completed_fixture(
         "scheduled_at": "2026-08-27T12:00:00",
         "best_of": "Bo3",
         "best_of_int": 3,
-        "team_a": {"id": team_ids[0], "name": "Team A"},
-        "team_b": {"id": team_ids[1], "name": "Team B"},
+        "team_a": {
+            "id": team_ids[0],
+            "name": "Team A",
+            "tag": None,
+            "logo": None,
+            "color": None,
+        },
+        "team_b": {
+            "id": team_ids[1],
+            "name": "Team B",
+            "tag": None,
+            "logo": None,
+            "color": None,
+        },
         "outcome_order": [[2, 0], [2, 1], [1, 2], [0, 2]],
         "scoreline_labels": ["2-0", "2-1", "1-2", "0-2"],
         "status": "completed",
@@ -1126,4 +1150,76 @@ def test_completed_results_scoreline_label_parity_enforced():
     artifact = _maximal_artifact()
     artifact["results"][0]["scoreline_labels"] = ["2-0", "2-1"]
     with pytest.raises(ValidationError, match="scoreline_labels"):
+        contract.validate_artifact(artifact)
+
+
+def test_team_v5_validates_with_null_identity():
+    # v5: every Team key is required; an all-null identity validates
+    # (null means identity not computed).
+    artifact = _minimal_artifact()
+    assert contract.validate_artifact(artifact) is None
+
+
+def test_team_v5_validates_with_full_identity():
+    # v5: a fully populated tag/logo/color pair validates.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["team_a"].update(
+        {
+            "tag": "SEN",
+            "logo": "/logos/2.png",
+            "color": {"light": "#e0202a", "dark": "#ff6b6b"},
+        }
+    )
+    assert contract.validate_artifact(artifact) is None
+
+
+def test_team_color_key_missing_rejected():
+    # color is required-nullable: omitting the key is rejected.
+    artifact = _minimal_artifact()
+    del artifact["fixtures"][0]["team_a"]["color"]
+    with pytest.raises(ValidationError, match="'color' is a required"):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize("bad_hex", ["#E0202A", "#f00", "#12345g"])
+def test_team_color_bad_hex_rejected(bad_hex):
+    # TeamColor hexes must be lowercase six-digit #rrggbb.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["team_a"]["color"] = {
+        "light": bad_hex,
+        "dark": "#ff6b6b",
+    }
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize(
+    "bad_logo",
+    ["https://example.com/logos/2.png", "/logos/../x.png", "logos/2.png"],
+)
+def test_team_logo_bad_path_rejected(bad_logo):
+    # logo must be a site path under /logos/ with a digit-only id.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["team_a"]["logo"] = bad_logo
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_team_empty_tag_rejected():
+    # tag is a non-empty string when present (or null).
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["team_b"]["tag"] = ""
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_team_color_extra_key_rejected():
+    # TeamColor closes additionalProperties.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["team_a"]["color"] = {
+        "light": "#e0202a",
+        "dark": "#ff6b6b",
+        "extra": "nope",
+    }
+    with pytest.raises(ValidationError, match="Additional properties"):
         contract.validate_artifact(artifact)

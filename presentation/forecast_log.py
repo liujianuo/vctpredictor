@@ -27,8 +27,10 @@ key order is alphabetical. The eleven keys are, as a set,
   provenance strings;
 - ``content_hash`` — SHA-256 over the canonical JSON of ``fixture`` +
   ``model_version`` + ``dataset_version`` (D4; ``logged_at`` excluded);
-- ``fixture`` — the full contract ``Fixture`` object exactly as
-  exported, so the frozen forecast needs no recomputation;
+- ``fixture`` — the exported contract ``Fixture`` with team identity
+  fields stripped, D8 (``Team.tag`` / ``Team.logo`` / ``Team.color``
+  are display-only and must not enter frozen forecasts or their
+  hashes), so the frozen forecast needs no recomputation;
 - ``log_schema`` — the int constant :data:`FORECAST_LOG_SCHEMA` (``1``).
 
 Timestamps are single ISO-8601 strings, not table columns, so they are
@@ -157,11 +159,50 @@ def content_hash(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def freeze_fixture(fixture: dict) -> dict:
+    """Return a copy of a fixture with team identity stripped (D8).
+
+    Team identity (``tag`` / ``logo`` / ``color``) is display-only and
+    must not enter frozen forecasts or their hashes, otherwise every
+    upcoming fixture would be re-logged whenever a colour or override
+    changes. Returns a shallow copy of ``fixture`` whose ``team_a`` and
+    ``team_b`` are reduced to ``{"id", "name"}``; the input is not
+    mutated. Because v4 fixtures already had exactly ``{"id", "name"}``
+    teams, hashes of existing entries are reproduced unchanged.
+
+    Args:
+        fixture: The exported contract ``Fixture`` dict to freeze (must
+            carry ``team_a`` and ``team_b`` mappings with ``id`` and
+            ``name``).
+
+    Returns:
+        A new dict: a shallow copy of ``fixture`` with two-key
+        ``{"id", "name"}`` team dicts.
+
+    Raises:
+        KeyError: If ``fixture`` lacks ``team_a``/``team_b`` or either
+            team lacks ``id``/``name`` (propagated unchanged; a
+            programming error).
+    """
+    frozen = dict(fixture)
+    frozen["team_a"] = {
+        "id": fixture["team_a"]["id"],
+        "name": fixture["team_a"]["name"],
+    }
+    frozen["team_b"] = {
+        "id": fixture["team_b"]["id"],
+        "name": fixture["team_b"]["name"],
+    }
+    return frozen
+
+
 def build_entry(artifact: dict, fixture: dict) -> dict:
     """Build one forecast-log entry for a fixture (D3).
 
     Reads ``generated_at`` / ``model_version`` / ``dataset_version`` off
     the artifact and assembles the eleven D3 keys from the fixture. The
+    stored and hashed fixture is :func:`freeze_fixture`'s identity-
+    stripped copy (D8), so team identity never enters the log. The
     returned dict is JSON-native (no dataclasses), ready for one-line
     serialization by the driver.
 
@@ -175,7 +216,8 @@ def build_entry(artifact: dict, fixture: dict) -> dict:
 
     Returns:
         A dict with exactly the :data:`REQUIRED_KEYS` keys, including
-        ``"content_hash"`` and ``"log_schema"``.
+        ``"content_hash"`` and ``"log_schema"``; ``"fixture"`` is the
+        identity-stripped copy.
 
     Raises:
         KeyError: If ``artifact`` or ``fixture`` lacks a required key
@@ -184,17 +226,18 @@ def build_entry(artifact: dict, fixture: dict) -> dict:
     """
     model_version = artifact["model_version"]
     dataset_version = artifact["dataset_version"]
+    frozen = freeze_fixture(fixture)
     return {
-        "match_id": fixture["match_id"],
+        "match_id": frozen["match_id"],
         "logged_at": artifact["generated_at"],
-        "scheduled_at": fixture["scheduled_at"],
-        "event": fixture["event"],
-        "team_a_id": fixture["team_a"]["id"],
-        "team_b_id": fixture["team_b"]["id"],
+        "scheduled_at": frozen["scheduled_at"],
+        "event": frozen["event"],
+        "team_a_id": frozen["team_a"]["id"],
+        "team_b_id": frozen["team_b"]["id"],
         "model_version": model_version,
         "dataset_version": dataset_version,
-        "content_hash": content_hash(fixture, model_version, dataset_version),
-        "fixture": fixture,
+        "content_hash": content_hash(frozen, model_version, dataset_version),
+        "fixture": frozen,
         "log_schema": FORECAST_LOG_SCHEMA,
     }
 
@@ -211,9 +254,10 @@ def build_retrospective_entry(
     """Build one schema-2 retrospective forecast-log entry (P32/D2).
 
     Assembles exactly the fourteen :data:`REQUIRED_KEYS_V2` keys from
-    the frozen fixture and the retrospective provenance. The entry's
-    ``content_hash`` covers the fixture, the model/dataset versions and
-    the schema-2 extra keys (``forecast_kind``, ``cutoff`` and
+    the frozen fixture (identity-stripped via :func:`freeze_fixture`,
+    D8) and the retrospective provenance. The entry's ``content_hash``
+    covers the stripped fixture, the model/dataset versions and the
+    schema-2 extra keys (``forecast_kind``, ``cutoff`` and
     ``provenance``); ``logged_at`` stays excluded. The cutoff must be a
     naive ISO-8601 instant strictly before the fixture's parsed
     ``scheduled_at``.
@@ -265,19 +309,20 @@ def build_retrospective_entry(
         "cutoff": cutoff,
         "provenance": provenance,
     }
+    frozen = freeze_fixture(fixture)
     return {
-        "match_id": fixture["match_id"],
+        "match_id": frozen["match_id"],
         "logged_at": logged_at,
-        "scheduled_at": fixture["scheduled_at"],
-        "event": fixture["event"],
-        "team_a_id": fixture["team_a"]["id"],
-        "team_b_id": fixture["team_b"]["id"],
+        "scheduled_at": frozen["scheduled_at"],
+        "event": frozen["event"],
+        "team_a_id": frozen["team_a"]["id"],
+        "team_b_id": frozen["team_b"]["id"],
         "model_version": model_version,
         "dataset_version": dataset_version,
         "content_hash": content_hash(
-            fixture, model_version, dataset_version, extra=extra
+            frozen, model_version, dataset_version, extra=extra
         ),
-        "fixture": fixture,
+        "fixture": frozen,
         "log_schema": RETROSPECTIVE_LOG_SCHEMA,
         "forecast_kind": "retrospective",
         "cutoff": cutoff,

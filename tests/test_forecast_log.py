@@ -18,6 +18,7 @@ from presentation.forecast_log import (
     build_retrospective_entry,
     content_hash,
     forecast_provenance,
+    freeze_fixture,
     latest_entry_by_match,
     live_forecast_for,
     parse_log_lines,
@@ -649,3 +650,96 @@ def test_select_new_entries_dedupes_against_live_only():
     assert len(to_append) == 1
     assert to_append[0]["log_schema"] == 1
     assert counts["appended"] == 1
+
+
+def _identity_fixture(match_id="m1", scheduled_at="2026-01-02T00:00:00"):
+    """Build a forecast-log fixture whose teams carry identity fields.
+
+    Args:
+        match_id: The fixture match id string.
+        scheduled_at: The ISO-8601 scheduled start string.
+
+    Returns:
+        A fixture dict identical to :func:`_fixture` except team_a and
+        team_b carry non-null tag/logo/color identity fields.
+
+    Raises:
+        Nothing.
+    """
+    fixture = _fixture(match_id, scheduled_at)
+    fixture["team_a"].update(
+        {
+            "tag": "TA",
+            "logo": "/logos/1.png",
+            "color": {"light": "#e0202a", "dark": "#ff6b6b"},
+        }
+    )
+    fixture["team_b"].update(
+        {
+            "tag": "TB",
+            "logo": None,
+            "color": {"light": "#1e78c8", "dark": "#5fa8e0"},
+        }
+    )
+    return fixture
+
+
+def test_freeze_fixture_strips_identity_without_mutating_input():
+    # freeze_fixture returns a new fixture whose teams are exactly
+    # {id, name}; the original fixture is untouched.
+    fixture = _identity_fixture()
+    original = json.loads(json.dumps(fixture))
+    frozen = freeze_fixture(fixture)
+    assert frozen["team_a"] == {"id": "m1_a", "name": "Team A"}
+    assert frozen["team_b"] == {"id": "m1_b", "name": "Team B"}
+    assert frozen is not fixture
+    assert fixture == original
+
+
+def test_build_entry_identity_fixture_matches_two_key_hash_and_shape():
+    # A fixture with identity fields hashes and stores exactly like the
+    # same fixture with two-key teams (live entries, D8).
+    plain = _fixture("m1", "2026-01-02T00:00:00")
+    branded = _identity_fixture("m1", "2026-01-02T00:00:00")
+    artifact = _artifact([plain], "2026-01-01T00:00:00")
+    plain_entry = build_entry(artifact, plain)
+    branded_entry = build_entry(artifact, branded)
+    assert branded_entry["content_hash"] == plain_entry["content_hash"]
+    assert branded_entry["fixture"] == plain_entry["fixture"]
+    assert branded_entry["fixture"]["team_a"] == {
+        "id": "m1_a",
+        "name": "Team A",
+    }
+
+
+def test_build_retrospective_entry_identity_fixture_matches_hash():
+    # Retrospective entries also strip identity before hashing/storing.
+    plain = _fixture("m1", "2026-01-02T00:00:00")
+    branded = _identity_fixture("m1", "2026-01-02T00:00:00")
+    kwargs = {
+        "logged_at": "2026-12-18T12:00:00",
+        "model_version": "retro-m",
+        "dataset_version": "v1",
+        "cutoff": "2026-01-01T00:00:00",
+        "provenance": {"train_before": "2026-01-01"},
+    }
+    plain_entry = build_retrospective_entry(plain, **kwargs)
+    branded_entry = build_retrospective_entry(branded, **kwargs)
+    assert branded_entry["content_hash"] == plain_entry["content_hash"]
+    assert branded_entry["fixture"] == plain_entry["fixture"]
+
+
+def test_stripped_entries_pass_parse_and_read_log(tmp_path):
+    # Entries built from identity-carrying fixtures still satisfy the
+    # strict log parser and read_log round-trip.
+    artifact = _artifact(
+        [_identity_fixture("m1", "2026-01-02T00:00:00")],
+        "2026-01-01T00:00:00",
+    )
+    entry = build_entry(artifact, _identity_fixture())
+    line = json.dumps(entry, sort_keys=True, ensure_ascii=False)
+    parsed = parse_log_lines([line])
+    assert parsed == [entry]
+    log_path = tmp_path / "forecast_log.jsonl"
+    log_path.write_text(line + "\n", encoding="utf-8")
+    assert read_log(log_path) == [entry]

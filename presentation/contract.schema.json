@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Presentation artifact wire contract",
-  "description": "The wire data contract for a generated presentation artifact (presentation_layer.md §6), complete on day one per decision D: narrative and metrics are typed here and stubbed by the export driver (P5), not added at P20/P21a. Versioned by the required top-level contract_version (4; the unversioned original artifact counts as version 1, v3 adds the per-map probabilities/p_a_wins_map/n_games_backing fields plus predicted_score_index, and v4 adds veto_aligned_actions/veto_step_swapped) and carrying both the upcoming fixtures array and the completed-match results array (P33). Contract rules encoded mechanically: floats are always JSON numbers, never formatted strings; null means \"not computed\", never zero; structurally-constant fields are omitted, never shipped null (RankedVeto declares neither veto_sensitivity nor top_vetos and closes additionalProperties so a reshaping bug that re-includes either fails validation).",
+  "description": "The wire data contract for a generated presentation artifact (presentation_layer.md §6), complete on day one per decision D: narrative and metrics are typed here and stubbed by the export driver (P5), not added at P20/P21a. Versioned by the required top-level contract_version (5; the unversioned original artifact counts as version 1, v3 adds the per-map probabilities/p_a_wins_map/n_games_backing fields plus predicted_score_index, v4 adds veto_aligned_actions/veto_step_swapped, and v5 adds Team.tag/Team.logo/Team.color) and carrying both the upcoming fixtures array and the completed-match results array (P33). Contract rules encoded mechanically: floats are always JSON numbers, never formatted strings; null means \"not computed\", never zero; structurally-constant fields are omitted, never shipped null (RankedVeto declares neither veto_sensitivity nor top_vetos and closes additionalProperties so a reshaping bug that re-includes either fails validation).",
   "$ref": "#/definitions/Artifact",
   "definitions": {
     "Artifact": {
@@ -23,7 +23,7 @@
         "contract_version": {
           "type": "integer",
           "minimum": 1,
-          "description": "Wire contract version (4 for this schema; the unversioned original artifact counts as version 1)."
+          "description": "Wire contract version (5 for this schema; the unversioned original artifact counts as version 1)."
         },
         "generated_at": {
           "type": "string",
@@ -214,12 +214,47 @@
     },
     "Team": {
       "type": "object",
-      "description": "One side of a fixture: the stable team_id plus the derived display name.",
-      "required": ["id", "name"],
+      "description": "One side of a fixture: the stable team_id, the derived display name, and non-text presentation identity (tag, self-hosted logo path, theme-clamped colour pair). Team colour is only a swatch/bar/marker channel, never text; color may be null only when identity was not computed.",
+      "required": ["id", "name", "tag", "logo", "color"],
       "additionalProperties": false,
       "properties": {
         "id": { "type": "string" },
-        "name": { "type": "string" }
+        "name": { "type": "string" },
+        "tag": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Short team tag (e.g. \"SEN\"), or null when unknown."
+        },
+        "logo": {
+          "type": ["string", "null"],
+          "pattern": "^/logos/[0-9]+\\.png$",
+          "description": "Site path of the self-hosted 64x64 thumbnail under /logos/, or null when no logo is available."
+        },
+        "color": {
+          "description": "Theme-clamped colour pair; each variant is guaranteed >= 3:1 contrast against that theme's surface envelope (#f2f2f2 light floor / #2a2a2a dark ceiling). A non-text channel only (swatch/bar/marker), never text. Null only when identity was not computed.",
+          "oneOf": [
+            { "$ref": "#/definitions/TeamColor" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "TeamColor": {
+      "type": "object",
+      "description": "Per-theme wire colours for one team: lowercase #rrggbb, contrast-clamped against the light (#f2f2f2 floor) and dark (#2a2a2a ceiling) surface envelopes. Non-text channel only.",
+      "required": ["light", "dark"],
+      "additionalProperties": false,
+      "properties": {
+        "light": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{6}$",
+          "description": "Colour variant for the light theme."
+        },
+        "dark": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{6}$",
+          "description": "Colour variant for the dark theme."
+        }
       }
     },
     "OverallResult": {

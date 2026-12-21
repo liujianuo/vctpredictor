@@ -190,11 +190,24 @@ def test_build_team_name_map_missing_column_raises_keyerror():
 
 
 def test_resolve_fixture_teams_emit_id_and_name():
-    # team_a / team_b are {id, name} dicts resolved through the map.
+    # team_a / team_b are five-key Team dicts resolved through the map;
+    # the identity fields default to None (filled by the branding pass).
     result = _make_result()
     core = reshape.reshape_fixture_core(result, "A", "B", _team_names())
-    assert core["team_a"] == {"id": "A", "name": "Team A"}
-    assert core["team_b"] == {"id": "B", "name": "Team B"}
+    assert core["team_a"] == {
+        "id": "A",
+        "name": "Team A",
+        "tag": None,
+        "logo": None,
+        "color": None,
+    }
+    assert core["team_b"] == {
+        "id": "B",
+        "name": "Team B",
+        "tag": None,
+        "logo": None,
+        "color": None,
+    }
 
 
 def test_unknown_fixture_team_raises_unknown_team_error():

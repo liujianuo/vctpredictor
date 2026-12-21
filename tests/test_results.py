@@ -1232,8 +1232,20 @@ def test_completed_fixture_teams_mismatch_reason():
     assert record["forecast"] is None
     assert record["comparison"] is None
     assert record["no_forecast_reason"] == "forecast_teams_mismatch"
-    assert record["team_a"] == {"id": "A", "name": "Team A"}
-    assert record["team_b"] == {"id": "C", "name": "Team C"}
+    assert record["team_a"] == {
+        "id": "A",
+        "name": "Team A",
+        "tag": None,
+        "logo": None,
+        "color": None,
+    }
+    assert record["team_b"] == {
+        "id": "C",
+        "name": "Team C",
+        "tag": None,
+        "logo": None,
+        "color": None,
+    }
 
 
 def test_completed_fixture_best_of_mismatch_reason():

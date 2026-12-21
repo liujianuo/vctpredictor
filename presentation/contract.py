@@ -43,9 +43,10 @@ kept in lockstep with the Python side by a drift-guard test
   :func:`validate_completed_fixture` in Python, because draft-07 JSON
   Schema cannot express cross-field length parity;
 - the artifact is versioned by the required top-level
-  ``contract_version`` (:data:`CONTRACT_VERSION` = 4; the unversioned
+  ``contract_version`` (:data:`CONTRACT_VERSION` = 5; the unversioned
   original artifact counts as version 1; v4 adds
-  ``veto_aligned_actions`` / ``veto_step_swapped``), carries upcoming fixtures
+  ``veto_aligned_actions`` / ``veto_step_swapped`` and v5 adds
+  ``Team.tag`` / ``Team.logo`` / ``Team.color``), carries upcoming fixtures
   (each tagged ``status: "upcoming"``) and completed results (each
   tagged ``status: "completed"``), and no ``match_id`` may appear more
   than once across both arrays — enforced in Python by
@@ -91,7 +92,7 @@ _SCHEMA_PATH = Path(__file__).with_name("contract.schema.json")
 
 # The current wire contract version (P33/D2). The unversioned original
 # artifact counts as version 1; build_artifact always writes this.
-CONTRACT_VERSION = 4
+CONTRACT_VERSION = 5
 
 
 class Knobs(TypedDict):
@@ -125,17 +126,45 @@ class MetricsSummary(TypedDict):
     """
 
 
+class TeamColor(TypedDict):
+    """Per-theme presentation colours for one team (contract v5, P39b).
+
+    Each variant is a lowercase ``#rrggbb`` string clamped so it keeps
+    at least 3:1 contrast against the theme's surface envelope
+    (``#f2f2f2`` light floor, ``#2a2a2a`` dark ceiling). Team colour is
+    a non-text channel only (swatch/bar/marker), never text.
+
+    Attributes:
+        light: The colour variant for the light theme.
+        dark: The colour variant for the dark theme.
+    """
+
+    light: str
+    dark: str
+
+
 class Team(TypedDict):
-    """One side of a fixture: the stable team id plus its display name.
+    """One side of a fixture: stable id, display name and identity (v5).
 
     Attributes:
         id: The stable ``team_id`` string (the vocabulary
             ``features``/``utils.asof`` consume, e.g. ``"397"``).
         name: The derived display name (resolved by P3).
+        tag: The short team tag (e.g. ``"SEN"``), or ``None`` when
+            unknown.
+        logo: The site path of the self-hosted 64x64 thumbnail
+            (``"/logos/<id>.png"``), or ``None`` when no logo is
+            available.
+        color: The theme-clamped ``{"light", "dark"}`` colour pair, or
+            ``None`` when identity was not computed. Team colour is a
+            non-text channel only (swatch/bar/marker), never text.
     """
 
     id: str
     name: str
+    tag: str | None
+    logo: str | None
+    color: TeamColor | None
 
 
 class VetoAction(TypedDict):
@@ -670,6 +699,7 @@ WIRE_TYPE_DEFINITIONS: dict[type, str] = {
     Fixture: "Fixture",
     Knobs: "Knobs",
     Team: "Team",
+    TeamColor: "TeamColor",
     MetricsSummary: "MetricsSummary",
     OverallResult: "OverallResult",
     VetoSensitivity: "VetoSensitivity",
