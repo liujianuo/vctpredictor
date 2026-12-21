@@ -62,8 +62,20 @@ def _make_artifact(team_pairs):
     for i, (a_id, b_id) in enumerate(team_pairs):
         fixture = copy.deepcopy(template)
         fixture["match_id"] = f"t{i:03d}"
-        fixture["team_a"] = {"id": a_id, "name": f"Team {a_id}"}
-        fixture["team_b"] = {"id": b_id, "name": f"Team {b_id}"}
+        fixture["team_a"] = {
+            "id": a_id,
+            "name": f"Team {a_id}",
+            "tag": None,
+            "logo": None,
+            "color": None,
+        }
+        fixture["team_b"] = {
+            "id": b_id,
+            "name": f"Team {b_id}",
+            "tag": None,
+            "logo": None,
+            "color": None,
+        }
         fixtures.append(fixture)
     base["fixtures"] = fixtures
     return base
