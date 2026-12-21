@@ -158,6 +158,7 @@ PRESENTATION_MODULES = (
     "branding.py",
     "contract.py",
     "derived.py",
+    "events.py",
     "forecast_log.py",
     "leverage.py",
     "metrics.py",

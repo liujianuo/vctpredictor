@@ -230,6 +230,9 @@ def _fixture(
     return {
         "match_id": match_id,
         "event": "Example Event",
+        "event_id": 9901,
+        "event_key": "9901",
+        "in_home_window": True,
         "scheduled_at": "2026-08-28T12:00:00",
         "best_of": "Bo3",
         "best_of_int": 3,
@@ -480,6 +483,8 @@ def _completed_fixture(
     return {
         "match_id": match_id,
         "event": "Example Event",
+        "event_id": 9901,
+        "event_key": "9901",
         "scheduled_at": "2026-08-27T12:00:00",
         "best_of": "Bo3",
         "best_of_int": 3,
@@ -529,6 +534,28 @@ def _minimal_artifact():
         "fixtures": [_fixture()],
         "results": [],
         "metrics": {},
+        "events": [
+            {
+                "key": "9901",
+                "event_id": 9901,
+                "name": "Example Event",
+                "kind": None,
+                "region": None,
+                "season": None,
+                "status": "current",
+                "first_match_at": "2026-08-28T12:00:00",
+                "last_match_at": "2026-08-28T12:00:00",
+                "n_fixtures": 1,
+                "n_results": 0,
+            }
+        ],
+        "home": {
+            "window_days": 7,
+            "window_start": "2026-08-28T12:00:00",
+            "window_end": "2026-09-04T12:00:00",
+            "mode": "window",
+            "match_ids": ["1"],
+        },
     }
 
 
@@ -580,6 +607,28 @@ def _maximal_artifact():
             ),
         ],
         "metrics": {"log_loss": 0.8, "rps": 0.21},
+        "events": [
+            {
+                "key": "9901",
+                "event_id": 9901,
+                "name": "Example Event",
+                "kind": None,
+                "region": None,
+                "season": None,
+                "status": "current",
+                "first_match_at": "2026-08-27T12:00:00",
+                "last_match_at": "2026-08-28T12:00:00",
+                "n_fixtures": 2,
+                "n_results": 2,
+            }
+        ],
+        "home": {
+            "window_days": 7,
+            "window_start": "2026-08-28T12:00:00",
+            "window_end": "2026-09-04T12:00:00",
+            "mode": "window",
+            "match_ids": ["1", "2"],
+        },
     }
 
 
@@ -1222,4 +1271,341 @@ def test_team_color_extra_key_rejected():
         "extra": "nope",
     }
     with pytest.raises(ValidationError, match="Additional properties"):
+        contract.validate_artifact(artifact)
+
+
+def _event_summary(**overrides):
+    """Build a valid v6 ``EventSummary`` dict for contract tests.
+
+    Args:
+        **overrides: Field values overriding the defaults.
+
+    Returns:
+        An ``EventSummary`` dict whose defaults describe a resolved
+        current event with one fixture and no results.
+
+    Raises:
+        Nothing.
+    """
+    event = {
+        "key": "9901",
+        "event_id": 9901,
+        "name": "Example Event",
+        "kind": "regional",
+        "region": "emea",
+        "season": 2026,
+        "status": "current",
+        "first_match_at": "2026-08-28T12:00:00",
+        "last_match_at": "2026-08-28T12:00:00",
+        "n_fixtures": 1,
+        "n_results": 0,
+    }
+    event.update(overrides)
+    return event
+
+
+def _home_window(**overrides):
+    """Build a valid v6 ``HomeWindow`` dict for contract tests.
+
+    Args:
+        **overrides: Field values overriding the defaults.
+
+    Returns:
+        A ``HomeWindow`` dict describing the strict window with mode
+        ``"window"`` and one match id.
+
+    Raises:
+        Nothing.
+    """
+    home = {
+        "window_days": 7,
+        "window_start": "2026-08-28T12:00:00",
+        "window_end": "2026-09-04T12:00:00",
+        "mode": "window",
+        "match_ids": ["1"],
+    }
+    home.update(overrides)
+    return home
+
+
+def test_v6_validates_with_resolved_and_unresolved_events():
+    # A v6 artifact carrying one resolved (numeric key) and one
+    # unresolved (n- fallback key) event validates; event_id null is
+    # accepted on the unresolved event and record.
+    artifact = _maximal_artifact()
+    artifact["fixtures"][1]["event_id"] = None
+    artifact["fixtures"][1]["event_key"] = "n-example-dev-0123abcd"
+    artifact["events"][0]["n_fixtures"] = 1
+    artifact["events"][0]["status"] = "current"
+    artifact["events"].append(
+        _event_summary(
+            key="n-example-dev-0123abcd",
+            event_id=None,
+            name="Example Dev",
+            kind=None,
+            region=None,
+            season=None,
+            status="upcoming",
+            first_match_at="2026-08-28T12:00:00",
+            last_match_at="2026-08-28T12:00:00",
+            n_fixtures=1,
+            n_results=0,
+        )
+    )
+    assert contract.validate_artifact(artifact) is None
+
+
+def test_v6_unresolved_event_id_null_accepted():
+    # event_id: null is valid on an EventSummary and its records when
+    # the key is an n- fallback key.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["event_id"] = None
+    artifact["fixtures"][0]["event_key"] = "n-example-event-0123abcd"
+    artifact["events"][0]["event_id"] = None
+    artifact["events"][0]["key"] = "n-example-event-0123abcd"
+    assert contract.validate_artifact(artifact) is None
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["events", "home"],
+)
+def test_v6_missing_top_level_keys_rejected(missing):
+    # events and home are required top-level v6 keys.
+    artifact = _minimal_artifact()
+    del artifact[missing]
+    with pytest.raises(
+        ValidationError, match=f"'{missing}' is a required property"
+    ):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize("field", ["event_key", "in_home_window"])
+def test_v6_fixture_new_fields_required(field):
+    # Fixture.event_id/event_key/in_home_window are all required.
+    artifact = _minimal_artifact()
+    del artifact["fixtures"][0][field]
+    with pytest.raises(
+        ValidationError, match=f"'{field}' is a required property"
+    ):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_fixture_event_id_required():
+    # Fixture.event_id is required (null allowed, missing not).
+    artifact = _minimal_artifact()
+    del artifact["fixtures"][0]["event_id"]
+    with pytest.raises(
+        ValidationError, match="'event_id' is a required property"
+    ):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize("field", ["event_id", "event_key"])
+def test_v6_result_new_fields_required(field):
+    # CompletedFixture.event_id/event_key are required.
+    artifact = _maximal_artifact()
+    del artifact["results"][0][field]
+    with pytest.raises(
+        ValidationError, match=f"'{field}' is a required property"
+    ):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize(
+    ("target", "field", "bad"),
+    [
+        ("event", "status", "finished"),
+        ("event", "kind", "invitational"),
+        ("event", "region", "korea"),
+        ("home", "mode", "later"),
+    ],
+)
+def test_v6_new_enums_rejected(target, field, bad):
+    # status/kind/region/mode are closed enums.
+    artifact = _minimal_artifact()
+    if target == "event":
+        artifact["events"][0][field] = bad
+    else:
+        artifact["home"][field] = bad
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize(
+    "bad_key",
+    ["0", "abc", "n-", "n-foo", "N-FOO-0123ABCD", "0123abcd", "n--1234abcd"],
+)
+def test_v6_event_key_pattern_rejected(bad_key):
+    # Event keys must match the resolved-id or fallback pattern.
+    artifact = _minimal_artifact()
+    artifact["events"][0]["key"] = bad_key
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_event_key_pattern_rejected_on_record():
+    # Record event_key uses the same pattern.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["event_key"] = "Bad Key"
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_event_summary_extra_key_rejected():
+    # EventSummary closes additionalProperties.
+    artifact = _minimal_artifact()
+    artifact["events"][0]["extra"] = 1
+    with pytest.raises(ValidationError, match="Additional properties"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_home_window_extra_key_rejected():
+    # HomeWindow closes additionalProperties.
+    artifact = _minimal_artifact()
+    artifact["home"]["extra"] = 1
+    with pytest.raises(ValidationError, match="Additional properties"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_duplicate_event_key_rejected():
+    # events[*].key must be unique.
+    artifact = _maximal_artifact()
+    artifact["events"].append(copy.deepcopy(artifact["events"][0]))
+    with pytest.raises(ValidationError, match="duplicate event key"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_duplicate_event_id_rejected():
+    # Non-null events[*].event_id must be unique.
+    artifact = _maximal_artifact()
+    artifact["events"].append(
+        _event_summary(key="9902", event_id=9901)
+    )
+    with pytest.raises(ValidationError, match="duplicate event_id"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_event_key_must_equal_event_id():
+    # A resolved event key must equal str(event_id).
+    artifact = _maximal_artifact()
+    artifact["events"][0]["key"] = "9902"
+    with pytest.raises(ValidationError, match=r"str\(event_id\)"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_null_event_id_requires_n_prefix():
+    # A null event_id requires an n- event key.
+    artifact = _minimal_artifact()
+    artifact["events"][0]["event_id"] = None
+    artifact["fixtures"][0]["event_id"] = None
+    with pytest.raises(ValidationError, match="start with 'n-'"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_record_event_key_missing_from_events_rejected():
+    # Every record's event_key must name an event in events.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["event_key"] = "n-unknown-0123abcd"
+    artifact["fixtures"][0]["event_id"] = None
+    with pytest.raises(ValidationError, match="not listed in events"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_record_event_id_mismatch_rejected():
+    # A record's event_id must equal its event's event_id.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["event_id"] = 9902
+    with pytest.raises(ValidationError, match="event_id"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_event_wrong_counts_rejected():
+    # n_fixtures/n_results must equal the actual record counts.
+    artifact = _minimal_artifact()
+    artifact["events"][0]["n_fixtures"] = 2
+    with pytest.raises(ValidationError, match="declares n_fixtures"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_completed_event_with_fixtures_rejected():
+    # completed => n_fixtures == 0 and n_results >= 1.
+    artifact = _minimal_artifact()
+    artifact["events"][0]["status"] = "completed"
+    with pytest.raises(ValidationError, match="completed requires"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_upcoming_event_with_results_rejected():
+    # upcoming => n_results == 0 and n_fixtures >= 1.
+    artifact = _maximal_artifact()
+    artifact["events"][0]["status"] = "upcoming"
+    with pytest.raises(ValidationError, match="upcoming requires"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_empty_event_rejected():
+    # An event with no fixtures and no results must not be listed.
+    artifact = _maximal_artifact()
+    artifact["events"].append(
+        _event_summary(
+            key="n-unused-0123abcd",
+            event_id=None,
+            n_fixtures=0,
+            n_results=0,
+        )
+    )
+    with pytest.raises(ValidationError, match="no fixtures or results"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_home_window_start_must_equal_generated_at():
+    # home.window_start must be generated_at verbatim.
+    artifact = _minimal_artifact()
+    artifact["home"]["window_start"] = "2026-08-27T12:00:00"
+    with pytest.raises(ValidationError, match="window_start"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_home_unknown_match_id_rejected():
+    # home.match_ids must reference fixtures.
+    artifact = _minimal_artifact()
+    artifact["home"]["match_ids"] = ["999"]
+    with pytest.raises(ValidationError, match="unknown fixture id"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_home_mode_window_flag_mismatch_rejected():
+    # mode "window" iff some fixture has in_home_window true.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["in_home_window"] = False
+    with pytest.raises(ValidationError, match="in_home_window"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_home_mode_window_ids_mismatch_rejected():
+    # In window mode match_ids must equal the in-window fixture ids.
+    artifact = _maximal_artifact()
+    artifact["home"]["match_ids"] = ["1"]
+    with pytest.raises(ValidationError, match="in_home_window true"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_home_mode_next_requires_ids():
+    # mode "next" requires a non-empty match_ids list.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["in_home_window"] = False
+    artifact["home"]["mode"] = "next"
+    artifact["home"]["match_ids"] = []
+    with pytest.raises(ValidationError, match="non-empty"):
+        contract.validate_artifact(artifact)
+
+
+def test_v6_home_mode_empty_requires_empty_ids():
+    # mode "empty" requires an empty match_ids list.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["in_home_window"] = False
+    artifact["home"]["mode"] = "empty"
+    artifact["home"]["match_ids"] = ["1"]
+    with pytest.raises(ValidationError, match="empty match_ids"):
         contract.validate_artifact(artifact)

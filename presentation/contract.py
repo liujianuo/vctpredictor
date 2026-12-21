@@ -45,8 +45,11 @@ kept in lockstep with the Python side by a drift-guard test
 - the artifact is versioned by the required top-level
   ``contract_version`` (:data:`CONTRACT_VERSION` = 5; the unversioned
   original artifact counts as version 1; v4 adds
-  ``veto_aligned_actions`` / ``veto_step_swapped`` and v5 adds
-  ``Team.tag`` / ``Team.logo`` / ``Team.color``), carries upcoming fixtures
+  ``veto_aligned_actions`` / ``veto_step_swapped``, v5 adds
+  ``Team.tag`` / ``Team.logo`` / ``Team.color``, and v6 adds
+  ``events``, ``home``, ``Fixture.event_id`` / ``event_key`` /
+  ``in_home_window`` and ``CompletedFixture.event_id`` /
+  ``event_key``), carries upcoming fixtures
   (each tagged ``status: "upcoming"``) and completed results (each
   tagged ``status: "completed"``), and no ``match_id`` may appear more
   than once across both arrays — enforced in Python by
@@ -57,7 +60,13 @@ kept in lockstep with the Python side by a drift-guard test
   comparison's ``maps`` parallels ``result.maps`` and its
   ``veto_step_matches`` parallels ``result.veto`` when both are present
   — enforced in Python by :func:`validate_artifact` and
-  :func:`validate_completed_fixture`.
+  :func:`validate_completed_fixture`;
+- ``events[*].key`` / non-null ``event_id`` are unique and consistent
+  with each other, every fixture/result ``event_key`` names an event
+  whose ``event_id`` matches the record's, each event's counts and D4
+  status invariants match its records, and ``home`` describes a
+  consistent selection over the fixtures — enforced in Python by
+  :func:`validate_artifact`.
 
 Module placement (per the Conventions ruling in
 ``presentation_roadmap.md``): ``presentation/`` is a new top-level DAG
@@ -92,7 +101,7 @@ _SCHEMA_PATH = Path(__file__).with_name("contract.schema.json")
 
 # The current wire contract version (P33/D2). The unversioned original
 # artifact counts as version 1; build_artifact always writes this.
-CONTRACT_VERSION = 5
+CONTRACT_VERSION = 6
 
 
 class Knobs(TypedDict):
@@ -341,6 +350,12 @@ class Fixture(TypedDict):
     Attributes:
         match_id: The fixture's match id.
         event: The event display string.
+        event_id: The resolved VLR event id, or ``None`` when the
+            event name has no catalog entry.
+        event_key: The stable event key — ``str(event_id)`` when
+            resolved, else the name-derived fallback key.
+        in_home_window: Whether the fixture is scheduled within the
+            strict 7-day home window relative to ``generated_at``.
         scheduled_at: The fixture's scheduled start time.
         best_of: One of ``"Bo1"``, ``"Bo3"`` or ``"Bo5"``.
         best_of_int: The parsed map count (``1``/``3``/``5``).
@@ -368,6 +383,9 @@ class Fixture(TypedDict):
 
     match_id: str
     event: str
+    event_id: int | None
+    event_key: str
+    in_home_window: bool
     scheduled_at: str
     best_of: Literal["Bo1", "Bo3", "Bo5"]
     best_of_int: Literal[1, 3, 5]
@@ -606,12 +624,79 @@ class Comparison(TypedDict):
     n_map_winners_correct: int
 
 
+class EventSummary(TypedDict):
+    """One event listed in the artifact (contract v6, P41a).
+
+    One entry per event with at least one fixture or result in the
+    artifact, ordered current, upcoming, completed.
+
+    Attributes:
+        key: Stable event key (``str(event_id)`` when resolved, else
+            the name-derived fallback key).
+        event_id: Resolved VLR event id, or ``None`` when unresolved.
+        name: Catalog name for resolved events, else the normalised
+            record event name.
+        kind: Event kind from the catalog, else inferred from the name
+            (``champions``/``masters``/``regional``), else ``None``.
+        region: Event region from the catalog; never inferred.
+        season: Event season from the catalog, else the first 20xx
+            year token in the name, else ``None``.
+        status: ``current``, ``upcoming`` or ``completed``, computed in
+            Python relative to ``generated_at`` (D4 rules).
+        first_match_at: Original ``scheduled_at`` string of the
+            earliest parseable fixture or result, or ``None``.
+        last_match_at: Original ``scheduled_at`` string of the latest
+            parseable fixture or result (the last known match for a
+            current event), or ``None``.
+        n_fixtures: Number of fixture records for this event.
+        n_results: Number of result records for this event.
+    """
+
+    key: str
+    event_id: int | None
+    name: str
+    kind: Literal["regional", "masters", "champions", "other"] | None
+    region: (
+        Literal["emea", "americas", "pacific", "china", "international"]
+        | None
+    )
+    season: int | None
+    status: Literal["current", "upcoming", "completed"]
+    first_match_at: str | None
+    last_match_at: str | None
+    n_fixtures: int
+    n_results: int
+
+
+class HomeWindow(TypedDict):
+    """Which fixtures the Home page lists (contract v6, P41a).
+
+    Attributes:
+        window_days: Length of the strict home window in days.
+        window_start: Start of the strict window (``generated_at``).
+        window_end: End of the strict window (``window_start`` plus
+            ``window_days``, ISO-8601 seconds).
+        mode: ``"window"``, ``"next"`` or ``"empty"``.
+        match_ids: Fixture match ids in display order, unique.
+    """
+
+    window_days: int
+    window_start: str
+    window_end: str
+    mode: Literal["window", "next", "empty"]
+    match_ids: list[str]
+
+
 class CompletedFixture(TypedDict):
     """One completed match in the results scope (P33).
 
     Attributes:
         match_id: The match's stable id.
         event: The event display string.
+        event_id: The resolved VLR event id, or ``None`` when the
+            event name has no catalog entry.
+        event_key: The stable event key — ``str(event_id)`` when
+            resolved, else the name-derived fallback key.
         scheduled_at: The actual match date (ISO-8601), not the
             forecast's ``scheduled_at``.
         best_of: One of ``"Bo1"``, ``"Bo3"`` or ``"Bo5"``.
@@ -634,6 +719,8 @@ class CompletedFixture(TypedDict):
 
     match_id: str
     event: str
+    event_id: int | None
+    event_key: str
     scheduled_at: str
     best_of: Literal["Bo1", "Bo3", "Bo5"]
     best_of_int: Literal[1, 3, 5]
@@ -662,7 +749,7 @@ class Artifact(TypedDict):
 
     Attributes:
         contract_version: The wire contract version
-            (:data:`CONTRACT_VERSION` = 4; the unversioned original
+            (:data:`CONTRACT_VERSION` = 6; the unversioned original
             artifact counts as version 1).
         generated_at: ISO-8601 export run time (equal to the as-of
             date used for every prediction in the artifact).
@@ -677,6 +764,9 @@ class Artifact(TypedDict):
             first), disjoint from ``fixtures``.
         metrics: The headline evaluation numbers (loosely-typed stub
             at P1, populated by P21a).
+        events: One summary per event with at least one fixture or
+            result in this artifact, in display order (v6).
+        home: Which fixtures the Home page lists (v6).
     """
 
     contract_version: int
@@ -688,6 +778,8 @@ class Artifact(TypedDict):
     fixtures: list[Fixture]
     results: list[CompletedFixture]
     metrics: MetricsSummary
+    events: list[EventSummary]
+    home: HomeWindow
 
 
 # Maps each wire TypedDict to its JSON-Schema definition name so the
@@ -714,6 +806,8 @@ WIRE_TYPE_DEFINITIONS: dict[type, str] = {
     Forecast: "Forecast",
     Comparison: "Comparison",
     MapComparison: "MapComparison",
+    EventSummary: "EventSummary",
+    HomeWindow: "HomeWindow",
 }
 
 
@@ -1045,6 +1139,173 @@ def _check_completed_fixture_consistency(record: dict) -> None:
         )
 
 
+def _check_event_index(artifact: dict) -> None:
+    """Enforce the Python-only event and home-window consistency rules.
+
+    Implements the D9 checks for an artifact that has already passed
+    schema validation:
+
+    - event keys are unique; non-null event ids are unique; an event's
+      ``key`` equals ``str(event_id)`` when ``event_id`` is non-null
+      and starts with ``"n-"`` when it is null;
+    - every fixture/result ``event_key`` names an event in
+      ``events`` and its ``event_id`` equals that event's
+      ``event_id``;
+    - each event's ``n_fixtures`` / ``n_results`` equal the actual
+      record counts, the sum is at least 1, and the D4 status
+      invariants hold (``completed`` implies no fixtures and at least
+      one result; ``upcoming`` implies no results and at least one
+      fixture);
+    - ``home.window_start`` equals ``generated_at``;
+      ``home.match_ids`` are fixture match ids; mode ``"window"`` iff
+      some fixture has ``in_home_window`` true, and then the ids equal
+      that in-window set; mode ``"next"`` implies a non-empty id list;
+      mode ``"empty"`` implies an empty id list.
+
+    Args:
+        artifact: An artifact dict that has already passed schema
+            validation.
+
+    Returns:
+        None when the event index and home window are consistent.
+
+    Raises:
+        jsonschema.exceptions.ValidationError: On the first violated
+            rule, with a message naming the offending event or record.
+    """
+    events = artifact.get("events", [])
+    events_by_key: dict[str, dict] = {}
+    seen_ids: set[int] = set()
+    for event in events:
+        key = event["key"]
+        event_id = event["event_id"]
+        if key in events_by_key:
+            raise ValidationError(
+                f"duplicate event key {key!r} in events"
+            )
+        events_by_key[key] = event
+        if event_id is not None:
+            if event_id in seen_ids:
+                raise ValidationError(
+                    f"duplicate event_id {event_id!r} in events"
+                )
+            seen_ids.add(event_id)
+            if key != str(event_id):
+                raise ValidationError(
+                    f"event {key!r} has event_id {event_id!r}; a "
+                    "resolved event key must be str(event_id)"
+                )
+        elif not key.startswith("n-"):
+            raise ValidationError(
+                f"event key {key!r} has null event_id but does not "
+                "start with 'n-'"
+            )
+    fixture_counts: dict[str, int] = {}
+    result_counts: dict[str, int] = {}
+    for kind, records, counts in (
+        ("fixture", artifact.get("fixtures", []), fixture_counts),
+        ("result", artifact.get("results", []), result_counts),
+    ):
+        for record in records:
+            key = record["event_key"]
+            event = events_by_key.get(key)
+            if event is None:
+                raise ValidationError(
+                    f"{kind} {record.get('match_id')!r} has event_key "
+                    f"{key!r} which is not listed in events"
+                )
+            if record["event_id"] != event["event_id"]:
+                raise ValidationError(
+                    f"{kind} {record.get('match_id')!r} has event_id "
+                    f"{record['event_id']!r} but event {key!r} has "
+                    f"event_id {event['event_id']!r}"
+                )
+            counts[key] = counts.get(key, 0) + 1
+    for key, event in events_by_key.items():
+        n_fixtures = event["n_fixtures"]
+        n_results = event["n_results"]
+        actual_fixtures = fixture_counts.get(key, 0)
+        actual_results = result_counts.get(key, 0)
+        if (
+            n_fixtures != actual_fixtures
+            or n_results != actual_results
+        ):
+            raise ValidationError(
+                f"event {key!r} declares n_fixtures={n_fixtures} "
+                f"n_results={n_results} but the artifact has "
+                f"{actual_fixtures} fixture(s) and "
+                f"{actual_results} result(s)"
+            )
+        if n_fixtures + n_results < 1:
+            raise ValidationError(
+                f"event {key!r} has no fixtures or results in the "
+                "artifact; empty events must not be listed"
+            )
+        status = event["status"]
+        if status == "completed" and not (
+            n_fixtures == 0 and n_results >= 1
+        ):
+            raise ValidationError(
+                f"event {key!r} is completed but has "
+                f"n_fixtures={n_fixtures} n_results={n_results}; "
+                "completed requires no fixtures and >=1 result"
+            )
+        if status == "upcoming" and not (
+            n_results == 0 and n_fixtures >= 1
+        ):
+            raise ValidationError(
+                f"event {key!r} is upcoming but has "
+                f"n_fixtures={n_fixtures} n_results={n_results}; "
+                "upcoming requires no results and >=1 fixture"
+            )
+    home = artifact["home"]
+    if home["window_start"] != artifact["generated_at"]:
+        raise ValidationError(
+            f"home.window_start {home['window_start']!r} must equal "
+            f"generated_at {artifact['generated_at']!r}"
+        )
+    fixture_ids = {
+        record["match_id"] for record in artifact.get("fixtures", [])
+    }
+    unknown = [
+        match_id
+        for match_id in home["match_ids"]
+        if match_id not in fixture_ids
+    ]
+    if unknown:
+        raise ValidationError(
+            f"home.match_ids references unknown fixture id(s): "
+            f"{unknown!r}"
+        )
+    in_window = {
+        record["match_id"]
+        for record in artifact.get("fixtures", [])
+        if record["in_home_window"]
+    }
+    mode = home["mode"]
+    match_ids = home["match_ids"]
+    if (mode == "window") != bool(in_window):
+        raise ValidationError(
+            f"home.mode is {mode!r} but "
+            f"{len(in_window)} fixture(s) have in_home_window true; "
+            "mode 'window' must be used exactly when some fixture is "
+            "in the strict window"
+        )
+    if mode == "window" and set(match_ids) != in_window:
+        raise ValidationError(
+            "home.match_ids must equal the set of fixtures with "
+            "in_home_window true when mode is 'window'"
+        )
+    if mode == "next" and not match_ids:
+        raise ValidationError(
+            "home.mode 'next' requires a non-empty match_ids list"
+        )
+    if mode == "empty" and match_ids:
+        raise ValidationError(
+            "home.mode 'empty' requires an empty match_ids list"
+        )
+
+
 def validate_forecast(forecast: dict) -> None:
     """Validate one frozen Forecast wire block against the schema.
 
@@ -1116,8 +1377,9 @@ def validate_artifact(artifact: dict) -> None:
     cross-field rules in order: scoreline-label parity over both
     fixtures and results (:func:`_check_scoreline_label_parity`),
     match-id uniqueness within and across both arrays
-    (:func:`_check_unique_match_ids`), and per-result consistency
-    (:func:`_check_completed_fixture_consistency`). Validation is
+    (:func:`_check_unique_match_ids`), per-result consistency
+    (:func:`_check_completed_fixture_consistency`), and the event
+    index / home window rules (:func:`_check_event_index`). Validation is
     **fail-fast**: the first violation raises immediately, and no
     attempt is made to aggregate multiple violations into a report.
 
@@ -1139,8 +1401,9 @@ def validate_artifact(artifact: dict) -> None:
             :func:`jsonschema.validate`, so callers get the library's
             descriptive message with the failing path; also raised by
             :func:`_check_scoreline_label_parity`,
-            :func:`_check_unique_match_ids` or
-            :func:`_check_completed_fixture_consistency`.
+            :func:`_check_unique_match_ids`,
+            :func:`_check_completed_fixture_consistency` or
+            :func:`_check_event_index`.
         jsonschema.exceptions.SchemaError: If the checked-in schema
             itself is malformed (jsonschema validates the schema on
             every call) — propagated unchanged from
@@ -1157,3 +1420,4 @@ def validate_artifact(artifact: dict) -> None:
     _check_unique_match_ids(artifact)
     for record in artifact.get("results", []):
         _check_completed_fixture_consistency(record)
+    _check_event_index(artifact)
