@@ -15855,7 +15855,77 @@
     "seed": 2026,
     "top_n": 10
   },
-  "metrics": {},
+  "metrics": {
+    "dataset_version": "world",
+    "map_model_form": "m48_sep_wide",
+    "model_version": "5d72ef35fdbea8f2a38ad5228c143e5aa5bec3a5",
+    "per_map": {
+      "baseline": {
+        "marginal_binary_accuracy": 0.5431472081218274,
+        "mean_log_loss": 0.9316877641382383,
+        "mean_rps": 0.7428406606751684
+      },
+      "model": {
+        "marginal_binary_accuracy": 0.5989847715736041,
+        "mean_log_loss": 0.9246652163193404,
+        "mean_rps": 0.7315311777911776
+      },
+      "n_eval": 197
+    },
+    "schema_version": 1,
+    "series": {
+      "flat_baseline": {
+        "marginal_binary_accuracy": 0.5303030303030303,
+        "mean_log_loss": 1.3782811264510157,
+        "mean_rps": 0.6645090207201347
+      },
+      "match_accuracy_se": 0.05865192120924484,
+      "n_eval": 66,
+      "n_samples": 10,
+      "seed": 2026,
+      "two_stage": {
+        "marginal_binary_accuracy": 0.6515151515151515,
+        "mean_log_loss": 1.3460534024436974,
+        "mean_rps": 0.6360539546359849
+      }
+    },
+    "source_reports": [
+      "conditional_logit_ban_evaluation_report.json",
+      "conditional_logit_pick_evaluation_report.json",
+      "eval_report_four_way_baseline.json",
+      "eval_report_ordinal_logit_temperature.json",
+      "series_evaluation_report.json"
+    ],
+    "summarized_at": "2026-12-21T22:26:42",
+    "veto": {
+      "ban": {
+        "baseline": {
+          "mean_cross_entropy": 1.5382864051331073,
+          "top1_accuracy": 0.2765957446808511,
+          "top3_accuracy": 0.7304964539007093
+        },
+        "model": {
+          "mean_cross_entropy": 1.3253544794388423,
+          "top1_accuracy": 0.41134751773049644,
+          "top3_accuracy": 0.8617021276595744
+        },
+        "n_steps": 282
+      },
+      "pick": {
+        "baseline": {
+          "mean_cross_entropy": 1.577105351288691,
+          "top1_accuracy": 0.27976190476190477,
+          "top3_accuracy": 0.7559523809523809
+        },
+        "model": {
+          "mean_cross_entropy": 1.3290303630585096,
+          "top1_accuracy": 0.4107142857142857,
+          "top3_accuracy": 0.8452380952380952
+        },
+        "n_steps": 168
+      }
+    }
+  },
   "model_version": "5d72ef35fdbea8f2a38ad5228c143e5aa5bec3a5",
   "results": [
     {
