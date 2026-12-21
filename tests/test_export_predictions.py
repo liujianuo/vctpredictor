@@ -239,8 +239,8 @@ def _real_v1_smoke_available():
 
 
 def test_parse_args_defaults():
-    # All nine defaults come from predict.DEFAULT_* / the module
-    # constants — never re-typed literals.
+    # Defaults come from predict.DEFAULT_* / the module constants —
+    # never re-typed literals — including the two P39b branding flags.
     args = ep.parse_args([])
     assert args.version == "v1"
     assert args.output_dir == "data"
@@ -251,6 +251,10 @@ def test_parse_args_defaults():
     assert args.ci_level == predict.DEFAULT_CI_LEVEL
     assert args.top_n == predict.DEFAULT_TOP_N
     assert args.max_failure_fraction == ep.DEFAULT_MAX_FAILURE_FRACTION
+    assert args.branding_overrides == str(
+        ep.REPO_ROOT / "team_branding_overrides.json"
+    )
+    assert args.logo_root == str(ep.REPO_ROOT / "web" / "public")
 
 
 def test_parse_args_full_override():
@@ -266,6 +270,8 @@ def test_parse_args_full_override():
             "--ci-level", "0.8",
             "--top-n", "3",
             "--max-failure-fraction", "0.25",
+            "--branding-overrides", "/tmp/overrides.json",
+            "--logo-root", "/tmp/public",
         ]
     )
     assert args.version == "v2"
@@ -277,6 +283,8 @@ def test_parse_args_full_override():
     assert args.ci_level == pytest.approx(0.8)
     assert args.top_n == 3
     assert args.max_failure_fraction == pytest.approx(0.25)
+    assert args.branding_overrides == "/tmp/overrides.json"
+    assert args.logo_root == "/tmp/public"
 
 
 # --------------------------------------------------------------------------
@@ -692,6 +700,10 @@ def test_main_broken_narrative_config_aborts_before_predict(
                 "--output-dir", str(tmp_path),
                 "--version", "v1",
                 "--fixtures", str(fixtures_path),
+                "--branding-overrides",
+                str(tmp_path / "no_such_overrides.json"),
+                "--logo-root",
+                str(tmp_path / "no_such_logo_root"),
             ]
         )
     assert stub.calls == []
@@ -736,7 +748,7 @@ def test_full_artifact_validates_and_round_trips_json():
         "metrics",
     }
     assert artifact["contract_version"] == contract.CONTRACT_VERSION
-    assert contract.CONTRACT_VERSION == 4
+    assert contract.CONTRACT_VERSION == 5
     assert artifact["results"] == []
 
 
@@ -1029,6 +1041,37 @@ def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
         "TEAM_ABBREVIATION_TO_ID",
         {"TA": "A", "TB": "B"},
     )
+    _write_json(
+        version_dir / "team_branding.json",
+        {
+            "schema_version": 1,
+            "teams": {
+                "A": {
+                    "status": "ok",
+                    "tag": "TA",
+                    "logo_path": "logos/A.png",
+                    "primary": "#ce0037",
+                    "secondary": None,
+                }
+            },
+        },
+    )
+    overrides_path = tmp_path / "team_branding_overrides.json"
+    _write_json(
+        overrides_path,
+        {
+            "schema_version": 1,
+            "teams": {
+                "B": {
+                    "name": "Team B",
+                    "reason": "golden clash test",
+                    "primary": "#e2012d",
+                    "tag": "TB",
+                }
+            },
+        },
+    )
+    argv = argv + ["--branding-overrides", str(overrides_path)]
     _run_export_main(
         tmp_path,
         monkeypatch,
@@ -1728,6 +1771,10 @@ def test_main_constructor_valueerror_propagates(tmp_path, monkeypatch):
                 "--version", "v1",
                 "--fixtures", str(fixtures_path),
                 "--as-of-date", "2026-09-01T00:00:00",
+                "--branding-overrides",
+                str(tmp_path / "no_such_overrides.json"),
+                "--logo-root",
+                str(tmp_path / "no_such_logo_root"),
             ]
         )
     assert not (tmp_path / "v1" / "predictions.json").exists()
@@ -1742,6 +1789,10 @@ def test_main_invalid_failure_fraction_raises_before_io(tmp_path):
                 "--output-dir", str(tmp_path),
                 "--version", "v1",
                 "--max-failure-fraction", "1.5",
+                "--branding-overrides",
+                str(tmp_path / "no_such_overrides.json"),
+                "--logo-root",
+                str(tmp_path / "no_such_logo_root"),
             ]
         )
 
@@ -1754,6 +1805,10 @@ def test_main_rejects_tz_aware_as_of_date(tmp_path):
                 "--output-dir", str(tmp_path),
                 "--version", "v1",
                 "--as-of-date", "2026-09-13T10:00:00+00:00",
+                "--branding-overrides",
+                str(tmp_path / "no_such_overrides.json"),
+                "--logo-root",
+                str(tmp_path / "no_such_logo_root"),
             ]
         )
 
@@ -1958,6 +2013,262 @@ def test_model_provenance_main_rejects_tz_aware_trained_at(tmp_path):
 
 
 # --------------------------------------------------------------------------
+# Team identity branding pass (P39b/D38)
+# --------------------------------------------------------------------------
+
+
+def test_main_branding_missing_file_warns_and_neutralises(
+    tmp_path, monkeypatch, caplog
+):
+    # No team_branding.json: export succeeds with a WARNING, every team
+    # ships null tag/logo and the neutral colours (A base, B rule-4).
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [_good_record("1")],
+        ["--as-of-date", "2026-09-01T00:00:00"],
+        stub,
+    )
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(encoding="utf-8")
+    )
+    fixture = artifact["fixtures"][0]
+    assert fixture["team_a"]["tag"] is None
+    assert fixture["team_a"]["logo"] is None
+    assert fixture["team_a"]["color"] == {
+        "light": "#7a7a7a",
+        "dark": "#7a7a7a",
+    }
+    assert fixture["team_b"]["tag"] is None
+    assert fixture["team_b"]["logo"] is None
+    assert fixture["team_b"]["color"] == {
+        "light": "#2e2e2e",
+        "dark": "#d4d4d4",
+    }
+    assert "teams ship tag/logo null and neutral colours" in caplog.text
+
+
+def test_main_branding_malformed_file_warns_and_succeeds(
+    tmp_path, monkeypatch, caplog
+):
+    # Malformed team_branding.json: export succeeds with a WARNING.
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    (version_dir / "team_branding.json").write_text(
+        "{not json", encoding="utf-8"
+    )
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [_good_record("1")],
+        ["--as-of-date", "2026-09-01T00:00:00"],
+        stub,
+    )
+    artifact = json.loads(
+        (version_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert contract.validate_artifact(artifact) is None
+    assert artifact["fixtures"][0]["team_a"]["color"] is not None
+    assert "team branding file" in caplog.text
+    assert "not valid JSON" in caplog.text
+
+
+def test_main_branding_malformed_overrides_warns_and_succeeds(
+    tmp_path, monkeypatch, caplog
+):
+    # Malformed overrides file: export succeeds with a WARNING naming it.
+    overrides = tmp_path / "bad_overrides.json"
+    overrides.write_text("{not json", encoding="utf-8")
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [_good_record("1")],
+        [
+            "--as-of-date", "2026-09-01T00:00:00",
+            "--branding-overrides", str(overrides),
+        ],
+        stub,
+    )
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert contract.validate_artifact(artifact) is None
+    assert "team branding overrides file" in caplog.text
+
+
+def test_main_branding_team_absent_from_branding_doc(
+    tmp_path, monkeypatch
+):
+    # A team in a fixture absent from team_branding.json gets null
+    # tag/logo and a neutral colour; the documented team is branded.
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(
+        version_dir / "team_branding.json",
+        {
+            "schema_version": 1,
+            "teams": {
+                "A": {
+                    "status": "ok",
+                    "tag": "TA",
+                    "primary": "#ce0037",
+                    "secondary": None,
+                }
+            },
+        },
+    )
+    stub = _StubPredictor(results=[_make_result()])
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [_good_record("1")],
+        ["--as-of-date", "2026-09-01T00:00:00"],
+        stub,
+    )
+    artifact = json.loads(
+        (version_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    fixture = artifact["fixtures"][0]
+    assert fixture["team_a"]["tag"] == "TA"
+    assert fixture["team_a"]["color"] is not None
+    assert fixture["team_b"]["tag"] is None
+    assert fixture["team_b"]["logo"] is None
+    assert fixture["team_b"]["color"] == {
+        "light": "#7a7a7a",
+        "dark": "#7a7a7a",
+    }
+
+
+def test_main_branding_digit_team_logo_from_tmp_root(
+    tmp_path, monkeypatch
+):
+    # Digit-id teams with an existing PNG under --logo-root get the
+    # /logos/<id>.png path; teams absent from branding stay null.
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(
+        version_dir / "team_branding.json",
+        {
+            "schema_version": 1,
+            "teams": {
+                "123": {
+                    "status": "ok",
+                    "tag": "ONE",
+                    "logo_path": "logos/123.png",
+                    "primary": "#1e64ff",
+                    "secondary": None,
+                }
+            },
+        },
+    )
+    logo_root = tmp_path / "public"
+    logos = logo_root / "logos"
+    logos.mkdir(parents=True)
+    (logos / "123.png").write_bytes(b"png")
+    matches_df = _export_matches_df(
+        [
+            {"match_id": "0"},
+            {
+                "match_id": "5",
+                "team1_id": "123",
+                "team1_name": "Team One",
+                "team2_id": "124",
+                "team2_name": "Team Two",
+            },
+        ]
+    )
+    record = {
+        "match_id": "1",
+        "event": "Example Event",
+        "scheduled_at": "2026-09-13T10:00:00",
+        "best_of": "Bo3",
+        "team_a_id": "123",
+        "team_b_id": "124",
+    }
+    stub = _StubPredictor(results=[_make_result()])
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [record],
+        [
+            "--as-of-date", "2026-09-01T00:00:00",
+            "--logo-root", str(logo_root),
+        ],
+        stub,
+        matches_df=matches_df,
+    )
+    artifact = json.loads(
+        (version_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    fixture = artifact["fixtures"][0]
+    assert fixture["team_a"]["logo"] == "/logos/123.png"
+    assert fixture["team_b"]["logo"] is None
+    assert fixture["team_b"]["tag"] is None
+
+
+def test_main_branding_results_records_are_branded(tmp_path, monkeypatch):
+    # Results records are branded by the same pass as fixtures.
+    _write_test_archive(
+        tmp_path,
+        match_ids=("777",),
+        matches=[
+            _archive_frame_row(
+                "777",
+                team1_id="123",
+                team1_name="Team One",
+                team2_id="124",
+                team2_name="Team Two",
+            )
+        ],
+    )
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(
+        version_dir / "team_branding.json",
+        {
+            "schema_version": 1,
+            "teams": {
+                "123": {
+                    "status": "ok",
+                    "tag": "ONE",
+                    "primary": "#ce0037",
+                    "secondary": None,
+                },
+                "124": {
+                    "status": "ok",
+                    "tag": "TWO",
+                    "primary": "#1e64ff",
+                    "secondary": None,
+                },
+            },
+        },
+    )
+    stub = _StubPredictor(results=[_make_result()])
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [_good_record("1")],
+        ["--as-of-date", "2026-09-01T00:00:00"],
+        stub,
+    )
+    artifact = json.loads(
+        (version_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    record = artifact["results"][0]
+    assert record["match_id"] == "777"
+    assert record["team_a"]["tag"] == "ONE"
+    assert record["team_a"]["color"] is not None
+    assert record["team_b"]["tag"] == "TWO"
+    assert record["team_b"]["color"] is not None
+
+
+# --------------------------------------------------------------------------
 # Real-v1 smoke test (slow + skip-guarded)
 # --------------------------------------------------------------------------
 
@@ -2041,6 +2352,10 @@ def test_real_v1_export_smoke(tmp_path):
             "--as-of-date", as_of_date,
             "--top-n", "1",
             "--n-samples", "2",
+            "--branding-overrides",
+            str(tmp_path / "no_such_overrides.json"),
+            "--logo-root",
+            str(tmp_path / "no_such_logo_root"),
         ]
     )
     assert rc == 0

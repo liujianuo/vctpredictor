@@ -1,5 +1,5 @@
 {
-  "contract_version": 4,
+  "contract_version": 5,
   "dataset_version": "v1",
   "fixtures": [
     {
@@ -191,12 +191,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#e7003e",
+          "light": "#ce0037"
+        },
         "id": "A",
-        "name": "Team A"
+        "logo": null,
+        "name": "Team A",
+        "tag": "TA"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "B",
-        "name": "Team B"
+        "logo": null,
+        "name": "Team B",
+        "tag": "TB"
       },
       "top_vetos": [
         {
@@ -497,12 +509,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#e7003e",
+          "light": "#ce0037"
+        },
         "id": "A",
-        "name": "Team A"
+        "logo": null,
+        "name": "Team A",
+        "tag": "TA"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "B",
-        "name": "Team B"
+        "logo": null,
+        "name": "Team B",
+        "tag": "TB"
       },
       "top_vetos": [
         {
@@ -651,12 +675,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e7003e",
+          "light": "#ce0037"
+        },
         "id": "A",
-        "name": "Team A"
+        "logo": null,
+        "name": "Team A",
+        "tag": "TA"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "B",
-        "name": "Team B"
+        "logo": null,
+        "name": "Team B",
+        "tag": "TB"
       }
     },
     {
@@ -1216,12 +1252,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e7003e",
+          "light": "#ce0037"
+        },
         "id": "A",
-        "name": "Team A"
+        "logo": null,
+        "name": "Team A",
+        "tag": "TA"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "B",
-        "name": "Team B"
+        "logo": null,
+        "name": "Team B",
+        "tag": "TB"
       }
     }
   ]

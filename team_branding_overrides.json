@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "teams": {
+    "11058": {
+      "name": "G2 Esports",
+      "primary": "#e2231a",
+      "reason": "VLR logo is near-monochrome (chromatic 0.004, extracted null); G2 brand red"
+    },
+    "14": {
+      "name": "T1",
+      "reason": "VLR team page has no tag",
+      "tag": "T1"
+    },
+    "2059": {
+      "name": "Team Vitality",
+      "primary": "#ffe500",
+      "reason": "VLR logo is monochrome (extracted null); Vitality's brand yellow"
+    },
+    "474": {
+      "name": "Team Liquid",
+      "primary": "#1e78c8",
+      "reason": "Extracted #02173a is the near-black navy outline; Liquid's brand mid blue"
+    },
+    "7386": {
+      "name": "MIBR",
+      "reason": "VLR team page has no tag",
+      "tag": "MIBR"
+    },
+    "8877": {
+      "name": "Karmine Corp",
+      "primary": "#1e64ff",
+      "reason": "VLR logo is monochrome (extracted null); KC's signature blue"
+    }
+  }
+}

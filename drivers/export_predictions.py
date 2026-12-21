@@ -93,6 +93,11 @@ auto-load of ``ordinal_bootstrap_replicates.json``.
 
   The caught tuple is :data:`PER_FIXTURE_ERRORS`.
 
+- **Branding is fail-soft**: a missing or malformed
+  ``team_branding.json`` or overrides file logs a WARNING/INFO and
+  continues with null identities / neutral colours; it never aborts the
+  export. Only programming errors (e.g. ``TypeError``) propagate.
+
 - **Threshold abort**: when ``failed / attempted > --max-failure-fraction``
   (strictly greater; default 0.5 tolerates exactly half) the run raises
   :class:`ExportAbortedError` **before** validation/write, so nothing
@@ -334,6 +339,20 @@ never written into the artifact (§8):
   (live pre-match entry first, then the last retrospective entry whose
   cutoff precedes the match), so retrospective Champions matches carry
   ``forecast_kind == "retrospective"`` with no contract change.
+- **D38.** Team identity (contract v5, P39b): after the fixture loop
+  and results are built and the D14 threshold check passes, ``main()``
+  loads the site's ``team_branding.json`` and the hand-edited
+  ``--branding-overrides`` file (default
+  ``<repo>/team_branding_overrides.json``) through
+  :mod:`presentation.branding`, resolves logos under ``--logo-root``
+  (default ``<repo>/web/public``), and brands both ``fixtures`` and
+  ``result_records`` before :func:`build_artifact`. Branding is
+  fail-soft and never aborts for data problems (a missing/malformed
+  branding file logs a WARNING and every team ships null tag/logo and
+  neutral colours; a malformed override is skipped with a WARNING);
+  programming errors still propagate. The summary line appends
+  ``branded_teams`` / ``neutral_teams`` / ``colour_clashes`` after the
+  existing fields (D22-style append-only).
 """
 
 from __future__ import annotations
@@ -356,6 +375,7 @@ from drivers import evaluate, model_provenance, predict, scrape_fixtures
 from drivers.append_forecast_log import FORECAST_LOG_FILENAME
 from evaluation import veto_evaluation
 from presentation import (
+    branding,
     contract,
     derived,
     forecast_log,
@@ -380,6 +400,13 @@ BEST_OF_MAP_COUNT = {"Bo1": 1, "Bo3": 3, "Bo5": 5}
 
 # D16: the exported artifact's filename under <output-dir>/<version>/.
 ARTIFACT_FILENAME = "predictions.json"
+
+# D38: repo-root defaults for the hand-edited overrides file and the
+# site public root that holds logos/.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_BRANDING_OVERRIDES = REPO_ROOT / "team_branding_overrides.json"
+DEFAULT_LOGO_ROOT = REPO_ROOT / "web" / "public"
+BRANDING_FILENAME = "team_branding.json"
 
 # D25: the export's default fixture source is the scraped
 # <output-dir>/<version>/upcoming_fixtures.json written by
@@ -1648,7 +1675,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with eleven attributes, in
+        An ``argparse.Namespace`` with thirteen attributes, in
         declaration order: ``version`` (``str``, default ``"v1"``),
         ``output_dir`` (``str``, default ``"data"``),
         ``site_version`` (``str | None``;
@@ -1668,7 +1695,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         :data:`DEFAULT_MAX_FAILURE_FRACTION`) and
         ``unknown_team_policy`` (``str``, one of
         :data:`UNKNOWN_TEAM_POLICIES`, default ``"cold_start"``; task
-        124 D3). The four knob flags'
+        124 D3), ``branding_overrides`` (``str``, default
+        :data:`DEFAULT_BRANDING_OVERRIDES`) and ``logo_root``
+        (``str``, default :data:`DEFAULT_LOGO_ROOT`; D38/P39b). The
+        four knob flags'
         values land in the artifact's ``knobs`` block (D11), and their
         defaults are read from ``drivers.predict``'s constants — never
         re-typed as literals — so they cannot drift.
@@ -1789,6 +1819,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "(default: cold_start; task 124 D3)"
         ),
     )
+    parser.add_argument(
+        "--branding-overrides",
+        default=str(DEFAULT_BRANDING_OVERRIDES),
+        help=(
+            "hand-edited team identity overrides file "
+            "(default: <repo>/team_branding_overrides.json; P39b)"
+        ),
+    )
+    parser.add_argument(
+        "--logo-root",
+        default=str(DEFAULT_LOGO_ROOT),
+        help=(
+            "site public root holding logos/<id>.png; logos resolve "
+            "only when the file exists under it "
+            "(default: <repo>/web/public; P39b)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -1829,12 +1876,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     logged (WARNING naming ``train_bootstrap_replicates.py`` when any
     null intervals are present, else INFO; model-form versions log INFO
     with the D37 text), D14's threshold abort is
-    applied, the artifact is assembled (:func:`build_artifact`) and
-    written (:func:`write_artifact`), and one INFO summary line is
-    logged — extended, per D22, with ``null_interval_maps``,
-    ``predict_seconds`` and ``elapsed_seconds`` appended after the
-    existing fields, and task 124 D6's ``cold_start`` and
-    ``excluded_unknown_team`` appended at the end.
+    applied, team identities are loaded and applied (D38: the site's
+    ``team_branding.json`` plus the overrides file, fail-soft, branding
+    both fixtures and results), the artifact is assembled
+    (:func:`build_artifact`) and written (:func:`write_artifact`), and
+    one INFO summary line is logged — extended, per D22, with
+    ``null_interval_maps``, ``predict_seconds`` and
+    ``elapsed_seconds`` appended after the existing fields, task 124
+    D6's ``cold_start`` and ``excluded_unknown_team`` appended at the
+    end, and ``branded_teams`` / ``neutral_teams`` / ``colour_clashes``
+    appended last (D38).
 
     **Timing (P6).** A run-level :func:`time.perf_counter` starts
     immediately after ``logging.basicConfig`` (so the ``elapsed``
@@ -1884,6 +1935,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         ExportAbortedError: If the task 124 D4 all-unknown scraper
             guard fires before the predictor is built, or if the D14
             failure-fraction threshold is exceeded (nothing is written).
+            Team-branding data problems never raise: D38 branding is
+            fail-soft (missing/malformed files and bad entries log
+            WARNING/INFO and continue with null identities / neutral
+            colours).
         TypeError / AttributeError: Propagated unchanged from the
             fixture loop for programming errors (never caught, D13).
         jsonschema.exceptions.ValidationError: If the assembled artifact
@@ -2111,6 +2166,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             "writing nothing"
         )
 
+    branding_path = output_dir / site_version / BRANDING_FILENAME
+    branding_doc = branding.load_branding_doc(branding_path)
+    overrides_doc = branding.load_overrides_doc(args.branding_overrides)
+    identities = branding.build_identities(
+        branding_doc,
+        overrides_doc,
+        logo_root=Path(args.logo_root),
+    )
+    fixtures, result_records, identity_stats = branding.apply_identities(
+        fixtures, result_records, identities
+    )
+
     knobs = {
         "n_samples": args.n_samples,
         "seed": args.seed,
@@ -2136,7 +2203,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dataset_version=%s null_interval_maps=%d/%d "
         "predict_seconds=%.1f elapsed_seconds=%.1f "
         "results=%d results_no_forecast=%d results_failed=%d "
-        "cold_start=%d excluded_unknown_team=%d",
+        "cold_start=%d excluded_unknown_team=%d "
+        "branded_teams=%d neutral_teams=%d colour_clashes=%d",
         len(fixtures),
         artifact_path,
         output_dir,
@@ -2155,6 +2223,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         result_counts["results_failed"],
         counts["cold_start"],
         counts["excluded_unknown_team"],
+        identity_stats["branded"],
+        identity_stats["neutral"],
+        identity_stats["clashes"],
     )
     return 0
 

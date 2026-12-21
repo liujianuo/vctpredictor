@@ -316,6 +316,10 @@ def test_cold_start_exports_recorded_kickoff_fixtures(
             "--version", "v1",
             "--fixtures", str(RECORDED_FIXTURES),
             "--as-of-date", AS_OF,
+            "--branding-overrides",
+            str(tmp_path / "no_such_overrides.json"),
+            "--logo-root",
+            str(tmp_path / "no_such_logo_root"),
         ]
     )
     assert code == 0
@@ -331,28 +335,60 @@ def test_cold_start_exports_recorded_kickoff_fixtures(
     ]
     by_id = {f["match_id"]: f for f in artifact["fixtures"]}
     assert by_id["801905"]["team_a"] == {
-        "id": "23069", "name": "New Team 23069",
+        "id": "23069",
+        "name": "New Team 23069",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#7a7a7a", "dark": "#7a7a7a"},
     }
     assert by_id["801905"]["team_b"] == {
-        "id": "K1", "name": "Known K1",
+        "id": "K1",
+        "name": "Known K1",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#2e2e2e", "dark": "#d4d4d4"},
     }
     assert by_id["801906"]["team_a"] == {
-        "id": "7967", "name": "New Team 7967",
+        "id": "7967",
+        "name": "New Team 7967",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#7a7a7a", "dark": "#7a7a7a"},
     }
     assert by_id["801906"]["team_b"] == {
-        "id": "4572", "name": "New Team 4572",
+        "id": "4572",
+        "name": "New Team 4572",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#2e2e2e", "dark": "#d4d4d4"},
     }
     assert by_id["801907"]["team_a"] == {
-        "id": "14461", "name": "New Team 14461",
+        "id": "14461",
+        "name": "New Team 14461",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#7a7a7a", "dark": "#7a7a7a"},
     }
     assert by_id["801907"]["team_b"] == {
-        "id": "K2", "name": "Known K2",
+        "id": "K2",
+        "name": "Known K2",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#2e2e2e", "dark": "#d4d4d4"},
     }
     assert by_id["801908"]["team_a"] == {
-        "id": "2593", "name": "Known 2593",
+        "id": "2593",
+        "name": "Known 2593",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#7a7a7a", "dark": "#7a7a7a"},
     }
     assert by_id["801908"]["team_b"] == {
-        "id": "397", "name": "Known 397",
+        "id": "397",
+        "name": "Known 397",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#2e2e2e", "dark": "#d4d4d4"},
     }
     assert len(stub.calls) == 4
     assert any(
@@ -363,7 +399,8 @@ def test_cold_start_exports_recorded_kickoff_fixtures(
     assert len(summaries) == 1
     assert "failed=0" in summaries[0]
     assert summaries[0].endswith(
-        "cold_start=3 excluded_unknown_team=0"
+        "cold_start=3 excluded_unknown_team=0 branded_teams=0 "
+        "neutral_teams=8 colour_clashes=4"
     )
 
 
@@ -382,6 +419,10 @@ def test_exclude_policy_drops_unknown_team_fixtures(
             "--fixtures", str(RECORDED_FIXTURES),
             "--as-of-date", AS_OF,
             "--unknown-team-policy", "exclude",
+            "--branding-overrides",
+            str(tmp_path / "no_such_overrides.json"),
+            "--logo-root",
+            str(tmp_path / "no_such_logo_root"),
         ]
     )
     assert code == 0
@@ -390,10 +431,18 @@ def test_exclude_policy_drops_unknown_team_fixtures(
     )
     assert [f["match_id"] for f in artifact["fixtures"]] == ["801908"]
     assert artifact["fixtures"][0]["team_a"] == {
-        "id": "2593", "name": "Known 2593",
+        "id": "2593",
+        "name": "Known 2593",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#7a7a7a", "dark": "#7a7a7a"},
     }
     assert artifact["fixtures"][0]["team_b"] == {
-        "id": "397", "name": "Known 397",
+        "id": "397",
+        "name": "Known 397",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#2e2e2e", "dark": "#d4d4d4"},
     }
     assert len(stub.calls) == 1
     assert any(
@@ -404,7 +453,8 @@ def test_exclude_policy_drops_unknown_team_fixtures(
     assert len(summaries) == 1
     assert "failed=0" in summaries[0]
     assert summaries[0].endswith(
-        "cold_start=0 excluded_unknown_team=3"
+        "cold_start=0 excluded_unknown_team=3 branded_teams=0 "
+        "neutral_teams=2 colour_clashes=1"
     )
 
 
@@ -428,6 +478,10 @@ def test_exclude_all_unknown_writes_empty_artifact_and_delta_quiet(
             "--fixtures", str(fixtures_path),
             "--as-of-date", AS_OF,
             "--unknown-team-policy", "exclude",
+            "--branding-overrides",
+            str(tmp_path / "no_such_overrides.json"),
+            "--logo-root",
+            str(tmp_path / "no_such_logo_root"),
         ]
     )
     assert code == 0
@@ -482,6 +536,10 @@ def test_unknown_without_scraped_name_still_fails(
             "--version", "v1",
             "--fixtures", str(fixtures_path),
             "--as-of-date", AS_OF,
+            "--branding-overrides",
+            str(tmp_path / "no_such_overrides.json"),
+            "--logo-root",
+            str(tmp_path / "no_such_logo_root"),
         ]
     )
     assert code == 0
@@ -503,7 +561,8 @@ def test_unknown_without_scraped_name_still_fails(
     assert len(summaries) == 1
     assert "failed=1" in summaries[0]
     assert summaries[0].endswith(
-        "cold_start=2 excluded_unknown_team=0"
+        "cold_start=2 excluded_unknown_team=0 branded_teams=0 "
+        "neutral_teams=6 colour_clashes=3"
     )
 
 
@@ -534,6 +593,10 @@ def test_all_unknown_guard_aborts_both_policies(
                     "--fixtures", str(fixtures_path),
                     "--as-of-date", AS_OF,
                     "--unknown-team-policy", policy,
+                    "--branding-overrides",
+                    str(tmp_path / "no_such_overrides.json"),
+                    "--logo-root",
+                    str(tmp_path / "no_such_logo_root"),
                 ]
             )
         assert not (case_dir / "v1" / "predictions.json").exists()
@@ -563,6 +626,10 @@ def test_all_unknown_guard_needs_four_distinct_ids(
             "--version", "v1",
             "--fixtures", str(fixtures_path),
             "--as-of-date", AS_OF,
+            "--branding-overrides",
+            str(tmp_path / "no_such_overrides.json"),
+            "--logo-root",
+            str(tmp_path / "no_such_logo_root"),
         ]
     )
     assert code == 0
@@ -571,11 +638,24 @@ def test_all_unknown_guard_needs_four_distinct_ids(
     )
     assert [f["match_id"] for f in artifact["fixtures"]] == ["9001"]
     fixture = artifact["fixtures"][0]
-    assert fixture["team_a"] == {"id": "V1", "name": "New V1"}
-    assert fixture["team_b"] == {"id": "V2", "name": "New V2"}
+    assert fixture["team_a"] == {
+        "id": "V1",
+        "name": "New V1",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#7a7a7a", "dark": "#7a7a7a"},
+    }
+    assert fixture["team_b"] == {
+        "id": "V2",
+        "name": "New V2",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#2e2e2e", "dark": "#d4d4d4"},
+    }
     summaries = _summary_messages(caplog)
     assert summaries[0].endswith(
-        "cold_start=1 excluded_unknown_team=0"
+        "cold_start=1 excluded_unknown_team=0 branded_teams=0 "
+        "neutral_teams=2 colour_clashes=1"
     )
 
 

@@ -162,6 +162,10 @@ def test_resolver_swap_end_to_end(tmp_path, monkeypatch, caplog):
             "--output-dir", str(tmp_path),
             "--version", "v1",
             "--as-of-date", AS_OF,
+            "--branding-overrides",
+            str(tmp_path / "no_such_overrides.json"),
+            "--logo-root",
+            str(tmp_path / "no_such_logo_root"),
         ]
     )
 
@@ -178,7 +182,13 @@ def test_resolver_swap_end_to_end(tmp_path, monkeypatch, caplog):
     by_id = {fixture["match_id"]: fixture for fixture in artifact["fixtures"]}
     assert by_id["bo5"]["bo5_unvalidated"] is True
     assert by_id["bo3"]["bo5_unvalidated"] is False
-    assert by_id["unknown"]["team_a"] == {"id": "Z", "name": "Team Z"}
+    assert by_id["unknown"]["team_a"] == {
+        "id": "Z",
+        "name": "Team Z",
+        "tag": None,
+        "logo": None,
+        "color": {"light": "#7a7a7a", "dark": "#7a7a7a"},
+    }
 
     # Exactly four predict calls — the three known fixtures plus the
     # cold-started unknown-team fixture; the past record is dropped.
@@ -234,6 +244,10 @@ def test_explicit_fixtures_flag_wins(tmp_path, monkeypatch):
             "--version", "v1",
             "--as-of-date", AS_OF,
             "--fixtures", str(explicit),
+            "--branding-overrides",
+            str(tmp_path / "no_such_overrides.json"),
+            "--logo-root",
+            str(tmp_path / "no_such_logo_root"),
         ]
     )
     artifact = json.loads(
@@ -257,6 +271,10 @@ def test_missing_default_file_hints_and_raises(tmp_path, monkeypatch, caplog):
                 "--output-dir", str(tmp_path),
                 "--version", "v1",
                 "--as-of-date", AS_OF,
+                "--branding-overrides",
+                str(tmp_path / "no_such_overrides.json"),
+                "--logo-root",
+                str(tmp_path / "no_such_logo_root"),
             ]
         )
     assert "drivers.scrape_fixtures" in caplog.text
@@ -280,6 +298,10 @@ def test_missing_explicit_file_raises_without_hint(
                 "--version", "v1",
                 "--as-of-date", AS_OF,
                 "--fixtures", str(tmp_path / "nope.json"),
+                "--branding-overrides",
+                str(tmp_path / "no_such_overrides.json"),
+                "--logo-root",
+                str(tmp_path / "no_such_logo_root"),
             ]
         )
     assert "drivers.scrape_fixtures" not in caplog.text
@@ -352,6 +374,10 @@ def test_off_season_default_path_writes_empty_artifact(tmp_path, monkeypatch):
             "--output-dir", str(tmp_path),
             "--version", "v1",
             "--as-of-date", AS_OF,
+            "--branding-overrides",
+            str(tmp_path / "no_such_overrides.json"),
+            "--logo-root",
+            str(tmp_path / "no_such_logo_root"),
         ]
     )
     artifact = json.loads(
