@@ -1930,9 +1930,12 @@ metrics), mapped from the five raw evaluation reports by
 `metrics: {}` and logs a WARNING; when it is present but malformed the export
 aborts. Regenerating it is a manual step (see the runbook in §14.7).
 
-**Results block (P33).** The artifact carries `contract_version: 4` and a
+**Results block (P33).** The artifact carries `contract_version: 5` and a
 top-level `results` array alongside `fixtures` (every upcoming fixture now
-carries `status: "upcoming"`). Contract v4 adds
+carries `status: "upcoming"`). Contract v5 adds the required-nullable
+`Team.tag` / `Team.logo` / `Team.color` identity fields (see §14.5d); the
+frozen `forecast` block and the forecast log store identity-stripped
+fixtures, so forecasts are unchanged. Contract v4 adds
 `Comparison.veto_aligned_actions` and `Comparison.veto_step_swapped` and
 makes the veto comparison stage-aligned (P35): a veto is compared in stages
 of two consecutive steps (the decider stands alone, and a stage where one
@@ -2141,6 +2144,81 @@ Exit codes: `0` when every event match has a retrospective entry (or for
 (including `--reforecast` without `--days` and an unknown `--model-form`
 name), a dirty tree without `--allow-dirty`, a work dir inside the repo, or a
 bad `--days` value.
+
+### 14.5d Team identity (P39a/P39b)
+
+Contract v5 gives every `Team` in `fixtures` and `results` three
+required-nullable identity fields: `tag` (short team tag or `null`), `logo`
+(site path `"/logos/<id>.png"` to the self-hosted 64x64 thumbnail, or `null`)
+and `color` (`{"light": "#rrggbb", "dark": "#rrggbb"}` or `null`). The logo
+PNGs live under `web/public/logos/` and the extracted colours/tags come from
+`data/<site>/team_branding.json`, both produced by the P39a driver:
+
+```bash
+python -m drivers.fetch_team_branding --version world --site-version v1
+```
+
+**Team colour is never text.** It is only a swatch/bar/marker channel, and
+labels stay grayscale. The export (`presentation/branding.py`) clamps each
+team's light variant to at least 3:1 contrast against the light surface
+envelope `#f2f2f2` (every P40 light surface must be this light or lighter)
+and its dark variant to at least 3:1 against the dark surface envelope
+`#2a2a2a` (every P40 dark surface must be this dark or darker). A team with
+no usable colour gets the neutral gray pair (`#7a7a7a`; conflict alternative
+`#2e2e2e` light / `#d4d4d4` dark), and `color: null` (only in hand-built
+corpus/edge artifacts where identity was not computed) must be rendered with
+that neutral token — the frontend never computes a colour.
+
+Hand-edited overrides live in the committed repo-root
+`team_branding_overrides.json` (the bot never writes it), keyed by team id
+under `schema_version: 1` / `teams`:
+
+```json
+{
+  "schema_version": 1,
+  "teams": {
+    "2059": {
+      "name": "Team Vitality",
+      "primary": "#ffe500",
+      "reason": "VLR logo is monochrome (extracted null); Vitality's brand yellow"
+    }
+  }
+}
+```
+
+Allowed entry keys are `name`, `reason` (required one-line justification),
+`primary`, `secondary` and `tag`. Present keys override the extracted value
+(`primary`/`secondary` are `#rrggbb` or explicit `null` to force no colour;
+`tag` is a non-empty string); absent keys keep the extracted value. An
+override may name a team absent from `team_branding.json`. Loading is
+fail-soft: a missing/malformed file logs one WARNING/INFO and applies no
+overrides; an invalid entry logs one WARNING naming the team and reason and
+only that entry is ignored.
+
+**Clash rule.** Each team has a primary theme pair and optionally a
+secondary pair. For each fixture/result (orientation `team_a`/`team_b`),
+`palette_delta` is the smaller per-theme CIE76 distance between the two
+primaries; a clash is `palette_delta < 30` (strict). Resolution, first match
+wins: (1) no clash keeps both primaries; (2) use B's secondary if it does
+not clash with A's primary; (3) use A's secondary if it does not clash with
+B's primary; (4) otherwise keep A's primary and give B the per-theme neutral
+alternative farther in CIELAB lightness. Overrides from the file above are
+applied before this clamp/resolution pass.
+
+**Forecast log.** Team identity is display-only and must not enter frozen
+forecasts or their hashes, so `presentation/forecast_log.py::freeze_fixture`
+strips each team to `{"id", "name"}` before storing/hashing; existing log
+entries and their hashes are unchanged. After editing the overrides (or to
+migrate an artifact to the current contract version), refresh the committed
+artifact without re-running the model export:
+
+```bash
+python -m drivers.rebrand_artifact --output-dir data --site-version v1
+```
+
+The rebrand driver re-applies the same identities, bumps `contract_version`,
+and writes atomically; it is idempotent and leaves every forecast field
+(and both `data/v1/forecast_log.jsonl` and `results_archive.json`) untouched.
 
 ### 14.6 Tests
 
