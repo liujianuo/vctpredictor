@@ -28,6 +28,7 @@ import pytest
 
 from drivers import evaluate_bootstrap_intervals as ebi
 from features import map_win_rate
+from tests._shared import copy_real_v1_to
 
 # The default knobs the parse_args defaults must match (referenced
 # through the module constants so this test never hardcodes a stale
@@ -655,24 +656,27 @@ def _real_v1_available():
 @pytest.mark.skipif(
     not _real_v1_available(), reason="real v1 tables/artifacts not present"
 )
-def test_real_v1_smoke_finite_well_ordered_intervals():
+def test_real_v1_smoke_finite_well_ordered_intervals(tmp_path):
     # A tiny real-v1 run (1 map replicate, 1 series replicate, 1 veto
-    # sample) against the real fitted models: the artifact must be
-    # written, every per-map and per-series band must be ordered
-    # lo <= hi with simplex-adjacent [0, 1] bounds (a finite,
+    # sample) against a tmp copy of the real fitted models: the
+    # artifact must be written under the tmp output root (never the
+    # tracked data/v1 copy), every per-map and per-series band must be
+    # ordered lo <= hi with simplex-adjacent [0, 1] bounds (a finite,
     # well-ordered interval is guaranteed by construction only in that
     # weak sense — the plan explicitly forbids asserting the true
     # outcome lies inside the band), every value must be plain
     # json.dumps-serializable, and the config block must carry the
     # convergence diagnostics.
+    out = copy_real_v1_to(tmp_path)
     rc = ebi.main(
-        ["--n-bootstrap-map", "1", "--n-bootstrap-series", "1",
+        ["--output-dir", str(out),
+         "--n-bootstrap-map", "1", "--n-bootstrap-series", "1",
          "--veto-n-samples", "1", "--bootstrap-seed", "7",
          "--veto-seed", "11", "--ci-level", "0.9"]
     )
     assert rc == 0
 
-    artifact_path = Path("data/v1/bootstrap_intervals_report.json")
+    artifact_path = out / "v1" / "bootstrap_intervals_report.json"
     assert artifact_path.exists()
     report = json.loads(artifact_path.read_text(encoding="utf-8"))
 

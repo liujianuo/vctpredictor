@@ -31,7 +31,6 @@ from tests._presentation_fixture_builders import (
     _StubPredictor,
     _write_json,
 )
-from utils.table_io import DEFAULT_OUTPUT_DIR
 
 RECORDED_FIXTURES = (
     Path(__file__).resolve().parent
@@ -39,6 +38,7 @@ RECORDED_FIXTURES = (
     / "kickoff_2027_emea_upcoming.json"
 )
 REPO_ROOT = Path(__file__).resolve().parents[1]
+_REAL_DATA_DIR = REPO_ROOT / "data"
 PREVIOUS_ARTIFACT = (
     REPO_ROOT / "tests" / "fixtures" / "presentation" / "dev_artifact.json"
 )
@@ -232,12 +232,15 @@ def _write_registry(tmp_path, statuses):
 
 
 def _real_world_available():
-    """Report whether the real ``data/world`` tables and models exist.
+    """Report whether the real world tables and models exist.
+
+    Resolves the data directory from ``REPO_ROOT`` so the check and
+    the smoke test agree from any working directory.
 
     Returns:
         ``True`` iff the six materialised world parquet tables and the
         four fitted ``*_model.json`` artifacts exist under
-        ``data/world``.
+        ``<repo>/data/world``.
 
     Raises:
         Nothing.
@@ -257,9 +260,11 @@ def _real_world_available():
         "conditional_logit_pick_model",
     )
     return all(
-        Path(f"data/world/{name}.parquet").exists() for name in tables
+        (_REAL_DATA_DIR / "world" / f"{name}.parquet").exists()
+        for name in tables
     ) and all(
-        Path(f"data/world/{name}.json").exists() for name in models
+        (_REAL_DATA_DIR / "world" / f"{name}.json").exists()
+        for name in models
     )
 
 
@@ -608,7 +613,7 @@ def test_parse_fixture_record_soft_scraped_names():
 def test_real_world_cold_start_predicts_unseen_team():
     # D2 real-data smoke: the world predictor cold-starts an unseen
     # team id natively and returns a full four-outcome Bo3 series.
-    predictor = predict.Predictor(DEFAULT_OUTPUT_DIR, "world")
+    predictor = predict.Predictor(_REAL_DATA_DIR, "world")
     result = predictor.predict(
         "23069",
         "2593",
