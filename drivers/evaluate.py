@@ -313,6 +313,78 @@ def model_form_model_fn_from_dir(
     )
 
 
+def harness_map_model_fn(
+    output_dir: Path,
+    version: str,
+    ordinal_model: ordinal_logit.OrdinalLogitModel,
+    player_map_stats_df: pd.DataFrame,
+) -> tuple[harness.ModelFn, str | None]:
+    """Resolve the map-model function an evaluation harness should score.
+
+    Shared resolver for the six evaluation harness drivers. It checks
+    for the optional ``model_form.json`` sidecar via
+    :func:`load_model_form_artifact`. When the sidecar is absent it
+    returns the historical raw 13-feature closure built by
+    :func:`models.ordinal_logit.make_model_fn` (looked up as a module
+    attribute at call time so tests can monkeypatch it) together with
+    ``None``. When the sidecar is present it returns the temperature-
+    scaled extended-feature serving closure built by
+    :func:`model_form_model_fn_from_dir` for ``<output_dir>/<version>``
+    together with the sidecar's ``model_form`` name. On the model-form
+    path ``ordinal_model`` is unused because the serving closure
+    reloads ``ordinal_logit_model.json`` and
+    ``temperature_scaling_model.json`` from disk.
+
+    Args:
+        output_dir: The parent directory the version subdirectory
+            lives under (e.g. ``Path("data")``).
+        version: The dataset version subdirectory name (e.g. ``"v1"``
+            or ``"world"``).
+        ordinal_model: The already-loaded fitted ordinal-logit model,
+            used only on the no-sidecar raw path.
+        player_map_stats_df: The loaded ``player_map_stats`` table the
+            model closure needs.
+
+    Returns:
+        A ``(model_fn, form_name)`` pair. On the historical path,
+        ``model_fn`` is the raw ordinal-logit closure and ``form_name``
+        is ``None``. On the model-form path, ``model_fn`` is the
+        temperature-scaled extended-feature closure and ``form_name``
+        is the sidecar's string ``model_form.name``.
+
+    Raises:
+        OSError: If ``model_form.json`` exists but cannot be read
+            (propagated from :func:`load_model_form_artifact`).
+        ValueError: If ``model_form.json`` fails schema validation
+            (propagated from :func:`load_model_form_artifact`), if the
+            temperature thresholds are stale or an artifact is
+            malformed or the form's feature names disagree with the
+            region spec/base model (propagated from
+            :func:`model_form_model_fn_from_dir`), or if
+            :func:`models.ordinal_logit.make_model_fn` rejects the
+            loaded model (on the raw path).
+        KeyError: If a model or form artifact lacks a required key
+            (propagated from the ``from_dict`` functions or the
+            sidecar lookup).
+        FileNotFoundError: If the sidecar exists but a required model
+            JSON file is missing (propagated from
+            :func:`model_form_model_fn_from_dir`).
+    """
+    form_artifact = load_model_form_artifact(output_dir, version)
+    if form_artifact is None:
+        return (
+            ordinal_logit.make_model_fn(
+                ordinal_model, player_map_stats_df
+            ),
+            None,
+        )
+    model_path = Path(output_dir) / version
+    model_fn = model_form_model_fn_from_dir(
+        model_path, player_map_stats_df
+    )
+    return model_fn, form_artifact["model_form"]["name"]
+
+
 def _model_form_model_fn(
     base_model: ordinal_logit.OrdinalLogitModel,
     temp_model: temperature_scaling.TemperatureScaledModel,
