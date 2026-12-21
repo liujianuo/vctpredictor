@@ -75,13 +75,13 @@ def _assemble_artifact(core, best_of, best_of_int):
 
     Returns:
         A complete ``Artifact`` dict with a single fixture: the seven
-        core keys plus the deferred ``match_id``/``event``/
-        ``scheduled_at``/``best_of``/``best_of_int``/
-        ``bo5_unvalidated``/``status``/``map_leverage``/``narrative``
-        stubs and the top-level ``contract_version``/``generated_at``/
-        ``model_version``/``dataset_version``/``knobs``/
-        ``intervals_present``/``fixtures``/``results``/``metrics``
-        keys.
+        core keys plus the deferred ``match_id``/``event``/``event_id``/
+        ``event_key``/``in_home_window``/``scheduled_at``/``best_of``/
+        ``best_of_int``/``bo5_unvalidated``/``status``/``map_leverage``/
+        ``narrative`` stubs and the top-level ``contract_version``/
+        ``generated_at``/``model_version``/``dataset_version``/
+        ``knobs``/``intervals_present``/``fixtures``/``results``/
+        ``metrics``/``events``/``home`` keys.
 
     Raises:
         Nothing.
@@ -91,6 +91,9 @@ def _assemble_artifact(core, best_of, best_of_int):
         {
             "match_id": "1",
             "event": "Example Event",
+            "event_id": None,
+            "event_key": "n-example-event-0123abcd",
+            "in_home_window": True,
             "scheduled_at": "2026-08-28T12:00:00",
             "best_of": best_of,
             "best_of_int": best_of_int,
@@ -101,7 +104,7 @@ def _assemble_artifact(core, best_of, best_of_int):
         }
     )
     return {
-        "contract_version": 2,
+        "contract_version": 6,
         "generated_at": "2026-08-28T12:00:00",
         "model_version": "abc1234",
         "dataset_version": "v1",
@@ -110,6 +113,28 @@ def _assemble_artifact(core, best_of, best_of_int):
         "fixtures": [fixture],
         "results": [],
         "metrics": {},
+        "events": [
+            {
+                "key": "n-example-event-0123abcd",
+                "event_id": None,
+                "name": "Example Event",
+                "kind": None,
+                "region": None,
+                "season": None,
+                "status": "current",
+                "first_match_at": "2026-08-28T12:00:00",
+                "last_match_at": "2026-08-28T12:00:00",
+                "n_fixtures": 1,
+                "n_results": 0,
+            }
+        ],
+        "home": {
+            "window_days": 7,
+            "window_start": "2026-08-28T12:00:00",
+            "window_end": "2026-09-04T12:00:00",
+            "mode": "window",
+            "match_ids": ["1"],
+        },
     }
 
 

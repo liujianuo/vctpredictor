@@ -574,6 +574,8 @@ def _run_export_main(
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--fixtures", str(fixtures_path),
             "--branding-overrides",
             str(tmp_path / "no_such_overrides.json"),

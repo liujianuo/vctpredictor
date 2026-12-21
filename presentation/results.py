@@ -59,7 +59,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from presentation import contract, derived, forecast_log, reshape
+from presentation import contract, derived, events, forecast_log, reshape
 from utils import asof, series_paths
 from utils.config import (
     DEFAULT_CONFIG_PATH,
@@ -925,6 +925,12 @@ def build_completed_fixture(
         force_no_forecast_reason: When not ``None``, skip forecast
             lookup/use and set this as ``no_forecast_reason``.
 
+    The record carries provisional event identity keys
+    (``event_id: None`` and the name-derived fallback ``event_key``)
+    so per-record validation stays valid before
+    :func:`presentation.events.apply_event_index` fills the final
+    values.
+
     Returns:
         A :class:`presentation.contract.CompletedFixture` dict.
 
@@ -1030,9 +1036,12 @@ def build_completed_fixture(
             raise ForecastInvalidError(
                 f"forecast for match {match_id!r} is unusable: {exc}"
             ) from exc
+    event_name = str(match_row["event_name"])
     return {
         "match_id": match_id,
-        "event": str(match_row["event_name"]),
+        "event": event_name,
+        "event_id": None,
+        "event_key": events.fallback_event_key(event_name),
         "scheduled_at": str(match_row["scheduled_at_iso"]),
         "best_of": best_of,
         "best_of_int": best_of_int,

@@ -12,10 +12,13 @@ reshaping over each result, assembles each
 :class:`presentation.contract.Artifact`, validates the whole thing
 against P1's JSON Schema, and writes it atomically to
 ``<output-dir>/<version>/predictions.json`` (D16). The exported file is
-the §6 wire shape: one top-level object with the nine required
-``Artifact`` keys, one self-contained per-fixture record under
+the §6 wire shape: one top-level object with the eleven required
+``Artifact`` keys (v6 adds ``events`` and ``home`` and the per-record
+event identity keys), one self-contained per-fixture record under
 ``fixtures``, and one completed-match record per in-scope result under
-``results`` (P33).
+``results`` (P33). The event index is display-only metadata derived
+fail-soft from ``--tracked-events`` plus the dataset version's config
+scope; registry problems log WARNINGs and never abort the export.
 
 **The one-library-call-per-fixture shape (§5.1).** One ``Predictor`` is
 constructed once (so the materialised tables and fitted artifacts load
@@ -378,6 +381,7 @@ from presentation import (
     branding,
     contract,
     derived,
+    events,
     forecast_log,
     leverage,
     metrics,
@@ -387,7 +391,7 @@ from presentation import (
     results_archive,
 )
 from utils import asof
-from utils.config import ConfigError
+from utils.config import ConfigError, load_config
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
 logger = logging.getLogger(__name__)
@@ -407,6 +411,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BRANDING_OVERRIDES = REPO_ROOT / "team_branding_overrides.json"
 DEFAULT_LOGO_ROOT = REPO_ROOT / "web" / "public"
 BRANDING_FILENAME = "team_branding.json"
+
+# P41a: repo-root event registry read fail-soft for display metadata
+# (event ids, kind, region, season, tracked status); --tracked-events
+# overrides it.
+DEFAULT_TRACKED_EVENTS = REPO_ROOT / "tracked_events.json"
 
 # D25: the export's default fixture source is the scraped
 # <output-dir>/<version>/upcoming_fixtures.json written by
@@ -854,6 +863,52 @@ def read_fixtures(
     )
 
 
+def load_event_catalog(
+    tracked_events_path,
+    dataset_version: str,
+    *,
+    config_path=None,
+) -> events.EventCatalog:
+    """Build the v6 event catalog for one dataset version.
+
+    Reads the tracked-events registry fail-soft via
+    :func:`presentation.events.load_tracked_events` (missing or
+    malformed registry files only log WARNINGs) and merges it with the
+    dataset version's config scope events from
+    ``utils.config.load_config(config_path).event_scopes`` (none when
+    the version has no scope). Registry entries win on conflicting
+    fields, scope entries fill only missing fields.
+
+    Args:
+        tracked_events_path: Path to the ``tracked_events.json``
+            registry.
+        dataset_version: The dataset version whose ``event_scopes``
+            entry supplies additional events (e.g. ``"world"`` lists
+            Valorant Champions 2026 as id 2766).
+        config_path: Optional explicit ``config.json`` path; ``None``
+            uses :func:`utils.config.load_config`'s default repo-root
+            config.
+
+    Returns:
+        The merged :class:`presentation.events.EventCatalog`.
+
+    Raises:
+        ConfigError: If the config file is missing or malformed
+            (propagated from :func:`utils.config.load_config`; the
+            export already requires config.json, so this is fatal).
+    """
+    registry = events.load_tracked_events(tracked_events_path)
+    config = load_config(config_path)
+    scope = config.event_scopes.get(dataset_version)
+    scope_events = []
+    if scope is not None:
+        scope_events = [
+            {"id": event.id, "name": event.name, "region": event.region}
+            for event in scope.events
+        ]
+    return events.build_event_catalog(registry, scope_events)
+
+
 def build_fixture(
     result,
     spec: FixtureSpec,
@@ -861,7 +916,7 @@ def build_fixture(
     *,
     thresholds: narrative.NarrativeThresholds | None = None,
 ) -> contract.Fixture:
-    """Assemble one fixture's full sixteen-key wire record (D4).
+    """Assemble one fixture's full nineteen-key wire record (D4).
 
     The single site where a :class:`presentation.contract.Fixture` is
     built: the seven P3-owned keys from
@@ -875,9 +930,13 @@ def build_fixture(
     ``status: "upcoming"``), and the P20-owned ``narrative`` from
     :func:`presentation.narrative.build_narrative`.
 
-    The narrative is built **last**, over the assembled fourteen-key
+    The narrative is built **last**, over the assembled sixteen-key
     dict, so it is a pure function of the exact numbers the page shows
-    (D2).
+    (D2). The event-identity keys carry provisional values
+    (``event_id: None``, the name-derived fallback ``event_key``, and
+    ``in_home_window: False``) so per-record validation stays valid
+    before one :func:`presentation.events.apply_event_index` pass
+    fills the final values in :func:`build_artifact`.
 
     Args:
         result: The top-level
@@ -894,7 +953,7 @@ def build_fixture(
 
     Returns:
         The assembled :class:`presentation.contract.Fixture` dict with
-        exactly the sixteen schema-required keys and a non-empty
+        exactly the nineteen schema-required keys and a non-empty
         ``narrative``.
 
     Raises:
@@ -919,6 +978,9 @@ def build_fixture(
         ),
         "match_id": spec.match_id,
         "event": spec.event,
+        "event_id": None,
+        "event_key": events.fallback_event_key(spec.event),
+        "in_home_window": False,
         "scheduled_at": spec.scheduled_at,
         "best_of": spec.best_of,
         "best_of_int": spec.best_of_int,
@@ -1552,18 +1614,22 @@ def build_artifact(
     intervals_present: bool,
     metrics: Mapping[str, object] | None = None,
     results: Sequence[contract.CompletedFixture] | None = None,
+    event_catalog: events.EventCatalog | None = None,
+    event_stats: dict | None = None,
 ) -> contract.Artifact:
-    """Assemble the top-level nine-key artifact dict.
+    """Assemble the top-level eleven-key artifact dict.
 
-    Fills exactly the nine required
+    Fills exactly the eleven required
     :class:`presentation.contract.Artifact` keys
     (``additionalProperties: false`` on the schema means nothing else
     may be present): ``contract_version`` (:data:`contract.CONTRACT_VERSION`),
-    the assembled ``fixtures`` and ``results``, the shared
+    the assembled ``fixtures`` and ``results`` (annotated by one
+    :func:`presentation.events.apply_event_index` pass), the shared
     ``generated_at``/``model_version``/``dataset_version``, the
-    ``knobs`` block, the D12 ``intervals_present`` bool, and ``metrics``
+    ``knobs`` block, the D12 ``intervals_present`` bool, ``metrics``
     — the P21a summary block (``{}`` when ``metrics`` is ``None``, the
-    soft-missing default).
+    soft-missing default) — plus the v6 ``events`` list and ``home``
+    window derived in that pass.
 
     Args:
         fixtures: The assembled per-fixture wire records.
@@ -1581,14 +1647,33 @@ def build_artifact(
         results: The completed-match wire records (keyword-only);
             ``None`` means ``[]`` (the pre-P33 default, so existing
             callers keep working).
+        event_catalog: The event catalog used to resolve event names
+            (keyword-only); ``None`` means an empty catalog (all events
+            get ``n-`` fallback keys).
+        event_stats: An optional dict populated in place with the
+            :func:`presentation.events.apply_event_index` stats
+            mapping (keyword-only); ``None`` discards them.
 
     Returns:
         The assembled :class:`presentation.contract.Artifact` dict with
-        exactly the nine required keys.
+        exactly the eleven required keys.
 
     Raises:
-        Nothing.
+        ValueError: If ``generated_at`` is unparseable or
+            timezone-aware (propagated from
+            :func:`presentation.events.apply_event_index`).
     """
+    raw_results = [] if results is None else list(results)
+    new_fixtures, new_results, event_list, home, stats = (
+        events.apply_event_index(
+            list(fixtures),
+            raw_results,
+            generated_at=generated_at,
+            catalog=event_catalog,
+        )
+    )
+    if event_stats is not None:
+        event_stats.update(stats)
     return {
         "contract_version": contract.CONTRACT_VERSION,
         "generated_at": generated_at,
@@ -1596,9 +1681,11 @@ def build_artifact(
         "dataset_version": dataset_version,
         "knobs": knobs,
         "intervals_present": intervals_present,
-        "fixtures": list(fixtures),
-        "results": [] if results is None else list(results),
+        "fixtures": new_fixtures,
+        "results": new_results,
         "metrics": {} if metrics is None else metrics,
+        "events": event_list,
+        "home": home,
     }
 
 
@@ -1675,7 +1762,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with thirteen attributes, in
+        An ``argparse.Namespace`` with fourteen attributes, in
         declaration order: ``version`` (``str``, default ``"v1"``),
         ``output_dir`` (``str``, default ``"data"``),
         ``site_version`` (``str | None``;
@@ -1836,6 +1923,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "(default: <repo>/web/public; P39b)"
         ),
     )
+    parser.add_argument(
+        "--tracked-events",
+        default=str(DEFAULT_TRACKED_EVENTS),
+        help=(
+            "event registry JSON read fail-soft for display metadata "
+            "(event ids, kind, region, season, status); merged with "
+            "the dataset version's config event scope "
+            "(default: <repo>/tracked_events.json; P41a)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -1878,14 +1975,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     with the D37 text), D14's threshold abort is
     applied, team identities are loaded and applied (D38: the site's
     ``team_branding.json`` plus the overrides file, fail-soft, branding
-    both fixtures and results), the artifact is assembled
-    (:func:`build_artifact`) and written (:func:`write_artifact`), and
+    both fixtures and results), the event catalog is loaded fail-soft
+    (:func:`load_event_catalog` from ``--tracked-events`` plus the
+    dataset version's config scope), the artifact is assembled
+    (:func:`build_artifact`, which runs the single
+    :func:`presentation.events.apply_event_index` pass) and written
+    (:func:`write_artifact`), and
     one INFO summary line is logged — extended, per D22, with
     ``null_interval_maps``, ``predict_seconds`` and
     ``elapsed_seconds`` appended after the existing fields, task 124
     D6's ``cold_start`` and ``excluded_unknown_team`` appended at the
     end, and ``branded_teams`` / ``neutral_teams`` / ``colour_clashes``
-    appended last (D38).
+    appended last (D38), then P41a's ``events=%d events_current=%d
+    events_upcoming=%d events_completed=%d events_unresolved=%d
+    home_mode=%s home_fixtures=%d`` appended at the end.
 
     **Timing (P6).** A run-level :func:`time.perf_counter` starts
     immediately after ``logging.basicConfig`` (so the ``elapsed``
@@ -2177,6 +2280,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     fixtures, result_records, identity_stats = branding.apply_identities(
         fixtures, result_records, identities
     )
+    event_catalog = load_event_catalog(args.tracked_events, args.version)
 
     knobs = {
         "n_samples": args.n_samples,
@@ -2184,6 +2288,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ci_level": args.ci_level,
         "top_n": args.top_n,
     }
+    event_stats: dict = {}
     artifact = build_artifact(
         fixtures,
         generated_at=as_of_iso,
@@ -2193,6 +2298,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         intervals_present=intervals_present,
         metrics=metrics_block,
         results=result_records,
+        event_catalog=event_catalog,
+        event_stats=event_stats,
     )
     artifact_path = output_dir / site_version / ARTIFACT_FILENAME
     write_artifact(artifact, artifact_path)
@@ -2204,7 +2311,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "predict_seconds=%.1f elapsed_seconds=%.1f "
         "results=%d results_no_forecast=%d results_failed=%d "
         "cold_start=%d excluded_unknown_team=%d "
-        "branded_teams=%d neutral_teams=%d colour_clashes=%d",
+        "branded_teams=%d neutral_teams=%d colour_clashes=%d "
+        "events=%d events_current=%d events_upcoming=%d "
+        "events_completed=%d events_unresolved=%d home_mode=%s "
+        "home_fixtures=%d",
         len(fixtures),
         artifact_path,
         output_dir,
@@ -2226,6 +2336,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         identity_stats["branded"],
         identity_stats["neutral"],
         identity_stats["clashes"],
+        event_stats["events"],
+        event_stats["current"],
+        event_stats["upcoming"],
+        event_stats["completed"],
+        event_stats["unresolved"],
+        event_stats["home_mode"],
+        event_stats["home_fixtures"],
     )
     return 0
 

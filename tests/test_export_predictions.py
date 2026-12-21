@@ -255,6 +255,7 @@ def test_parse_args_defaults():
         ep.REPO_ROOT / "team_branding_overrides.json"
     )
     assert args.logo_root == str(ep.REPO_ROOT / "web" / "public")
+    assert args.tracked_events == str(ep.REPO_ROOT / "tracked_events.json")
 
 
 def test_parse_args_full_override():
@@ -272,6 +273,7 @@ def test_parse_args_full_override():
             "--max-failure-fraction", "0.25",
             "--branding-overrides", "/tmp/overrides.json",
             "--logo-root", "/tmp/public",
+            "--tracked-events", "/tmp/tracked_events.json",
         ]
     )
     assert args.version == "v2"
@@ -285,6 +287,7 @@ def test_parse_args_full_override():
     assert args.max_failure_fraction == pytest.approx(0.25)
     assert args.branding_overrides == "/tmp/overrides.json"
     assert args.logo_root == "/tmp/public"
+    assert args.tracked_events == "/tmp/tracked_events.json"
 
 
 # --------------------------------------------------------------------------
@@ -523,6 +526,9 @@ def test_read_fixtures_fixtures_not_a_list_raises(tmp_path):
 _FIXTURE_KEYS = {
     "match_id",
     "event",
+    "event_id",
+    "event_key",
+    "in_home_window",
     "scheduled_at",
     "best_of",
     "best_of_int",
@@ -541,10 +547,11 @@ _FIXTURE_KEYS = {
 
 
 def test_build_fixture_exact_sixteen_keys():
-    # Exactly the sixteen schema-required keys; identity fields verbatim
-    # from the spec; status is upcoming; narrative is the decline
-    # headline for an empty listing; map_leverage [] for an empty
-    # listing.
+    # Exactly the nineteen schema-required keys; identity fields verbatim
+    # from the spec; the event keys are provisional (event_id None, the
+    # fallback event_key, in_home_window False); status is upcoming;
+    # narrative is the decline headline for an empty listing;
+    # map_leverage [] for an empty listing.
     result = _make_result()
     spec = _make_spec("1")
     fixture = ep.build_fixture(result, spec, _team_names())
@@ -556,6 +563,9 @@ def test_build_fixture_exact_sixteen_keys():
     assert fixture["best_of_int"] == len(fixture["outcome_order"]) - 1
     assert fixture["match_id"] == "1"
     assert fixture["event"] == "Example Event"
+    assert fixture["event_id"] is None
+    assert fixture["event_key"].startswith("n-example-event-")
+    assert fixture["in_home_window"] is False
     assert fixture["scheduled_at"] == "2026-09-13T10:00:00"
     assert fixture["best_of"] == "Bo3"
     assert fixture["map_leverage"] == []
@@ -699,6 +709,8 @@ def test_main_broken_narrative_config_aborts_before_predict(
             [
                 "--output-dir", str(tmp_path),
                 "--version", "v1",
+                "--tracked-events",
+                str(tmp_path / "no_such_tracked_events.json"),
                 "--fixtures", str(fixtures_path),
                 "--branding-overrides",
                 str(tmp_path / "no_such_overrides.json"),
@@ -746,9 +758,11 @@ def test_full_artifact_validates_and_round_trips_json():
         "fixtures",
         "results",
         "metrics",
+        "events",
+        "home",
     }
     assert artifact["contract_version"] == contract.CONTRACT_VERSION
-    assert contract.CONTRACT_VERSION == 5
+    assert contract.CONTRACT_VERSION == 6
     assert artifact["results"] == []
 
 
@@ -1071,7 +1085,31 @@ def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
             },
         },
     )
-    argv = argv + ["--branding-overrides", str(overrides_path)]
+    registry_path = tmp_path / "tracked_events.json"
+    _write_json(
+        registry_path,
+        {
+            "schema_version": 1,
+            "events": [
+                {
+                    "id": 9901,
+                    "slug": "golden-event-1",
+                    "name": "Golden Event 1",
+                    "region": "emea",
+                    "kind": "regional",
+                    "season": 2026,
+                    "status": "ongoing",
+                    "source": "pinned",
+                }
+            ],
+        },
+    )
+    argv = argv + [
+        "--branding-overrides",
+        str(overrides_path),
+        "--tracked-events",
+        str(registry_path),
+    ]
     _run_export_main(
         tmp_path,
         monkeypatch,
@@ -1099,9 +1137,9 @@ def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
     # above carries non-null interval bands, so the artifact-level flag
     # must be True (every other stub dataset here leaves it False).
     assert artifact["intervals_present"] is True
-    # (d) The golden assertion: every top-level key, every one of the
-    # sixteen Fixture keys, and every nested RankedVeto / PerMap /
-    # VetoAction entry equals the checked-in expected artifact exactly.
+    # (d) The golden assertion: every top-level key, every Fixture key,
+    # and every nested RankedVeto / PerMap / VetoAction entry equals
+    # the checked-in expected artifact exactly.
     # generated_at pins to the fixed --as-of-date, model_version to the
     # sidecar reader's "unstamped" fallback (no sidecar in tmp_path),
     # and knobs to the five fixed literals above.
@@ -1769,6 +1807,8 @@ def test_main_constructor_valueerror_propagates(tmp_path, monkeypatch):
             [
                 "--output-dir", str(tmp_path),
                 "--version", "v1",
+                "--tracked-events",
+                str(tmp_path / "no_such_tracked_events.json"),
                 "--fixtures", str(fixtures_path),
                 "--as-of-date", "2026-09-01T00:00:00",
                 "--branding-overrides",
@@ -1788,6 +1828,8 @@ def test_main_invalid_failure_fraction_raises_before_io(tmp_path):
             [
                 "--output-dir", str(tmp_path),
                 "--version", "v1",
+                "--tracked-events",
+                str(tmp_path / "no_such_tracked_events.json"),
                 "--max-failure-fraction", "1.5",
                 "--branding-overrides",
                 str(tmp_path / "no_such_overrides.json"),
@@ -1804,6 +1846,8 @@ def test_main_rejects_tz_aware_as_of_date(tmp_path):
             [
                 "--output-dir", str(tmp_path),
                 "--version", "v1",
+                "--tracked-events",
+                str(tmp_path / "no_such_tracked_events.json"),
                 "--as-of-date", "2026-09-13T10:00:00+00:00",
                 "--branding-overrides",
                 str(tmp_path / "no_such_overrides.json"),
@@ -2348,6 +2392,8 @@ def test_real_v1_export_smoke(tmp_path):
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--fixtures", str(fixtures_path),
             "--as-of-date", as_of_date,
             "--top-n", "1",
@@ -2375,7 +2421,7 @@ def test_real_v1_export_smoke(tmp_path):
     assert second["scheduled_at"] == "2026-09-14T10:00:00"
     # The two records are otherwise identical — the same team pair was
     # predicted twice (see the comment above; finding 1).
-    identity_keys = {"match_id", "event", "scheduled_at"}
+    identity_keys = {"match_id", "event", "event_key", "scheduled_at"}
     assert {k: v for k, v in first.items() if k not in identity_keys} == {
         k: v for k, v in second.items() if k not in identity_keys
     }
@@ -3366,3 +3412,237 @@ def test_export_results_archive_identical_across_dataset_versions(
     )
     assert first == second
     assert len(first) == 1
+
+
+# --------------------------------------------------------------------------
+# Event catalog wiring (P41a)
+# --------------------------------------------------------------------------
+
+
+def test_main_missing_registry_warns_and_uses_fallback_keys(
+    tmp_path, monkeypatch, caplog
+):
+    # (a) Missing registry: export succeeds with a WARNING and events
+    # still listed using n- fallback keys.
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [_good_record("1")],
+        ["--as-of-date", "2026-09-01T00:00:00"],
+        stub,
+    )
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert contract.validate_artifact(artifact) is None
+    assert any(
+        "tracked events file" in record.getMessage()
+        and "not found" in record.getMessage()
+        for record in caplog.records
+    )
+    fixture = artifact["fixtures"][0]
+    event = artifact["events"][0]
+    assert event["event_id"] is None
+    assert event["key"].startswith("n-")
+    assert fixture["event_id"] is None
+    assert fixture["event_key"] == event["key"]
+
+
+def test_main_malformed_registry_warns_and_succeeds(
+    tmp_path, monkeypatch, caplog
+):
+    # (b) Malformed registry JSON: export succeeds with a WARNING.
+    registry_path = tmp_path / "bad_registry.json"
+    registry_path.write_text("{not json", encoding="utf-8")
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [_good_record("1")],
+        [
+            "--as-of-date", "2026-09-01T00:00:00",
+            "--tracked-events", str(registry_path),
+        ],
+        stub,
+    )
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert contract.validate_artifact(artifact) is None
+    assert any(
+        "not valid JSON" in record.getMessage()
+        for record in caplog.records
+    )
+    assert artifact["events"][0]["event_id"] is None
+
+
+def test_main_registry_resolves_fixture_event_metadata(
+    tmp_path, monkeypatch
+):
+    # (c) A registry entry naming a fixture's event sets the fixture's
+    # event_id and the event summary carries kind/region/season.
+    registry_path = tmp_path / "registry.json"
+    _write_json(
+        registry_path,
+        {
+            "schema_version": 1,
+            "events": [
+                {
+                    "id": 4242,
+                    "slug": "vct-2027-emea-kickoff",
+                    "name": "VCT 2027: EMEA Kickoff",
+                    "region": "emea",
+                    "kind": "regional",
+                    "season": 2027,
+                    "status": "upcoming",
+                    "source": "pinned",
+                }
+            ],
+        },
+    )
+    record = {
+        "match_id": "1",
+        "event": "VCT 2027: EMEA Kickoff",
+        "scheduled_at": "2026-10-01T10:00:00",
+        "best_of": "Bo3",
+        "team_a_id": "A",
+        "team_b_id": "B",
+    }
+    stub = _StubPredictor(results=[_make_result()])
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [record],
+        [
+            "--as-of-date", "2026-09-01T00:00:00",
+            "--tracked-events", str(registry_path),
+        ],
+        stub,
+    )
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(encoding="utf-8")
+    )
+    fixture = artifact["fixtures"][0]
+    event = artifact["events"][0]
+    assert fixture["event_id"] == 4242
+    assert fixture["event_key"] == "4242"
+    assert event == {
+        "key": "4242",
+        "event_id": 4242,
+        "name": "VCT 2027: EMEA Kickoff",
+        "kind": "regional",
+        "region": "emea",
+        "season": 2027,
+        "status": "upcoming",
+        "first_match_at": "2026-10-01T10:00:00",
+        "last_match_at": "2026-10-01T10:00:00",
+        "n_fixtures": 1,
+        "n_results": 0,
+    }
+
+
+def test_main_results_get_event_identity(tmp_path, monkeypatch):
+    # (d) Completed results receive event_id/event_key from the catalog.
+    _write_test_archive(
+        tmp_path,
+        match_ids=("777",),
+        matches=[_archive_frame_row("777")],
+    )
+    registry_path = tmp_path / "registry.json"
+    _write_json(
+        registry_path,
+        {
+            "schema_version": 1,
+            "events": [
+                {
+                    "id": 2766,
+                    "slug": "valorant-champions-2026",
+                    "name": "Valorant Champions 2026",
+                    "region": "international",
+                    "kind": "champions",
+                    "season": 2026,
+                    "status": "completed",
+                    "source": "pinned",
+                }
+            ],
+        },
+    )
+    stub = _StubPredictor(results=[])
+    _run_export_main(
+        tmp_path,
+        monkeypatch,
+        [],
+        [
+            "--as-of-date", "2026-09-01T00:00:00",
+            "--tracked-events", str(registry_path),
+        ],
+        stub,
+    )
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(encoding="utf-8")
+    )
+    result = artifact["results"][0]
+    assert result["event"] == "Valorant Champions 2026"
+    assert result["event_id"] == 2766
+    assert result["event_key"] == "2766"
+    assert artifact["events"][0]["status"] == "completed"
+
+
+def test_load_event_catalog_merges_config_scope_and_ignores_unknown(
+    tmp_path,
+):
+    # (e) A tmp config scope resolves a scope-only event; an unknown
+    # dataset version falls back to the registry only.
+    config = json.loads(
+        (ep.REPO_ROOT / "config.json").read_text(encoding="utf-8")
+    )
+    config["event_scopes"]["testscope"] = {
+        "cache_db": "cache/vlr_cache_testscope.sqlite3",
+        "events": [
+            {
+                "id": 1234,
+                "name": "Scope Cup 2026",
+                "region": "emea",
+                "url": (
+                    "https://www.vlr.gg/event/matches/1234/"
+                    "scope-cup/?group=completed"
+                ),
+            }
+        ],
+    }
+    config_path = tmp_path / "config.json"
+    _write_json(config_path, config)
+    registry_path = tmp_path / "registry.json"
+    _write_json(
+        registry_path,
+        {
+            "schema_version": 1,
+            "events": [
+                {
+                    "id": 4321,
+                    "name": "Registry Cup 2026",
+                    "region": "pacific",
+                    "kind": "regional",
+                    "season": 2026,
+                    "status": "upcoming",
+                }
+            ],
+        },
+    )
+    catalog = ep.load_event_catalog(
+        registry_path, "testscope", config_path=config_path
+    )
+    scope_meta = catalog.lookup("Scope Cup 2026")
+    assert scope_meta is not None
+    assert scope_meta.event_id == 1234
+    assert scope_meta.region == "emea"
+    assert scope_meta.source == "scope"
+    assert catalog.lookup("Registry Cup 2026").event_id == 4321
+    unknown = ep.load_event_catalog(
+        registry_path, "no-such-version", config_path=config_path
+    )
+    assert unknown.lookup("Registry Cup 2026").event_id == 4321
+    assert unknown.lookup("Scope Cup 2026") is None

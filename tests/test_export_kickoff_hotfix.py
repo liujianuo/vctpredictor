@@ -314,6 +314,8 @@ def test_cold_start_exports_recorded_kickoff_fixtures(
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--fixtures", str(RECORDED_FIXTURES),
             "--as-of-date", AS_OF,
             "--branding-overrides",
@@ -400,7 +402,9 @@ def test_cold_start_exports_recorded_kickoff_fixtures(
     assert "failed=0" in summaries[0]
     assert summaries[0].endswith(
         "cold_start=3 excluded_unknown_team=0 branded_teams=0 "
-        "neutral_teams=8 colour_clashes=4"
+        "neutral_teams=8 colour_clashes=4 events=1 "
+        "events_current=1 events_upcoming=0 events_completed=0 "
+        "events_unresolved=1 home_mode=window home_fixtures=4"
     )
 
 
@@ -416,6 +420,8 @@ def test_exclude_policy_drops_unknown_team_fixtures(
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--fixtures", str(RECORDED_FIXTURES),
             "--as-of-date", AS_OF,
             "--unknown-team-policy", "exclude",
@@ -454,7 +460,9 @@ def test_exclude_policy_drops_unknown_team_fixtures(
     assert "failed=0" in summaries[0]
     assert summaries[0].endswith(
         "cold_start=0 excluded_unknown_team=3 branded_teams=0 "
-        "neutral_teams=2 colour_clashes=1"
+        "neutral_teams=2 colour_clashes=1 events=1 "
+        "events_current=1 events_upcoming=0 events_completed=0 "
+        "events_unresolved=1 home_mode=window home_fixtures=1"
     )
 
 
@@ -475,6 +483,8 @@ def test_exclude_all_unknown_writes_empty_artifact_and_delta_quiet(
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--fixtures", str(fixtures_path),
             "--as-of-date", AS_OF,
             "--unknown-team-policy", "exclude",
@@ -534,6 +544,8 @@ def test_unknown_without_scraped_name_still_fails(
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--fixtures", str(fixtures_path),
             "--as-of-date", AS_OF,
             "--branding-overrides",
@@ -562,7 +574,9 @@ def test_unknown_without_scraped_name_still_fails(
     assert "failed=1" in summaries[0]
     assert summaries[0].endswith(
         "cold_start=2 excluded_unknown_team=0 branded_teams=0 "
-        "neutral_teams=6 colour_clashes=3"
+        "neutral_teams=6 colour_clashes=3 events=1 "
+        "events_current=1 events_upcoming=0 events_completed=0 "
+        "events_unresolved=1 home_mode=window home_fixtures=3"
     )
 
 
@@ -590,6 +604,8 @@ def test_all_unknown_guard_aborts_both_policies(
                 [
                     "--output-dir", str(case_dir),
                     "--version", "v1",
+                    "--tracked-events",
+                    str(tmp_path / "no_such_tracked_events.json"),
                     "--fixtures", str(fixtures_path),
                     "--as-of-date", AS_OF,
                     "--unknown-team-policy", policy,
@@ -624,6 +640,8 @@ def test_all_unknown_guard_needs_four_distinct_ids(
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--fixtures", str(fixtures_path),
             "--as-of-date", AS_OF,
             "--branding-overrides",
@@ -655,7 +673,9 @@ def test_all_unknown_guard_needs_four_distinct_ids(
     summaries = _summary_messages(caplog)
     assert summaries[0].endswith(
         "cold_start=1 excluded_unknown_team=0 branded_teams=0 "
-        "neutral_teams=2 colour_clashes=1"
+        "neutral_teams=2 colour_clashes=1 events=1 "
+        "events_current=1 events_upcoming=0 events_completed=0 "
+        "events_unresolved=1 home_mode=window home_fixtures=1"
     )
 
 

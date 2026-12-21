@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from drivers import check_artifact_delta
+from presentation import events
 
 DEV_ARTIFACT = (
     Path(__file__).resolve().parent
@@ -78,6 +79,17 @@ def _make_artifact(team_pairs):
         }
         fixtures.append(fixture)
     base["fixtures"] = fixtures
+    new_fixtures, new_results, event_list, home, _stats = (
+        events.apply_event_index(
+            fixtures,
+            base["results"],
+            generated_at=base["generated_at"],
+        )
+    )
+    base["fixtures"] = new_fixtures
+    base["results"] = new_results
+    base["events"] = event_list
+    base["home"] = home
     return base
 
 
@@ -607,6 +619,17 @@ def _event_artifact(entries):
     )
     for fixture, (event, _, _) in zip(artifact["fixtures"], entries):
         fixture["event"] = event
+    new_fixtures, new_results, event_list, home, _stats = (
+        events.apply_event_index(
+            artifact["fixtures"],
+            artifact["results"],
+            generated_at=artifact["generated_at"],
+        )
+    )
+    artifact["fixtures"] = new_fixtures
+    artifact["results"] = new_results
+    artifact["events"] = event_list
+    artifact["home"] = home
     return artifact
 
 

@@ -459,6 +459,8 @@ def _run_export_main(tmp_path, monkeypatch, records, stub, argv=None):
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--fixtures", str(fixtures_path),
             "--branding-overrides",
             str(tmp_path / "no_such_overrides.json"),
@@ -912,6 +914,8 @@ def test_main_site_version_splits_output_and_dataset(
             [
                 "--output-dir", str(tmp_path),
                 "--version", "world",
+                "--tracked-events",
+                str(tmp_path / "no_such_tracked_events.json"),
                 "--site-version", "v1",
                 "--fixtures", str(fixtures_path),
                 "--as-of-date", "2026-09-01T00:00:00",
@@ -968,6 +972,8 @@ def test_null_interval_model_form_logs_info_not_warning(
             [
                 "--output-dir", str(tmp_path),
                 "--version", "world",
+                "--tracked-events",
+                str(tmp_path / "no_such_tracked_events.json"),
                 "--fixtures", str(fixtures_path),
                 "--as-of-date", "2026-09-01T00:00:00",
                 "--branding-overrides",

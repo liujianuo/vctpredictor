@@ -28,9 +28,11 @@ key order is alphabetical. The eleven keys are, as a set,
 - ``content_hash`` — SHA-256 over the canonical JSON of ``fixture`` +
   ``model_version`` + ``dataset_version`` (D4; ``logged_at`` excluded);
 - ``fixture`` — the exported contract ``Fixture`` with team identity
-  fields stripped, D8 (``Team.tag`` / ``Team.logo`` / ``Team.color``
-  are display-only and must not enter frozen forecasts or their
-  hashes), so the frozen forecast needs no recomputation;
+  and display-only event/home fields stripped, D8 (``Team.tag`` /
+  ``Team.logo`` / ``Team.color`` and ``event_id`` / ``event_key`` /
+  ``in_home_window`` are display-only and must not enter frozen
+  forecasts or their hashes), so the frozen forecast needs no
+  recomputation;
 - ``log_schema`` — the int constant :data:`FORECAST_LOG_SCHEMA` (``1``).
 
 Timestamps are single ISO-8601 strings, not table columns, so they are
@@ -97,6 +99,12 @@ REQUIRED_KEYS = frozenset({
 # The three additional keys a schema-2 retrospective entry carries.
 SCHEMA2_EXTRA_KEYS = frozenset({"forecast_kind", "cutoff", "provenance"})
 
+# Display-only fixture keys stripped before freezing (task 129, v6):
+# event identity and the generated_at-relative home-window flag.
+DISPLAY_ONLY_FIXTURE_KEYS = frozenset(
+    {"event_id", "event_key", "in_home_window"}
+)
+
 # The exact schema-2 key set (14 keys).
 REQUIRED_KEYS_V2 = REQUIRED_KEYS | SCHEMA2_EXTRA_KEYS
 
@@ -160,15 +168,18 @@ def content_hash(
 
 
 def freeze_fixture(fixture: dict) -> dict:
-    """Return a copy of a fixture with team identity stripped (D8).
+    """Return a copy of a fixture with display-only fields stripped (D8).
 
-    Team identity (``tag`` / ``logo`` / ``color``) is display-only and
-    must not enter frozen forecasts or their hashes, otherwise every
-    upcoming fixture would be re-logged whenever a colour or override
-    changes. Returns a shallow copy of ``fixture`` whose ``team_a`` and
-    ``team_b`` are reduced to ``{"id", "name"}``; the input is not
-    mutated. Because v4 fixtures already had exactly ``{"id", "name"}``
-    teams, hashes of existing entries are reproduced unchanged.
+    Team identity (``tag`` / ``logo`` / ``color``) and the
+    display-only event/home fields (:data:`DISPLAY_ONLY_FIXTURE_KEYS`)
+    are display-only and must not enter frozen forecasts or their
+    hashes, otherwise every upcoming fixture would be re-logged
+    whenever a colour, override or generated_at-relative home-window
+    flag changes. Returns a shallow copy of ``fixture`` whose
+    ``team_a`` and ``team_b`` are reduced to ``{"id", "name"}`` and
+    which omits the display-only keys; the input is not mutated.
+    Because v4/v5 fixtures had none of those keys, hashes of existing
+    entries are reproduced unchanged.
 
     Args:
         fixture: The exported contract ``Fixture`` dict to freeze (must
@@ -177,14 +188,19 @@ def freeze_fixture(fixture: dict) -> dict:
 
     Returns:
         A new dict: a shallow copy of ``fixture`` with two-key
-        ``{"id", "name"}`` team dicts.
+        ``{"id", "name"}`` team dicts and the display-only event/home
+        keys removed.
 
     Raises:
         KeyError: If ``fixture`` lacks ``team_a``/``team_b`` or either
             team lacks ``id``/``name`` (propagated unchanged; a
             programming error).
     """
-    frozen = dict(fixture)
+    frozen = {
+        key: value
+        for key, value in fixture.items()
+        if key not in DISPLAY_ONLY_FIXTURE_KEYS
+    }
     frozen["team_a"] = {
         "id": fixture["team_a"]["id"],
         "name": fixture["team_a"]["name"],

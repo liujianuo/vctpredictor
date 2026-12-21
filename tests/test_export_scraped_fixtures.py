@@ -161,6 +161,8 @@ def test_resolver_swap_end_to_end(tmp_path, monkeypatch, caplog):
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--as-of-date", AS_OF,
             "--branding-overrides",
             str(tmp_path / "no_such_overrides.json"),
@@ -242,6 +244,8 @@ def test_explicit_fixtures_flag_wins(tmp_path, monkeypatch):
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--as-of-date", AS_OF,
             "--fixtures", str(explicit),
             "--branding-overrides",
@@ -270,6 +274,8 @@ def test_missing_default_file_hints_and_raises(tmp_path, monkeypatch, caplog):
             [
                 "--output-dir", str(tmp_path),
                 "--version", "v1",
+                "--tracked-events",
+                str(tmp_path / "no_such_tracked_events.json"),
                 "--as-of-date", AS_OF,
                 "--branding-overrides",
                 str(tmp_path / "no_such_overrides.json"),
@@ -296,6 +302,8 @@ def test_missing_explicit_file_raises_without_hint(
             [
                 "--output-dir", str(tmp_path),
                 "--version", "v1",
+                "--tracked-events",
+                str(tmp_path / "no_such_tracked_events.json"),
                 "--as-of-date", AS_OF,
                 "--fixtures", str(tmp_path / "nope.json"),
                 "--branding-overrides",
@@ -373,6 +381,8 @@ def test_off_season_default_path_writes_empty_artifact(tmp_path, monkeypatch):
         [
             "--output-dir", str(tmp_path),
             "--version", "v1",
+            "--tracked-events",
+            str(tmp_path / "no_such_tracked_events.json"),
             "--as-of-date", AS_OF,
             "--branding-overrides",
             str(tmp_path / "no_such_overrides.json"),

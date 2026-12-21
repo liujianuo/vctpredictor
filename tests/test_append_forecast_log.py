@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from drivers.append_forecast_log import main
+from presentation import events
 from presentation.contract import ValidationError, validate_artifact
 from presentation.forecast_log import (
     build_entry,
@@ -41,6 +42,33 @@ def _golden(name):
     return json.loads(
         (REPO_ROOT / "tests" / "fixtures" / name).read_text(encoding="utf-8")
     )
+
+
+def _reindex_artifact(artifact):
+    """Re-derive the v6 event index and home window on an artifact.
+
+    Args:
+        artifact: The artifact dict to reindex (mutated in place).
+
+    Returns:
+        The same artifact dict with ``fixtures``/``results`` annotated
+        and ``events``/``home`` recomputed against ``generated_at``.
+
+    Raises:
+        ValueError: If ``generated_at`` is unparseable.
+    """
+    fixtures, results, event_list, home, _stats = (
+        events.apply_event_index(
+            artifact["fixtures"],
+            artifact["results"],
+            generated_at=artifact["generated_at"],
+        )
+    )
+    artifact["fixtures"] = fixtures
+    artifact["results"] = results
+    artifact["events"] = event_list
+    artifact["home"] = home
+    return artifact
 
 
 def _write_predictions(tmp_path, artifact, version="v1"):
@@ -167,6 +195,7 @@ def test_log_with_unicode_line_separators_round_trips(tmp_path):
     artifact = _golden("export_golden_artifact.json")
     artifact["fixtures"] = [artifact["fixtures"][0]]
     artifact["fixtures"][0]["event"] = "A\u2028B\u0085C"
+    _reindex_artifact(artifact)
     validate_artifact(artifact)
     _write_predictions(tmp_path, artifact)
     argv = ["--version", "v1", "--output-dir", str(tmp_path)]
@@ -193,6 +222,7 @@ def test_append_preserves_retrospective_lines_verbatim(tmp_path):
     # file, with exactly one line appended.
     artifact = _golden("export_golden_artifact.json")
     artifact["fixtures"] = [artifact["fixtures"][0]]
+    _reindex_artifact(artifact)
     validate_artifact(artifact)
 
     old_live_fixture = json.loads(

@@ -743,3 +743,69 @@ def test_stripped_entries_pass_parse_and_read_log(tmp_path):
     log_path = tmp_path / "forecast_log.jsonl"
     log_path.write_text(line + "\n", encoding="utf-8")
     assert read_log(log_path) == [entry]
+
+
+def _display_field_fixture(match_id="m1", scheduled_at="2026-01-02T00:00:00"):
+    """Build a v6 fixture carrying event/home display fields and identity.
+
+    Args:
+        match_id: The fixture match id string.
+        scheduled_at: The ISO-8601 scheduled start string.
+
+    Returns:
+        A fixture dict with team identity plus ``event_id``,
+        ``event_key`` and ``in_home_window``.
+
+    Raises:
+        Nothing.
+    """
+    fixture = _identity_fixture(match_id, scheduled_at)
+    fixture["event_id"] = 2766
+    fixture["event_key"] = "2766"
+    fixture["in_home_window"] = True
+    return fixture
+
+
+def test_freeze_fixture_strips_display_only_event_home_fields():
+    # A v6 fixture with event_id/event_key/in_home_window and team
+    # identity freezes to the same v4-shaped fixture as the bare
+    # fixture, and the input is not mutated.
+    bare = _fixture("m1", "2026-01-02T00:00:00")
+    decorated = _display_field_fixture("m1", "2026-01-02T00:00:00")
+    original = json.loads(json.dumps(decorated))
+    frozen = freeze_fixture(decorated)
+    assert frozen == bare
+    assert "event_id" not in frozen
+    assert "event_key" not in frozen
+    assert "in_home_window" not in frozen
+    assert decorated == original
+
+
+def test_build_entry_display_fields_match_bare_v4_hash_and_shape():
+    # Live entries built from a v6 decorated fixture hash and store
+    # exactly like the bare v4-shaped fixture.
+    bare = _fixture("m1", "2026-01-02T00:00:00")
+    decorated = _display_field_fixture("m1", "2026-01-02T00:00:00")
+    artifact = _artifact([bare], "2026-01-01T00:00:00")
+    bare_entry = build_entry(artifact, bare)
+    decorated_entry = build_entry(artifact, decorated)
+    assert decorated_entry["content_hash"] == bare_entry["content_hash"]
+    assert decorated_entry["fixture"] == bare_entry["fixture"]
+
+
+def test_build_retrospective_entry_display_fields_match_bare_v4_hash():
+    # Retrospective entries also strip the display-only event/home
+    # fields before hashing and storing.
+    bare = _fixture("m1", "2026-01-02T00:00:00")
+    decorated = _display_field_fixture("m1", "2026-01-02T00:00:00")
+    kwargs = {
+        "logged_at": "2026-12-18T12:00:00",
+        "model_version": "retro-m",
+        "dataset_version": "v1",
+        "cutoff": "2026-01-01T00:00:00",
+        "provenance": {"train_before": "2026-01-01"},
+    }
+    bare_entry = build_retrospective_entry(bare, **kwargs)
+    decorated_entry = build_retrospective_entry(decorated, **kwargs)
+    assert decorated_entry["content_hash"] == bare_entry["content_hash"]
+    assert decorated_entry["fixture"] == bare_entry["fixture"]
