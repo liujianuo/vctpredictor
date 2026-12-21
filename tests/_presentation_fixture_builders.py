@@ -478,7 +478,8 @@ class _StubPredictor:
             team_a: The queried team A id.
             team_b: The queried team B id.
             best_of: The ``"Bo<N>"`` string.
-            map_pool: The map pool (the export always passes ``None``).
+            map_pool: The fixture's scheduled-date era pool (task
+                134 D2).
             as_of_date: The shared as-of ISO string.
             top_n: The ``--top-n`` knob.
             event_name: The fixture's event string (P17b; the export

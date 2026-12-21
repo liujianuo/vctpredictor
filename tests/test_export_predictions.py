@@ -64,6 +64,7 @@ from tests._presentation_fixture_builders import (
     _write_json,
 )
 from tests._shared import _real_v1_available as _real_v1_tables_available
+from utils.config import load_config
 
 # --------------------------------------------------------------------------
 # Local helpers (this file only).
@@ -1484,9 +1485,10 @@ def _good_record(match_id="1"):
 
 def test_main_end_to_end_writes_and_records_calls(tmp_path, monkeypatch):
     # One Predictor construction (with bootstrap_models never passed —
-    # D10), one predict per kept fixture with map_pool=None / the
-    # shared as-of / the --top-n value; artifact validates and carries
-    # generated_at == --as-of-date.
+    # D10), one predict per kept fixture with map_pool equal to the
+    # real config's era pool for the fixture's scheduled_at (task 134
+    # D2) / the shared as-of / the --top-n value; artifact validates
+    # and carries generated_at == --as-of-date.
     stub = _StubPredictor(results=[_make_result(), _make_result()])
     _run_export_main(
         tmp_path,
@@ -1509,13 +1511,18 @@ def test_main_end_to_end_writes_and_records_calls(tmp_path, monkeypatch):
     assert ctor["ci_level"] == pytest.approx(0.8)
     assert "bootstrap_models" not in ctor
     assert len(stub.calls) == 2
+    expected_pool = list(
+        load_config()
+        .era_as_of(datetime.fromisoformat(_good_record()["scheduled_at"]))
+        .map_pool
+    )
     for call in stub.calls:
         (
             team_a, team_b, best_of, map_pool, as_of_date, top_n,
             event_name, series_stage,
         ) = call
         assert (team_a, team_b, best_of) == ("A", "B", "Bo3")
-        assert map_pool is None
+        assert map_pool == expected_pool
         assert as_of_date == "2026-09-01T00:00:00"
         assert top_n == 7
         assert event_name == "Example Event"
@@ -1619,6 +1626,157 @@ def test_export_fixtures_passes_per_fixture_event_name():
         "VCT 2026: EMEA Stage 2",
         "VCT 2026: EMEA Stage 3",
     ]
+
+
+def _two_era_config_data():
+    """Return a minimal valid config dict with two eras (old/new).
+
+    The ``old`` era runs through 2026-12-31 and the ``new`` era starts
+    2027-01-01 with a different pool, so a fixture's scheduled date
+    decides which pool it gets (task 134 D2).
+
+    Returns:
+        A config dict with eras ``old`` and ``new``.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "region": "emea",
+        "active_era": "new",
+        "eras": [
+            {
+                "name": "old",
+                "start": "2026-01-01",
+                "end": "2027-01-01",
+                "map_pool": [
+                    "Abyss", "Ascent", "Haven", "Lotus", "Split",
+                    "Summit", "Sunset",
+                ],
+            },
+            {
+                "name": "new",
+                "start": "2027-01-01",
+                "end": None,
+                "map_pool": [
+                    "Abyss", "Ascent", "Haven", "Lotus", "Pearl",
+                    "Split", "Summit",
+                ],
+            },
+        ],
+        "event_urls": [
+            (
+                "https://www.vlr.gg/event/matches/2976/"
+                "vct-2026-emea-stage-2/?group=completed"
+            ),
+        ],
+    }
+
+
+def test_export_fixtures_resolves_pool_from_fixture_date(tmp_path):
+    # Task 134 D2: a fixture's veto pool is the era of its scheduled
+    # date, not the export's as-of date. The as-of date is still in
+    # the old era, yet the 2027 fixture gets the new pool.
+    cfg_path = tmp_path / "config.json"
+    _write_json(cfg_path, _two_era_config_data())
+    tmp_cfg = load_config(cfg_path)
+    as_of = "2026-12-21T12:00:00"
+    assert tmp_cfg.era_as_of(datetime.fromisoformat(as_of)).name == "old"
+    stub = _StubPredictor(results=[_make_result(), _make_result()])
+    specs = [
+        _make_spec("old", scheduled_at="2026-12-30T10:00:00"),
+        _make_spec("new", scheduled_at="2027-01-11T05:00:00"),
+    ]
+    _fixtures, failures, _present = ep.export_fixtures(
+        stub,
+        specs,
+        _team_names(),
+        as_of_iso=as_of,
+        top_n=10,
+        era_config=tmp_cfg,
+    )
+    assert failures == 0
+    assert [call[3] for call in stub.calls] == [
+        [
+            "Abyss", "Ascent", "Haven", "Lotus", "Split", "Summit",
+            "Sunset",
+        ],
+        [
+            "Abyss", "Ascent", "Haven", "Lotus", "Pearl", "Split",
+            "Summit",
+        ],
+    ]
+
+
+def test_export_fixtures_uncovered_fixture_date_excluded(tmp_path, caplog):
+    # Task 134 D2: a fixture whose scheduled date no era covers raises
+    # ConfigError inside the per-fixture try, so it is excluded and
+    # counted as a failure while the covered fixture still exports.
+    data = _two_era_config_data()
+    data["eras"][0]["start"] = "2027-01-05"
+    data["eras"][0]["end"] = "2027-02-01"
+    data["eras"][1]["start"] = "2027-02-01"
+    cfg_path = tmp_path / "config.json"
+    _write_json(cfg_path, data)
+    tmp_cfg = load_config(cfg_path)
+    stub = _StubPredictor(results=[_make_result()])
+    specs = [
+        _make_spec("uncovered", scheduled_at="2027-01-02T10:00:00"),
+        _make_spec("covered", scheduled_at="2027-01-11T05:00:00"),
+    ]
+    with caplog.at_level(logging.ERROR, logger=ep.logger.name):
+        fixtures, failures, _present = ep.export_fixtures(
+            stub,
+            specs,
+            _team_names(),
+            as_of_iso="2026-12-21T12:00:00",
+            top_n=10,
+            era_config=tmp_cfg,
+        )
+    assert [f["match_id"] for f in fixtures] == ["covered"]
+    assert failures == 1
+    assert len(stub.calls) == 1
+    assert "no era covers" in caplog.text
+
+
+def test_export_fixtures_logs_era_counts(tmp_path, caplog):
+    # Task 134 D2: after the loop one INFO line logs the fixture count
+    # per era name.
+    cfg_path = tmp_path / "config.json"
+    _write_json(cfg_path, _two_era_config_data())
+    tmp_cfg = load_config(cfg_path)
+    stub = _StubPredictor(results=[_make_result(), _make_result()])
+    specs = [
+        _make_spec("old", scheduled_at="2026-12-30T10:00:00"),
+        _make_spec("new", scheduled_at="2027-01-11T05:00:00"),
+    ]
+    with caplog.at_level(logging.INFO, logger=ep.logger.name):
+        ep.export_fixtures(
+            stub,
+            specs,
+            _team_names(),
+            as_of_iso="2026-12-21T12:00:00",
+            top_n=10,
+            era_config=tmp_cfg,
+        )
+    assert "fixture map-pool eras: {'new': 1, 'old': 1}" in caplog.text
+
+
+def test_fixture_map_pool_uses_utc_calendar_date():
+    # Task 134 D2: the fixture's scheduled_at UTC calendar date decides
+    # the era — 23:59:59 on Dec 31 is the old era, midnight Jan 1 the
+    # new one.
+    cfg = load_config()
+    old_spec = _make_spec("old", scheduled_at="2026-12-31T23:59:59")
+    new_spec = _make_spec("new", scheduled_at="2027-01-01T00:00:00")
+    assert ep.fixture_map_pool(old_spec, cfg) == list(
+        cfg.era_as_of(datetime(2026, 12, 31)).map_pool
+    )
+    assert ep.fixture_map_pool(new_spec, cfg) == list(
+        cfg.era_as_of(datetime(2027, 1, 1)).map_pool
+    )
+    assert "Sunset" in ep.fixture_map_pool(old_spec, cfg)
+    assert "Pearl" in ep.fixture_map_pool(new_spec, cfg)
 
 
 def test_main_non_stage_event_excluded_others_export(tmp_path, monkeypatch):

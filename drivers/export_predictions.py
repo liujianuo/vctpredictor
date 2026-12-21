@@ -59,12 +59,18 @@ the dataset version, the null-interval count is logged at INFO with
 "model-form version: bootstrap intervals are not produced" instead of
 the D19 WARNING naming ``train_bootstrap_replicates.py``. v1 keeps D19.
 
-**``map_pool``, ``event_name`` and ``bootstrap_models`` (D10/P17b).**
-Every call is ``predictor.predict(team_a, team_b, best_of, None,
-as_of_iso, top_n=args.top_n, event_name=spec.event,
+**``map_pool``, ``event_name`` and ``bootstrap_models`` (D10/P17b,
+task 134 D2).**
+Every call is ``predictor.predict(team_a, team_b, best_of,
+fixture_pool, as_of_iso, top_n=args.top_n, event_name=spec.event,
 series_stage=spec.series_stage)`` —
-``map_pool=None`` resolves the era pool from ``config.json`` for the
-as-of date, ``event_name`` is each fixture's own ``event`` (so a
+``fixture_pool`` is the era pool covering the fixture's
+``scheduled_at`` UTC calendar date (resolved by
+:func:`fixture_map_pool` from the config loaded once before the
+loop), **not** the as-of date's era: upcoming fixtures scheduled after
+a rotation are vetoed over the new era's pool while the export still
+runs before the rotation date. ``event_name`` is each fixture's own
+``event`` (so a
 future fixture resolves its ``event_stage`` and veto opponent through
 ``drivers.predict``'s pending-placeholder path, P17b),
 ``series_stage`` is the fixture's optional vlr stage label (M47.1d:
@@ -245,9 +251,10 @@ never written into the artifact (§8):
   the comparison is on parsed ``datetime``s, never strings; dropped
   fixtures are logged as a count and do **not** count toward the
   failure fraction.
-- **D10.** ``map_pool=None`` and ``top_n`` are per-call; the rest are
-  construction knobs. ``bootstrap_models`` is never passed (the D10
-  auto-load must run).
+- **D10.** ``map_pool`` (the fixture's scheduled-date era pool,
+  resolved by :func:`fixture_map_pool`) and ``top_n`` are per-call;
+  the rest are construction knobs. ``bootstrap_models`` is never
+  passed (the D10 auto-load must run).
 - **D11.** ``knobs`` mirrors the four flags read back off the parsed
   args (self-describing-artifact rule).
 - **D12.** ``intervals_present`` is OR-ed across fixtures over each
@@ -410,7 +417,7 @@ from presentation import (
     results_archive,
 )
 from utils import asof
-from utils.config import ConfigError, load_config
+from utils.config import Config, ConfigError, load_config
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
 logger = logging.getLogger(__name__)
@@ -1424,6 +1431,38 @@ def export_results(
     return results.sort_results(version_records + archive_records), counts
 
 
+def fixture_map_pool(spec: FixtureSpec, era_config: Config) -> list[str]:
+    """Resolve a fixture's veto pool from its scheduled-date era.
+
+    Task 134 D2: an upcoming fixture's veto pool is the pool of the era
+    covering the fixture's ``scheduled_at`` UTC calendar date, not the
+    export's as-of date, so a fixture scheduled after a pool rotation
+    is vetoed over the new pool even while the export runs before the
+    rotation date.
+
+    Args:
+        spec: The :class:`FixtureSpec` whose ``scheduled_at`` ISO
+            string decides the era. A naive value is read as UTC; an
+            aware value is converted to UTC by
+            :meth:`utils.config.Config.era_as_of`.
+        era_config: The loaded :class:`utils.config.Config` whose eras
+            are searched.
+
+    Returns:
+        A new ``list`` of map names of the covering era's pool, in
+        config order.
+
+    Raises:
+        ValueError: If ``spec.scheduled_at`` is not a valid ISO-8601
+            datetime (propagated from :func:`datetime.fromisoformat`).
+        ConfigError: If no configured era covers the fixture's UTC
+            calendar date (propagated from
+            :meth:`utils.config.Config.era_as_of`).
+    """
+    scheduled = datetime.fromisoformat(spec.scheduled_at)
+    return list(era_config.era_as_of(scheduled).map_pool)
+
+
 def export_fixtures(
     predictor,
     specs: Sequence[FixtureSpec],
@@ -1435,6 +1474,7 @@ def export_fixtures(
     thresholds: narrative.NarrativeThresholds | None = None,
     unknown_team_policy: str = "cold_start",
     counts: dict | None = None,
+    era_config: Config | None = None,
 ) -> tuple[list[contract.Fixture], int, bool]:
     """Run the per-fixture predict → derive → reshape → assemble loop.
 
@@ -1450,13 +1490,19 @@ def export_fixtures(
     that shape). The per-fixture names map is rebuilt for cold-start
     fixtures and ``team_names`` is never mutated. Each fixture then calls
     ``predictor.predict(spec.team_a_id, spec.team_b_id, spec.best_of,
-    None, as_of_iso, top_n=top_n, event_name=spec.event,
-    series_stage=spec.series_stage)`` exactly once
-    (D10 — ``map_pool=None`` and no ``bootstrap_models``; P17b passes
-    each fixture's ``event`` so a genuinely future fixture resolves its
-    ``event_stage`` and veto opponent through the pending-placeholder
-    path; M47.1d passes the optional ``series_stage`` so a Bo5 Grand
-    Final uses the A A A B A B actor order), assembles the fixture via
+    fixture_pool, as_of_iso, top_n=top_n, event_name=spec.event,
+    series_stage=spec.series_stage)`` exactly once, where
+    ``fixture_pool`` is :func:`fixture_map_pool`'s scheduled-date era
+    pool (task 134 D2) resolved inside the ``try`` so an uncovered
+    fixture date raises :class:`utils.config.ConfigError` and is
+    counted as a failure; no ``bootstrap_models`` is passed (D10);
+    P17b passes each fixture's ``event`` so a genuinely future fixture
+    resolves its ``event_stage`` and veto opponent through the
+    pending-placeholder path; M47.1d passes the optional
+    ``series_stage`` so a Bo5 Grand Final uses the A A A B A B actor
+    order. After the loop one INFO line logs the count of fixtures per
+    era name (``"fixture map-pool eras: {'<era>': <n>}"``). It
+    assembles the fixture via
     :func:`build_fixture`, and ORs the fixture's overall ``per_map``
     intervals into the running ``intervals_present`` bool (D12). One
     ``try/except PER_FIXTURE_ERRORS`` wraps each iteration, logging at
@@ -1507,6 +1553,12 @@ def export_fixtures(
         counts: An optional mutable out-dict (keyword-only) that, when
             not ``None``, is populated with ``cold_start`` and
             ``excluded_unknown_team`` fixture counts (task 124 D5).
+        era_config: The loaded :class:`utils.config.Config` used to
+            resolve each fixture's scheduled-date era pool (task 134
+            D2). ``None`` (the default) loads ``config.json`` once via
+            :func:`utils.config.load_config` before the loop; that
+            load's :class:`utils.config.ConfigError` propagates and is
+            fatal before any fixture.
 
     Returns:
         A ``(fixtures, failures, intervals_present)`` tuple: the
@@ -1518,6 +1570,10 @@ def export_fixtures(
     Raises:
         ValueError: If ``unknown_team_policy`` is not one of
             :data:`UNKNOWN_TEAM_POLICIES` (raised before the loop).
+        ConfigError: If ``era_config`` is ``None`` and loading the
+            default ``config.json`` fails, or if a fixture's scheduled
+            date has no covering era (the per-fixture case is caught
+            by :data:`PER_FIXTURE_ERRORS` and counted as a failure).
         TypeError / AttributeError / anything outside
             :data:`PER_FIXTURE_ERRORS`: Propagated unchanged from
             ``predictor.predict`` or :func:`build_fixture` (D13's
@@ -1528,6 +1584,8 @@ def export_fixtures(
             f"unknown_team_policy {unknown_team_policy!r} is not one "
             f"of {list(UNKNOWN_TEAM_POLICIES)}"
         )
+    if era_config is None:
+        era_config = load_config()
     fixtures: list[contract.Fixture] = []
     failures = 0
     cold_start = 0
@@ -1535,6 +1593,7 @@ def export_fixtures(
     intervals_present = False
     predict_seconds = 0.0
     assemble_seconds = 0.0
+    era_counts: dict[str, int] = {}
     for spec in specs:
         try:
             missing = [
@@ -1574,12 +1633,17 @@ def export_fixtures(
                     missing,
                     cold_start_names,
                 )
+            fixture_pool = fixture_map_pool(spec, era_config)
+            era_name = era_config.era_as_of(
+                datetime.fromisoformat(spec.scheduled_at)
+            ).name
+            era_counts[era_name] = era_counts.get(era_name, 0) + 1
             predict_started = time.perf_counter()
             result = predictor.predict(
                 spec.team_a_id,
                 spec.team_b_id,
                 spec.best_of,
-                None,
+                fixture_pool,
                 as_of_iso,
                 top_n=top_n,
                 event_name=spec.event,
@@ -1607,6 +1671,10 @@ def export_fixtures(
         except PER_FIXTURE_ERRORS as exc:
             failures += 1
             logger.error("excluding fixture %s: %s", spec.match_id, exc)
+    logger.info(
+        "fixture map-pool eras: %s",
+        dict(sorted(era_counts.items())),
+    )
     if fixtures:
         logger.info(
             "predicted %d fixture(s) in %.1fs total (mean %.1fs/fixture), "
@@ -2192,6 +2260,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     built fail-soft via :func:`make_team_history` after the event
     catalog.
 
+    **Fixture map pools (task 134 D2).** ``config.json`` is loaded
+    once before the fixture loop; :func:`export_fixtures` resolves
+    each fixture's veto pool from the era covering its
+    ``scheduled_at`` UTC calendar date (not the as-of date) and logs
+    one INFO line with the count of fixtures per era name.
+
     **Timing (P6).** A run-level :func:`time.perf_counter` starts
     immediately after ``logging.basicConfig`` (so the ``elapsed``
     figure covers everything the process does, including flag
@@ -2215,8 +2289,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             before any I/O); or if the ``Predictor`` constructor
             rejects ``n_samples``/``ci_level`` or trips a staleness
             guard (D13's fatal path).
-        ConfigError: If the ``narrative`` config section is missing or
-            malformed — propagated from
+        ConfigError: If ``config.json`` fails validation — propagated
+            from :func:`utils.config.load_config`, called once before
+            the fixture loop; if the ``narrative`` config section is
+            missing or malformed — propagated from
             :func:`presentation.narrative.load_thresholds`, called once
             before the fixture loop; or if the ``results_scope``
             config section is missing or malformed — propagated from
@@ -2416,6 +2492,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     # loop, so a malformed config aborts up front rather than once per
     # fixture.
     thresholds = narrative.load_thresholds()
+    # Task 134 D2: load the era config once, before the fixture loop;
+    # each fixture's pool is its scheduled-date era's pool.
+    era_config = load_config()
 
     timings: dict[str, float] = {}
     counts: dict[str, int] = {}
@@ -2429,6 +2508,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         thresholds=thresholds,
         unknown_team_policy=args.unknown_team_policy,
         counts=counts,
+        era_config=era_config,
     )
 
     null_maps = 0

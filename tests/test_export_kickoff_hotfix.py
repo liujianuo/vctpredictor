@@ -13,6 +13,7 @@ fixture's ``_note`` key, which ``read_fixtures`` tolerates).
 
 import json
 import logging
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from tests._presentation_fixture_builders import (
     _StubPredictor,
     _write_json,
 )
+from utils.config import load_config
 
 RECORDED_FIXTURES = (
     Path(__file__).resolve().parent
@@ -732,3 +734,50 @@ def test_real_world_cold_start_predicts_unseen_team():
     )
     assert isinstance(result, predict.PredictionResult)
     assert len(result.series.probabilities) == 4
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not _real_world_available(),
+    reason="data/world tables and the four fitted *_model.json "
+    "artifacts not present",
+)
+def test_real_world_kickoff_vetoes_on_pearl_pool():
+    # Task 134 D2 real-data check: a Kickoff fixture scheduled
+    # 2027-01-14 exported with as_of 2026-12-21 (still in the 2026-abyss
+    # era) vetoes over the 2027-kickoff-pearl pool.
+    predictor = predict.Predictor(_REAL_DATA_DIR, "world")
+    data = _load_recorded()
+    record = dict(data["fixtures"][0])
+    record["scheduled_at"] = "2027-01-14T11:00:00"
+    spec = ep.parse_fixture_record(record)
+    fixtures, failures, _present = ep.export_fixtures(
+        predictor,
+        [spec],
+        {},
+        as_of_iso="2026-12-21T12:00:00",
+        top_n=10,
+    )
+    assert failures == 0
+    assert len(fixtures) == 1
+    fixture = fixtures[0]
+    pool = list(
+        load_config().era_as_of(datetime(2027, 1, 14)).map_pool
+    )
+    greedy = fixture["overall"]["greedy_veto"]
+    greedy_maps = {action["map_name"] for action in greedy}
+    assert greedy_maps == set(pool)
+    assert "Pearl" in greedy_maps
+    for ranked in fixture["top_vetos"]:
+        ranked_maps = {
+            action["map_name"] for action in ranked["actions"]
+        }
+        assert ranked_maps <= set(pool)
+    veto_json = json.dumps(
+        {
+            "overall": fixture["overall"],
+            "top_vetos": fixture["top_vetos"],
+            "map_leverage": fixture["map_leverage"],
+        }
+    )
+    assert "Sunset" not in veto_json
