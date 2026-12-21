@@ -79,6 +79,24 @@ describe("EventMeta", () => {
     expect(text.split(" · ").length).toBe(2);
   });
 
+  it("omits a zero fixture count on completed events", () => {
+    const event: EventSummary = {
+      ...EVENT_9300,
+      n_fixtures: 0,
+      n_results: 34,
+    };
+    const { container } = render(<EventMeta event={event} />);
+    const text = container.textContent ?? "";
+    expect(text).not.toContain("fixture");
+    expect(text).toContain("34 results");
+  });
+
+  it("still shows the fixture count on fixtures-only events", () => {
+    const event: EventSummary = { ...EVENT_MASTERS, n_results: 0 };
+    const { container } = render(<EventMeta event={event} />);
+    expect(container.textContent ?? "").toContain("1 fixture");
+  });
+
   it("prepends the status word when showStatus is true", () => {
     const { container } = render(
       <EventMeta event={EVENT_9301} showStatus />,

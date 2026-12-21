@@ -3,9 +3,10 @@
  * P41b, design decisions D5/D6/D10).
  *
  * Parts are joined with `" · "` and omitted when absent: region label when
- * non-null, the date-only range, the fixture count, and the result count
- * only when it is greater than zero. The per-event page also opts into a
- * leading status word ("Current", "Upcoming" or "Completed").
+ * non-null, the date-only range, the fixture count only when it is greater
+ * than zero, and the result count only when it is greater than zero. The
+ * per-event page also opts into a leading status word ("Current", "Upcoming"
+ * or "Completed").
  */
 
 import type { JSX, ReactNode } from "react";
@@ -56,8 +57,8 @@ function statusWord(status: EventStatus): string {
  * @param props.showStatus - Whether to prepend the status word (default
  *   false).
  * @returns A `<p>` of the present parts joined by `" · "`: optional status,
- *   optional region label, optional date range, fixture count, and result
- *   count only when `n_results > 0`.
+ *   optional region label, optional date range, fixture count only when
+ *   `n_fixtures > 0`, and result count only when `n_results > 0`.
  * @throws Error — propagated from `regionLabel` for an unknown region or
  *   from `statusWord` (via this component's own mapping) for an unknown
  *   status.
@@ -79,7 +80,9 @@ export function EventMeta({
       <DateRange start={event.first_match_at} end={event.last_match_at} />,
     );
   }
-  parts.push(countLabel(event.n_fixtures, "fixture", "fixtures"));
+  if (event.n_fixtures > 0) {
+    parts.push(countLabel(event.n_fixtures, "fixture", "fixtures"));
+  }
   if (event.n_results > 0) {
     parts.push(countLabel(event.n_results, "result", "results"));
   }

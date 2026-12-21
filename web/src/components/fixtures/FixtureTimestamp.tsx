@@ -139,7 +139,7 @@ const LOCAL_DATE_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
  *   an invalid date, but that path is unreachable here because `parseNaiveUtc`
  *   has already rejected invalid inputs.
  */
-function formatUtcFallback(
+export function formatUtcFallback(
   scheduledAt: string,
   format: FixtureTimestampFormat,
 ): string {
@@ -167,7 +167,7 @@ function formatUtcFallback(
  *   spec-valid options, and any such `RangeError` is caught and degrades to
  *   the UTC fallback rather than propagating into the row render.
  */
-function formatLocalLabel(
+export function formatLocalLabel(
   scheduledAt: string,
   format: FixtureTimestampFormat,
 ): string {
