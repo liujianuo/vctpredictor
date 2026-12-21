@@ -17,7 +17,10 @@
 #            event-window gate; team branding is an optional step whose
 #            nonzero exit logs a WARNING and lets the chain continue).
 #            refresh --all-region without
-#            --site-version is a usage error.
+#            --site-version is a usage error. `--incremental` (valid
+#            only with refresh --all-region) forwards --incremental and
+#            --scope to scrape_fixtures for the P42 fixture state reuse,
+#            and --cached-completed-listings to the head scrape.
 #   retrain  the explicitly-triggered chain that refits the five
 #            export-consumed trainers in a safe order, stamps
 #            model_provenance.json last, then runs the refresh tail
@@ -71,7 +74,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/pipeline.sh <refresh|retrain|daily|report> \
                         [--version V] [--output-dir D] [--force-promote] \
-                        [--all-region [--site-version S]]
+                        [--all-region [--site-version S]] [--incremental]
 
 Sequence the existing python -m drivers.* CLIs end to end.
 
@@ -113,6 +116,10 @@ Options:
                    config.json event_urls/fixture_event_urls path (no
                    discovery step, no registry flags; 8/15/18 steps);
                    mutually exclusive with --all-region
+  --incremental    refresh --all-region only: forward --incremental and
+                   --scope to scrape_fixtures (reuse fresh fixture
+                   state) and pass --cached-completed-listings to the
+                   head scrape
   -h, --help       print this help and exit 0
 
 Exit codes:
@@ -160,6 +167,7 @@ OUTPUT_DIR="data"
 FORCE_PROMOTE="no"
 CONFIG_EVENTS="no"
 ALL_REGION="no"
+INCREMENTAL="no"
 SITE_VERSION=""
 SITE_VERSION_SET="no"
 
@@ -179,6 +187,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --all-region)
       ALL_REGION="yes"
+      shift
+      ;;
+    --incremental)
+      INCREMENTAL="yes"
       shift
       ;;
     --version)
@@ -282,6 +294,12 @@ if [[ "$SUBCOMMAND" == "refresh" && "$ALL_REGION" == "yes" \
 fi
 if [[ "$ALL_REGION" == "yes" && "$CONFIG_EVENTS" == "yes" ]]; then
   printf 'pipeline: --all-region and --config-events are mutually exclusive\n' >&2
+  usage >&2
+  exit 64
+fi
+if [[ "$INCREMENTAL" == "yes" ]] && { \
+    [[ "$SUBCOMMAND" != "refresh" ]] || [[ "$ALL_REGION" != "yes" ]]; }; then
+  printf 'pipeline: --incremental is only valid with refresh --all-region\n' >&2
   usage >&2
   exit 64
 fi
@@ -546,11 +564,17 @@ run_daily() {
 run_live_tail() {
   local index="$1"
   local total="$2"
+  local -a fixture_extra=()
+  if [[ "$INCREMENTAL" == "yes" ]]; then
+    fixture_extra+=(--incremental)
+  fi
   index=$((index + 1))
   run_step "$index" "$total" scrape_fixtures \
     --tracked-events tracked_events.json \
+    --scope "$VERSION" \
     --version "$VERSION" --select-version site --output-dir "$OUTPUT_DIR" \
-    --tbd-out "$OUTPUT_DIR/$SITE_VERSION/tbd_fixtures.json"
+    --tbd-out "$OUTPUT_DIR/$SITE_VERSION/tbd_fixtures.json" \
+    ${fixture_extra[@]+"${fixture_extra[@]}"}
   index=$((index + 1))
   run_optional_step "$index" "$total" fetch_team_branding \
     --version "$VERSION" --site-version "$SITE_VERSION" \
@@ -572,6 +596,10 @@ run_refresh_all_region() {
   local index=0
   local total=11
   local step
+  local -a scrape_extra=()
+  if [[ "$INCREMENTAL" == "yes" ]]; then
+    scrape_extra+=(--cached-completed-listings)
+  fi
 
   for step in "${head[@]}"; do
     index=$((index + 1))
@@ -582,7 +610,8 @@ run_refresh_all_region() {
       scrape)
         run_step "$index" "$total" "$step" \
           --scope "$VERSION" \
-          --tracked-events tracked_events.json --delay 3
+          --tracked-events tracked_events.json --delay 3 \
+          ${scrape_extra[@]+"${scrape_extra[@]}"}
         ;;
       reparse_cache)
         run_step "$index" "$total" "$step" --scope "$VERSION"
@@ -612,6 +641,10 @@ run_daily_all_region() {
   local index=0
   local total=15
   local step
+  local -a scrape_extra=()
+  if [[ "$INCREMENTAL" == "yes" ]]; then
+    scrape_extra+=(--cached-completed-listings)
+  fi
   if [[ -n "$SITE_VERSION" ]]; then
     total=19
   fi
@@ -625,7 +658,8 @@ run_daily_all_region() {
       scrape)
         run_step "$index" "$total" "$step" \
           --scope "$VERSION" \
-          --tracked-events tracked_events.json --delay 3
+          --tracked-events tracked_events.json --delay 3 \
+          ${scrape_extra[@]+"${scrape_extra[@]}"}
         ;;
       reparse_cache)
         run_step "$index" "$total" "$step" --scope "$VERSION"

@@ -1312,13 +1312,15 @@ def test_all_region_scrape_exit_5_stops_with_5(tmp_path):
 # --------------------------------------------------------------------------
 
 
-def _live_tail_expected(version, site_version, out):
+def _live_tail_expected(version, site_version, out, *, incremental=False):
     """Build the expected live-tail argv rows.
 
     Args:
         version: The dataset version string.
         site_version: The site version string.
         out: The output directory path.
+        incremental: Whether the expected scrape_fixtures call carries
+            ``--incremental``.
 
     Returns:
         A list of four ``[module, ...args]`` lists in tail order.
@@ -1326,15 +1328,19 @@ def _live_tail_expected(version, site_version, out):
     Raises:
         Nothing.
     """
+    fixture_args = [
+        "drivers.scrape_fixtures",
+        "--tracked-events", "tracked_events.json",
+        "--scope", version,
+        "--version", version,
+        "--select-version", "site",
+        "--output-dir", str(out),
+        "--tbd-out", f"{out}/{site_version}/tbd_fixtures.json",
+    ]
+    if incremental:
+        fixture_args.append("--incremental")
     return [
-        [
-            "drivers.scrape_fixtures",
-            "--tracked-events", "tracked_events.json",
-            "--version", version,
-            "--select-version", "site",
-            "--output-dir", str(out),
-            "--tbd-out", f"{out}/{site_version}/tbd_fixtures.json",
-        ],
+        fixture_args,
         [
             "drivers.fetch_team_branding",
             "--version", version,
@@ -1519,3 +1525,75 @@ def test_site_version_usage_errors_exit_64(args, tmp_path):
     proc, log = _run(args, tmp_path)
     assert proc.returncode == 64
     assert log == []
+
+
+# --------------------------------------------------------------------------
+# P42 --incremental (amendment 1)
+# --------------------------------------------------------------------------
+
+
+def test_refresh_all_region_incremental_argv(tmp_path):
+    # --incremental with refresh --all-region adds
+    # --cached-completed-listings to the head scrape and --incremental to
+    # scrape_fixtures.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh", "--all-region", "--incremental",
+            "--version", "world", "--site-version", "v1",
+            "--output-dir", str(out),
+        ],
+        tmp_path,
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert argvs[1] == [
+        "drivers.scrape",
+        "--scope", "world",
+        "--tracked-events", "tracked_events.json",
+        "--delay", "3",
+        "--cached-completed-listings",
+    ]
+    assert argvs[7:] == _live_tail_expected(
+        "world", "v1", out, incremental=True
+    )
+    assert "refresh ok (11 steps)" in proc.stderr
+
+
+def test_refresh_all_region_without_incremental_unchanged(tmp_path):
+    # Without the flag neither the head scrape nor scrape_fixtures gets
+    # the incremental flags.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh", "--all-region",
+            "--version", "world", "--site-version", "v1",
+            "--output-dir", str(out),
+        ],
+        tmp_path,
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert "--cached-completed-listings" not in argvs[1]
+    assert "--incremental" not in argvs[7]
+    assert "--scope" in argvs[7]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["refresh", "--incremental"],
+        ["daily", "--all-region", "--incremental"],
+        ["retrain", "--incremental"],
+        ["report", "--incremental"],
+    ],
+)
+def test_incremental_usage_errors_exit_64(args, tmp_path):
+    # --incremental is only valid with refresh --all-region; every other
+    # combination exits 64 without invoking a driver.
+    proc, log = _run(args, tmp_path)
+    assert proc.returncode == 64
+    assert log == []
+    assert "--incremental is only valid with refresh --all-region" in (
+        proc.stderr
+    )
