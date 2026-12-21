@@ -49,9 +49,9 @@ Design decisions (recorded here, do not re-derive in later milestones):
    - Bo1: ``ban, ban, ban, ban, ban, ban, decider``
    - Bo3: ``ban, ban, pick, pick, ban, ban, decider``
    - Bo5: ``ban, ban, pick, pick, pick, pick, decider``
-   All three are length 7, matching the current active era's 7-map
-   pool (``config.json``'s ``2026-abyss`` era: Abyss, Ascent, Haven,
-   Lotus, Split, Summit, Sunset). If the resolved map pool for the
+   All three are length 7, matching a 7-map era pool such as
+   ``config.json``'s ``2026-abyss`` era (Abyss, Ascent, Haven, Lotus,
+   Split, Summit, Sunset). If the resolved map pool for the
    query date is not exactly 7 maps, :func:`simulate_veto` raises
    ``ValueError`` rather than silently guessing a generalised sequence
    for other pool sizes — out of scope for this S-sized milestone.

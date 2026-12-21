@@ -1573,7 +1573,10 @@ whether that swing sets `flips_favorite`, and `n_vetos_backing`.
 
 `drivers/export_predictions.py` writes a validated JSON artifact atomically, by
 schema-checking, then writing a temporary file in the target directory, then
-calling `fsync` and `os.replace`. It applies a per-fixture failure taxonomy and a
+calling `fsync` and `os.replace`. Upcoming fixtures veto over the era pool
+covering their own `scheduled_at` UTC calendar date (not the export's as-of
+date), so a fixture scheduled after a pool rotation is forecast on the new
+era's pool as soon as it is listed. It applies a per-fixture failure taxonomy and a
 `--max-failure-fraction` abort that writes nothing rather than a partial
 artifact.
 
@@ -2961,7 +2964,8 @@ as known: `check_map_pool_drift --automation PATH` counts them separately
 the `GITHUB_OUTPUT` `drift_count=N`, and exits `2` on an invalid date. A
 missing automation file or section means no ignore. The shipped
 `2026-08-23` ignores the 28 known Americas/Pacific/China Stage 2 matches
-(2026-08-19..23); the 2027 era edit in `config.json` remains a human task.
+(2026-08-19..23). `config.json` carries the `2027-kickoff-pearl` era
+from 2027-01-01 (Pearl in, Sunset out).
 
 The defaults are chosen before any real run: an EMEA league's week-to-week
 fixture count moves by at most about half between group stage and playoffs
@@ -3102,9 +3106,9 @@ no `--tracked-events` keep reading the legacy `config.json` `event_urls` and
 **Notes for P37/P38.** Before using the registry as a materialisation
 allowlist for the all-region dataset, re-verify that each 2027 hub title
 equals the match-page header `event_name` used by `event_scopes` (the pinned
-2026 titles already do). The 2027 map-pool era is not guessed: a human adds
-it to `config.json` once the pool is known (`drivers/derive_map_pools.py`
-produces the evidence runs).
+2026 titles already do). `config.json` carries the `2027-kickoff-pearl` era
+from 2027-01-01 (Pearl in, Sunset out); `drivers/derive_map_pools.py`
+produces the evidence runs for any further rotation.
 
 ### 14.8b Live all-region job (P37/P38)
 
@@ -3283,10 +3287,11 @@ and never logged at WARNING. When `GITHUB_OUTPUT` is set it appends
 `drift_count=N` (unignored matches only), which the workflow's
 `map-pool-drift` issue uses. It always exits `0` for drift (exit `2` for
 a missing table or invalid `ignore_through` date) and never edits
-`config.json`. Adding a 2027 era stays a **human** edit once the 2027
-pool is known (`derive_map_pools.py` provides the evidence runs);
-training is unaffected because the `--multi-region` veto trainers use
-observed pools, but predictions use the configured era pool.
+`config.json`. `config.json` carries the `2027-kickoff-pearl` era from
+2027-01-01 (Pearl in, Sunset out) (`derive_map_pools.py` provides the
+evidence runs for any further rotation); training is unaffected because
+the `--multi-region` veto trainers use observed pools, but predictions
+use the configured era pool.
 
 **Measured local bootstrap (2026-12-20, seeded from world2026).** Run 1
 (15 steps, `retrained=yes`): 12:25.39 wall; discover 0.45 s, scrape
