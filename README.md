@@ -2434,20 +2434,25 @@ the rolling all-region `world` chain, exports the site artifact from
 log. It has two jobs, both gated on `refs/heads/master`:
 
 - **gate** — a cheap, stdlib-only decision that runs weekly (Monday 06:00
-  UTC), every six hours (`17 */6 * * *`), daily (`41 7 * * *`), and on
-  `workflow_dispatch`. A weekly, manual or daily-retrain run always
-  proceeds; a six-hourly run proceeds only when a fixture starts soon and
-  no run has happened yet in this window (see **Event-window gate** below).
-  Its artifact check reads `data/v1/predictions.json` (the site artifact).
+  UTC, `0 6 * * 1`), every 30 minutes (`13,43 * * * *`), daily
+  (`41 7 * * *`), and on `workflow_dispatch`. A weekly, manual or
+  daily-retrain run always proceeds; a cadence tick (the 30-minute
+  schedule, or `workflow_dispatch` with `cadence=true`) proceeds only
+  when the event-cadence gate decides to run (see **Event refresh
+  cadence** below). Its artifact check reads `data/v1/predictions.json`
+  (the site artifact).
 - **refresh** — the live all-region job: `scripts/pipeline.sh daily
   --all-region --version world --site-version v1` on the daily-retrain
   trigger (plus `--force-promote` when `force_promote` is set), otherwise
   `scripts/pipeline.sh refresh --all-region --version world --site-version
-  v1`. It runs only when the gate outputs `run=true`. It can be run manually
-  from the Actions tab via `workflow_dispatch`, with `baseline_reset`,
-  `retrain` and `force_promote` boolean inputs (`retrain=true` or
-  `force_promote=true` runs the daily chain; `force_promote=true` also
-  overrides a metric-only rejection).
+  v1`. Cadence runs use the incremental fetch mode (`--incremental`, see
+  **Fetch budget** below). It runs only when the gate outputs `run=true`.
+  It can be run manually from the Actions tab via `workflow_dispatch`,
+  with `baseline_reset`, `retrain`, `force_promote` and `cadence`
+  boolean inputs (`retrain=true` or `force_promote=true` runs the daily
+  chain and wins over `cadence`; `force_promote=true` also overrides a
+  metric-only rejection; `cadence=true` goes through the event-cadence
+  gate for external schedulers).
 
 **Site directory versus dataset version (P38 D1).** The site artifacts
 stay under `data/v1/`, a historical directory name: it holds
@@ -2477,106 +2482,208 @@ Forecast-log entries written while world was live stay in the append-only
 log, and the v1 cache may have been evicted, in which case the first v1 run
 is a cold scrape (about 250 pages). No dual-mode YAML switch is needed.
 
-**Event-window gate (D1).** The six-hourly schedule is a self-gating
-pre-check that starts the full refresh only when a fixture is about to
-start, so predictions are exported in time for the match rather than only
-once a week. Let `S` be the current UTC time floored to the six-hour
-boundary (00/06/12/18), `L = lead_hours` and `I = cron_interval_hours`;
-the gate, in order:
+**Event refresh cadence (P42, D6).** The 30-minute schedule at minutes
+`13` and `43` avoids GitHub's `:00`/`:30` backlog, and `07:43` lands two
+minutes after the `41 7 * * *` daily retrain so the in-progress check
+sees the daily run and skips (never use `:41`, which would race it).
+The trigger name for cadence ticks stays `event-window`.
 
-1. `event_window.enabled` is false → skip ("disabled").
-2. the committed artifact is missing, invalid JSON, or has no `fixtures`
-   list → skip. The weekly run bootstraps/repairs it; the gate never acts
-   on an artifact it cannot read.
-3. `generated_at` parses as UTC and is `>= S` → skip ("already refreshed
-   this window"). This dedupes against the weekly run, a manual dispatch,
-   and a fixture rescheduled across a window boundary. An unparseable
-   `generated_at` does not skip — a refresh repairs it.
-4. at least one fixture has a parseable `scheduled_at` in
-   `[S + L, S + L + I)` → run; otherwise → skip ("no fixture in window",
-   with a count of any unparseable `scheduled_at` values). An offset in
-   `scheduled_at` is converted to UTC; a naive value is read as UTC.
+The gate decides run/skip/mode in this order (first match wins) from the
+committed artifact, the TBD sidecar and the forecast log, plus an
+optional refresh-attempt stamp restored from the Actions cache:
 
-The shipped `L = I = 6` means every fixture triggers in exactly one
-six-hour window that starts 6–12 hours before its start — a deliberate
-departure from the roadmap's literal "within the next N hours", because a
-refresh takes tens of minutes (the export alone is about 104 s per
-fixture) and a match at `S + 0:30` must not get its pre-match prediction
-after it has started. The off-hour minute (`17`) avoids GitHub's
-top-of-the-hour backlog; flooring `S` to the hour boundary means a delayed
-start still falls in the right window.
+| mode | when | rate limit / gap | shipped defaults |
+|---|---|---|---|
+| `backoff` | last attempt stamp is `failure` and its `started_at` parses: exit 5 (vlr.gg block) under `blocked_backoff_hours`, or any other failure under `failure_backoff_minutes` | skip until the window passes | `blocked_backoff_hours=6`, `failure_backoff_minutes=60` |
+| `tbd` | the event is active **and** the sidecar has `now < scheduled_at <= now + tbd_horizon_hours` (D4) | run unless inside `tbd_min_gap_minutes` | `tbd_horizon_hours=12`, `tbd_min_gap_minutes=20` |
+| `active` | the event is active (D3) without a qualifying TBD slot | run unless inside `active_min_gap_minutes` | `active_lead_hours=2`, `active_tail_hours=8`, `active_min_gap_minutes=45` |
+| `lead` | legacy window: `S = now` floored to `cron_interval_hours`; `last_success < S` and a fixture in `[S+lead_hours, S+lead_hours+cron_interval_hours)` | skip when `last_success >= S` | `cron_interval_hours=6`, `lead_hours=6` |
+| `none` | disabled, artifact unreadable, no fixture in window, or nothing qualifies | — | — |
 
-The six-hourly gate also checks, fail-open, that no other `refresh.yml`
-run is active (`gh run list … --status queued,in_progress,…`, excluding
-this run) and skips with "another refresh run active" if one is; if `gh`
+The active/TBD decision is **final**: when inside its gap it skips with
+`"<mode> cadence: refreshed <N> min ago (min gap <G>)"` and never falls
+through to the lead window. `last_success` is the later of the
+artifact's `generated_at` and a `success` stamp's `started_at`.
+
+The event is **active** (D3) when either holds, with `results_ids` the
+string `match_id`s in `predictions.json.results`:
+
+- **E1** — a `predictions.json` fixture with a parseable
+  `scheduled_at` in `[now - active_tail_hours, now +
+  active_lead_hours)` whose `match_id` is not in `results_ids`.
+- **E2** — a `forecast_log.jsonl` entry with a parseable `scheduled_at`
+  in `[now - active_tail_hours, now]` whose `match_id` is not in
+  `results_ids`.
+
+E2 remembers a match that started and dropped out of `fixtures` (live
+matches are excluded as `not_upcoming`) until its result lands, which is
+what makes results appear within about an hour. Half-hourly TBD mode
+additionally requires an active event (D4): a TBD slot can only resolve
+when an earlier match finishes, and the next morning's bracket slots
+must not cause half-hourly runs all night.
+
+The **TBD sidecar** is the committed, timestamp-free
+`data/v1/tbd_fixtures.json` (schema version 1):
+
+```json
+{
+  "schema_version": 1,
+  "tbd_fixtures": [
+    {"event": "VCT 2027: Pacific Kickoff", "match_id": "800961",
+     "scheduled_at": "2027-01-13T05:00:00"}
+  ]
+}
+```
+
+`drivers/scrape_fixtures.py --tbd-out PATH` writes it only on its success
+path (after `upcoming_fixtures.json`, atomically), with no timestamp or
+team name so it changes only when the TBD schedule does; an off-season
+run writes `"tbd_fixtures": []`. It is operational gate input, not a
+contract field, so it did not require a v7 bump. A missing sidecar or
+forecast log is silent; malformed entries are skipped and add a short
+note to the gate reason (e.g. `(tbd sidecar ignored: not valid JSON)`).
+
+The gate also checks, fail-open, that no other `refresh.yml` run is
+active (`gh run list … --status queued,in_progress,…`, excluding this
+run) and skips with "another refresh run active" if one is; if `gh`
 errors, a `::warning::` is emitted and the check is skipped. A duplicate
-refresh is only wasted minutes, because the refresh job's `concurrency`
+refresh only wastes minutes because the refresh job's `concurrency`
 group serialises it. The gate job runs with no `pip install`
-(`drivers/check_event_window.py` is stdlib-only).
+(`drivers/check_event_window.py` is stdlib-only). Two bunched ticks can
+see each other and both skip; the next tick recovers.
 
-**Cost note.** During event weeks expect roughly one or two extra refreshes
-a day. On a private repo those extra runs count against GitHub's free
-Actions minutes; set `event_window.enabled: false` in `automation.json` to
-turn the six-hourly schedule off without editing the YAML.
+**Refresh-attempt stamp (D7).** When a no-op commit is skipped,
+`generated_at` in git stays old, so the refresh job records every
+attempt (every trigger) in `.refresh-stamp/last_attempt.json` in the
+Actions cache: `{"schema_version": 1, "started_at": "...", "outcome":
+"success"|"failure", "pipeline_rc": "<rc or empty>"}`. The gate restores
+the most recently created entry with `actions/cache/restore@v5`
+(`key: refresh-stamp-gate-${run_id}`, `restore-keys: refresh-stamp-`,
+`continue-on-error: true`) and passes `--stamp`; a missing or invalid
+stamp is ignored fail-open. The stamp steps are `continue-on-error` and
+never fail the job. GitHub evicts unused cache entries after 7 days and
+the gate then falls back to `generated_at`.
+
+**No-op commits and the 24 h heartbeat (D8).**
+`drivers/check_artifact_noop.py` compares the previous and current
+`predictions.json` with top-level `generated_at` and
+`home.window_start`/`home.window_end` removed. If nothing else differs
+and the two `generated_at` values are under 24 h apart, the commit is
+skipped (`committed=false`); any other staged file — `forecast_log.jsonl`,
+`tbd_fixtures.json`, branding, logos, `tracked_events.json`, model files
+or the rejection record — forces a commit, so a forecast-log append is
+never dropped. After 24 h a volatile-only change is committed anyway, so
+the 14-day stale banner can never fire falsely. This cuts bot commits
+(and Vercel Hobby daily deploy count) and non-fast-forward rejections.
+The deploy hook runs only when `committed == 'true'`.
+
+**Push retry (D9).** The commit step retries `git pull --rebase origin
+master && git push origin HEAD:master` up to 3 times; a failed attempt
+runs `git rebase --abort`, sleeps `attempt * 10` seconds, and tries
+again; after 3 failures it logs `::error::push failed after 3 attempts`
+and exits 1 (notify-failure stage `commit`). A rebase conflict can only
+happen when a human commit touched a bot-owned file, e.g. a task
+regenerating `predictions.json`: resolve by rebasing and taking the
+newer regenerated file, then `git add` it, `git rebase --continue`, and
+push.
+
+**GitHub schedule delays.** Scheduled ticks can be heavily delayed or
+dropped (on 2026-12-21 the `41 7 * * *` daily ran at 17:12 UTC and a
+`17 */6` tick at 00:17 ran at 05:43). The gap-based gate degrades to "as
+often as ticks arrive"; there are no extra workflows or retries. If
+delays prove too large, point an external pinger at the
+`workflow_dispatch` API with `cadence=true`, e.g.
+`POST /repos/<owner>/<repo>/actions/workflows/refresh.yml/dispatches`
+with `{"ref":"master","inputs":{"cadence":"true"}}`; that needs a
+user-owned token with Actions write access and is **not set up** here.
+
+**Politeness and request volume.** Each refresh still obeys robots.txt,
+`POLITE_DELAY_SECONDS`, the 5xx block stop (exit 5) and the 6 h block
+backoff. Before the P42 fetch reduction a refresh fetched about 110
+pages (about 93 upcoming match pages); cadence runs are 8–12× today's
+volume without the amendment. The incremental mode described in
+**Fetch budget** below keeps typical Kickoff-day volume to roughly
+1.5–2× today's.
+
+**Cost note.** The repository is public, so standard-runner GitHub
+Actions minutes are free. Set `event_window.enabled: false` in
+`automation.json` to turn the cadence decisions off without editing the
+YAML.
 
 The steps and gates, in order:
 
-1. **previous** — `git show HEAD:data/v1/predictions.json` into a temp file
+1. **attempt** — records `started_at` (UTC, second precision) first for
+   the refresh-attempt stamp.
+2. **previous** — `git show HEAD:data/v1/predictions.json` into a temp file
    *before* the pipeline overwrites it (failure tolerated: an empty file means
    "no previous").
-2. **world cache** — restores `cache/vlr_cache_world.sqlite3` under
+3. **world cache** — restores `cache/vlr_cache_world.sqlite3` under
    `vlr-world-cache-${run_id}` (`restore-keys: vlr-world-cache-`). On a
    true miss (`cache-matched-key == ''`) it restores the v1 cache read-only
    and seeds the world cache from it; the copy refuses to overwrite an
    existing world cache. `world-cache-before` records the cache's sha256
    (or empty) before the pipeline and `world-cache-after` records it after
    (`if: always()`).
-3. **pipeline** — `scripts/pipeline.sh daily --all-region --version world
+4. **pipeline** — `scripts/pipeline.sh daily --all-region --version world
    --site-version v1` (or `scripts/pipeline.sh refresh --all-region
-   --version world --site-version v1` for other triggers; `--force-promote`
+   --version world --site-version v1` for other triggers, adding
+   `--incremental` on the `event-window` trigger; `--force-promote`
    is added when the dispatch input is true); the driver's exit code is
    captured as `outputs.rc` and propagated. The pipeline's
    `check_map_pool_drift` appends `drift_count=N` to the step's
    `GITHUB_OUTPUT` when that variable is set.
-4. **cache-save** — saves the world cache (`if: always()`) only when the
+5. **cache-save** — saves the world cache (`if: always()`) only when the
    file exists and its sha256 differs from `world-cache-before` (so an
    unchanged cache is not re-saved).
-5. **tracked-guard** — the refresh chain must not modify any tracked path
+6. **tracked-guard** — the refresh chain must not modify any tracked path
    other than `data/v1/predictions.json`,
-   `data/v1/forecast_log.jsonl`, `tracked_events.json`, and the eight world
-   files `data/world/{ordinal_logit_model.json,
-   temperature_scaling_model.json,model_form.json,
-   conditional_logit_ban_model.json,conditional_logit_pick_model.json,
-   model_provenance.json,training_set.json,promotion_rejected.json}`. v1
-   model files are no longer allowed to change.
-6. **delta** — `python -m drivers.check_artifact_delta --version v1
+   `data/v1/forecast_log.jsonl`, `data/v1/tbd_fixtures.json`,
+   `data/v1/team_branding.json`, `web/public/logos/<id>.png`,
+   `tracked_events.json`, and the eight world files
+   `data/world/{ordinal_logit_model.json,temperature_scaling_model.json,
+   model_form.json,conditional_logit_ban_model.json,
+   conditional_logit_pick_model.json,model_provenance.json,
+   training_set.json,promotion_rejected.json}`. v1 model files are no
+   longer allowed to change.
+7. **delta** — `python -m drivers.check_artifact_delta --version v1
    --provenance-version world --tracked-events tracked_events.json
    --registry-version site …` classifies the old→new site change (rules
    below, with `compare_common_events` on) and fails the job on `FAIL`.
-7. **build-gate** — `npm ci && npm run build:live` in `web/` (a hard gate;
+8. **build-gate** — `npm ci && npm run build:live` in `web/` (a hard gate;
    `build:live` sets `PRESENTATION_ARTIFACT_PATH=../data/v1/predictions.json`
    in the npm script), so the static export validates the fresh artifact with
    the exact command Vercel runs (see §14.9).
-8. **commit** — stage the site files (`data/v1/predictions.json` and, when
-   present, `data/v1/forecast_log.jsonl`), `tracked_events.json` and the
-   seven world model files (each when present), and stage an add/modify or
-   a deletion of `data/world/promotion_rejected.json`. It commits as
-   `retrain: models <trained_at> + predictions <generated_at> (<status>)` when
-   `model_provenance.json` is staged, as
-   `retrain-rejected: predictions <generated_at> (<status>)` when an
-   added/modified `promotion_rejected.json` is staged, otherwise
-   `refresh: predictions <generated_at> (<status>)`. It then runs
-   `git pull --rebase origin master` (only the bot writes these files, so a
-   rebase cannot conflict — it just absorbs commits that landed during the
-   multi-minute run), then push to `master`.
-9. **notify** — on failure (or a zero-fixture `ALERT`), file a GitHub issue via
-   `gh`; a pipeline exit `4` is labelled as a convergence-only rejection
-   (previous models kept). A green run that staged a rejection record also
-   files/updates a `promotion-rejected` issue with the reasons and a
-   `force_promote=true` override hint. A nonzero `drift_count` also
-   files/updates a `map-pool-drift` issue saying `<N> completed match(es)
-   after <ignore_through> used a map pool that differs from config.json's
-   era; add or adjust the era in config.json`.
+9. **artifact-noop** — `drivers/check_artifact_noop.py --previous
+   $RUNNER_TEMP/previous.json --current data/v1/predictions.json` writes
+   `commit=true|false` and a reason for the commit step (above).
+10. **commit** — stage the site files (`data/v1/predictions.json` and, when
+    present, `data/v1/forecast_log.jsonl`, `data/v1/tbd_fixtures.json`,
+    `data/v1/team_branding.json`), `web/public/logos/*.png`,
+    `tracked_events.json` and the seven world model files (each when
+    present), and stage an add/modify or a deletion of
+    `data/world/promotion_rejected.json`. It writes `committed=false` on
+    the no-staged-changes and volatile-only skip paths and
+    `committed=true` after a successful push. It commits as
+    `retrain: models <trained_at> + predictions <generated_at> (<status>)`
+    when `model_provenance.json` is staged, as
+    `retrain-rejected: predictions <generated_at> (<status>)` when an
+    added/modified `promotion_rejected.json` is staged, otherwise
+    `refresh: predictions <generated_at> (<status>)`, then pushes with
+    the 3-attempt rebase retry.
+11. **refresh-stamp / refresh-stamp-save** — write
+    `.refresh-stamp/last_attempt.json` (`if: always()` when an attempt
+    start exists, `continue-on-error`) and save it to the Actions cache
+    under `refresh-stamp-${run_id}-${run_attempt}`.
+12. **deploy-hook** — only when `steps.commit.outputs.committed ==
+    'true'`; posts the optional Vercel Deploy Hook URL (never echoed).
+13. **notify** — on failure (or a zero-fixture `ALERT`), file a GitHub issue via
+    `gh`; a pipeline exit `4` is labelled as a convergence-only rejection
+    (previous models kept). A green run that staged a rejection record also
+    files/updates a `promotion-rejected` issue with the reasons and a
+    `force_promote=true` override hint. A nonzero `drift_count` also
+    files/updates a `map-pool-drift` issue saying `<N> completed match(es)
+    after <ignore_through> used a map pool that differs from config.json's
+    era; add or adjust the era in config.json`.
 
 **Delta rules (D6), evaluated top to bottom, first match wins.**
 
@@ -2638,7 +2745,14 @@ never perturbs `utils.config` or anything hashed off it):
   "event_window": {
     "enabled": true,
     "cron_interval_hours": 6,
-    "lead_hours": 6
+    "lead_hours": 6,
+    "active_lead_hours": 2,
+    "active_tail_hours": 8,
+    "active_min_gap_minutes": 45,
+    "tbd_horizon_hours": 12,
+    "tbd_min_gap_minutes": 20,
+    "failure_backoff_minutes": 60,
+    "blocked_backoff_hours": 6
   },
   "map_pool_drift": {
     "ignore_through": "2026-08-23"
@@ -2647,8 +2761,17 @@ never perturbs `utils.config` or anything hashed off it):
 ```
 
 `event_window.enabled` must be a bool; `cron_interval_hours` an int in
-`{1,2,3,4,6,8,12}` (so it divides 24); `lead_hours` an int in `[0, 48]`;
-`compare_common_events` must be a bool (default false). The
+`{1,2,3,4,6,8,12}` (so it divides 24; it now names only the legacy
+lead-window width, not the cron period); `lead_hours` an int in `[0, 48]`.
+The P42 keys are ints (bools rejected), missing keys take their defaults,
+unknown keys are rejected, and
+`tbd_min_gap_minutes <= active_min_gap_minutes`:
+`active_lead_hours` in `[0, 24]` (default 2), `active_tail_hours` in
+`[1, 24]` (8), `active_min_gap_minutes` in `[1, 180]` (45),
+`tbd_horizon_hours` in `[1, 24]` (12), `tbd_min_gap_minutes` in
+`[1, 60]` (20), `failure_backoff_minutes` in `[0, 720]` (60) and
+`blocked_backoff_hours` in `[0, 48]` (6). `compare_common_events` must
+be a bool (default false). The
 `map_pool_drift.ignore_through` date marks drifting matches on or before it
 as known: `check_map_pool_drift --automation PATH` counts them separately
 (`K known through DATE ignored`), excludes them from WARNING logs and from
