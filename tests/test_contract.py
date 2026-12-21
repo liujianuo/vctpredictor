@@ -13,7 +13,7 @@ import copy
 import pytest
 from jsonschema.exceptions import ValidationError
 
-from presentation import contract
+from presentation import contract, levels
 
 
 def _per_map(map_name="Ascent", with_intervals=False):
@@ -263,6 +263,8 @@ def _fixture(
         "coverage_mass": coverage_mass,
         "map_leverage": list(map_leverage),
         "narrative": narrative,
+        "data_backing": None,
+        "veto_impact": "high",
     }
 
 
@@ -382,6 +384,8 @@ def _completed_forecast():
         "coverage_mass": 0.0,
         "map_leverage": [],
         "narrative": "",
+        "data_backing": None,
+        "veto_impact": "high",
     }
 
 
@@ -525,7 +529,7 @@ def _minimal_artifact():
         Nothing.
     """
     return {
-        "contract_version": 2,
+        "contract_version": 7,
         "generated_at": "2026-08-28T12:00:00",
         "model_version": "abc1234",
         "dataset_version": "v1",
@@ -556,6 +560,7 @@ def _minimal_artifact():
             "mode": "window",
             "match_ids": ["1"],
         },
+        "display_levels": levels.display_levels(),
     }
 
 
@@ -574,7 +579,7 @@ def _maximal_artifact():
         Nothing.
     """
     return {
-        "contract_version": 2,
+        "contract_version": 7,
         "generated_at": "2026-08-28T12:00:00",
         "model_version": "abc1234",
         "dataset_version": "v1",
@@ -629,6 +634,7 @@ def _maximal_artifact():
             "mode": "window",
             "match_ids": ["1", "2"],
         },
+        "display_levels": levels.display_levels(),
     }
 
 
@@ -1608,4 +1614,244 @@ def test_v6_home_mode_empty_requires_empty_ids():
     artifact["home"]["mode"] = "empty"
     artifact["home"]["match_ids"] = ["1"]
     with pytest.raises(ValidationError, match="empty match_ids"):
+        contract.validate_artifact(artifact)
+
+
+def _data_backing(level="solid", matches_a=25, maps_a=30,
+                  matches_b=25, maps_b=35):
+    """Build a valid ``DataBacking`` dict for contract tests.
+
+    Args:
+        level: The claimed backing level.
+        matches_a: Team A's completed match count.
+        maps_a: Team A's completed map count.
+        matches_b: Team B's completed match count.
+        maps_b: Team B's completed map count.
+
+    Returns:
+        A ``DataBacking`` dict whose cold-start flags derive from the
+        map counts.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "level": level,
+        "team_a": {
+            "matches": matches_a,
+            "maps": maps_a,
+            "cold_start": maps_a == 0,
+        },
+        "team_b": {
+            "matches": matches_b,
+            "maps": maps_b,
+            "cold_start": maps_b == 0,
+        },
+        "cold_start": maps_a == 0 or maps_b == 0,
+    }
+
+
+def test_v7_validates_with_non_null_and_null_data_backing():
+    # A v7 artifact validates with a non-null data_backing on a fixture
+    # and a forecast and null data_backing on the other records.
+    artifact = _maximal_artifact()
+    backing = _data_backing("solid", 25, 30, 30, 40)
+    artifact["fixtures"][0]["data_backing"] = copy.deepcopy(backing)
+    artifact["results"][0]["forecast"]["data_backing"] = copy.deepcopy(
+        backing
+    )
+    assert contract.validate_artifact(artifact) is None
+    assert artifact["fixtures"][1]["data_backing"] is None
+    assert contract.validate_artifact(_minimal_artifact()) is None
+
+
+@pytest.mark.parametrize("missing", ["display_levels"])
+def test_v7_missing_display_levels_rejected(missing):
+    # display_levels is a required top-level v7 key.
+    artifact = _minimal_artifact()
+    del artifact[missing]
+    with pytest.raises(
+        ValidationError, match="'display_levels' is a required property"
+    ):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize("field", ["data_backing", "veto_impact"])
+def test_v7_fixture_new_fields_required(field):
+    # Fixture requires both new v7 keys.
+    artifact = _minimal_artifact()
+    del artifact["fixtures"][0][field]
+    with pytest.raises(
+        ValidationError, match=f"'{field}' is a required property"
+    ):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize("field", ["data_backing", "veto_impact"])
+def test_v7_forecast_new_fields_required(field):
+    # Forecast requires both new v7 keys.
+    artifact = _maximal_artifact()
+    del artifact["results"][0]["forecast"][field]
+    with pytest.raises(
+        ValidationError, match=f"'{field}' is a required property"
+    ):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize("location", ["fixture", "forecast"])
+def test_v7_bad_veto_impact_enum_rejected(location):
+    # veto_impact is a closed enum on fixtures and forecasts.
+    artifact = _maximal_artifact()
+    if location == "fixture":
+        artifact["fixtures"][0]["veto_impact"] = "extreme"
+    else:
+        artifact["results"][0]["forecast"]["veto_impact"] = "extreme"
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize("location", ["fixture", "forecast"])
+def test_v7_bad_data_backing_level_enum_rejected(location):
+    # data_backing.level is a closed enum on fixtures and forecasts.
+    artifact = _maximal_artifact()
+    backing = _data_backing("solid", 25, 30, 30, 40)
+    backing["level"] = "excellent"
+    if location == "fixture":
+        artifact["fixtures"][0]["data_backing"] = backing
+    else:
+        artifact["results"][0]["forecast"]["data_backing"] = backing
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize(
+    ("target", "path", "key"),
+    [
+        ("data_backing", (), "extra"),
+        ("team_a", ("team_a",), "extra"),
+        ("display_levels", (), "extra"),
+        ("data_backing_thresholds", ("data_backing",), "extra"),
+        ("veto_impact_thresholds", ("veto_impact",), "extra"),
+    ],
+)
+def test_v7_closed_objects_reject_extra_keys(target, path, key):
+    # DataBacking, DataBackingSide and DisplayLevels (and its two inner
+    # objects) all close additionalProperties.
+    artifact = _maximal_artifact()
+    if target == "data_backing":
+        artifact["fixtures"][0]["data_backing"] = _data_backing()
+        node = artifact["fixtures"][0]["data_backing"]
+    elif target == "team_a":
+        artifact["fixtures"][0]["data_backing"] = _data_backing()
+        node = artifact["fixtures"][0]["data_backing"]["team_a"]
+    else:
+        node = artifact["display_levels"]
+        for step in path:
+            node = node[step]
+    node[key] = "nope"
+    with pytest.raises(ValidationError, match="Additional properties"):
+        contract.validate_artifact(artifact)
+
+
+@pytest.mark.parametrize(
+    ("matches_a", "maps_a"),
+    [(-1, 0), (1, -1)],
+)
+def test_v7_negative_counts_rejected(matches_a, maps_a):
+    # DataBackingSide counts are non-negative integers.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["data_backing"] = _data_backing(
+        "no_history", matches_a, maps_a, 0, 0
+    )
+    artifact["fixtures"][0]["veto_impact"] = "high"
+    with pytest.raises(ValidationError):
+        contract.validate_artifact(artifact)
+
+
+def test_v7_thresholds_out_of_order_rejected():
+    # D8 rule 1: moderate_from must be less than high_from.
+    artifact = _minimal_artifact()
+    artifact["display_levels"]["veto_impact"]["moderate_from"] = 0.5
+    artifact["display_levels"]["veto_impact"]["high_from"] = 0.4
+    with pytest.raises(ValidationError, match="moderate_from"):
+        contract.validate_artifact(artifact)
+
+
+def test_v7_fixture_veto_impact_inconsistent_rejected():
+    # D8 rule 2: a fixture's veto_impact must match its mean_band_width.
+    artifact = _minimal_artifact()
+    artifact["fixtures"][0]["overall"]["veto_sensitivity"][
+        "mean_band_width"
+    ] = 0.01
+    artifact["fixtures"][0]["veto_impact"] = "high"
+    with pytest.raises(
+        ValidationError, match="veto_impact is 'high'"
+    ):
+        contract.validate_artifact(artifact)
+
+
+def test_v7_forecast_veto_impact_inconsistent_rejected():
+    # D8 rule 2: a forecast's veto_impact must match its mean_band_width.
+    artifact = _maximal_artifact()
+    forecast = artifact["results"][0]["forecast"]
+    forecast["overall"]["veto_sensitivity"]["mean_band_width"] = 0.01
+    forecast["veto_impact"] = "high"
+    with pytest.raises(
+        ValidationError, match="forecast: veto_impact"
+    ):
+        contract.validate_artifact(artifact)
+
+
+def test_v7_veto_impact_boundary_is_moderate():
+    # D8 boundary: mean_band_width equal to moderate_from is moderate.
+    artifact = _minimal_artifact()
+    threshold = artifact["display_levels"]["veto_impact"][
+        "moderate_from"
+    ]
+    artifact["fixtures"][0]["overall"]["veto_sensitivity"][
+        "mean_band_width"
+    ] = threshold
+    artifact["fixtures"][0]["veto_impact"] = "moderate"
+    assert contract.validate_artifact(artifact) is None
+
+
+def test_v7_side_cold_start_wrong_rejected():
+    # D8 rule 3: each side's cold_start equals maps == 0.
+    artifact = _minimal_artifact()
+    backing = _data_backing("limited", 5, 10, 5, 10)
+    backing["team_a"]["cold_start"] = True
+    artifact["fixtures"][0]["data_backing"] = backing
+    with pytest.raises(ValidationError, match="cold_start"):
+        contract.validate_artifact(artifact)
+
+
+def test_v7_matches_zero_with_maps_rejected():
+    # D8 rule 3: maps must be 0 whenever matches is 0.
+    artifact = _minimal_artifact()
+    backing = _data_backing("limited", 5, 10, 0, 4)
+    artifact["fixtures"][0]["data_backing"] = backing
+    with pytest.raises(ValidationError, match="matches 0"):
+        contract.validate_artifact(artifact)
+
+
+def test_v7_top_level_cold_start_wrong_rejected():
+    # D8 rule 3: top-level cold_start is the OR of both sides.
+    artifact = _minimal_artifact()
+    backing = _data_backing("no_history", 4, 0, 5, 10)
+    backing["cold_start"] = False
+    artifact["fixtures"][0]["data_backing"] = backing
+    with pytest.raises(ValidationError, match="OR of the sides"):
+        contract.validate_artifact(artifact)
+
+
+def test_v7_backing_level_inconsistent_rejected():
+    # D8 rule 3: level must match the classifier under the shipped
+    # limited_below_maps threshold.
+    artifact = _minimal_artifact()
+    limit = artifact["display_levels"]["data_backing"][
+        "limited_below_maps"
+    ]
+    backing = _data_backing("solid", 5, limit - 1, 30, 50)
+    artifact["fixtures"][0]["data_backing"] = backing
+    with pytest.raises(ValidationError, match="data_backing.level"):
         contract.validate_artifact(artifact)

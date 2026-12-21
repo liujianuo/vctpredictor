@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Presentation artifact wire contract",
-  "description": "The wire data contract for a generated presentation artifact (presentation_layer.md \u00a76), complete on day one per decision D: narrative and metrics are typed here and stubbed by the export driver (P5), not added at P20/P21a. Versioned by the required top-level contract_version (6; the unversioned original artifact counts as version 1, v3 adds the per-map probabilities/p_a_wins_map/n_games_backing fields plus predicted_score_index, v4 adds veto_aligned_actions/veto_step_swapped, v5 adds Team.tag/Team.logo/Team.color, and v6 adds events, home, Fixture.event_id/event_key/in_home_window and CompletedFixture.event_id/event_key) and carrying both the upcoming fixtures array and the completed-match results array (P33). Contract rules encoded mechanically: floats are always JSON numbers, never formatted strings; null means \"not computed\", never zero; structurally-constant fields are omitted, never shipped null (RankedVeto declares neither veto_sensitivity nor top_vetos and closes additionalProperties so a reshaping bug that re-includes either fails validation).",
+  "description": "The wire data contract for a generated presentation artifact (presentation_layer.md \u00a76), complete on day one per decision D: narrative and metrics are typed here and stubbed by the export driver (P5), not added at P20/P21a. Versioned by the required top-level contract_version (7; the unversioned original artifact counts as version 1, v3 adds the per-map probabilities/p_a_wins_map/n_games_backing fields plus predicted_score_index, v4 adds veto_aligned_actions/veto_step_swapped, v5 adds Team.tag/Team.logo/Team.color, v6 adds events, home, Fixture.event_id/event_key/in_home_window and CompletedFixture.event_id/event_key, and v7 adds display_levels, Fixture.data_backing/veto_impact and Forecast.data_backing/veto_impact) and carrying both the upcoming fixtures array and the completed-match results array (P33). Contract rules encoded mechanically: floats are always JSON numbers, never formatted strings; null means \"not computed\", never zero; structurally-constant fields are omitted, never shipped null (RankedVeto declares neither veto_sensitivity nor top_vetos and closes additionalProperties so a reshaping bug that re-includes either fails validation).",
   "$ref": "#/definitions/Artifact",
   "definitions": {
     "Artifact": {
@@ -18,14 +18,15 @@
         "results",
         "metrics",
         "events",
-        "home"
+        "home",
+        "display_levels"
       ],
       "additionalProperties": false,
       "properties": {
         "contract_version": {
           "type": "integer",
           "minimum": 1,
-          "description": "Wire contract version (6 for this schema; the unversioned original artifact counts as version 1)."
+          "description": "Wire contract version (7 for this schema; the unversioned original artifact counts as version 1)."
         },
         "generated_at": {
           "type": "string",
@@ -72,6 +73,9 @@
         },
         "home": {
           "$ref": "#/definitions/HomeWindow"
+        },
+        "display_levels": {
+          "$ref": "#/definitions/DisplayLevels"
         }
       }
     },
@@ -126,7 +130,9 @@
         "narrative",
         "event_id",
         "event_key",
-        "in_home_window"
+        "in_home_window",
+        "data_backing",
+        "veto_impact"
       ],
       "additionalProperties": false,
       "allOf": [
@@ -335,6 +341,131 @@
           "type": "string",
           "const": "upcoming",
           "description": "Record discriminator: every record in fixtures is an upcoming fixture (completed matches live in the top-level results array)."
+        },
+        "data_backing": {
+          "description": "Display-only data-backing level and counts computed in Python as of generated_at (P43, contract v7), or null when not computed (never zero history).",
+          "oneOf": [
+            {
+              "$ref": "#/definitions/DataBacking"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "veto_impact": {
+          "type": "string",
+          "enum": [
+            "low",
+            "moderate",
+            "high"
+          ],
+          "description": "Veto-impact level computed in Python from overall.veto_sensitivity.mean_band_width against display_levels.veto_impact (P44, contract v7); the frontend never thresholds."
+        }
+      }
+    },
+    "DataBackingSide": {
+      "type": "object",
+      "description": "One team's prior-completion counts strictly before the record's cutoff (completed matches and finished maps), plus whether the side is a cold start (zero completed maps, even if it has matches).",
+      "required": [
+        "matches",
+        "maps",
+        "cold_start"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "matches": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Completed matches strictly before the cutoff."
+        },
+        "maps": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Finished maps (winner non-null) strictly before the cutoff."
+        },
+        "cold_start": {
+          "type": "boolean",
+          "description": "True iff maps == 0 (cold-start means zero prior completed maps, even if matches > 0)."
+        }
+      }
+    },
+    "DataBacking": {
+      "type": "object",
+      "description": "Display-only data-backing level and inputs (P43, contract v7) computed in Python. The weaker side decides: no_history when min(maps_a, maps_b) == 0, limited when that minimum is below display_levels.data_backing.limited_below_maps, solid otherwise. Carries counts and a level only, never a timestamp.",
+      "required": [
+        "level",
+        "team_a",
+        "team_b",
+        "cold_start"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "solid",
+            "limited",
+            "no_history"
+          ],
+          "description": "Data-backing level from the weaker side's prior completed map count."
+        },
+        "team_a": {
+          "$ref": "#/definitions/DataBackingSide"
+        },
+        "team_b": {
+          "$ref": "#/definitions/DataBackingSide"
+        },
+        "cold_start": {
+          "type": "boolean",
+          "description": "True iff either team has zero prior completed maps."
+        }
+      }
+    },
+    "DisplayLevels": {
+      "type": "object",
+      "description": "The thresholds Python uses to compute veto_impact and data_backing (contract v7), shipped so the artifact describes itself and validate_artifact can check every level against its inputs. The frontend never thresholds.",
+      "required": [
+        "data_backing",
+        "veto_impact"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "data_backing": {
+          "type": "object",
+          "description": "Data-backing thresholds: limited_below_maps is the exclusive upper bound for the limited level (no_history is always min maps == 0). Derived as the median prior-map count per team appearance in the live dataset, rounded down to a multiple of 5.",
+          "required": [
+            "limited_below_maps"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "limited_below_maps": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Exclusive upper bound for limited: min(maps_a, maps_b) below it is limited."
+            }
+          }
+        },
+        "veto_impact": {
+          "type": "object",
+          "description": "Veto-impact thresholds: low when mean_band_width < moderate_from, moderate when moderate_from <= mean_band_width < high_from, high when mean_band_width >= high_from. Derived as the 0.005-rounded tertiles of the pooled real mean_band_width over live fixtures and results forecasts.",
+          "required": [
+            "moderate_from",
+            "high_from"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "moderate_from": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Inclusive lower bound for moderate."
+            },
+            "high_from": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Inclusive lower bound for high; must exceed moderate_from."
+            }
+          }
         }
       }
     },
@@ -1423,7 +1554,9 @@
         "top_vetos",
         "coverage_mass",
         "map_leverage",
-        "narrative"
+        "narrative",
+        "data_backing",
+        "veto_impact"
       ],
       "additionalProperties": false,
       "properties": {
@@ -1471,6 +1604,26 @@
         },
         "narrative": {
           "type": "string"
+        },
+        "data_backing": {
+          "description": "Display-only data-backing level and counts computed in Python as of cutoff (P43, contract v7), or null when not computed.",
+          "oneOf": [
+            {
+              "$ref": "#/definitions/DataBacking"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "veto_impact": {
+          "type": "string",
+          "enum": [
+            "low",
+            "moderate",
+            "high"
+          ],
+          "description": "Veto-impact level computed in Python from overall.veto_sensitivity.mean_band_width against display_levels.veto_impact (P44, contract v7); the frontend never thresholds."
         }
       }
     },

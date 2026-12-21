@@ -43,13 +43,15 @@ kept in lockstep with the Python side by a drift-guard test
   :func:`validate_completed_fixture` in Python, because draft-07 JSON
   Schema cannot express cross-field length parity;
 - the artifact is versioned by the required top-level
-  ``contract_version`` (:data:`CONTRACT_VERSION` = 6; the unversioned
+  ``contract_version`` (:data:`CONTRACT_VERSION` = 7; the unversioned
   original artifact counts as version 1; v4 adds
   ``veto_aligned_actions`` / ``veto_step_swapped``, v5 adds
-  ``Team.tag`` / ``Team.logo`` / ``Team.color``, and v6 adds
+  ``Team.tag`` / ``Team.logo`` / ``Team.color``, v6 adds
   ``events``, ``home``, ``Fixture.event_id`` / ``event_key`` /
   ``in_home_window`` and ``CompletedFixture.event_id`` /
-  ``event_key``), carries upcoming fixtures
+  ``event_key``, and v7 adds ``display_levels``,
+  ``Fixture.data_backing`` / ``veto_impact`` and
+  ``Forecast.data_backing`` / ``veto_impact``), carries upcoming fixtures
   (each tagged ``status: "upcoming"``) and completed results (each
   tagged ``status: "completed"``), and no ``match_id`` may appear more
   than once across both arrays — enforced in Python by
@@ -66,7 +68,15 @@ kept in lockstep with the Python side by a drift-guard test
   whose ``event_id`` matches the record's, each event's counts and D4
   status invariants match its records, and ``home`` describes a
   consistent selection over the fixtures — enforced in Python by
-  :func:`validate_artifact`.
+  :func:`validate_artifact`;
+- every ``veto_impact`` equals
+  :func:`presentation.levels.veto_impact_level` on its record's
+  ``mean_band_width`` using the shipped ``display_levels`` thresholds,
+  every non-null ``data_backing`` is internally consistent with its
+  side counts and equals
+  :func:`presentation.levels.data_backing_level` under the shipped
+  ``limited_below_maps``, and the shipped thresholds are ordered —
+  enforced in Python by :func:`validate_artifact`.
 
 Module placement (per the Conventions ruling in
 ``presentation_roadmap.md``): ``presentation/`` is a new top-level DAG
@@ -75,7 +85,9 @@ wire shape, which is deliberately decoupled from
 ``drivers/predict.py``'s object-shaped dataclasses — see
 ``presentation_roadmap.md`` P1's "TypedDict vs dataclass" note), and
 nothing from ``features/`` or ``models/``; it depends only on the
-standard library and ``jsonschema``. Later milestones (P2/P3) are the
+standard library, ``jsonschema`` and the stdlib-only sibling
+:mod:`presentation.levels` (which imports nothing from
+``presentation``, so there is no cycle). Later milestones (P2/P3) are the
 ones that import the permitted ``drivers.predict`` surface
 (``PredictionResult``, ``PerMapPrediction``, ``SeriesPrediction``,
 ``VetoSensitivity``, ``RankedVetoPrediction``, ``Predictor``,
@@ -95,13 +107,15 @@ from typing import Literal, TypedDict
 import jsonschema
 from jsonschema.exceptions import ValidationError
 
+from presentation import levels
+
 # The checked-in schema, colocated with this module and resolved
 # relative to __file__ so loading never depends on the process CWD.
 _SCHEMA_PATH = Path(__file__).with_name("contract.schema.json")
 
 # The current wire contract version (P33/D2). The unversioned original
 # artifact counts as version 1; build_artifact always writes this.
-CONTRACT_VERSION = 6
+CONTRACT_VERSION = 7
 
 
 class Knobs(TypedDict):
@@ -344,6 +358,79 @@ class RankedVeto(TypedDict):
     favorite_flips: bool
 
 
+class DataBackingSide(TypedDict):
+    """One team's prior-completion counts and cold-start flag (v7).
+
+    Attributes:
+        matches: Completed matches strictly before the record's
+            cutoff.
+        maps: Finished maps (non-null winner) strictly before the
+            record's cutoff.
+        cold_start: True iff ``maps == 0`` (zero completed maps, even
+            when the team has completed matches).
+    """
+
+    matches: int
+    maps: int
+    cold_start: bool
+
+
+class DataBacking(TypedDict):
+    """Display-only data-backing level and inputs (contract v7, P43).
+
+    Computed in Python from the identity-keyed dataset tables as of the
+    record's cutoff; carries counts and a level only, never a
+    timestamp.
+
+    Attributes:
+        level: One of ``"solid"``, ``"limited"`` or ``"no_history"``
+            from the weaker side's completed-map count.
+        team_a: Team A's counts and cold-start flag.
+        team_b: Team B's counts and cold-start flag.
+        cold_start: True iff either team is a cold start.
+    """
+
+    level: Literal["solid", "limited", "no_history"]
+    team_a: DataBackingSide
+    team_b: DataBackingSide
+    cold_start: bool
+
+
+class DataBackingThresholds(TypedDict):
+    """The data-backing thresholds shipped in ``display_levels`` (v7).
+
+    Attributes:
+        limited_below_maps: The exclusive upper bound for the
+            ``"limited"`` level.
+    """
+
+    limited_below_maps: int
+
+
+class VetoImpactThresholds(TypedDict):
+    """The veto-impact thresholds shipped in ``display_levels`` (v7).
+
+    Attributes:
+        moderate_from: The inclusive lower bound for ``"moderate"``.
+        high_from: The inclusive lower bound for ``"high"``.
+    """
+
+    moderate_from: float
+    high_from: float
+
+
+class DisplayLevels(TypedDict):
+    """Thresholds both display levels use, shipped by the artifact (v7).
+
+    Attributes:
+        data_backing: Data-backing thresholds.
+        veto_impact: Veto-impact thresholds.
+    """
+
+    data_backing: DataBackingThresholds
+    veto_impact: VetoImpactThresholds
+
+
 class Fixture(TypedDict):
     """One upcoming fixture's self-contained prediction record (§6).
 
@@ -379,6 +466,12 @@ class Fixture(TypedDict):
         narrative: The deterministic template narrative (§10), filled
             by the P20 generator (``presentation/narrative.py``); never
             null.
+        data_backing: Display-only data-backing level and counts as of
+            ``generated_at``, or ``None`` when not computed (never zero
+            history).
+        veto_impact: Display-only veto-impact level computed in Python
+            from ``overall.veto_sensitivity.mean_band_width`` against
+            ``display_levels.veto_impact``.
     """
 
     match_id: str
@@ -400,6 +493,8 @@ class Fixture(TypedDict):
     coverage_mass: float
     map_leverage: list[MapLeverage]
     narrative: str
+    data_backing: DataBacking | None
+    veto_impact: Literal["low", "moderate", "high"]
 
 
 class ResultVetoAction(TypedDict):
@@ -502,6 +597,11 @@ class Forecast(TypedDict):
         coverage_mass: Copied from the frozen fixture.
         map_leverage: Copied from the frozen fixture.
         narrative: Copied from the frozen fixture.
+        data_backing: Display-only data-backing level and counts as of
+            ``cutoff``, or ``None`` when not computed.
+        veto_impact: Display-only veto-impact level computed in Python
+            from ``overall.veto_sensitivity.mean_band_width`` against
+            ``display_levels.veto_impact``.
     """
 
     forecast_kind: Literal["live", "retrospective"]
@@ -515,6 +615,8 @@ class Forecast(TypedDict):
     coverage_mass: float
     map_leverage: list[MapLeverage]
     narrative: str
+    data_backing: DataBacking | None
+    veto_impact: Literal["low", "moderate", "high"]
 
 
 class MapComparison(TypedDict):
@@ -749,7 +851,7 @@ class Artifact(TypedDict):
 
     Attributes:
         contract_version: The wire contract version
-            (:data:`CONTRACT_VERSION` = 6; the unversioned original
+            (:data:`CONTRACT_VERSION` = 7; the unversioned original
             artifact counts as version 1).
         generated_at: ISO-8601 export run time (equal to the as-of
             date used for every prediction in the artifact).
@@ -767,6 +869,8 @@ class Artifact(TypedDict):
         events: One summary per event with at least one fixture or
             result in this artifact, in display order (v6).
         home: Which fixtures the Home page lists (v6).
+        display_levels: The thresholds both display levels use (v7), so
+            the artifact describes itself.
     """
 
     contract_version: int
@@ -780,6 +884,7 @@ class Artifact(TypedDict):
     metrics: MetricsSummary
     events: list[EventSummary]
     home: HomeWindow
+    display_levels: DisplayLevels
 
 
 # Maps each wire TypedDict to its JSON-Schema definition name so the
@@ -808,6 +913,9 @@ WIRE_TYPE_DEFINITIONS: dict[type, str] = {
     MapComparison: "MapComparison",
     EventSummary: "EventSummary",
     HomeWindow: "HomeWindow",
+    DataBackingSide: "DataBackingSide",
+    DataBacking: "DataBacking",
+    DisplayLevels: "DisplayLevels",
 }
 
 
@@ -1306,6 +1414,154 @@ def _check_event_index(artifact: dict) -> None:
         )
 
 
+def _check_data_backing(
+    backing: dict,
+    *,
+    location: str,
+    limited_below: int,
+) -> None:
+    """Check one non-null ``DataBacking`` block against its inputs.
+
+    Applies the D8 rules for one fixture or forecast ``data_backing``:
+    each side's ``cold_start`` equals ``maps == 0``; ``maps`` is zero
+    whenever ``matches`` is zero; the top-level ``cold_start`` is the
+    OR of both sides; and ``level`` equals
+    :func:`presentation.levels.data_backing_level` over the two map
+    counts and the artifact's shipped ``limited_below`` threshold.
+
+    Args:
+        backing: The non-null ``DataBacking`` dict to check.
+        location: A human-readable record label for error messages.
+        limited_below: The ``display_levels.data_backing``
+            ``limited_below_maps`` threshold.
+
+    Returns:
+        None when the block is consistent.
+
+    Raises:
+        jsonschema.exceptions.ValidationError: On the first violated
+            rule, with a message naming the record and the mismatch.
+    """
+    sides = {}
+    for side_name in ("team_a", "team_b"):
+        side = backing[side_name]
+        matches = side["matches"]
+        maps = side["maps"]
+        cold_start = side["cold_start"]
+        if cold_start != (maps == 0):
+            raise ValidationError(
+                f"{location}: {side_name}.cold_start is "
+                f"{cold_start!r} but maps is {maps!r}; cold_start "
+                "must equal (maps == 0)"
+            )
+        if matches == 0 and maps != 0:
+            raise ValidationError(
+                f"{location}: {side_name} has matches 0 but maps "
+                f"{maps!r}; maps must be 0 whenever matches is 0"
+            )
+        sides[side_name] = side
+    expected_cold = (
+        sides["team_a"]["cold_start"] or sides["team_b"]["cold_start"]
+    )
+    if backing["cold_start"] != expected_cold:
+        raise ValidationError(
+            f"{location}: cold_start is {backing['cold_start']!r} but "
+            f"the OR of the sides is {expected_cold!r}"
+        )
+    try:
+        expected_level = levels.data_backing_level(
+            sides["team_a"]["maps"],
+            sides["team_b"]["maps"],
+            limited_below=limited_below,
+        )
+    except ValueError as exc:
+        raise ValidationError(
+            f"{location}: data_backing inputs invalid: {exc}"
+        ) from exc
+    if backing["level"] != expected_level:
+        raise ValidationError(
+            f"{location}: data_backing.level is {backing['level']!r} "
+            f"but the side map counts imply {expected_level!r}"
+        )
+
+
+def _check_display_levels(artifact: dict) -> None:
+    """Enforce the D8 display-level consistency rules on an artifact.
+
+    Runs after schema validation: the shipped
+    ``display_levels.veto_impact`` thresholds must be ordered
+    (``moderate_from < high_from``); every fixture's and every non-null
+    result forecast's ``veto_impact`` must equal
+    :func:`presentation.levels.veto_impact_level` on its
+    ``overall.veto_sensitivity.mean_band_width`` with those thresholds;
+    and every non-null ``data_backing`` block (fixtures and forecasts)
+    must pass :func:`_check_data_backing`.
+
+    Args:
+        artifact: An artifact dict that has already passed schema
+            validation.
+
+    Returns:
+        None when every display level matches its inputs.
+
+    Raises:
+        jsonschema.exceptions.ValidationError: On the first violated
+            rule, with a clear message naming the record and the
+            mismatched values.
+    """
+    display = artifact["display_levels"]
+    moderate_from = display["veto_impact"]["moderate_from"]
+    high_from = display["veto_impact"]["high_from"]
+    limited_below = display["data_backing"]["limited_below_maps"]
+    if not moderate_from < high_from:
+        raise ValidationError(
+            "display_levels.veto_impact.moderate_from "
+            f"({moderate_from!r}) must be less than high_from "
+            f"({high_from!r})"
+        )
+    records = []
+    for fixture in artifact.get("fixtures", []):
+        records.append(
+            (f"fixture {fixture.get('match_id')!r}", fixture)
+        )
+    for result in artifact.get("results", []):
+        forecast = result.get("forecast")
+        if forecast is not None:
+            records.append(
+                (
+                    f"result {result.get('match_id')!r} forecast",
+                    forecast,
+                )
+            )
+    for location, container in records:
+        mean_width = container["overall"]["veto_sensitivity"][
+            "mean_band_width"
+        ]
+        try:
+            expected_impact = levels.veto_impact_level(
+                mean_width,
+                moderate_from=moderate_from,
+                high_from=high_from,
+            )
+        except ValueError as exc:
+            raise ValidationError(
+                f"{location}: invalid mean_band_width: {exc}"
+            ) from exc
+        if container["veto_impact"] != expected_impact:
+            raise ValidationError(
+                f"{location}: veto_impact is "
+                f"{container['veto_impact']!r} but mean_band_width "
+                f"{mean_width!r} implies {expected_impact!r}"
+            )
+        backing = container["data_backing"]
+        if backing is not None:
+            _check_data_backing(
+                backing,
+                location=location,
+                limited_below=limited_below,
+            )
+
+
 def validate_forecast(forecast: dict) -> None:
     """Validate one frozen Forecast wire block against the schema.
 
@@ -1378,10 +1634,14 @@ def validate_artifact(artifact: dict) -> None:
     fixtures and results (:func:`_check_scoreline_label_parity`),
     match-id uniqueness within and across both arrays
     (:func:`_check_unique_match_ids`), per-result consistency
-    (:func:`_check_completed_fixture_consistency`), and the event
-    index / home window rules (:func:`_check_event_index`). Validation is
-    **fail-fast**: the first violation raises immediately, and no
-    attempt is made to aggregate multiple violations into a report.
+    (:func:`_check_completed_fixture_consistency`), the event index /
+    home window rules (:func:`_check_event_index`), and the display-
+    level consistency rules (:func:`_check_display_levels`: ordered
+    thresholds, every ``veto_impact`` matching its ``mean_band_width``,
+    and every non-null ``data_backing`` matching its side counts and
+    the shipped ``limited_below_maps``). Validation is **fail-fast**:
+    the first violation raises immediately, and no attempt is made to
+    aggregate multiple violations into a report.
 
     Args:
         artifact: The candidate artifact dict to validate (the
@@ -1402,8 +1662,9 @@ def validate_artifact(artifact: dict) -> None:
             descriptive message with the failing path; also raised by
             :func:`_check_scoreline_label_parity`,
             :func:`_check_unique_match_ids`,
-            :func:`_check_completed_fixture_consistency` or
-            :func:`_check_event_index`.
+            :func:`_check_completed_fixture_consistency`,
+            :func:`_check_event_index` or
+            :func:`_check_display_levels`.
         jsonschema.exceptions.SchemaError: If the checked-in schema
             itself is malformed (jsonschema validates the schema on
             every call) — propagated unchanged from
@@ -1421,3 +1682,4 @@ def validate_artifact(artifact: dict) -> None:
     for record in artifact.get("results", []):
         _check_completed_fixture_consistency(record)
     _check_event_index(artifact)
+    _check_display_levels(artifact)
