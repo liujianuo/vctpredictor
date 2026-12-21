@@ -8,7 +8,6 @@ work. No live GitHub run is performed.
 """
 
 import json
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -136,12 +135,13 @@ def test_triggers():
 
 
 def test_both_cron_strings_present():
-    # The weekly cron, the six-hourly event-window cron and the daily
-    # cron are all there.
+    # The weekly cron, the 30-minute event-window cadence and the daily
+    # cron are all there; the old six-hourly cron is gone.
     text = _load()
     assert 'cron: "0 6 * * 1"' in text
-    assert 'cron: "17 */6 * * *"' in text
+    assert 'cron: "13,43 * * * *"' in text
     assert 'cron: "41 7 * * *"' in text
+    assert "17 */6" not in text
 
 
 def test_retrain_dispatch_input_is_boolean():
@@ -168,16 +168,19 @@ def test_force_promote_dispatch_input_is_boolean():
     assert "default: false" in following
 
 
-def test_cron_interval_matches_config():
-    # The */N minute field equals automation.json's cron_interval_hours.
+def test_cadence_gaps_tie_to_30_minute_ticks():
+    # The 30-minute tick gives every tick in TBD mode and every other
+    # tick in active mode: tbd gap < 30 <= active gap < 60.
     config = json.loads(
         (REPO_ROOT / "automation.json").read_text(encoding="utf-8")
     )
-    interval = config["event_window"]["cron_interval_hours"]
-    text = _load()
-    match = re.search(r'cron: "17 \*/(\d+) \* \* \*"', text)
-    assert match is not None
-    assert int(match.group(1)) == interval
+    event_window = config["event_window"]
+    assert (
+        event_window["tbd_min_gap_minutes"]
+        < 30
+        <= event_window["active_min_gap_minutes"]
+        < 60
+    )
 
 
 def test_permissions_are_exactly_contents_issues_and_actions():
@@ -208,13 +211,17 @@ def test_fetch_depth_is_two():
 def test_step_id_order():
     # The gate steps appear in D-order (item 6).
     ids = [
+        "attempt",
         "previous",
         "pipeline",
         "cache-save",
         "tracked-guard",
         "delta",
         "build-gate",
+        "artifact-noop",
         "commit",
+        "refresh-stamp",
+        "refresh-stamp-save",
         "deploy-hook",
         "notify-alert",
         "notify-rejected",
@@ -672,6 +679,22 @@ def test_git_check_ignore_behaviour():
         check=False,
     )
     assert ignored_parquet.returncode == 0
+    tbd_not_ignored = subprocess.run(
+        ["git", "check-ignore", "data/v1/tbd_fixtures.json"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert tbd_not_ignored.returncode == 1
+    stamp_ignored = subprocess.run(
+        ["git", "check-ignore", ".refresh-stamp/last_attempt.json"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert stamp_ignored.returncode == 0
 
 
 def test_results_archive_not_gitignored():
@@ -890,3 +913,136 @@ def test_model_form_sidecar_not_gitignored():
         check=False,
     )
     assert result.returncode == 1
+
+
+# --------------------------------------------------------------------------
+# P42 event refresh cadence
+# --------------------------------------------------------------------------
+
+
+def test_cadence_dispatch_input_is_boolean():
+    # The cadence dispatch input exists, defaults to false and is a
+    # boolean.
+    text = _load()
+    lines = text.splitlines()
+    idx = next(
+        i for i, line in enumerate(lines) if line.strip() == "cadence:"
+    )
+    following = "\n".join(lines[idx:idx + 5])
+    assert "type: boolean" in following
+    assert "default: false" in following
+
+
+def test_gate_maps_cadence_input_and_schedule():
+    # cadence=true dispatches through event-window; retrain/force_promote
+    # still win; the 30-minute schedule maps to event-window.
+    text = _load()
+    block = _step_block_by_id(text, "decide")
+    assert "CADENCE_INPUT:" in block
+    assert 'elif [[ "$CADENCE_INPUT" == "true" ]]; then' in block
+    assert 'trigger="event-window"' in block
+    assert '"$EVENT_SCHEDULE" == "13,43 * * * *"' in block
+
+
+def test_gate_restores_stamp_and_passes_new_driver_args():
+    # The gate has a fail-open stamp restore step with the refresh-stamp-
+    # restore-keys prefix, and the decide step passes the sidecar, log
+    # and stamp paths to the driver.
+    text = _load()
+    stamp = _step_block_by_id(text, "stamp")
+    assert "actions/cache/restore@v5" in stamp
+    assert "path: .refresh-stamp" in stamp
+    assert "key: refresh-stamp-gate-${{ github.run_id }}" in stamp
+    assert "restore-keys: refresh-stamp-" in stamp
+    assert "continue-on-error: true" in stamp
+    decide = _step_block_by_id(text, "decide")
+    assert (
+        '--tbd-fixtures "data/${SITE_VERSION}/tbd_fixtures.json"'
+        in decide
+    )
+    assert (
+        '--forecast-log "data/${SITE_VERSION}/forecast_log.jsonl"'
+        in decide
+    )
+    assert "--stamp .refresh-stamp/last_attempt.json" in decide
+
+
+def test_guard_and_commit_include_tbd_sidecar():
+    # The tracked-guard allowlist and commit staging both include the
+    # TBD sidecar.
+    text = _load()
+    guard = _step_block_by_id(text, "tracked-guard")
+    assert 'allowed_tbd="data/${SITE_VERSION}/tbd_fixtures.json"' in guard
+    assert '-e "$allowed_tbd"' in guard
+    commit = _step_block_by_id(text, "commit")
+    assert (
+        'if [[ -f "data/${SITE_VERSION}/tbd_fixtures.json" ]]; then'
+        in commit
+    )
+    assert 'git add "data/${SITE_VERSION}/tbd_fixtures.json"' in commit
+
+
+def test_commit_noop_skip_and_committed_output():
+    # The commit step writes committed= on every path, skips a
+    # volatile-only predictions commit, and retries push 3 times.
+    text = _load()
+    block = _step_block_by_id(text, "commit")
+    assert "ARTIFACT_COMMIT:" in block
+    assert block.count("committed=false") == 2
+    assert "committed=true" in block
+    assert 'if [[ "$ARTIFACT_COMMIT" == "false" ]]' in block
+    assert "git reset -q --" in block
+    assert "for attempt in 1 2 3; do" in block
+    assert "git rebase --abort" in block
+    assert "::error::push failed after 3 attempts" in block
+
+
+def test_artifact_noop_step_between_build_gate_and_commit():
+    # The no-op decision runs after build-gate and before commit, and
+    # passes previous/current to the driver.
+    text = _load()
+    block = _step_block_by_id(text, "artifact-noop")
+    assert "python -m drivers.check_artifact_noop" in block
+    assert '--previous "$RUNNER_TEMP/previous.json"' in block
+    assert '--current "data/${SITE_VERSION}/predictions.json"' in block
+
+
+def test_deploy_hook_requires_committed_true():
+    # The deploy hook only runs when a commit actually landed.
+    text = _load()
+    block = _step_block_by_id(text, "deploy-hook")
+    assert (
+        "if: success() && steps.commit.outputs.committed == 'true'"
+        in block
+    )
+
+
+def test_refresh_stamp_steps():
+    # The stamp is written with env vars (never inline ${{ }} in run:)
+    # and saved with a run_id/run_attempt key, both fail-open.
+    text = _load()
+    write = _step_block_by_id(text, "refresh-stamp")
+    assert "continue-on-error: true" in write
+    assert "STARTED_AT: ${{ steps.attempt.outputs.started_at }}" in write
+    assert "JOB_STATUS: ${{ job.status }}" in write
+    assert "PIPELINE_RC: ${{ steps.pipeline.outputs.rc }}" in write
+    assert "${{" not in _run_blocks(write)[0]
+    save = _step_block_by_id(text, "refresh-stamp-save")
+    assert "actions/cache/save@v5" in save
+    assert "continue-on-error: true" in save
+    assert "path: .refresh-stamp" in save
+    assert (
+        "key: refresh-stamp-${{ github.run_id }}-"
+        "${{ github.run_attempt }}" in save
+    )
+
+
+def test_attempt_step_is_first_refresh_step():
+    # The attempt step records started_at before checkout (first step).
+    text = _load()
+    refresh = _job_block(text, "refresh")
+    steps = refresh.split("    steps:\n", 1)[1].splitlines()
+    first_name = next(
+        line.strip() for line in steps if line.strip().startswith("- name:")
+    )
+    assert first_name == "- name: Record refresh attempt start"
