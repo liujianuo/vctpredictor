@@ -988,7 +988,7 @@ def test_commit_noop_skip_and_committed_output():
     text = _load()
     block = _step_block_by_id(text, "commit")
     assert "ARTIFACT_COMMIT:" in block
-    assert block.count("committed=false") == 2
+    assert block.count("committed=false") == 3
     assert "committed=true" in block
     assert 'if [[ "$ARTIFACT_COMMIT" == "false" ]]' in block
     assert "git reset -q --" in block

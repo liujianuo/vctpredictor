@@ -538,6 +538,7 @@ jobs:
             fi
             git rebase --abort 2>/dev/null || true
             if [[ "$attempt" == "3" ]]; then
+              echo "committed=false" >> "$GITHUB_OUTPUT"
               echo "::error::push failed after 3 attempts"
               exit 1
             fi
