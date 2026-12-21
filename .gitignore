@@ -16,11 +16,15 @@ data/*/*
 !data/*/model_provenance.json
 !data/*/predictions.json
 !data/*/forecast_log.jsonl
+!data/*/tbd_fixtures.json
 !data/*/results_archive.json
 !data/*/team_branding.json
 !data/*/training_set.json
 !data/*/promotion_rejected.json
 !data/*/metrics_summary.json
+
+# refresh-attempt stamp stored in the Actions cache (never committed)
+.refresh-stamp/
 
 # python artifacts
 __pycache__/
