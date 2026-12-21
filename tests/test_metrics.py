@@ -126,6 +126,7 @@ def test_build_metrics_summary_exact_output():
     assert summary["model_version"] == "abc1234"
     assert summary["summarized_at"] == "2026-09-15T00:00:00"
     assert summary["source_reports"] == list(metrics.SOURCE_REPORTS)
+    assert "map_model_form" not in summary
 
     assert summary["per_map"]["n_eval"] == 35
     assert summary["per_map"]["model"] == {
@@ -333,3 +334,73 @@ def test_build_metrics_summary_zero_series_n_eval_raises_valueerror():
     reports = _make_reports(series_n=0)
     with pytest.raises(ValueError, match="n_eval"):
         _build(reports)
+
+
+# --- optional map_model_form provenance (task 133) ----------------------
+
+
+def test_build_metrics_summary_carries_map_model_form_when_both_match():
+    # Both reports carrying the same model-form name -> key present.
+    reports = _make_reports()
+    reports["eval_report_ordinal_logit_temperature.json"][
+        "map_model_form"
+    ] = "m48_sep_wide"
+    reports["series_evaluation_report.json"][
+        "map_model_form"
+    ] = "m48_sep_wide"
+    summary = _build(reports)
+    assert summary["map_model_form"] == "m48_sep_wide"
+    metrics.validate_metrics_summary(summary)
+
+
+@pytest.mark.parametrize(
+    "per_map_value,series_value",
+    [
+        ("m48_sep_wide", None),
+        (None, "m48_sep_wide"),
+        ("m48_sep_wide", "m48_other"),
+        (123, 123),
+        ("", ""),
+    ],
+)
+def test_build_metrics_summary_rejects_bad_map_model_form(
+    per_map_value, series_value
+):
+    # Present on one report, differing, or not a non-empty string must
+    # raise ValueError naming the provenance key.
+    reports = _make_reports()
+    if per_map_value is not None:
+        reports["eval_report_ordinal_logit_temperature.json"][
+            "map_model_form"
+        ] = per_map_value
+    if series_value is not None:
+        reports["series_evaluation_report.json"][
+            "map_model_form"
+        ] = series_value
+    with pytest.raises(ValueError, match="map_model_form"):
+        _build(reports)
+
+
+def test_validate_accepts_map_model_form_string():
+    # The validator accepts the optional non-empty string key.
+    summary = _build()
+    summary["map_model_form"] = "m48_sep_wide"
+    metrics.validate_metrics_summary(summary)
+
+
+@pytest.mark.parametrize("value", [None, 123, "", ["m48"]])
+def test_validate_rejects_bad_map_model_form(value):
+    # Any non-string or empty-string map_model_form is rejected.
+    summary = _build()
+    summary["map_model_form"] = value
+    with pytest.raises(ValueError, match="map_model_form"):
+        metrics.validate_metrics_summary(summary)
+
+
+def test_validate_still_rejects_extra_key_with_map_model_form():
+    # The optional key does not open the top-level key set.
+    summary = _build()
+    summary["map_model_form"] = "m48_sep_wide"
+    summary["extra"] = 1
+    with pytest.raises(ValueError, match="extra"):
+        metrics.validate_metrics_summary(summary)

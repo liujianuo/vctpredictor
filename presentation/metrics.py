@@ -35,6 +35,19 @@ binomial standard error ``sqrt(a * (1 - a) / n)`` of the two-stage
 arm's match accuracy, computed here in Python (AGENTS: derived display
 quantities never come from the frontend). P21b renders it as-is.
 
+**Optional model-form provenance (D2, task 133).** Both the per-map
+model report and the series report may carry a top-level
+``map_model_form`` string naming the model design the run scored (set
+by ``drivers/evaluate.py`` when ``model_form.json`` is present; the
+v1 era has no sidecar). :func:`build_metrics_summary` reads those two
+optional keys and copies the value to the summary's top-level
+``map_model_form`` only when both are present and equal; exactly one
+present or a mismatch raises ``ValueError`` (mixed or stale reports).
+When neither carries the key the summary shape is unchanged (v1).
+:func:`validate_metrics_summary` accepts that optional key (a
+non-empty string) in addition to the exact v1 key set, while
+``schema_version`` stays 1: the key is additive and optional.
+
 **Schema version.** ``schema_version = 1`` pins this exact shape. A
 different version fails :func:`validate_metrics_summary` loudly rather
 than being silently misread.
@@ -246,6 +259,33 @@ def _veto_block(
     }
 
 
+def _read_model_form(
+    report_name: str, report: Mapping[str, Any]
+) -> str | None:
+    """Read one report's optional ``map_model_form`` provenance key.
+
+    Args:
+        report_name: The source report filename (for error messages).
+        report: The parsed report dict.
+
+    Returns:
+        The string value when the key is present, else ``None``.
+
+    Raises:
+        ValueError: If the key is present but its value is not a
+            non-empty string.
+    """
+    if "map_model_form" not in report:
+        return None
+    value = report["map_model_form"]
+    if not isinstance(value, str) or value == "":
+        raise ValueError(
+            f"{report_name}.map_model_form must be a non-empty string, "
+            f"got {value!r}"
+        )
+    return value
+
+
 def build_metrics_summary(
     reports: Mapping[str, Mapping[str, Any]],
     *,
@@ -274,7 +314,9 @@ def build_metrics_summary(
         The assembled ``metrics_summary`` dict with ``schema_version``,
         ``dataset_version``, ``model_version``, ``summarized_at``,
         ``source_reports``, and the ``per_map``/``series``/``veto``
-        blocks.
+        blocks, plus the top-level ``map_model_form`` key when both the
+        per-map model report and the series report carried an equal
+        one (otherwise the key is absent).
 
     Raises:
         KeyError: If a report key or any source key path is missing
@@ -282,13 +324,34 @@ def build_metrics_summary(
             lacks a ``Bo3`` group in either arm.
         TypeError: If an intermediate node is not a mapping.
         ValueError: If a value is a bool, is not numeric, is not
-            finite, or a count/seed is not an ``int``.
+            finite, or a count/seed is not an ``int``; or if a
+            ``map_model_form`` key is not a non-empty string, is present
+            on exactly one of the two reports, or differs between them.
     """
     per_map_model = reports[_PER_MAP_MODEL]
     per_map_baseline = reports[_PER_MAP_BASELINE]
     series_report = reports[_SERIES]
     ban_report = reports[_VETO_BAN]
     pick_report = reports[_VETO_PICK]
+
+    per_map_form = _read_model_form(_PER_MAP_MODEL, per_map_model)
+    series_form = _read_model_form(_SERIES, series_report)
+    if per_map_form is None and series_form is None:
+        map_model_form = None
+    elif per_map_form is None or series_form is None:
+        raise ValueError(
+            "map_model_form present on only one report: "
+            f"{_PER_MAP_MODEL}={per_map_form!r}, "
+            f"{_SERIES}={series_form!r}"
+        )
+    elif per_map_form != series_form:
+        raise ValueError(
+            "map_model_form differs between reports: "
+            f"{_PER_MAP_MODEL}={per_map_form!r}, "
+            f"{_SERIES}={series_form!r}"
+        )
+    else:
+        map_model_form = per_map_form
 
     two_stage_accuracy = _get(
         _SERIES,
@@ -309,7 +372,7 @@ def build_metrics_summary(
         two_stage_accuracy * (1 - two_stage_accuracy) / series_n
     )
 
-    return {
+    summary = {
         "schema_version": _SCHEMA_VERSION,
         "dataset_version": dataset_version,
         "model_version": model_version,
@@ -355,6 +418,9 @@ def build_metrics_summary(
             ),
         },
     }
+    if map_model_form is not None:
+        summary["map_model_form"] = map_model_form
+    return summary
 
 
 _EXPECTED_TOP_LEVEL = frozenset(
@@ -401,12 +467,15 @@ def _check_metric_block(
 def validate_metrics_summary(obj: Any) -> None:
     """Validate a ``metrics_summary`` dict's shape, version and values.
 
-    Checks the top-level keys exactly, the ``schema_version``, the
+    Checks the top-level keys exactly (the v1 set, optionally plus
+    ``map_model_form``), the ``schema_version``, the
     ``source_reports`` list, the three string provenance fields, the
-    nested block key sets, and every leaf value with the same rules
-    :func:`build_metrics_summary` applies (:func:`_check_leaf` and
-    :func:`_check_positive_int`). A hand-edited or structurally-wrong
-    committed file is therefore never silently shipped verbatim.
+    optional ``map_model_form`` value (a non-empty string when
+    present), the nested block key sets, and every leaf value with the
+    same rules :func:`build_metrics_summary` applies
+    (:func:`_check_leaf` and :func:`_check_positive_int`). A
+    hand-edited or structurally-wrong committed file is therefore never
+    silently shipped verbatim.
 
     Args:
         obj: The parsed summary value to validate.
@@ -417,21 +486,31 @@ def validate_metrics_summary(obj: Any) -> None:
     Raises:
         ValueError: If ``obj`` is not an object, has an extra or missing
             top-level key, has the wrong ``schema_version`` or
-            ``source_reports``, a non-string provenance field, a nested
-            block with the wrong keys, or any leaf value that is a bool,
-            non-numeric, non-finite, or a non-positive/ non-int count.
+            ``source_reports``, a non-string provenance field, a
+            ``map_model_form`` that is not a non-empty string, a nested
+            block with the wrong keys, or any leaf value that is a
+            bool, non-numeric, non-finite, or a non-positive/ non-int
+            count.
     """
     if not isinstance(obj, Mapping):
         raise ValueError(  # noqa: TRY004 — shape violations are ValueError
             "metrics_summary must be an object"
         )
-    if set(obj) != _EXPECTED_TOP_LEVEL:
-        extra = set(obj) - _EXPECTED_TOP_LEVEL
+    allowed = _EXPECTED_TOP_LEVEL | {"map_model_form"}
+    if set(obj) not in (_EXPECTED_TOP_LEVEL, allowed):
+        extra = set(obj) - allowed
         missing = _EXPECTED_TOP_LEVEL - set(obj)
         raise ValueError(
             f"metrics_summary top-level keys wrong: extra={sorted(extra)} "
             f"missing={sorted(missing)}"
         )
+    if "map_model_form" in obj:
+        form = obj["map_model_form"]
+        if not isinstance(form, str) or form == "":
+            raise ValueError(
+                "metrics_summary.map_model_form must be a non-empty "
+                "string"
+            )
     if obj["schema_version"] != _SCHEMA_VERSION:
         raise ValueError(
             f"metrics_summary schema_version must be {_SCHEMA_VERSION}, "
