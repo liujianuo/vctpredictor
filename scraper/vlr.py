@@ -19,7 +19,6 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
 from urllib.robotparser import RobotFileParser
 
 import requests
@@ -152,7 +151,7 @@ def extract_match_id(url: str) -> str:
     return m.group(1)
 
 
-def _parse_int(text: str) -> Optional[int]:
+def _parse_int(text: str) -> int | None:
     """Best-effort parse of a stripped string as an integer.
 
     Args:
@@ -170,7 +169,7 @@ def _parse_int(text: str) -> Optional[int]:
         return None
 
 
-def _parse_float(text: str) -> Optional[float]:
+def _parse_float(text: str) -> float | None:
     """Best-effort parse of a stripped string as a float.
 
     Mirrors :func:`_parse_int`'s best-effort-``None`` convention, with
@@ -224,7 +223,7 @@ def _parse_team(link_el) -> Team:
     return Team(name=name, team_id=m.group(1) if m else None)
 
 
-def _parse_player_stats_table(table_el, team_name: str) -> List[PlayerStats]:
+def _parse_player_stats_table(table_el, team_name: str) -> list[PlayerStats]:
     """Parse one team's player-stats table from a map's stats block.
 
     vlr.gg renders each completed map's per-player stats as two
@@ -270,7 +269,7 @@ def _parse_player_stats_table(table_el, team_name: str) -> List[PlayerStats]:
             fail-loud-on-unrecognized-structure convention) rather
             than silently dropping the row.
     """
-    players: List[PlayerStats] = []
+    players: list[PlayerStats] = []
     for row_el in table_el.select(".ovw-row"):
         if "mod-head" in (row_el.get("class") or []):
             continue
@@ -366,10 +365,10 @@ def _parse_half_split(team_div_el):
         missing via :func:`_parse_int`'s best-effort-``None``
         convention, and an unrecognized span class is ignored.
     """
-    first_half_rounds: Optional[int] = None
-    second_half_rounds: Optional[int] = None
-    atk_rounds: Optional[int] = None
-    def_rounds: Optional[int] = None
+    first_half_rounds: int | None = None
+    second_half_rounds: int | None = None
+    atk_rounds: int | None = None
+    def_rounds: int | None = None
     # ``recognized`` is the span's position among the mod-t/mod-ct
     # spans only (incremented before the parse check, so an unparseable
     # first-half value does not shift the second half into the
@@ -576,7 +575,7 @@ def _parse_map(game_el, team1: Team, team2: Team) -> MapResult:
     # whole block by its "TBD" map name afterwards, so no placeholder
     # data ever reaches the cache.
     tables = game_el.select(".ovw-table")
-    player_stats: List[PlayerStats] = []
+    player_stats: list[PlayerStats] = []
     agent_picks = None
     if len(tables) not in (0, 2):
         raise VlrParseError(
@@ -630,7 +629,7 @@ def _parse_map(game_el, team1: Team, team2: Team) -> MapResult:
         ) from exc
 
 
-def _parse_veto_note(note_text: str) -> List[VetoAction]:
+def _parse_veto_note(note_text: str) -> list[VetoAction]:
     """Parse a match page's veto log free text into structured actions.
 
     vlr.gg renders a Bo3 match's bans/picks/decider as a single
@@ -662,7 +661,7 @@ def _parse_veto_note(note_text: str) -> List[VetoAction]:
             includes the raw segment text and its 0-based index within
             the semicolon-separated note.
     """
-    actions: List[VetoAction] = []
+    actions: list[VetoAction] = []
     for idx, segment in enumerate(note_text.split(";")):
         segment = segment.strip()
         if not segment:
@@ -885,6 +884,38 @@ def fetch_page(
     return html
 
 
+def fetch_bytes(url: str) -> tuple[bytes, str]:
+    """Fetch a binary resource and return its body and Content-Type.
+
+    Used for image downloads (team logos) where the page cache and HTML
+    decoding are inappropriate. The request uses the standard scraper
+    ``USER_AGENT`` header and ``REQUEST_TIMEOUT`` via :func:`_http_get`,
+    and status handling goes through :func:`_raise_for_status` so
+    403/429 and repeated 5xx responses stop the caller immediately.
+
+    Args:
+        url: The absolute URL to GET.
+
+    Returns:
+        A ``(body, content_type)`` tuple: the raw response body bytes
+        and the ``Content-Type`` header value (an empty string when the
+        response carries no Content-Type header).
+
+    Raises:
+        VlrFetchError: If the HTTP request fails at the transport level
+            (network error or timeout), or the response returns a
+            non-2xx status other than 403/429 (e.g. HTTP 404).
+        VlrBlockedError: If the response returns HTTP 403 or 429, or if
+            :data:`MAX_CONSECUTIVE_5XX` consecutive HTTP 5xx responses
+            have now been seen; the caller must stop immediately and
+            not retry.
+    """
+    resp = _http_get(url)
+    _raise_for_status(resp, url)
+    content_type = resp.headers.get("Content-Type", "") or ""
+    return resp.content, content_type
+
+
 # --------------------------------------------------------------------------
 # Robots.txt (driver boundary)
 # --------------------------------------------------------------------------
@@ -1031,7 +1062,7 @@ def fetch_robots_parser() -> RobotFileParser:
     return parser
 
 
-def assert_allowed(url: str, rp: Optional[RobotFileParser] = None) -> None:
+def assert_allowed(url: str, rp: RobotFileParser | None = None) -> None:
     """Assert that a URL is permitted by vlr.gg's robots.txt.
 
     When ``rp`` is ``None`` (the default), the robots file is fetched and
@@ -1248,7 +1279,7 @@ def parse_match(html: str, url: str) -> Match:
     # .vm-stats-game-header, so it is naturally skipped. Upcoming
     # matches render placeholder map blocks (name "TBD", score 0:0,
     # duration "-"); those are not real results, so they are skipped.
-    maps: List[MapResult] = []
+    maps: list[MapResult] = []
     for g in soup.select(".vm-stats-game"):
         if g.select_one(".vm-stats-game-header") is None:
             continue
@@ -1271,7 +1302,7 @@ def parse_match(html: str, url: str) -> Match:
     # the same state as a match with no note element — and the
     # failure is logged loudly rather than being silent.
     note_el = header.select_one(".match-header-note")
-    veto_actions: List[VetoAction] = []
+    veto_actions: list[VetoAction] = []
     if note_el is not None:
         try:
             veto_actions = _parse_veto_note(note_el.get_text(strip=True))
@@ -1302,7 +1333,7 @@ def parse_match(html: str, url: str) -> Match:
     )
 
 
-def parse_event_match_links(html: str) -> List[str]:
+def parse_event_match_links(html: str) -> list[str]:
     """Extract the list of match URLs from an event's matches page.
 
     Pure function: does no network I/O, so it can be run against saved
@@ -1319,7 +1350,7 @@ def parse_event_match_links(html: str) -> List[str]:
         since an event with no matches yet is a valid state.
     """
     soup = BeautifulSoup(html, "lxml")
-    links: List[str] = []
+    links: list[str] = []
     seen = set()
     for a in soup.select("a.wf-module-item.match-item"):
         href = a.get("href")
@@ -1515,14 +1546,14 @@ def _record_match_skip(
 def get_matches_from_event(
     event_url: str,
     use_cache: bool = True,
-    robots_parser: Optional[RobotFileParser] = None,
+    robots_parser: RobotFileParser | None = None,
     robots_skipped: list[str] | None = None,
     failed_matches: list[str] | None = None,
     *,
     db_path: str | Path | None = None,
     delay_seconds: float | None = None,
     refresh_listing: bool = True,
-) -> List[Match]:
+) -> list[Match]:
     """Fetch (or load from cache) every match listed on an event page.
 
     Re-fetches the event page on every cached call, extracts its
@@ -1663,7 +1694,7 @@ def get_matches_from_event(
         **db,
     )
     links = parse_event_match_links(html)
-    matches: List[Match] = []
+    matches: list[Match] = []
     fetched = False
     for link in links:
         url = link if link.startswith("http") else BASE_URL + link
