@@ -404,7 +404,9 @@ def test_cold_start_exports_recorded_kickoff_fixtures(
         "cold_start=3 excluded_unknown_team=0 branded_teams=0 "
         "neutral_teams=8 colour_clashes=4 events=1 "
         "events_current=1 events_upcoming=0 events_completed=0 "
-        "events_unresolved=1 home_mode=window home_fixtures=4"
+        "events_unresolved=1 home_mode=window home_fixtures=4 "
+        "backing_solid=0 backing_limited=0 backing_no_history=0 "
+        "backing_null=4 veto_low=0 veto_moderate=0 veto_high=4"
     )
 
 
@@ -462,7 +464,9 @@ def test_exclude_policy_drops_unknown_team_fixtures(
         "cold_start=0 excluded_unknown_team=3 branded_teams=0 "
         "neutral_teams=2 colour_clashes=1 events=1 "
         "events_current=1 events_upcoming=0 events_completed=0 "
-        "events_unresolved=1 home_mode=window home_fixtures=1"
+        "events_unresolved=1 home_mode=window home_fixtures=1 "
+        "backing_solid=0 backing_limited=0 backing_no_history=0 "
+        "backing_null=1 veto_low=0 veto_moderate=0 veto_high=1"
     )
 
 
@@ -576,7 +580,9 @@ def test_unknown_without_scraped_name_still_fails(
         "cold_start=2 excluded_unknown_team=0 branded_teams=0 "
         "neutral_teams=6 colour_clashes=3 events=1 "
         "events_current=1 events_upcoming=0 events_completed=0 "
-        "events_unresolved=1 home_mode=window home_fixtures=3"
+        "events_unresolved=1 home_mode=window home_fixtures=3 "
+        "backing_solid=0 backing_limited=0 backing_no_history=0 "
+        "backing_null=3 veto_low=0 veto_moderate=0 veto_high=3"
     )
 
 
@@ -675,7 +681,9 @@ def test_all_unknown_guard_needs_four_distinct_ids(
         "cold_start=1 excluded_unknown_team=0 branded_teams=0 "
         "neutral_teams=2 colour_clashes=1 events=1 "
         "events_current=1 events_upcoming=0 events_completed=0 "
-        "events_unresolved=1 home_mode=window home_fixtures=1"
+        "events_unresolved=1 home_mode=window home_fixtures=1 "
+        "backing_solid=0 backing_limited=0 backing_no_history=0 "
+        "backing_null=1 veto_low=0 veto_moderate=0 veto_high=1"
     )
 
 

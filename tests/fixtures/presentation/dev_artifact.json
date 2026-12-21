@@ -1,6 +1,15 @@
 {
-  "contract_version": 6,
+  "contract_version": 7,
   "dataset_version": "v1",
+  "display_levels": {
+    "data_backing": {
+      "limited_below_maps": 20
+    },
+    "veto_impact": {
+      "high_from": 0.03,
+      "moderate_from": 0.02
+    }
+  },
   "events": [
     {
       "event_id": 9301,
@@ -48,6 +57,20 @@
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.77,
+      "data_backing": {
+        "cold_start": false,
+        "level": "solid",
+        "team_a": {
+          "cold_start": false,
+          "maps": 60,
+          "matches": 30
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 70,
+          "matches": 30
+        }
+      },
       "event": "VCT 2026 EMEA \u2014 Stage 3",
       "event_id": 9301,
       "event_key": "9301",
@@ -534,13 +557,28 @@
           ],
           "veto_probability": 0.13
         }
-      ]
+      ],
+      "veto_impact": "high"
     },
     {
       "best_of": "Bo5",
       "best_of_int": 5,
       "bo5_unvalidated": true,
       "coverage_mass": 0.7,
+      "data_backing": {
+        "cold_start": false,
+        "level": "limited",
+        "team_a": {
+          "cold_start": false,
+          "maps": 12,
+          "matches": 10
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 30,
+          "matches": 20
+        }
+      },
       "event": "VCT 2026 EMEA \u2014 Stage 3",
       "event_id": 9301,
       "event_key": "9301",
@@ -1093,13 +1131,28 @@
           ],
           "veto_probability": 0.12
         }
-      ]
+      ],
+      "veto_impact": "high"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.8,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 0
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 40,
+          "matches": 25
+        }
+      },
       "event": "VCT 2026 EMEA \u2014 Stage 3",
       "event_id": 9301,
       "event_key": "9301",
@@ -1576,13 +1629,28 @@
           ],
           "veto_probability": 0.15
         }
-      ]
+      ],
+      "veto_impact": "high"
     },
     {
       "best_of": "Bo5",
       "best_of_int": 5,
       "bo5_unvalidated": true,
       "coverage_mass": 0.63,
+      "data_backing": {
+        "cold_start": false,
+        "level": "solid",
+        "team_a": {
+          "cold_start": false,
+          "maps": 60,
+          "matches": 30
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 65,
+          "matches": 30
+        }
+      },
       "event": "Valorant Masters Example 2026",
       "event_id": null,
       "event_key": "n-valorant-masters-example-2026-b7c60a43",
@@ -2107,7 +2175,8 @@
           ],
           "veto_probability": 0.1
         }
-      ]
+      ],
+      "veto_impact": "high"
     }
   ],
   "generated_at": "2026-09-01T00:00:00",
@@ -2349,6 +2418,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.77,
         "cutoff": "2026-08-30T12:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 60,
+            "matches": 30
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 70,
+            "matches": 30
+          }
+        },
         "dataset_version": "v1",
         "forecast_kind": "live",
         "logged_at": "2026-08-30T12:00:00",
@@ -2788,7 +2871,8 @@
             ],
             "veto_probability": 0.13
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "9201",
       "no_forecast_reason": null,

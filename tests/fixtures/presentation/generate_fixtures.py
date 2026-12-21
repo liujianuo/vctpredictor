@@ -218,6 +218,41 @@ _MAP_POOL = (
 _GREEDY_TRIPLE = ("Lotus", "Split", "Sunset")
 
 
+# Synthetic in-code data-backing histories for the dev artifact (task
+# 132, v7). The mapping ignores the cutoff (a dict lookup, no file
+# read): 9101's 101/102 are solid, 9102's 103/104 are limited (104 has
+# 12 maps), 9103's 105/106 are no_history (105 has zero completed
+# maps), and 9104's 107/108 are solid. Result 9201's forecast uses
+# 101/102 and is therefore solid too.
+_DEV_TEAM_HISTORY = {
+    "101": (30, 60),
+    "102": (30, 70),
+    "103": (10, 12),
+    "104": (20, 30),
+    "105": (0, 0),
+    "106": (25, 40),
+    "107": (30, 60),
+    "108": (30, 65),
+}
+
+
+def _dev_team_history(team_id, cutoff):
+    """Return the synthetic dev data-backing history for one team.
+
+    Args:
+        team_id: The queried team id string (one of ``101``-``108``).
+        cutoff: The cutoff ISO string (ignored: the dev history is a
+            fixed literal mapping so the artifact is deterministic).
+
+    Returns:
+        The mapped ``(matches, maps)`` pair.
+
+    Raises:
+        KeyError: If ``team_id`` is not in :data:`_DEV_TEAM_HISTORY`.
+    """
+    return _DEV_TEAM_HISTORY[str(team_id)]
+
+
 def _make_veto_sequence(pick_a, pick_b, decider, *, team_a_id="A",
                         team_b_id="B"):
     """Build a deterministic 7-step veto sequence for the given maps.
@@ -270,7 +305,8 @@ def _make_veto_sequence(pick_a, pick_b, decider, *, team_a_id="A",
 
 def _export_artifact(
     entries, team_names, *, generated_at, output_name, metrics=None,
-    results=None, branding_doc=None, event_catalog=None
+    results=None, branding_doc=None, event_catalog=None,
+    team_history=None
 ):
     """Run the real P5 assembly chain for one artifact and write it.
 
@@ -312,6 +348,11 @@ def _export_artifact(
             passed to :func:`drivers.export_predictions.build_artifact`;
             ``None`` (the edge files) resolves no events (all get
             ``n-`` fallback keys).
+        team_history: Optional ``(team_id, cutoff) -> (matches, maps)``
+            lookup passed to
+            :func:`drivers.export_predictions.build_artifact`; ``None``
+            (the edge files) ships ``data_backing: null`` on every
+            record.
 
     Returns:
         The written artifact's path (``FIXTURE_DIR / output_name``).
@@ -362,6 +403,7 @@ def _export_artifact(
         metrics=metrics,
         results=results,
         event_catalog=event_catalog,
+        team_history=team_history,
     )
     path = FIXTURE_DIR / output_name
     ep.write_artifact(artifact, path)
@@ -1154,7 +1196,12 @@ def generate_dev_artifact():
     bootstrap interval bands on at least one overall per-map record
     per fixture (so ``intervals_present`` is True), and mid-range
     coverage mass per fixture (0.63–0.80, above the 0.5 low-coverage
-    cutoff). Team identity (P39b/D12) is applied by the real
+    cutoff). Data backing (v7) uses the synthetic in-code
+    :func:`_dev_team_history` so the four fixtures cover all three
+    levels (9101 solid, 9102 limited, 9103 no_history, 9104 solid) and
+    the forecast-carrying result 9201 is solid; the dev ``mean_band_width``
+    is 0.2 everywhere so every fixture is ``veto_impact: high``. Team
+    identity (P39b/D12) is applied by the real
     :mod:`presentation.branding` pass from the in-code synthetic
     :data:`_DEV_BRANDING_TEAMS` with ``logo_root=None`` (all logos
     null), so the artifact exercises brand colours, secondary resolution,
@@ -1351,6 +1398,7 @@ def generate_dev_artifact():
         results=_dev_results(entries[0][1]),
         branding_doc=_DEV_BRANDING_TEAMS,
         event_catalog=_dev_event_catalog(),
+        team_history=_dev_team_history,
     )
 
 

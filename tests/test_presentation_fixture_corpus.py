@@ -40,7 +40,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from presentation import branding, contract, metrics
+from presentation import branding, contract, levels, metrics
 from tests.fixtures.presentation import generate_fixtures
 
 # The committed-corpus directory, resolved relative to this file so
@@ -349,12 +349,14 @@ def test_metrics_block_populated_only_in_dev_artifact():
             assert artifact["metrics"] == {}
 
 
-def test_every_artifact_has_contract_version_6():
-    # P41a: every committed corpus artifact carries contract_version 6.
-    assert contract.CONTRACT_VERSION == 6
+def test_every_artifact_has_contract_version_7_and_display_levels():
+    # task 132 (v7): every committed corpus artifact carries
+    # contract_version 7 and the module's display_levels thresholds.
+    assert contract.CONTRACT_VERSION == 7
     for name in _ARTIFACT_NAMES:
         artifact = _load_artifact(name)
         assert artifact["contract_version"] == contract.CONTRACT_VERSION
+        assert artifact["display_levels"] == levels.display_levels()
 
 
 def test_every_fixture_has_upcoming_status():
@@ -494,3 +496,36 @@ def test_edge_artifacts_use_fallback_event_keys():
             assert record["event_key"] in keys
         for record in artifact["results"]:
             assert record["event_key"] in keys
+
+
+def test_dev_artifact_covers_all_three_data_backing_levels():
+    # The dev artifact covers solid, limited and no_history fixtures and
+    # its forecast-carrying results are solid; every dev fixture is
+    # veto_impact high (mean_band_width 0.2).
+    artifact = _load_artifact("dev_artifact.json")
+    fixtures = {f["match_id"]: f for f in artifact["fixtures"]}
+    assert fixtures["9101"]["data_backing"]["level"] == "solid"
+    assert fixtures["9102"]["data_backing"]["level"] == "limited"
+    assert fixtures["9103"]["data_backing"]["level"] == "no_history"
+    assert fixtures["9104"]["data_backing"]["level"] == "solid"
+    assert {
+        f["veto_impact"] for f in artifact["fixtures"]
+    } == {"high"}
+    for record in artifact["results"]:
+        if record["forecast"] is not None:
+            assert record["forecast"]["data_backing"]["level"] == "solid"
+            assert record["forecast"]["veto_impact"] == "high"
+
+
+def test_edge_artifacts_have_null_data_backing():
+    # Edge files pass team_history=None, so their fixtures have null
+    # data_backing (the not-computed path).
+    null_files = 0
+    for name in _ARTIFACT_NAMES:
+        if name == "dev_artifact.json":
+            continue
+        artifact = _load_artifact(name)
+        for fixture in artifact["fixtures"]:
+            assert fixture["data_backing"] is None
+            null_files += 1
+    assert null_files >= 1

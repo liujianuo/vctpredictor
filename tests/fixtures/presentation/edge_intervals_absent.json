@@ -1,6 +1,15 @@
 {
-  "contract_version": 6,
+  "contract_version": 7,
   "dataset_version": "v1",
+  "display_levels": {
+    "data_backing": {
+      "limited_below_maps": 20
+    },
+    "veto_impact": {
+      "high_from": 0.03,
+      "moderate_from": 0.02
+    }
+  },
   "events": [
     {
       "event_id": null,
@@ -22,6 +31,7 @@
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.8500000000000001,
+      "data_backing": null,
       "event": "Example Event",
       "event_id": null,
       "event_key": "n-example-event-1803b403",
@@ -421,7 +431,8 @@
           ],
           "veto_probability": 0.3
         }
-      ]
+      ],
+      "veto_impact": "high"
     }
   ],
   "generated_at": "2026-09-01T00:00:00",
