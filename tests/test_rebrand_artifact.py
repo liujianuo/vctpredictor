@@ -1,4 +1,4 @@
-"""Tests for the P39b/P41a rebrand_artifact driver (contract v6)."""
+"""Tests for the P39b/P41a/P43/P44 rebrand_artifact driver (v7)."""
 
 import copy
 import json
@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from drivers import rebrand_artifact
-from presentation import contract
+from presentation import contract, levels
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = REPO_ROOT / "tests" / "fixtures" / "export_golden_artifact.json"
@@ -32,8 +32,39 @@ def _write_json(path, obj):
     )
 
 
+def _strip_v7_display(artifact, version=6):
+    """Strip the v7 display-only level fields from an artifact.
+
+    Args:
+        artifact: The artifact dict to strip.
+        version: The ``contract_version`` to set on the result (6 for a
+            v6-shaped input).
+
+    Returns:
+        A deep copy with ``display_levels`` removed, each fixture's
+        ``data_backing``/``veto_impact`` removed, each non-null
+        result forecast's ``data_backing``/``veto_impact`` removed, and
+        ``contract_version`` set to ``version``.
+
+    Raises:
+        Nothing.
+    """
+    stripped = copy.deepcopy(artifact)
+    stripped.pop("display_levels", None)
+    stripped["contract_version"] = version
+    for record in stripped["fixtures"]:
+        for key in ("data_backing", "veto_impact"):
+            record.pop(key, None)
+    for record in stripped["results"]:
+        forecast = record.get("forecast")
+        if forecast is not None:
+            for key in ("data_backing", "veto_impact"):
+                forecast.pop(key, None)
+    return stripped
+
+
 def _strip_v6_display(artifact, version=5):
-    """Strip the v6 display-only event/home fields from an artifact.
+    """Strip the v6 and v7 display-only fields from an artifact.
 
     Args:
         artifact: The artifact dict to strip.
@@ -41,17 +72,18 @@ def _strip_v6_display(artifact, version=5):
             v5-shaped input).
 
     Returns:
-        A deep copy with ``events``/``home`` removed, each record's
-        ``event_id``/``event_key`` (and fixture ``in_home_window``)
-        removed, and ``contract_version`` set to ``version``.
+        A deep copy with the v7 display keys removed (via
+        :func:`_strip_v7_display`), ``events``/``home`` removed, each
+        record's ``event_id``/``event_key`` (and fixture
+        ``in_home_window``) removed, and ``contract_version`` set to
+        ``version``.
 
     Raises:
         Nothing.
     """
-    stripped = copy.deepcopy(artifact)
+    stripped = _strip_v7_display(artifact, version=version)
     stripped.pop("events", None)
     stripped.pop("home", None)
-    stripped["contract_version"] = version
     for record in stripped["fixtures"]:
         for key in ("event_id", "event_key", "in_home_window"):
             record.pop(key, None)
@@ -59,6 +91,49 @@ def _strip_v6_display(artifact, version=5):
         for key in ("event_id", "event_key"):
             record.pop(key, None)
     return stripped
+
+
+def _write_v7_tables(tables_dir):
+    """Write tiny matches/maps tables under ``tables_dir/v1``.
+
+    Without ``team_identities.parquet`` the history lookup falls back to
+    raw page ids. One completed match with one finished map gives both
+    query teams ``(1, 1)`` before every artifact cutoff.
+
+    Args:
+        tables_dir: The ``--tables-dir`` parent directory.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If a parquet file cannot be written.
+    """
+    import pandas as pd
+
+    version_dir = tables_dir / "v1"
+    version_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        [
+            {
+                "match_id": "hist-0",
+                "date": "2026-01-01",
+                "status": "completed",
+                "team1_id": "A",
+                "team2_id": "B",
+            }
+        ]
+    ).to_parquet(version_dir / "matches.parquet", index=False)
+    pd.DataFrame(
+        [
+            {
+                "match_id": "hist-0",
+                "map_index": 0,
+                "map_name": "Ascent",
+                "winner": "A",
+            }
+        ]
+    ).to_parquet(version_dir / "maps.parquet", index=False)
 
 
 def _strip_identity(artifact):
@@ -99,6 +174,57 @@ def _v5_shaped_artifact():
     """
     artifact = json.loads(GOLDEN.read_text(encoding="utf-8"))
     return _strip_v6_display(artifact, version=5)
+
+
+def _v6_shaped_artifact():
+    """Build a v6-shaped copy of the golden artifact (no v7 keys).
+
+    Args:
+        Nothing.
+
+    Returns:
+        A deep-copied artifact dict with ``contract_version`` 6 and the
+        v7 ``display_levels`` and per-record display keys removed.
+
+    Raises:
+        Nothing (the committed golden file is readable JSON).
+    """
+    artifact = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    return _strip_v7_display(artifact, version=6)
+
+
+def _write_golden_registry(tmp_path):
+    """Write the tracked-events registry that resolves Golden Event 1.
+
+    Args:
+        tmp_path: The pytest tmp dir.
+
+    Returns:
+        The registry path.
+
+    Raises:
+        OSError: If the file cannot be written.
+    """
+    registry_path = tmp_path / "tracked_events.json"
+    _write_json(
+        registry_path,
+        {
+            "schema_version": 1,
+            "events": [
+                {
+                    "id": 9901,
+                    "slug": "golden-event-1",
+                    "name": "Golden Event 1",
+                    "region": "emea",
+                    "kind": "regional",
+                    "season": 2026,
+                    "status": "ongoing",
+                    "source": "pinned",
+                }
+            ],
+        },
+    )
+    return registry_path
 
 
 def _golden_identity_inputs(tmp_path):
@@ -169,6 +295,7 @@ def test_rebrand_v5_artifact_only_changes_display_fields_and_version(
         [
             "--output-dir", str(tmp_path),
             "--site-version", "v1",
+            "--tables-dir", str(tmp_path / "missing_tables"),
             "--branding-overrides", str(overrides),
             "--logo-root", str(logo_root),
             "--tracked-events", str(registry),
@@ -179,7 +306,13 @@ def test_rebrand_v5_artifact_only_changes_display_fields_and_version(
         (version_dir / "predictions.json").read_text(encoding="utf-8")
     )
     assert contract.validate_artifact(new) is None
-    assert new["contract_version"] == contract.CONTRACT_VERSION == 6
+    assert new["contract_version"] == contract.CONTRACT_VERSION == 7
+    assert new["fixtures"][0]["data_backing"] is None
+    assert all(
+        record["forecast"]["data_backing"] is None
+        for record in new["results"]
+        if record["forecast"] is not None
+    )
     assert new["home"]["window_start"] == new["generated_at"]
     assert new["home"]["mode"] == "next"
     assert new["home"]["match_ids"] == ["9001", "9002"]
@@ -205,6 +338,7 @@ def test_rebrand_is_byte_identical_on_second_run(tmp_path):
     argv = [
         "--output-dir", str(tmp_path),
         "--site-version", "v1",
+        "--tables-dir", str(tmp_path / "missing_tables"),
         "--branding-overrides", str(overrides),
         "--logo-root", str(logo_root),
         "--tracked-events", str(tmp_path / "missing_registry.json"),
@@ -277,6 +411,7 @@ def test_rebrand_uses_tmp_logo_root_and_branding_file(tmp_path):
     argv = [
         "--output-dir", str(tmp_path),
         "--site-version", "v1",
+        "--tables-dir", str(tmp_path / "none_tables"),
         "--branding-overrides", str(overrides),
         "--logo-root", str(logo_root),
         "--tracked-events", str(tmp_path / "none.json"),
@@ -297,8 +432,124 @@ def test_rebrand_parse_args_defaults():
     args = rebrand_artifact.parse_args([])
     assert args.output_dir == "data"
     assert args.site_version == "v1"
+    assert args.tables_dir == "data"
     assert args.branding_overrides == str(
         REPO_ROOT / "team_branding_overrides.json"
     )
     assert args.logo_root == str(REPO_ROOT / "web" / "public")
     assert args.tracked_events == str(REPO_ROOT / "tracked_events.json")
+
+
+def test_rebrand_v6_artifact_derives_v7_levels(tmp_path):
+    # Rebranding a v6-shaped artifact with tmp tables yields a valid v7
+    # artifact whose only differences are the v7 keys and
+    # contract_version.
+    old = _v6_shaped_artifact()
+    version_dir = tmp_path / "v1"
+    _write_json(version_dir / "predictions.json", old)
+    _branding_path, overrides, logo_root = _golden_identity_inputs(
+        tmp_path
+    )
+    tables_dir = tmp_path / "tables"
+    _write_v7_tables(tables_dir)
+    registry = _write_golden_registry(tmp_path)
+    argv = [
+        "--output-dir", str(tmp_path),
+        "--site-version", "v1",
+        "--tables-dir", str(tables_dir),
+        "--branding-overrides", str(overrides),
+        "--logo-root", str(logo_root),
+        "--tracked-events", str(registry),
+    ]
+    assert rebrand_artifact.main(argv) == 0
+    new = json.loads(
+        (version_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert contract.validate_artifact(new) is None
+    assert new["contract_version"] == contract.CONTRACT_VERSION == 7
+    assert new["display_levels"] == levels.display_levels()
+    assert _strip_v7_display(new, version=6) == old
+    for fixture in new["fixtures"]:
+        assert fixture["data_backing"] == {
+            "level": "limited",
+            "team_a": {
+                "matches": 1, "maps": 1, "cold_start": False,
+            },
+            "team_b": {
+                "matches": 1, "maps": 1, "cold_start": False,
+            },
+            "cold_start": False,
+        }
+        assert fixture["veto_impact"] == "high"
+    for record in new["results"]:
+        if record["forecast"] is not None:
+            assert record["forecast"]["data_backing"]["level"] == (
+                "limited"
+            )
+            assert record["forecast"]["veto_impact"] == "high"
+
+
+def test_rebrand_second_run_with_levels_is_byte_identical(tmp_path):
+    # Regenerating v7 levels and running again is byte-identical.
+    version_dir = tmp_path / "v1"
+    _write_json(version_dir / "predictions.json", _v6_shaped_artifact())
+    _branding_path, overrides, logo_root = _golden_identity_inputs(
+        tmp_path
+    )
+    tables_dir = tmp_path / "tables"
+    _write_v7_tables(tables_dir)
+    registry = _write_golden_registry(tmp_path)
+    argv = [
+        "--output-dir", str(tmp_path),
+        "--site-version", "v1",
+        "--tables-dir", str(tables_dir),
+        "--branding-overrides", str(overrides),
+        "--logo-root", str(logo_root),
+        "--tracked-events", str(registry),
+    ]
+    assert rebrand_artifact.main(argv) == 0
+    first = (version_dir / "predictions.json").read_bytes()
+    assert rebrand_artifact.main(argv) == 0
+    second = (version_dir / "predictions.json").read_bytes()
+    assert second == first
+
+
+def test_rebrand_missing_tables_dir_ships_null_backing(tmp_path):
+    # A missing --tables-dir path still succeeds and ships null
+    # data_backing while still deriving veto_impact and display_levels.
+    version_dir = tmp_path / "v1"
+    _write_json(
+        version_dir / "predictions.json", _v6_shaped_artifact()
+    )
+    _branding_path, overrides, logo_root = _golden_identity_inputs(
+        tmp_path
+    )
+    code = rebrand_artifact.main(
+        [
+            "--output-dir", str(tmp_path),
+            "--site-version", "v1",
+            "--tables-dir", str(tmp_path / "does_not_exist"),
+            "--branding-overrides", str(overrides),
+            "--logo-root", str(logo_root),
+            "--tracked-events", str(tmp_path / "missing_registry.json"),
+        ]
+    )
+    assert code == 0
+    new = json.loads(
+        (version_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert contract.validate_artifact(new) is None
+    assert new["display_levels"] == levels.display_levels()
+    assert all(
+        fixture["data_backing"] is None
+        for fixture in new["fixtures"]
+    )
+    assert all(
+        record["forecast"]["data_backing"] is None
+        for record in new["results"]
+        if record["forecast"] is not None
+    )
+    assert all(
+        fixture["veto_impact"] == "high"
+        for fixture in new["fixtures"]
+    )

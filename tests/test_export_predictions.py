@@ -46,6 +46,7 @@ from presentation import (
     levels,
     metrics,
     narrative,
+    results,
     results_archive,
 )
 from tests._presentation_fixture_builders import (
@@ -936,45 +937,52 @@ def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
         json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    pd.DataFrame(
-        [
-            {
-                "match_id": "9101",
-                "map_index": 0,
-                "map_name": "Ascent",
-                "team1_score": 13,
-                "team2_score": 5,
-            },
-            {
-                "match_id": "9101",
-                "map_index": 1,
-                "map_name": "Haven",
-                "team1_score": 14,
-                "team2_score": 12,
-            },
-            {
-                "match_id": "9101",
-                "map_index": 2,
-                "map_name": "Lotus",
-                "team1_score": 10,
-                "team2_score": 13,
-            },
-            {
-                "match_id": "9102",
-                "map_index": 0,
-                "map_name": "Ascent",
-                "team1_score": 5,
-                "team2_score": 13,
-            },
-            {
-                "match_id": "9102",
-                "map_index": 1,
-                "map_name": "Haven",
-                "team1_score": 9,
-                "team2_score": 13,
-            },
-        ]
-    ).to_parquet(version_dir / "maps.parquet", index=False)
+    golden_maps = [
+        {
+            "match_id": "9101",
+            "map_index": 0,
+            "map_name": "Ascent",
+            "team1_score": 13,
+            "team2_score": 5,
+        },
+        {
+            "match_id": "9101",
+            "map_index": 1,
+            "map_name": "Haven",
+            "team1_score": 14,
+            "team2_score": 12,
+        },
+        {
+            "match_id": "9101",
+            "map_index": 2,
+            "map_name": "Lotus",
+            "team1_score": 10,
+            "team2_score": 13,
+        },
+        {
+            "match_id": "9102",
+            "map_index": 0,
+            "map_name": "Ascent",
+            "team1_score": 5,
+            "team2_score": 13,
+        },
+        {
+            "match_id": "9102",
+            "map_index": 1,
+            "map_name": "Haven",
+            "team1_score": 9,
+            "team2_score": 13,
+        },
+    ]
+    for map_row in golden_maps:
+        map_row["winner"] = (
+            "A"
+            if map_row["team1_score"] > map_row["team2_score"]
+            else "B"
+        )
+    pd.DataFrame(golden_maps).to_parquet(
+        version_dir / "maps.parquet", index=False
+    )
     veto_sequence = (
         "ban",
         "ban",
@@ -1187,6 +1195,26 @@ def test_main_golden_file_exact_artifact(tmp_path, monkeypatch):
     assert record_9102["forecast"] is None
     assert record_9102["comparison"] is None
     assert record_9102["no_forecast_reason"] == "no_logged_forecast"
+    # (g) v7 display levels: both fixtures and the present forecast have
+    # non-null data_backing computed from the raw-id fallback tables
+    # (one prior completed match, zero prior maps -> no_history, both
+    # cold-start) and veto_impact high for the 0.2 mean band width.
+    assert artifact["display_levels"] == levels.display_levels()
+    for fixture in artifact["fixtures"]:
+        assert fixture["data_backing"] == {
+            "level": "no_history",
+            "team_a": {"matches": 1, "maps": 0, "cold_start": True},
+            "team_b": {"matches": 1, "maps": 0, "cold_start": True},
+            "cold_start": True,
+        }
+        assert fixture["veto_impact"] == "high"
+    assert record_9101["forecast"]["data_backing"] == {
+        "level": "no_history",
+        "team_a": {"matches": 1, "maps": 0, "cold_start": True},
+        "team_b": {"matches": 1, "maps": 0, "cold_start": True},
+        "cold_start": True,
+    }
+    assert record_9101["forecast"]["veto_impact"] == "high"
     assert record_9102["result"]["winner"] == "b"
 
 
@@ -3655,3 +3683,280 @@ def test_load_event_catalog_merges_config_scope_and_ignores_unknown(
     )
     assert unknown.lookup("Registry Cup 2026").event_id == 4321
     assert unknown.lookup("Scope Cup 2026") is None
+
+
+# --------------------------------------------------------------------------
+# Data backing (P43, plan#7)
+# --------------------------------------------------------------------------
+
+
+def _write_team_tables(version_dir, *, with_identities=True):
+    """Write tiny matches/maps (and optional identities) tables.
+
+    Args:
+        version_dir: The dataset-version directory to write under.
+        with_identities: Whether to write ``team_identities.parquet``.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If a parquet file cannot be written.
+    """
+    version_dir.mkdir(parents=True, exist_ok=True)
+    matches_rows = [
+        {
+            "match_id": "m1",
+            "date": "2026-01-01",
+            "status": "completed",
+            "team1_id": "100",
+            "team2_id": "300",
+        },
+        {
+            "match_id": "m2",
+            "date": "2026-01-10",
+            "status": "completed",
+            "team1_id": "101",
+            "team2_id": "301",
+        },
+        {
+            "match_id": "m3",
+            "date": "2026-02-10",
+            "status": "completed",
+            "team1_id": "100",
+            "team2_id": "302",
+        },
+        {
+            "match_id": "m4",
+            "date": "2026-03-01",
+            "status": "cancelled",
+            "team1_id": "100",
+            "team2_id": "303",
+        },
+    ]
+    maps_rows = [
+        {"match_id": "m1", "map_index": 0, "map_name": "Ascent",
+         "winner": "300"},
+        {"match_id": "m1", "map_index": 1, "map_name": "Haven",
+         "winner": "100"},
+        {"match_id": "m1", "map_index": 2, "map_name": "Split",
+         "winner": None},
+        {"match_id": "m2", "map_index": 0, "map_name": "Ascent",
+         "winner": "101"},
+        {"match_id": "m3", "map_index": 0, "map_name": "Ascent",
+         "winner": "100"},
+        {"match_id": "m4", "map_index": 0, "map_name": "Ascent",
+         "winner": "100"},
+    ]
+    pd.DataFrame(matches_rows).to_parquet(
+        version_dir / "matches.parquet", index=False
+    )
+    pd.DataFrame(maps_rows).to_parquet(
+        version_dir / "maps.parquet", index=False
+    )
+    if with_identities:
+        identity_rows = [
+            {"match_id": "m1", "side": 1, "team_id": "100",
+             "team_identity_id": "identA"},
+            {"match_id": "m1", "side": 2, "team_id": "300",
+             "team_identity_id": "ident300"},
+            {"match_id": "m2", "side": 1, "team_id": "101",
+             "team_identity_id": "identA"},
+            {"match_id": "m2", "side": 2, "team_id": "301",
+             "team_identity_id": "ident301"},
+            {"match_id": "m3", "side": 1, "team_id": "100",
+             "team_identity_id": "identA"},
+            {"match_id": "m3", "side": 2, "team_id": "302",
+             "team_identity_id": "ident302"},
+            {"match_id": "m4", "side": 1, "team_id": "100",
+             "team_identity_id": "identA"},
+            {"match_id": "m4", "side": 2, "team_id": "303",
+             "team_identity_id": "ident303"},
+        ]
+        pd.DataFrame(identity_rows).to_parquet(
+            version_dir / "team_identities.parquet", index=False
+        )
+
+
+def test_make_team_history_with_identities(tmp_path):
+    # With identities, counts are strict-prior completed matches and
+    # finished maps keyed on the identity feature key; cancelled
+    # matches and winner-null maps are ignored; an unseen id is (0,0);
+    # an identity-linked page id reads the shared identity history.
+    version_dir = tmp_path / "v1"
+    _write_team_tables(version_dir, with_identities=True)
+    history = ep.make_team_history(tmp_path, "v1")
+    assert history is not None
+    cutoff = "2026-02-05T00:00:00"
+    assert history("100", cutoff) == (2, 3)
+    assert history("101", cutoff) == (2, 3)
+    assert history("300", cutoff) == (1, 2)
+    assert history("999", cutoff) == (0, 0)
+    # At exactly m3's date, m3 is excluded (strict <).
+    assert history("100", "2026-02-10T00:00:00") == (2, 3)
+    # Cancelled m4 never counts.
+    assert history("100", "2026-06-01T00:00:00") == (3, 4)
+
+
+def test_make_team_history_without_identities_falls_back_to_raw_ids(
+    tmp_path, caplog
+):
+    # Missing team_identities.parquet falls back to raw page ids and
+    # logs one INFO line.
+    version_dir = tmp_path / "v1"
+    _write_team_tables(version_dir, with_identities=False)
+    with caplog.at_level(
+        logging.INFO, logger="drivers.export_predictions"
+    ):
+        history = ep.make_team_history(tmp_path, "v1")
+    assert history is not None
+    assert history("100", "2026-02-05T00:00:00") == (1, 2)
+    assert "team_identities.parquet missing" in caplog.text
+
+
+def test_make_team_history_missing_tables_returns_none(tmp_path, caplog):
+    # Missing tables return None plus a WARNING (fail-soft).
+    with caplog.at_level(
+        logging.WARNING, logger="drivers.export_predictions"
+    ):
+        history = ep.make_team_history(tmp_path, "v1")
+    assert history is None
+    assert "data backing disabled" in caplog.text
+
+
+def test_main_missing_maps_ships_null_data_backing(tmp_path, monkeypatch,
+                                                   caplog):
+    # The export still succeeds when maps are missing and ships
+    # data_backing: null on every fixture.
+    stub = _StubPredictor(results=[_make_result()])
+    with caplog.at_level(
+        logging.WARNING, logger="drivers.export_predictions"
+    ):
+        _run_export_main(
+            tmp_path,
+            monkeypatch,
+            [_good_record("1")],
+            ["--as-of-date", "2026-09-01T00:00:00"],
+            stub,
+        )
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert contract.validate_artifact(artifact) is None
+    assert artifact["fixtures"][0]["data_backing"] is None
+    assert "data backing disabled" in caplog.text
+
+
+def test_results_forecast_data_backing_uses_its_cutoff(tmp_path):
+    # Fixtures use generated_at and results forecasts use cutoff: with
+    # tables where a match lands between cutoff and generated_at, the
+    # fixture sees it and the result forecast does not.
+    version_dir = tmp_path / "v1"
+    _write_team_tables(version_dir, with_identities=False)
+    # Replace the helper tables with A/B history around the two dates.
+    pd.DataFrame(
+        [
+            {"match_id": "m0", "date": "2026-01-01",
+             "status": "completed", "team1_id": "A", "team2_id": "B"},
+            {"match_id": "m1", "date": "2026-09-11",
+             "status": "completed", "team1_id": "A", "team2_id": "B"},
+        ]
+    ).to_parquet(version_dir / "matches.parquet", index=False)
+    pd.DataFrame(
+        [
+            {"match_id": "m0", "map_index": 0, "map_name": "Ascent",
+             "winner": "A"},
+            {"match_id": "m0", "map_index": 1, "map_name": "Haven",
+             "winner": "B"},
+            {"match_id": "m1", "map_index": 0, "map_name": "Ascent",
+             "winner": "A"},
+        ]
+    ).to_parquet(version_dir / "maps.parquet", index=False)
+    fixture = ep.build_fixture(
+        _make_result(),
+        _make_spec(
+            "9001",
+            event="Stage 3",
+            scheduled_at="2026-09-14T10:00:00",
+        ),
+        _team_names(),
+    )
+    frozen = ep.build_fixture(
+        _make_result(),
+        _make_spec(
+            "9101",
+            event="Stage 3",
+            scheduled_at="2026-09-10T11:00:00",
+        ),
+        _team_names(),
+    )
+    log_artifact = {
+        "generated_at": "2026-09-09T00:00:00",
+        "model_version": "model-x",
+        "dataset_version": "v1",
+    }
+    entry = forecast_log.build_entry(log_artifact, frozen)
+    match_row = {
+        "match_id": "9101",
+        "event_name": "Stage 3",
+        "scheduled_at_iso": "2026-09-10T11:00:00",
+        "team1_id": "A",
+        "team2_id": "B",
+        "team1_score": 2,
+        "team2_score": 1,
+        "best_of": "Bo3",
+    }
+    maps_rows = pd.DataFrame(
+        [
+            {"map_index": 0, "map_name": "Ascent",
+             "team1_score": 13, "team2_score": 5},
+            {"map_index": 1, "map_name": "Haven",
+             "team1_score": 10, "team2_score": 13},
+            {"map_index": 2, "map_name": "Sunset",
+             "team1_score": 13, "team2_score": 9},
+        ]
+    )
+    veto_rows = pd.DataFrame(
+        columns=[
+            "match_id",
+            "step_index",
+            "team",
+            "action",
+            "map_name",
+        ]
+    )
+    record = results.build_completed_fixture(
+        match_row,
+        maps_rows,
+        veto_rows,
+        [entry],
+        _team_names(),
+        {"TA": "A", "TB": "B"},
+    )
+    history = ep.make_team_history(tmp_path, "v1")
+    assert history is not None
+    level_stats: dict = {}
+    artifact = ep.build_artifact(
+        [fixture],
+        generated_at="2026-09-13T10:00:00",
+        model_version="model-x",
+        dataset_version="v1",
+        knobs={"n_samples": 30, "seed": 5, "ci_level": 0.9,
+               "top_n": 10},
+        intervals_present=False,
+        results=[record],
+        team_history=history,
+        level_stats=level_stats,
+    )
+    assert contract.validate_artifact(artifact) is None
+    fixture_backing = artifact["fixtures"][0]["data_backing"]
+    forecast_backing = artifact["results"][0]["forecast"]["data_backing"]
+    assert fixture_backing["team_a"] == {
+        "matches": 2, "maps": 3, "cold_start": False,
+    }
+    assert forecast_backing["team_a"] == {
+        "matches": 1, "maps": 2, "cold_start": False,
+    }
+    assert fixture_backing["level"] == "limited"
+    assert forecast_backing["level"] == "limited"
+    assert level_stats["backing_limited"] == 2

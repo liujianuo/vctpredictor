@@ -1,6 +1,15 @@
 {
-  "contract_version": 6,
+  "contract_version": 7,
   "dataset_version": "v1",
+  "display_levels": {
+    "data_backing": {
+      "limited_below_maps": 20
+    },
+    "veto_impact": {
+      "high_from": 0.03,
+      "moderate_from": 0.02
+    }
+  },
   "events": [
     {
       "event_id": 9901,
@@ -48,6 +57,20 @@
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.75,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 1
+        },
+        "team_b": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 1
+        }
+      },
       "event": "Golden Event 1",
       "event_id": 9901,
       "event_key": "9901",
@@ -383,13 +406,28 @@
           ],
           "veto_probability": 0.25
         }
-      ]
+      ],
+      "veto_impact": "high"
     },
     {
       "best_of": "Bo5",
       "best_of_int": 5,
       "bo5_unvalidated": true,
       "coverage_mass": 0.75,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 1
+        },
+        "team_b": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 1
+        }
+      },
       "event": "Golden Event 2",
       "event_id": null,
       "event_key": "n-golden-event-2-7ec4c591",
@@ -642,7 +680,8 @@
           ],
           "veto_probability": 0.75
         }
-      ]
+      ],
+      "veto_impact": "high"
     }
   ],
   "generated_at": "2026-09-01T00:00:00",
@@ -896,6 +935,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.75,
         "cutoff": "2026-09-09T00:00:00",
+        "data_backing": {
+          "cold_start": true,
+          "level": "no_history",
+          "team_a": {
+            "cold_start": true,
+            "maps": 0,
+            "matches": 1
+          },
+          "team_b": {
+            "cold_start": true,
+            "maps": 0,
+            "matches": 1
+          }
+        },
         "dataset_version": "v1",
         "forecast_kind": "live",
         "logged_at": "2026-09-09T00:00:00",
@@ -1184,7 +1237,8 @@
             ],
             "veto_probability": 0.25
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "9101",
       "no_forecast_reason": null,

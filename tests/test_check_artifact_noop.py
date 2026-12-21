@@ -372,3 +372,126 @@ def test_module_imports_only_stdlib():
             if top not in allowed:
                 offenders.append(top)
     assert offenders == []
+
+
+# --- v7 display-level cases --------------------------------------------
+
+
+def _v7_artifact(
+    generated_at="2027-01-11T03:00:00",
+    *,
+    level="solid",
+    maps=25,
+    veto="moderate",
+    version=7,
+):
+    """Build a minimal v7-shaped artifact for no-op gate tests.
+
+    Args:
+        generated_at: The top-level ``generated_at`` string.
+        level: The fixture ``data_backing.level``.
+        maps: The fixture team map count (both sides).
+        veto: The fixture ``veto_impact`` value.
+        version: The ``contract_version`` literal.
+
+    Returns:
+        A v7-shaped dict carrying one fixture with ``data_backing`` /
+        ``veto_impact``, ``display_levels``, ``home`` and
+        ``contract_version``.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "contract_version": version,
+        "generated_at": generated_at,
+        "display_levels": {
+            "data_backing": {"limited_below_maps": 20},
+            "veto_impact": {
+                "moderate_from": 0.02,
+                "high_from": 0.03,
+            },
+        },
+        "home": {
+            "window_start": generated_at,
+            "window_end": "2027-01-11T09:00:00",
+        },
+        "fixtures": [
+            {
+                "match_id": "1",
+                "data_backing": {
+                    "level": level,
+                    "team_a": {
+                        "matches": maps,
+                        "maps": maps,
+                        "cold_start": False,
+                    },
+                    "team_b": {
+                        "matches": maps,
+                        "maps": maps,
+                        "cold_start": False,
+                    },
+                    "cold_start": False,
+                },
+                "veto_impact": veto,
+            }
+        ],
+    }
+
+
+def test_v7_volatile_only_change_skips():
+    # Two v7 artifacts differing only in generated_at and the home
+    # window with identical display levels skip.
+    previous = _v7_artifact(generated_at="2027-01-11T03:00:00")
+    current = _v7_artifact(generated_at="2027-01-11T03:10:00")
+    commit, reason = noop.decide(previous, current)
+    assert commit is False
+    assert reason == "only generated_at/home window moved"
+
+
+def test_v7_data_backing_level_change_commits():
+    # A changed data_backing.level is real content.
+    previous = _v7_artifact()
+    current = _v7_artifact(
+        generated_at="2027-01-11T03:10:00", level="limited"
+    )
+    commit, reason = noop.decide(previous, current)
+    assert commit is True
+    assert reason == "content changed"
+
+
+def test_v7_data_backing_count_change_commits():
+    # A changed data_backing count is real content.
+    previous = _v7_artifact()
+    current = _v7_artifact(
+        generated_at="2027-01-11T03:10:00", maps=26
+    )
+    commit, reason = noop.decide(previous, current)
+    assert commit is True
+    assert reason == "content changed"
+
+
+def test_v7_veto_impact_change_commits():
+    # A changed veto_impact is real content.
+    previous = _v7_artifact()
+    current = _v7_artifact(
+        generated_at="2027-01-11T03:10:00", veto="high"
+    )
+    commit, reason = noop.decide(previous, current)
+    assert commit is True
+    assert reason == "content changed"
+
+
+def test_v6_previous_with_v7_current_commits():
+    # A v6 previous artifact vs a v7 current artifact is a content
+    # difference (new keys and contract_version).
+    previous = _v7_artifact(version=6)
+    for key in ("display_levels",):
+        previous.pop(key)
+    for fixture in previous["fixtures"]:
+        fixture.pop("data_backing")
+        fixture.pop("veto_impact")
+    current = _v7_artifact(generated_at="2027-01-11T03:10:00")
+    commit, reason = noop.decide(previous, current)
+    assert commit is True
+    assert reason == "content changed"

@@ -161,6 +161,7 @@ PRESENTATION_MODULES = (
     "events.py",
     "forecast_log.py",
     "leverage.py",
+    "levels.py",
     "metrics.py",
     "narrative.py",
     "reshape.py",

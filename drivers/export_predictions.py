@@ -12,9 +12,11 @@ reshaping over each result, assembles each
 :class:`presentation.contract.Artifact`, validates the whole thing
 against P1's JSON Schema, and writes it atomically to
 ``<output-dir>/<version>/predictions.json`` (D16). The exported file is
-the §6 wire shape: one top-level object with the eleven required
+the §6 wire shape: one top-level object with the twelve required
 ``Artifact`` keys (v6 adds ``events`` and ``home`` and the per-record
-event identity keys), one self-contained per-fixture record under
+event identity keys; v7 adds ``display_levels`` and the per-record
+``data_backing`` / ``veto_impact`` keys), one self-contained
+per-fixture record under
 ``fixtures``, and one completed-match record per in-scope result under
 ``results`` (P33). The event index is display-only metadata derived
 fail-soft from ``--tracked-events`` plus the dataset version's config
@@ -370,11 +372,18 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 
 from jsonschema.exceptions import ValidationError
 
-from drivers import evaluate, model_provenance, predict, scrape_fixtures
+from drivers import (
+    evaluate,
+    identity_keys,
+    model_provenance,
+    predict,
+    scrape_fixtures,
+)
 from drivers.append_forecast_log import FORECAST_LOG_FILENAME
 from evaluation import veto_evaluation
 from presentation import (
@@ -1614,6 +1623,140 @@ def export_fixtures(
     return fixtures, failures, intervals_present
 
 
+def make_team_history(
+    output_dir: Path, dataset_version: str
+) -> levels.TeamHistory | None:
+    """Build the fail-soft data-backing history lookup for an export.
+
+    Loads the dataset's raw matches, maps and identities tables plus the
+    identity-re-keyed matches table (the same tables the predictor
+    reads), builds the page-key lookup, and returns a memoised
+    ``(team_id, cutoff) -> (matches, maps)`` closure that maps each
+    queried page id through
+    :func:`drivers.identity_keys.feature_key_for_page` and then counts
+    the team's completed matches and finished maps strictly before the
+    cutoff with :func:`utils.asof.matches_as_of` and
+    :func:`utils.asof.maps_as_of`.
+
+    When ``team_identities.parquet`` is missing the lookup falls back to
+    raw page ids (the raw matches table is used unchanged, with an
+    identity mapping) and logs one INFO line, so test datasets without
+    identities still work. Any other failure loading the matches or maps
+    tables (``FileNotFoundError``, ``OSError``, ``KeyError``,
+    ``ValueError``) logs a WARNING and returns ``None``: data backing is
+    display-only and never aborts an export.
+
+    Args:
+        output_dir: The parent directory the dataset-version subdirectory
+            lives under (e.g. ``Path("data")``).
+        dataset_version: The dataset version subdirectory name (e.g.
+            ``"world"``).
+
+    Returns:
+        A memoised :data:`presentation.levels.TeamHistory` closure, or
+        ``None`` when the tables cannot be loaded (the caller then
+        ships ``data_backing: null`` on every record).
+
+    Raises:
+        Nothing: All table-loading failures are caught and turned into
+            ``None`` plus a WARNING; the returned closure itself may
+            raise ``KeyError`` / ``ValueError`` / ``OSError`` on
+            malformed tables, which
+            :func:`presentation.levels.apply_display_levels` handles
+            fail-soft per record.
+    """
+    output_dir = Path(output_dir)
+    try:
+        raw_matches = evaluate.load_matches_table(
+            output_dir, dataset_version
+        )
+        maps_df = evaluate.load_maps_table(output_dir, dataset_version)
+    except (FileNotFoundError, OSError, KeyError, ValueError) as exc:
+        logger.warning(
+            "data backing disabled: could not load dataset tables for "
+            "%s/%s (%s)",
+            output_dir,
+            dataset_version,
+            exc,
+        )
+        return None
+    try:
+        identities_df = evaluate.load_identities_table(
+            output_dir, dataset_version
+        )
+    except FileNotFoundError:
+        logger.info(
+            "team_identities.parquet missing for %s/%s; data backing "
+            "falls back to raw page ids",
+            output_dir,
+            dataset_version,
+        )
+        matches_df = raw_matches
+        lookup = None
+    except (OSError, KeyError, ValueError) as exc:
+        logger.warning(
+            "data backing disabled: could not load identities for "
+            "%s/%s (%s)",
+            output_dir,
+            dataset_version,
+            exc,
+        )
+        return None
+    else:
+        try:
+            matches_df = evaluate.load_feature_matches_table(
+                output_dir, dataset_version
+            )
+            lookup = identity_keys.build_page_key_lookup(
+                raw_matches, identities_df
+            )
+        except (FileNotFoundError, OSError, KeyError, ValueError) as exc:
+            logger.warning(
+                "data backing disabled: could not build the identity "
+                "lookup for %s/%s (%s)",
+                output_dir,
+                dataset_version,
+                exc,
+            )
+            return None
+
+    @cache
+    def history(team_id: str, cutoff: str) -> tuple[int, int]:
+        """Count a team's completions strictly before a cutoff.
+
+        Args:
+            team_id: The queried vlr.gg page id (or identity key in
+                the raw-id fallback path).
+            cutoff: The ISO-8601 as-of cutoff string.
+
+        Returns:
+            A ``(matches, maps)`` pair of non-negative counts.
+
+        Raises:
+            ValueError: If ``cutoff`` is unparseable (propagated from
+                :func:`utils.asof.matches_as_of`).
+            KeyError: If a table lacks a required column (propagated
+                from :func:`utils.asof.matches_as_of` /
+                :mod:`utils.asof` map counting).
+            OSError: Propagated from date parsing internals if any.
+        """
+        if lookup is None:
+            key = str(team_id)
+        else:
+            key = identity_keys.feature_key_for_page(
+                str(team_id), cutoff, lookup
+            )
+        matches_count = len(
+            asof.matches_as_of(key, cutoff, matches_df)
+        )
+        maps_count = len(
+            asof.maps_as_of(key, cutoff, matches_df, maps_df)
+        )
+        return matches_count, maps_count
+
+    return history
+
+
 def build_artifact(
     fixtures: Sequence[contract.Fixture],
     *,
@@ -2024,7 +2167,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     end, and ``branded_teams`` / ``neutral_teams`` / ``colour_clashes``
     appended last (D38), then P41a's ``events=%d events_current=%d
     events_upcoming=%d events_completed=%d events_unresolved=%d
-    home_mode=%s home_fixtures=%d`` appended at the end.
+    home_mode=%s home_fixtures=%d`` appended at the end, and task 132's
+    ``backing_solid=%d backing_limited=%d backing_no_history=%d
+    backing_null=%d veto_low=%d veto_moderate=%d veto_high=%d``
+    appended last of all. The team-history lookup for data backing is
+    built fail-soft via :func:`make_team_history` after the event
+    catalog.
 
     **Timing (P6).** A run-level :func:`time.perf_counter` starts
     immediately after ``logging.basicConfig`` (so the ``elapsed``
@@ -2317,6 +2465,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         fixtures, result_records, identities
     )
     event_catalog = load_event_catalog(args.tracked_events, args.version)
+    team_history = make_team_history(output_dir, args.version)
 
     knobs = {
         "n_samples": args.n_samples,
@@ -2325,6 +2474,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "top_n": args.top_n,
     }
     event_stats: dict = {}
+    level_stats: dict = {}
     artifact = build_artifact(
         fixtures,
         generated_at=as_of_iso,
@@ -2336,6 +2486,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         results=result_records,
         event_catalog=event_catalog,
         event_stats=event_stats,
+        team_history=team_history,
+        level_stats=level_stats,
     )
     artifact_path = output_dir / site_version / ARTIFACT_FILENAME
     write_artifact(artifact, artifact_path)
@@ -2350,7 +2502,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "branded_teams=%d neutral_teams=%d colour_clashes=%d "
         "events=%d events_current=%d events_upcoming=%d "
         "events_completed=%d events_unresolved=%d home_mode=%s "
-        "home_fixtures=%d",
+        "home_fixtures=%d backing_solid=%d backing_limited=%d "
+        "backing_no_history=%d backing_null=%d veto_low=%d "
+        "veto_moderate=%d veto_high=%d",
         len(fixtures),
         artifact_path,
         output_dir,
@@ -2379,6 +2533,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         event_stats["unresolved"],
         event_stats["home_mode"],
         event_stats["home_fixtures"],
+        level_stats["backing_solid"],
+        level_stats["backing_limited"],
+        level_stats["backing_no_history"],
+        level_stats["backing_null"],
+        level_stats["veto_low"],
+        level_stats["veto_moderate"],
+        level_stats["veto_high"],
     )
     return 0
 
