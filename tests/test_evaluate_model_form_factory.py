@@ -429,3 +429,120 @@ def test_model_form_model_fn_from_dir_mismatched_thresholds_raises(
         evaluate.model_form_model_fn_from_dir(
             model_dir, pd.DataFrame()
         )
+
+
+def _run_stubbed_evaluate_main(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    model_name: str = "ordinal_logit_temperature",
+) -> dict:
+    """Run ``drivers.evaluate.main`` with table/harness stubs.
+
+    Stubs the four table loaders, the named model factory, the three
+    harness scoring functions, and the predictions-table writer so the
+    only real work ``main`` does is build and write the report JSON
+    under ``tmp_path/<version>``; then reads that report back.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        tmp_path: Temporary root holding the version subdirectory and
+            the written ``eval_report_<model>.json``.
+        model_name: The registered ``--model`` value to run.
+
+    Returns:
+        The parsed report dict written by ``main``.
+
+    Raises:
+        AssertionError: If ``main`` does not return exit code ``0``.
+    """
+    version = "mtest"
+    sentinel = object()
+
+    def _loader(output_dir, version_name):
+        """Return a sentinel table for a stubbed loader.
+
+        Args:
+            output_dir: The stubbed output root (unused).
+            version_name: The stubbed version name (unused).
+
+        Returns:
+            A shared ``object()`` sentinel.
+
+        Raises:
+            Nothing.
+        """
+        del output_dir, version_name
+        return sentinel
+
+    monkeypatch.setattr(evaluate, "load_feature_matches_table", _loader)
+    monkeypatch.setattr(evaluate, "load_maps_table", _loader)
+    monkeypatch.setattr(evaluate, "load_labels_table", _loader)
+    monkeypatch.setattr(evaluate, "load_splits_table", _loader)
+    monkeypatch.setitem(
+        evaluate.MODEL_REGISTRY,
+        model_name,
+        lambda output_dir, version_name: None,
+    )
+    monkeypatch.setattr(
+        evaluate.harness, "build_held_out_maps", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        evaluate.harness, "score_held_out_maps", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        evaluate.harness,
+        "build_evaluation_report",
+        lambda scored: {
+            "n_eval": 1,
+            "mean_rps": 0.5,
+            "mean_log_loss": 1.0,
+            "marginal_binary_accuracy": 0.5,
+            "most_miscalibrated_category": "A",
+        },
+    )
+    monkeypatch.setattr(
+        evaluate, "write_predictions_table", lambda *args, **kwargs: None
+    )
+    rc = evaluate.main(
+        [
+            "--model",
+            model_name,
+            "--version",
+            version,
+            "--output-dir",
+            str(tmp_path),
+        ]
+    )
+    assert rc == 0
+    report_path = (
+        tmp_path / version / f"eval_report_{model_name}.json"
+    )
+    return json.loads(report_path.read_text(encoding="utf-8"))
+
+
+# main stamps map_model_form on the temperature report when the sidecar
+# exists.
+def test_main_adds_map_model_form_key_when_sidecar_present(
+    tmp_path, monkeypatch
+):
+    _write_model(tmp_path / "mtest", 14, write_model_form=True)
+    report = _run_stubbed_evaluate_main(monkeypatch, tmp_path)
+    assert report["map_model_form"] == "m48_sep_wide"
+
+
+# main leaves map_model_form absent when there is no model_form sidecar.
+def test_main_omits_map_model_form_key_without_sidecar(tmp_path, monkeypatch):
+    _write_model(tmp_path / "mtest", 13, write_model_form=False)
+    report = _run_stubbed_evaluate_main(monkeypatch, tmp_path)
+    assert "map_model_form" not in report
+
+
+# main does not stamp map_model_form on other models even with a sidecar.
+def test_main_omits_map_model_form_key_for_four_way_baseline(
+    tmp_path, monkeypatch
+):
+    _write_model(tmp_path / "mtest", 14, write_model_form=True)
+    report = _run_stubbed_evaluate_main(
+        monkeypatch, tmp_path, model_name="four_way_baseline"
+    )
+    assert "map_model_form" not in report

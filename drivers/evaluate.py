@@ -24,7 +24,11 @@ re-running with a different model does not clobber the previous one):
 - ``data/<version>/eval_report_<model>.json`` — the report dict from
   :func:`evaluation.harness.build_evaluation_report`, written with
   ``json.dumps(..., indent=2, sort_keys=True)`` the same way
-  ``materialize.py`` writes its ``report.json``.
+  ``materialize.py`` writes its ``report.json``. When the model is
+  ``ordinal_logit_temperature`` and the ``model_form.json`` sidecar is
+  present, the report also carries the top-level provenance key
+  ``map_model_form`` with the sidecar's ``model_form.name`` (the
+  design the report describes); without the sidecar the key is absent.
 
 Exit codes:
 
@@ -1087,11 +1091,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     model's factory is invoked with the dataset location to obtain the
     model function, which is scored over the held-out set
     (:func:`evaluation.harness.score_held_out_maps`), the report is
-    built (:func:`evaluation.harness.build_evaluation_report`), both
-    artifacts are written (see :func:`write_predictions_table` /
-    :func:`write_report`), and a one-line summary of the headline
-    numbers is logged (mirroring ``materialize.py``/``labels.py``'s
-    summary-line convention).
+    built (:func:`evaluation.harness.build_evaluation_report`). For
+    the ``ordinal_logit_temperature`` model, when the optional
+    ``model_form.json`` sidecar is present
+    (:func:`load_model_form_artifact` returns it), the report is
+    stamped with the top-level provenance key ``map_model_form`` =
+    ``<model_form.name>`` so downstream summary/export code can tell
+    which model design the numbers describe; with no sidecar the report
+    shape is unchanged. Both artifacts are then written (see
+    :func:`write_predictions_table` / :func:`write_report`), and a
+    one-line summary of the headline numbers is logged (mirroring
+    ``materialize.py``/``labels.py``'s summary-line convention).
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -1113,7 +1123,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             by argparse ``choices=`` in :func:`parse_args`).
         ValueError: If the held-out set is empty, a model output is
             not a valid 4-vector, or a metric cannot be computed
-            (propagated from the harness's pure functions).
+            (propagated from the harness's pure functions); or if
+            ``model_form.json`` exists but fails validation for the
+            ``ordinal_logit_temperature`` model (propagated from
+            :func:`load_model_form_artifact`).
         OSError / TypeError / ValueError: If an output artifact cannot
             be written (propagated from the ``write_*`` helpers).
     """
@@ -1137,6 +1150,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         model_fn, held_out_df, matches_df, maps_df
     )
     report = harness.build_evaluation_report(scored_df)
+    if args.model == "ordinal_logit_temperature":
+        form_artifact = load_model_form_artifact(output_dir, args.version)
+        if form_artifact is not None:
+            report["map_model_form"] = form_artifact["model_form"]["name"]
 
     write_predictions_table(scored_df, output_dir, args.version, args.model)
     write_report(report, output_dir, args.version, args.model)
