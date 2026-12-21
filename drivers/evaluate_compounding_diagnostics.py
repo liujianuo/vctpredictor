@@ -37,9 +37,11 @@ they answer different questions:
    since it only ever queries the *actual* played map-1/map-2
    identities. It is built via
    :func:`evaluation.harness.build_held_out_maps` +
-   :func:`evaluation.harness.score_held_out_maps` using
-   :func:`models.ordinal_logit.make_model_fn` over the fitted
-   ordinal-logit artifact alone.
+   :func:`evaluation.harness.score_held_out_maps` using the map model
+   resolved by :func:`drivers.evaluate.harness_map_model_fn` (the raw
+   :func:`models.ordinal_logit.make_model_fn` closure when no
+   ``model_form.json`` sidecar exists, else the temperature-scaled
+   model-form serving closure).
 
 The two diagnostics' reports are pure functions of their scored tables
 (:func:`evaluation.compounding_diagnostics.sweep_rate_report` and
@@ -390,8 +392,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     signal), the five input tables are loaded for the requested version
     (matches/maps/labels/splits/player_map_stats via the
     ``drivers.evaluate`` helpers), the pluggable callables are wired
-    (``map_model_fn`` = :func:`models.ordinal_logit.make_model_fn`
-    over the fitted ordinal model + ``player_map_stats.parquet``;
+    (``map_model_fn`` resolved by
+    :func:`drivers.evaluate.harness_map_model_fn` — the raw
+    :func:`models.ordinal_logit.make_model_fn` closure when no
+    ``model_form.json`` sidecar exists, else the temperature-scaled
+    model-form serving closure;
     ``predictor_fn_by_action`` = the ban/pick conditional-logit
     ``make_veto_step_predictor_fn`` closures — the identical wiring
     ``drivers/evaluate_series.py`` uses), and then:
@@ -448,7 +453,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             empty, a held-out match has zero maps / a tied or null
             score / a malformed ``best_of`` (from
             :func:`evaluation.series_evaluation.build_held_out_series`);
-            if the M31 arm's map model or the scoreline enumeration
+            if model-form validation fails on a version carrying
+            ``model_form.json`` (propagated from
+            :func:`drivers.evaluate.harness_map_model_fn`); if the M31
+            arm's map model or the scoreline enumeration
             rejects any input (propagated from
             :mod:`evaluation.veto_marginalized_series`); if a scored
             vector has the wrong length or fails the metric validation
@@ -491,8 +499,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     # diagnostics), and the fitted M27/M28 conditional-logit closures
     # as the Stage-1 ban/pick veto-step predictors (used by diagnostic
     # 1's M31 arm only).
-    map_model_fn = ordinal_logit.make_model_fn(
-        ordinal_model, player_map_stats_df
+    map_model_fn, form_name = evaluate.harness_map_model_fn(
+        output_dir,
+        args.version,
+        ordinal_model,
+        player_map_stats_df,
     )
     predictor_fn_by_action = {
         "ban": conditional_logit_ban.make_veto_step_predictor_fn(ban_model),
@@ -540,6 +551,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "n_permutations": args.n_permutations,
         "permutation_seed": args.permutation_seed,
     }
+    if form_name is not None:
+        report["map_model_form"] = form_name
 
     artifact_path = (
         output_dir / args.version / "compounding_diagnostics_report.json"

@@ -57,8 +57,10 @@ milestones):
    module). :data:`MapOutcomeModelFn` is a locally duplicated type
    alias for it, following the exact duplication precedent M29's
    ``VetoStepPredictorFn`` set for its own type. The natural real
-   wiring is M20's ``models.ordinal_logit.make_model_fn`` output, but
-   this module depends on none of M20/M27/M28 concretely — a caller
+   wiring is M20's ``models.ordinal_logit.make_model_fn`` output (or
+   the ``model_form.json`` serving closure resolved by
+   ``drivers.evaluate.harness_map_model_fn``), but this module depends
+   on none of M20/M27/M28 concretely — a caller
    (tests, or a future driver) wires in whichever concrete model(s) it
    wants.
 3. **Played-map order: pick/decider actions in step order.** For a

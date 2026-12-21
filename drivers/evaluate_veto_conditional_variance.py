@@ -459,9 +459,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     (matches/maps/splits/player_map_stats via the ``drivers.evaluate``
     helpers), the flag values are validated (positive ``n_samples``,
     ``ci_level`` in ``(0, 1)``), the fixed pluggable callables are
-    wired per the M37 plan's assumption 2 (``map_model_fn`` =
-    :func:`models.ordinal_logit.make_model_fn` over the fitted ordinal
-    model + ``player_map_stats.parquet``; ``predictor_fn_by_action`` =
+    wired per the M37 plan's assumption 2 (``map_model_fn`` resolved
+    by :func:`drivers.evaluate.harness_map_model_fn` — the raw
+    :func:`models.ordinal_logit.make_model_fn` closure when no
+    ``model_form.json`` sidecar exists, else the temperature-scaled
+    model-form serving closure; ``predictor_fn_by_action`` =
     the ban/pick conditional-logit ``make_veto_step_predictor_fn``
     closures — both loaded once and used unchanged for every draw,
     no bootstrapping), and **one** ``numpy.random.default_rng(args.seed)``
@@ -517,7 +519,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             not in ``(0, 1)``; if the test split's held-out series set
             is empty or malformed (from
             :func:`evaluation.series_evaluation.build_held_out_series`);
-            if the M31 pipeline rejects any input (propagated from
+            if model-form validation fails on a version carrying
+            ``model_form.json`` (propagated from
+            :func:`drivers.evaluate.harness_map_model_fn`); if the M31
+            pipeline rejects any input (propagated from
             :mod:`evaluation.veto_marginalized_series`, including a
             degenerate all-zero-probability sample set); if a Bo5
             series' stage lookup finds conflicting or non-string stages
@@ -562,8 +567,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     # The fixed Stage-1/Stage-2 callables (assumption 2): loaded once,
     # used unchanged for every draw of every held-out series — no
     # bootstrapping anywhere.
-    map_model_fn = ordinal_logit.make_model_fn(
-        ordinal_model, player_map_stats_df
+    map_model_fn, form_name = evaluate.harness_map_model_fn(
+        output_dir,
+        args.version,
+        ordinal_model,
+        player_map_stats_df,
     )
     predictor_fn_by_action = {
         "ban": conditional_logit_ban.make_veto_step_predictor_fn(ban_model),
@@ -659,6 +667,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "per_series": per_series,
         "aggregate_by_best_of": aggregate_by_best_of,
     }
+    if form_name is not None:
+        report["map_model_form"] = form_name
 
     artifact_path = (
         output_dir / args.version / "veto_conditional_variance_report.json"

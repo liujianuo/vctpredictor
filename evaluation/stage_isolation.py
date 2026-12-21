@@ -87,9 +87,10 @@ milestones):
    decision 2 (pluggable ``map_model_fn``), the map-level four-way
    scorer is accepted as a caller-supplied callable matching the local
    :data:`MapOutcomeModelFn` type. The natural real wiring is M20's
-   ``models.ordinal_logit.make_model_fn`` output (and the driver wires
-   exactly that), but this module depends on none of M20/M27/M28
-   concretely.
+   ``models.ordinal_logit.make_model_fn`` output (the driver resolves
+   either that raw closure or the ``model_form.json`` serving closure
+   via ``drivers.evaluate.harness_map_model_fn``), but this module
+   depends on none of M20/M27/M28 concretely.
 4. **Arm B is truncated to the ``n_played`` positions that actually
    happened.** A swept Bo3 has ``n_played = 2``: its third slot was
    vetoed and never played, so no ground-truth outcome exists to score

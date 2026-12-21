@@ -21,8 +21,11 @@ validates):
 - **``veto_marginalized_series``** — the M31 two-stage pipeline:
   :func:`evaluation.veto_marginalized_series.make_series_model_fn`
   over the *real fitted* Stage-2 four-way map model
-  (``models.ordinal_logit.make_model_fn`` on the fitted
-  ``ordinal_logit_model.json`` + ``player_map_stats.parquet``) and the
+  (resolved by :func:`drivers.evaluate.harness_map_model_fn`: the raw
+  ``models.ordinal_logit.make_model_fn`` closure on the fitted
+  ``ordinal_logit_model.json`` + ``player_map_stats.parquet`` when no
+  ``model_form.json`` sidecar exists, else the temperature-scaled
+  model-form serving closure) and the
   *real fitted* Stage-1 veto-step predictors
   (``models.conditional_logit_ban.make_veto_step_predictor_fn`` /
   ``models.conditional_logit_pick.make_veto_step_predictor_fn`` on
@@ -349,9 +352,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     signal), the four input tables are loaded for the requested version
     (matches/maps/splits/player_map_stats via the ``drivers.evaluate``
     helpers), the M31 arm's pluggable callables are wired per plan
-    assumption 4 (``map_model_fn`` =
-    :func:`models.ordinal_logit.make_model_fn` over the fitted ordinal
-    model + ``player_map_stats.parquet``; ``predictor_fn_by_action`` =
+    assumption 4 (``map_model_fn`` resolved by
+    :func:`drivers.evaluate.harness_map_model_fn` — the raw
+    :func:`models.ordinal_logit.make_model_fn` closure when no
+    ``model_form.json`` sidecar exists, else the temperature-scaled
+    model-form serving closure; ``predictor_fn_by_action`` =
     the ban/pick conditional-logit
     ``make_veto_step_predictor_fn`` closures), a single
     ``numpy.random.default_rng(args.seed)`` is constructed and passed
@@ -402,6 +407,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             a held-out match has zero maps / a tied or null score /
             a malformed ``best_of`` (from
             :func:`evaluation.series_evaluation.build_held_out_series`);
+            if model-form validation fails on a version carrying
+            ``model_form.json`` (propagated from
+            :func:`drivers.evaluate.harness_map_model_fn`);
             if the M31 arm's map model or the scoreline enumeration
             rejects any input, including a degenerate all-zero-
             probability sample set (propagated from
@@ -442,8 +450,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     # the Stage-2 four-way map model, and the fitted M27/M28
     # conditional-logit closures as the Stage-1 ban/pick veto-step
     # predictors.
-    map_model_fn = ordinal_logit.make_model_fn(
-        ordinal_model, player_map_stats_df
+    map_model_fn, form_name = evaluate.harness_map_model_fn(
+        output_dir,
+        args.version,
+        ordinal_model,
+        player_map_stats_df,
     )
     predictor_fn_by_action = {
         "ban": conditional_logit_ban.make_veto_step_predictor_fn(ban_model),
@@ -485,6 +496,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # referencing the invocation command.
     report["n_samples"] = args.n_samples
     report["seed"] = args.seed
+    if form_name is not None:
+        report["map_model_form"] = form_name
 
     artifact_path = (
         output_dir / args.version / "series_evaluation_report.json"

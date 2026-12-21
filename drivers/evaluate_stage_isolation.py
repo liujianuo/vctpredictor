@@ -17,11 +17,12 @@ row-alignment contract
 validates):
 
 - **``actual_played_maps`` (Arm A)** — Stage 2 (the fitted M20
-  ordinal-logit four-way map model,
-  ``models.ordinal_logit.make_model_fn`` on the fitted
-  ``ordinal_logit_model.json`` + ``player_map_stats.parquet``) scored
-  on each held-out map position's *actual* ``map_name`` against its
-  true ``outcome_ordinal``.
+  ordinal-logit four-way map model, resolved by
+  :func:`drivers.evaluate.harness_map_model_fn`: the raw
+  ``models.ordinal_logit.make_model_fn`` closure when no
+  ``model_form.json`` sidecar exists, else the temperature-scaled
+  model-form serving closure) scored on each held-out map position's
+  *actual* ``map_name`` against its true ``outcome_ordinal``.
 - **``m29_predicted_maps`` (Arm B)** — the same Stage 2 scored on the
   maps M29's ancestral veto sampler (driven by the fitted M27/M28
   conditional-logit ban/pick predictors, ``make_veto_step_predictor_fn``
@@ -306,8 +307,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     signal), the five input tables are loaded for the requested version
     (matches/maps/splits/player_map_stats via the ``drivers.evaluate``
     helpers, plus the labels table), the pluggable callables are wired
-    (``map_model_fn`` = :func:`models.ordinal_logit.make_model_fn`
-    over the fitted ordinal model + ``player_map_stats.parquet`;
+    (``map_model_fn`` resolved by
+    :func:`drivers.evaluate.harness_map_model_fn` — the raw
+    :func:`models.ordinal_logit.make_model_fn` closure when no
+    ``model_form.json`` sidecar exists, else the temperature-scaled
+    model-form serving closure;
     ``predictor_fn_by_action`` = the ban/pick conditional-logit
     ``make_veto_step_predictor_fn`` closures — the identical wiring
     ``drivers/evaluate_series.py`` uses), a single
@@ -355,7 +359,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         ValueError: If the test split's actually-played map set is
             empty (from
             :func:`evaluation.stage_isolation.build_actual_played_maps`);
-            if the Arm-B sampler rejects any input, including a
+            if model-form validation fails on a version carrying
+            ``model_form.json`` (propagated from
+            :func:`drivers.evaluate.harness_map_model_fn`); if the
+            Arm-B sampler rejects any input, including a
             degenerate all-zero-probability sample set or a sample
             with fewer than ``n_played`` maps (propagated from
             :func:`evaluation.stage_isolation.sample_predicted_map_identities`);
@@ -400,8 +407,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     # closure as the Stage-2 four-way map model (used by *both* arms),
     # and the fitted M27/M28 conditional-logit closures as the Stage-1
     # ban/pick veto-step predictors (used by Arm B's sampler).
-    map_model_fn = ordinal_logit.make_model_fn(
-        ordinal_model, player_map_stats_df
+    map_model_fn, form_name = evaluate.harness_map_model_fn(
+        output_dir,
+        args.version,
+        ordinal_model,
+        player_map_stats_df,
     )
     predictor_fn_by_action = {
         "ban": conditional_logit_ban.make_veto_step_predictor_fn(ban_model),
@@ -459,6 +469,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # invocation command.
     report["n_samples"] = args.n_samples
     report["seed"] = args.seed
+    if form_name is not None:
+        report["map_model_form"] = form_name
 
     artifact_path = (
         output_dir / args.version / "stage_isolation_report.json"
