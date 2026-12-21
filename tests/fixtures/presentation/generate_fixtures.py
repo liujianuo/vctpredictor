@@ -1106,9 +1106,13 @@ def generate_dev_artifact():
     bootstrap interval bands on at least one overall per-map record
     per fixture (so ``intervals_present`` is True), and mid-range
     coverage mass per fixture (0.63–0.80, above the 0.5 low-coverage
-    cutoff). Produced through the same real
-    ``export_fixtures``/``build_artifact``/``write_artifact`` chain as
-    every other artifact.
+    cutoff). Team identity (P39b/D12) is applied by the real
+    :mod:`presentation.branding` pass from the in-code synthetic
+    :data:`_DEV_BRANDING_TEAMS` with ``logo_root=None`` (all logos
+    null), so the artifact exercises brand colours, secondary resolution,
+    rule-4 neutrals, colourless teams and null tags. Produced through
+    the same real ``export_fixtures``/``build_artifact``/
+    ``write_artifact`` chain as every other artifact.
 
     Args:
         Nothing.
