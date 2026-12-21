@@ -43,6 +43,22 @@ row-alignment contract
 :func:`evaluation.veto_evaluation.build_veto_multi_arm_report`
 validates.
 
+**Multi-region scope (``--multi-region``).** Multi-region scopes
+such as ``world2026`` train the model with derived veto
+tag->team-id resolution and each match's observed veto map set
+as its pool (``drivers/train_conditional_logit_ban.py
+--multi-region``). This driver's ``--multi-region`` flag
+mirrors that: :func:`evaluation.veto_evaluation.
+build_held_out_veto_matches` is called with
+``tag_resolution="derived"`` and all three
+:func:`evaluation.veto_evaluation.score_veto_steps` calls with
+``pool_source="observed"``, and the report carries a top-level
+``veto_label_mode`` block
+``{"pool_source": "observed", "tag_resolution": "derived"}``.
+Without the flag the calls and the report are unchanged (the
+v1 closed-EMEA / era-pool defaults, no ``veto_label_mode``
+key).
+
 Artifact written per run (scoped by dataset version):
 
 - ``data/<version>/conditional_logit_ban_evaluation_report.json`` —
@@ -84,19 +100,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with two attributes: ``version``
+        An ``argparse.Namespace`` with three attributes: ``version``
         (``str``, the input/output subdirectory name, default
-        ``"v1"``) and ``output_dir`` (``str``, the parent directory the
-        version subdirectory lives under, default ``"data"``). Together
-        they locate the four input tables, the fitted model artifact
+        ``"v1"``), ``output_dir`` (``str``, the parent directory the
+        version subdirectory lives under, default ``"data"``), and
+        ``multi_region`` (``bool``, default ``False``; set by
+        ``--multi-region``). ``version`` and ``output_dir`` locate the
+        four input tables, the fitted model artifact
         ``<output_dir>/<version>/conditional_logit_ban_model.json``,
         and the output artifact
         ``<output_dir>/<version>/conditional_logit_ban_evaluation_report.json``.
-        There are deliberately no other flags: all three arms use the
-        documented defaults throughout (``k =
-        features.map_win_rate.DEFAULT_K`` for the greedy arm,
-        ``map_pool=None`` era resolution for the scorer), matching the
-        other drivers' no-flags precedent.
+        ``multi_region`` selects derived tag resolution and the
+        observed map pool (and the ``veto_label_mode`` report key);
+        without it all three arms use the v1 defaults throughout
+        (``k = features.map_win_rate.DEFAULT_K`` for the greedy arm,
+        closed tag resolution and ``map_pool=None`` era resolution
+        for the scorer).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior,
@@ -123,6 +142,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help=(
             "parent directory the version subdirectory lives under "
             "(default: data)"
+        ),
+    )
+    parser.add_argument(
+        "--multi-region",
+        action="store_true",
+        default=False,
+        dest="multi_region",
+        help=(
+            "derive veto tag->team ids from the data and use each "
+            "match's observed veto map set as its pool (for "
+            "multi-region scopes such as world2026; v1 uses the "
+            "closed EMEA table and era pool)"
         ),
     )
     return parser.parse_args(argv)
@@ -164,6 +195,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     ``mean_cross_entropy``/``top1_accuracy``/``top3_accuracy``, and
     both arms' deltas vs the baseline) is logged — the headline
     comparison the roadmap milestone exists to produce.
+
+    With ``--multi-region`` the held-out veto-step set is built
+    with ``tag_resolution="derived"`` and all three arms are
+    scored with ``pool_source="observed"`` (matching the
+    multi-region trainers); the report then also carries the
+    top-level ``veto_label_mode`` block. Without the flag the
+    calls are the exact v1 defaults and the report has no such
+    block. The resolved mode is logged before scoring.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -218,16 +257,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     # multi-arm report. actions_to_score={"ban"} scores only ban steps
     # while the shared replay still consumes every step's `remaining`
     # bookkeeping (decision 7's filter).
-    held_out = veto_evaluation.build_held_out_veto_matches(
-        veto_df, matches_df, splits_df, split="test"
+    tag_resolution = "derived" if args.multi_region else "closed"
+    pool_source = "observed" if args.multi_region else "era"
+    logger.info(
+        "veto label mode: tag_resolution=%s pool_source=%s",
+        tag_resolution,
+        pool_source,
     )
+    if args.multi_region:
+        held_out = veto_evaluation.build_held_out_veto_matches(
+            veto_df,
+            matches_df,
+            splits_df,
+            split="test",
+            tag_resolution="derived",
+        )
+    else:
+        held_out = veto_evaluation.build_held_out_veto_matches(
+            veto_df, matches_df, splits_df, split="test"
+        )
 
+    score_kwargs = (
+        {"pool_source": pool_source} if args.multi_region else {}
+    )
     scored_conditional = veto_evaluation.score_veto_steps(
         conditional_logit_ban.make_veto_step_predictor_fn(model),
         held_out,
         matches_df,
         maps_df,
         actions_to_score={"ban"},
+        **score_kwargs,
     )
     scored_greedy = veto_evaluation.score_veto_steps(
         veto_evaluation.greedy_veto_step_model,
@@ -235,6 +294,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         matches_df,
         maps_df,
         actions_to_score={"ban"},
+        **score_kwargs,
     )
     scored_baseline = veto_evaluation.score_veto_steps(
         veto_evaluation.most_frequent_map_baseline_model,
@@ -242,6 +302,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         matches_df,
         maps_df,
         actions_to_score={"ban"},
+        **score_kwargs,
     )
 
     report = veto_evaluation.build_veto_multi_arm_report(
@@ -252,6 +313,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         },
         baseline_arm="baseline",
     )
+    if args.multi_region:
+        report["veto_label_mode"] = {
+            "pool_source": "observed",
+            "tag_resolution": "derived",
+        }
 
     artifact_path = (
         output_dir
