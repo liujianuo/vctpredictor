@@ -16,6 +16,9 @@ FIXTURES = Path(__file__).parent / "fixtures"
 MATCH_HTML = (FIXTURES / "match_page.html").read_text(encoding="utf-8")
 UPCOMING_HTML = (FIXTURES / "match_page_upcoming.html").read_text(encoding="utf-8")
 EVENT_HTML = (FIXTURES / "event_page.html").read_text(encoding="utf-8")
+EVENT_UPCOMING_HTML = (
+    FIXTURES / "event_upcoming_listing.html"
+).read_text(encoding="utf-8")
 CLOSE_HTML = (FIXTURES / "match_page_close.html").read_text(encoding="utf-8")
 SINGLE_OT_HTML = (FIXTURES / "match_page_single_ot.html").read_text(encoding="utf-8")
 
@@ -1405,3 +1408,130 @@ def test_2xx_resets_consecutive_5xx_counter(monkeypatch, tmp_path):
     assert [m.match_id for m in matches] == ["333333"]
     assert len(failed_matches) == 3
     vlr.reset_block_tracking()
+
+
+# --------------------------------------------------------------------------
+# P42 D15: parse_event_listing_items and fingerprints
+# --------------------------------------------------------------------------
+
+
+def _mutate_first_card(html, selector, new_text, *, remove=False):
+    """Mutate the first matching element of the first match card.
+
+    Args:
+        html: The listing page HTML.
+        selector: The CSS selector to locate inside the first card.
+        new_text: Replacement text when ``remove`` is false.
+        remove: When true, remove the selected element instead.
+
+    Returns:
+        The modified HTML string.
+
+    Raises:
+        Nothing for a page whose first card has the selector.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    card = soup.select_one("a.wf-module-item.match-item")
+    element = card.select_one(selector)
+    if remove:
+        element.decompose()
+    else:
+        element.string = new_text
+    return str(soup)
+
+
+def _mutate_first_date_label(html, new_text):
+    """Replace the text of the first ``wf-label mod-large`` header.
+
+    Args:
+        html: The listing page HTML.
+        new_text: Replacement label text.
+
+    Returns:
+        The modified HTML string.
+
+    Raises:
+        Nothing for a page with a date label.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    label = soup.select_one(".wf-label.mod-large")
+    label.string = new_text
+    return str(soup)
+
+
+def test_parse_event_listing_items_links_match_existing_parser():
+    # The new parser returns exactly the same links in the same order as
+    # parse_event_match_links on both saved listing fixtures.
+    for html in (EVENT_HTML, EVENT_UPCOMING_HTML):
+        items = vlr.parse_event_listing_items(html)
+        assert [item.url for item in items] == (
+            vlr.parse_event_match_links(html)
+        )
+        assert all(item.match_id for item in items)
+
+
+def test_parse_event_listing_items_real_fixture_has_fingerprints():
+    # The saved upcoming listing fixture has cards (including TBD) and
+    # every card yields a 64-char fingerprint with stable fields.
+    items = vlr.parse_event_listing_items(EVENT_UPCOMING_HTML)
+    assert items
+    assert all(
+        isinstance(item.fingerprint, str) and len(item.fingerprint) == 64
+        for item in items
+    )
+    tbd_items = [
+        item for item in items
+        if "/t1-vs-tbd-" in item.url
+    ]
+    assert tbd_items
+
+
+def test_fingerprint_stable_under_eta_only_change():
+    # Countdown ETA text is excluded from the fingerprint.
+    baseline = vlr.parse_event_listing_items(EVENT_UPCOMING_HTML)[0]
+    changed = _mutate_first_card(EVENT_UPCOMING_HTML, ".ml-eta", "5h 0m")
+    assert (
+        vlr.parse_event_listing_items(changed)[0].fingerprint
+        == baseline.fingerprint
+    )
+
+
+def test_fingerprint_changes_on_stable_field_changes():
+    # Team-name, time, date-label and status changes all change the
+    # first card's fingerprint.
+    baseline = vlr.parse_event_listing_items(EVENT_UPCOMING_HTML)[0]
+    variants = [
+        _mutate_first_card(
+            EVENT_UPCOMING_HTML, ".match-item-vs-team-name", "New Team"
+        ),
+        _mutate_first_card(
+            EVENT_UPCOMING_HTML, ".match-item-time", "6:00 AM"
+        ),
+        _mutate_first_date_label(EVENT_UPCOMING_HTML, "Tue, January 12, 2027"),
+        _mutate_first_card(
+            EVENT_UPCOMING_HTML, ".ml-status", "LIVE"
+        ),
+    ]
+    for variant in variants:
+        items = vlr.parse_event_listing_items(variant)
+        assert items[0].fingerprint is not None
+        assert items[0].fingerprint != baseline.fingerprint
+
+
+def test_fingerprint_none_when_required_field_missing():
+    # A missing required field yields fingerprint None (unknown -> fetch).
+    for selector in (
+        ".match-item-time",
+        ".ml-status",
+        ".match-item-event-series",
+        ".match-item-event",
+    ):
+        variant = _mutate_first_card(
+            EVENT_UPCOMING_HTML, selector, "", remove=True
+        )
+        assert vlr.parse_event_listing_items(variant)[0].fingerprint is None
+    # Missing a team-name block also yields None.
+    soup = BeautifulSoup(EVENT_UPCOMING_HTML, "lxml")
+    card = soup.select_one("a.wf-module-item.match-item")
+    card.select_one(".match-item-vs-team-name").decompose()
+    assert vlr.parse_event_listing_items(str(soup))[0].fingerprint is None

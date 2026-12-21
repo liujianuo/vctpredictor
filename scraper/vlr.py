@@ -13,6 +13,8 @@ against saved fixtures.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import time
@@ -1407,6 +1409,144 @@ def parse_match(html: str, url: str) -> Match:
         series_stage=_parse_series_stage(header),
         event_id=_parse_event_id(event_el),
     )
+
+
+@dataclass(frozen=True)
+class ListingItem:
+    """One match card parsed from an event listing page (P42 D15).
+
+    Attributes:
+        url: The relative match href exactly as ``parse_event_match_links``
+            returns it (e.g. ``/800951/qt-dig-vs-gen-g-...``).
+        match_id: The numeric vlr.gg match id parsed from ``url``.
+        fingerprint: A SHA-256 hex digest over the card's stable fields,
+            or ``None`` when any required field could not be extracted
+            (meaning "unknown -> fetch").
+    """
+
+    url: str
+    match_id: str
+    fingerprint: str | None
+
+
+def _normalized_text(element) -> str:
+    """Return an element's whitespace-normalised text, or ``""``.
+
+    Args:
+        element: A BeautifulSoup tag, or ``None``.
+
+    Returns:
+        The element's text with every whitespace run collapsed to one
+        space and leading/trailing whitespace stripped; ``""`` when the
+        element is ``None``.
+
+    Raises:
+        Nothing for a valid BeautifulSoup tag or ``None``.
+    """
+    if element is None:
+        return ""
+    return " ".join(element.get_text(" ", strip=True).split())
+
+
+def _listing_fingerprint(card) -> str | None:
+    """Compute the stable-field fingerprint of one event-listing card.
+
+    The fingerprint is a SHA-256 hex digest over a canonical JSON list
+    of the card's stable fields: both team-name texts, the match time,
+    the nearest preceding ``wf-label mod-large`` date header, the
+    ``.ml-status`` text, ``.match-item-event-series`` and
+    ``.match-item-event``. Countdown/ETA text (``.ml-eta`` /
+    ``.match-item-eta``), scores and VOD links are excluded because
+    they change on every fetch. Any missing or empty required field
+    returns ``None`` (unknown -> fetch).
+
+    Args:
+        card: A BeautifulSoup tag for one
+            ``a.wf-module-item.match-item`` card.
+
+    Returns:
+        The 64-character hex fingerprint, or ``None`` when a required
+        field is missing or empty.
+
+    Raises:
+        Nothing; malformed cards degrade to ``None``.
+    """
+    team_elements = card.select(".match-item-vs-team-name")
+    if len(team_elements) != 2:
+        return None
+    fields: list[str] = []
+    for element in team_elements:
+        text = _normalized_text(element)
+        if not text:
+            return None
+        fields.append(text)
+    time_text = _normalized_text(card.select_one(".match-item-time"))
+    if not time_text:
+        return None
+    fields.append(time_text)
+    date_label = card.find_previous(
+        lambda tag: tag.name
+        and "wf-label" in (tag.get("class") or [])
+        and "mod-large" in (tag.get("class") or [])
+    )
+    date_text = _normalized_text(date_label)
+    if not date_text:
+        return None
+    fields.append(date_text)
+    for selector in (
+        ".ml-status",
+        ".match-item-event-series",
+        ".match-item-event",
+    ):
+        text = _normalized_text(card.select_one(selector))
+        if not text:
+            return None
+        fields.append(text)
+    canonical = json.dumps(
+        fields, ensure_ascii=False, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def parse_event_listing_items(html: str) -> list[ListingItem]:
+    """Parse event listing cards into links with fingerprints (D15).
+
+    Uses the same ``a.wf-module-item.match-item`` selector, relative
+    href filter and first-occurrence de-duplication as
+    :func:`parse_event_match_links`, so the returned items carry the
+    same links in the same order.
+
+    Args:
+        html: The full HTML of a vlr.gg event matches page.
+
+    Returns:
+        A list of :class:`ListingItem`, one per unique match link in
+        page order. An empty list means no matches are listed.
+
+    Raises:
+        Nothing; a card missing any fingerprint field gets
+        ``fingerprint=None``.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    items: list[ListingItem] = []
+    seen: set[str] = set()
+    for card in soup.select("a.wf-module-item.match-item"):
+        href = card.get("href")
+        if not href or not href.startswith("/") or href in seen:
+            continue
+        seen.add(href)
+        try:
+            match_id = extract_match_id(href)
+        except VlrParseError:
+            match_id = ""
+        items.append(
+            ListingItem(
+                url=href,
+                match_id=match_id,
+                fingerprint=_listing_fingerprint(card),
+            )
+        )
+    return items
 
 
 def parse_event_match_links(html: str) -> list[str]:
