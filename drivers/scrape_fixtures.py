@@ -62,7 +62,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with seven attributes:
+        An ``argparse.Namespace`` with eight attributes:
         ``event_url`` (``list[str] | None``; ``None`` unless
         ``--event-url`` was given), ``output_dir`` (``str``, default
         ``"data"``), ``version`` (``str``, default ``"v1"``),
@@ -71,8 +71,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         (``str | None``; ``None`` means derive the path from
         ``output_dir``/``version``/``UPCOMING_FIXTURES_FILENAME``),
         ``tracked_events`` (``str | None``; the ``--tracked-events``
-        registry path or ``None``) and ``event_policy`` (``str``; the
-        ``--event-policy`` policy path).
+        registry path or ``None``), ``event_policy`` (``str``; the
+        ``--event-policy`` policy path) and ``tbd_out``
+        (``str | None``; the ``--tbd-out`` sidecar path or ``None``
+        when the sidecar is not requested).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior,
@@ -141,12 +143,68 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             f"(default: {er.DEFAULT_POLICY_PATH})"
         ),
     )
+    parser.add_argument(
+        "--tbd-out",
+        default=None,
+        help=(
+            "optional path to write the timestamp-free TBD-fixture "
+            "sidecar (schema_version 1); written only on success"
+        ),
+    )
     args = parser.parse_args(argv)
     if args.tracked_events is not None and args.event_url is not None:
         parser.error(
             "--tracked-events and --event-url are mutually exclusive"
         )
     return args
+
+
+def _atomic_write_json(path, payload) -> None:
+    """Write a JSON payload atomically with the repo's formatting (D9).
+
+    Serializes ``payload`` as ``json.dumps(..., indent=2, sort_keys=True)
+    + "\n"``, writing to a temp file created in the target's directory
+    and then ``os.replace``-ing it onto the target, so on any raise the
+    pre-existing file is untouched and no stray temp file is left
+    behind.
+
+    Args:
+        path: The destination file path; its parent directory is
+            created if missing.
+        payload: The JSON-serializable object to write.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If the directory cannot be created, the temp file
+            cannot be created/written, or the ``os.replace`` fails.
+        TypeError: If ``path`` is not path-like or the payload is not
+            JSON-serializable (propagated from ``json.dumps``).
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = None
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(
+            dir=path.parent, prefix=path.name + ".", suffix=".tmp"
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = None
+            handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp_path is not None:
+            try:
+                os.remove(tmp_path)
+            except FileNotFoundError:
+                pass
 
 
 def write_fixtures_file(
@@ -156,10 +214,7 @@ def write_fixtures_file(
 
     Serializes the payload
     ``{"fixtures": [...], "scraped_at": "...", "source_event_urls": [...]}``
-    with the repo's ``json.dumps(..., indent=2, sort_keys=True) + "\n"``
-    convention,
-    writing to a temp file created in the same directory and then
-    ``os.replace``-ing it onto the target, so on any raise the
+    through :func:`_atomic_write_json`, so on any raise the
     pre-existing file is untouched and no stray temp file is left
     behind. This reimplements export D15 locally rather than importing
     a private driver helper (no driver-to-driver import).
@@ -188,33 +243,49 @@ def write_fixtures_file(
         "scraped_at": scraped_at,
         "source_event_urls": list(event_urls),
     }
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = None
-    tmp_path = None
-    try:
-        fd, tmp_path = tempfile.mkstemp(
-            dir=path.parent, prefix=path.name + ".", suffix=".tmp"
-        )
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            fd = None
-            handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-        tmp_path = None
-    finally:
-        if fd is not None:
-            os.close(fd)
-        if tmp_path is not None:
-            try:
-                os.remove(tmp_path)
-            except FileNotFoundError:
-                pass
+    _atomic_write_json(path, payload)
+
+
+def write_tbd_file(path, run: upcoming.UpcomingRun) -> None:
+    """Write a run's TBD-fixture sidecar atomically to ``path`` (D2).
+
+    Serializes the timestamp-free payload
+    ``{"schema_version": 1, "tbd_fixtures": [...]}`` through
+    :func:`_atomic_write_json`. Each entry is a
+    :meth:`scraper.upcoming.TbdFixture.to_record` dict (keys ``event``,
+    ``match_id``, ``scheduled_at``); the payload contains no timestamp
+    or team name, so the file changes only when the TBD schedule does.
+
+    Args:
+        path: The destination file path; its parent directory is
+            created if missing.
+        run: The :class:`scraper.upcoming.UpcomingRun` whose
+            ``tbd_fixtures`` are serialized.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If the directory cannot be created, the temp file
+            cannot be created/written, or the ``os.replace`` fails.
+        TypeError: If ``path`` is not path-like or the payload is not
+            JSON-serializable (propagated from ``json.dumps``).
+    """
+    payload = {
+        "schema_version": 1,
+        "tbd_fixtures": [
+            fixture.to_record() for fixture in run.tbd_fixtures
+        ],
+    }
+    _atomic_write_json(path, payload)
 
 
 def _build_summary(
-    run: upcoming.UpcomingRun, total_events: int, *, written: bool
+    run: upcoming.UpcomingRun,
+    total_events: int,
+    *,
+    written: bool,
+    tbd_out: bool = False,
 ) -> str:
     """Build the one-line run summary shared by every exit path.
 
@@ -223,6 +294,8 @@ def _build_summary(
         total_events: The number of event URLs configured for the run.
         written: ``True`` when the file was written (the success path),
             ``False`` on every failure path.
+        tbd_out: ``True`` when ``--tbd-out`` was given, so the summary
+            records how many TBD fixtures were captured.
 
     Returns:
         The formatted summary string.
@@ -259,6 +332,8 @@ def _build_summary(
         n = len(run.disallowed_matches)
         page_word = "page" if n == 1 else "pages"
         parts.append(f"{n} match {page_word} disallowed by robots")
+    if tbd_out:
+        parts.append(f"{len(run.tbd_fixtures)} tbd fixtures recorded")
     return "; ".join(parts)
 
 
@@ -277,13 +352,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     single ``scraped_at`` (naive UTC, second precision) is computed for
     the write; a ``VlrBlockedError`` raised by the resolver stops the
     run immediately with exit ``5`` and no further requests are made.
-    On success (no failed/disallowed events or matches) the file is
-    written atomically and exit ``0`` returned; on fetch/parse failures
-    exit ``1``; on an ``OSError`` while writing the output file (e.g. a
-    full disk or a read-only directory) exit ``1`` too; on
-    robots-disallowed-only exit ``3`` — nothing is written in any
-    nonzero case, so an existing file is left untouched and no new file
-    is created on a blocked run.
+    On success (no failed/disallowed events or matches) the fixtures
+    file is written atomically, then (when ``--tbd-out`` was given) the
+    TBD-fixture sidecar is written atomically after it, and exit ``0``
+    returned; on fetch/parse failures exit ``1``; on an ``OSError``
+    while writing either output file (e.g. a full disk or a read-only
+    directory) exit ``1`` too; on robots-disallowed-only exit ``3`` —
+    nothing is written in any nonzero case, so any existing fixtures
+    file or sidecar is left untouched and no new file is created on a
+    blocked run.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -293,14 +370,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             without fetching robots.txt or writing anything, and
             otherwise the URL list is ``fixture_scrape_urls`` of the
             events selected for ``--version`` (an empty list takes the
-            existing off-season path).
+            existing off-season path). When ``--tbd-out PATH`` is
+            passed, the timestamp-free TBD sidecar is written there
+            only after the fixtures file succeeds, and the success
+            summary includes the TBD count.
 
     Returns:
         ``0`` on success, ``1`` on a fetch/parse failure or an
-        ``OSError`` while writing the output file, ``2`` on robots.txt
-        fetch failure or an invalid tracked-events registry/policy,
-        ``3`` on robots-disallowed-only, ``5`` when vlr.gg blocks or
-        rate-limits the run (do not retry).
+        ``OSError`` while writing the fixtures file or TBD sidecar,
+        ``2`` on robots.txt fetch failure or an invalid tracked-events
+        registry/policy, ``3`` on robots-disallowed-only, ``5`` when
+        vlr.gg blocks or rate-limits the run (do not retry).
 
     Raises:
         Nothing; all expected failure modes are converted to exit
@@ -382,13 +462,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     if run.failed_events or run.failed_matches:
         logger.warning(
             "summary: %s",
-            _build_summary(run, len(event_urls), written=False),
+            _build_summary(
+                run, len(event_urls), written=False,
+                tbd_out=args.tbd_out is not None,
+            ),
         )
         return 1
     if run.disallowed_events or run.disallowed_matches:
         logger.warning(
             "summary: %s",
-            _build_summary(run, len(event_urls), written=False),
+            _build_summary(
+                run, len(event_urls), written=False,
+                tbd_out=args.tbd_out is not None,
+            ),
         )
         return 3
 
@@ -404,12 +490,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             "could not write %s: %s; summary: %s",
             out_path,
             exc,
-            _build_summary(run, len(event_urls), written=False),
+            _build_summary(
+                run, len(event_urls), written=False,
+                tbd_out=args.tbd_out is not None,
+            ),
         )
         return 1
+    if args.tbd_out is not None:
+        try:
+            write_tbd_file(args.tbd_out, run)
+        except OSError as exc:
+            logger.error(
+                "could not write %s: %s; summary: %s",
+                args.tbd_out,
+                exc,
+                _build_summary(
+                    run, len(event_urls), written=False,
+                    tbd_out=True,
+                ),
+            )
+            return 1
+        logger.info(
+            "wrote %d tbd fixture(s) to %s",
+            len(run.tbd_fixtures),
+            args.tbd_out,
+        )
     logger.info(
         "summary: %s",
-        _build_summary(run, len(event_urls), written=True),
+        _build_summary(
+            run, len(event_urls), written=True,
+            tbd_out=args.tbd_out is not None,
+        ),
     )
     logger.info("wrote %d fixture(s) to %s", len(run.fixtures), out_path)
     return 0

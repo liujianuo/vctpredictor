@@ -670,3 +670,191 @@ def test_success_fixture_carries_series_stage(monkeypatch, tmp_path):
     # written upcoming fixture record.
     raw = _run_success(monkeypatch, tmp_path)
     assert raw["fixtures"][0]["series_stage"] == "Playoffs: Upper Final"
+
+
+def _tbd_upcoming_html():
+    """Return the upcoming fixture HTML with team2's link removed.
+
+    Args:
+        Nothing.
+
+    Returns:
+        The match-page HTML with the second ``.match-header-link`` href
+        cleared so the parser sees a TBD team.
+
+    Raises:
+        Nothing for the known fixture shape.
+    """
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(UPCOMING_HTML, "lxml")
+    links = soup.select(".match-header-link")
+    links[1]["href"] = ""
+    return str(soup)
+
+
+def test_tbd_out_writes_exact_sorted_payload(
+    monkeypatch, tmp_path, caplog
+):
+    # --tbd-out writes the exact schema_version 1 sidecar on success,
+    # sorted by (scheduled_at, match_id), and the summary records the
+    # TBD count; the TBD match is still excluded as tbd_team.
+    tbd_a_url = "https://www.vlr.gg/731409/tbd-late"
+    tbd_b_url = "https://www.vlr.gg/731408/tbd-early"
+    early = _tbd_upcoming_html()
+    late = early.replace("data-utc-ts=\"2026-08-28 10:00:00\"",
+                         "data-utc-ts=\"2026-08-29 10:00:00\"")
+    html_by_url = {
+        EVENT_URL: _listing_html(
+            "/731409/tbd-late",
+            "/731408/tbd-early",
+        ),
+        tbd_a_url: late,
+        tbd_b_url: early,
+    }
+    monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(sf.config, "ACTIVE", _FakeConfig([EVENT_URL]))
+    _patch_sleep(monkeypatch)
+    _install_fetch(monkeypatch, html_by_url)
+    sidecar = tmp_path / "v1" / "tbd_fixtures.json"
+    with caplog.at_level(logging.INFO):
+        rc = sf.main(
+            [
+                "--output-dir",
+                str(tmp_path),
+                "--version",
+                "v1",
+                "--tbd-out",
+                str(sidecar),
+            ]
+        )
+    assert rc == 0
+    raw = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert raw == {
+        "schema_version": 1,
+        "tbd_fixtures": [
+            {
+                "event": "VCT 2026: EMEA Stage 2",
+                "match_id": "731408",
+                "scheduled_at": "2026-08-28T10:00:00",
+            },
+            {
+                "event": "VCT 2026: EMEA Stage 2",
+                "match_id": "731409",
+                "scheduled_at": "2026-08-29T10:00:00",
+            },
+        ],
+    }
+    assert sidecar.read_text(encoding="utf-8").endswith("\n")
+    assert "2 tbd fixtures recorded" in caplog.text
+    events = json.loads(
+        (tmp_path / "v1" / "upcoming_fixtures.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert events["fixtures"] == []
+
+
+def test_tbd_out_off_season_writes_empty_list(monkeypatch, tmp_path):
+    # An off-season run (no URLs) writes an empty tbd_fixtures list.
+    monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(sf.config, "ACTIVE", _FakeConfig(()))
+    sidecar = tmp_path / "v1" / "tbd_fixtures.json"
+    assert (
+        sf.main(
+            [
+                "--output-dir",
+                str(tmp_path),
+                "--version",
+                "v1",
+                "--tbd-out",
+                str(sidecar),
+            ]
+        )
+        == 0
+    )
+    assert json.loads(sidecar.read_text(encoding="utf-8")) == {
+        "schema_version": 1,
+        "tbd_fixtures": [],
+    }
+
+
+def test_no_tbd_out_flag_writes_no_sidecar(monkeypatch, tmp_path):
+    # Without --tbd-out no sidecar file is created.
+    _run_success(monkeypatch, tmp_path)
+    assert not (tmp_path / "v1" / "tbd_fixtures.json").exists()
+
+
+@pytest.mark.parametrize("case", ["failure", "blocked", "robots"])
+def test_tbd_sidecar_untouched_on_failure(
+    monkeypatch, tmp_path, case
+):
+    # Any nonzero exit (fetch failure 1, block 5, robots 3) leaves an
+    # existing sidecar byte-identical.
+    sidecar = tmp_path / "v1" / "tbd_fixtures.json"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text("existing sidecar\n", encoding="utf-8")
+    monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(sf.config, "ACTIVE", _FakeConfig([EVENT_URL]))
+    _patch_sleep(monkeypatch)
+    if case == "failure":
+        broken = "https://www.vlr.gg/999999/broken"
+        html_by_url = {
+            EVENT_URL: _listing_html("/999999/broken"),
+            broken: UPCOMING_HTML,
+        }
+
+        def fake_fetch(url, use_cache=True, force_refresh=False):
+            if url == broken:
+                raise vlr.VlrFetchError("network down")
+            return html_by_url[url]
+
+        monkeypatch.setattr(vlr, "fetch_page", fake_fetch)
+    elif case == "blocked":
+        def fake_fetch(url, use_cache=True, force_refresh=False):
+            raise vlr.VlrBlockedError("page: HTTP 429")
+
+        monkeypatch.setattr(vlr, "fetch_page", fake_fetch)
+        monkeypatch.setattr(vlr, "reset_block_tracking", lambda: None)
+    else:
+        def disallow(url, rp=None):
+            raise vlr.VlrRobotsError("disallowed")
+
+        monkeypatch.setattr(vlr, "assert_allowed", disallow)
+    rc = sf.main(
+        [
+            "--output-dir",
+            str(tmp_path),
+            "--version",
+            "v1",
+            "--tbd-out",
+            str(sidecar),
+        ]
+    )
+    assert rc == {"failure": 1, "blocked": 5, "robots": 3}[case]
+    assert sidecar.read_text(encoding="utf-8") == "existing sidecar\n"
+
+
+def test_tbd_sidecar_oserror_returns_1(monkeypatch, tmp_path):
+    # An OSError writing the sidecar is logged and returns 1.
+    monkeypatch.setattr(vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(sf.config, "ACTIVE", _FakeConfig(()))
+    sidecar = tmp_path / "v1" / "tbd_fixtures.json"
+
+    def boom(path, run):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sf, "write_tbd_file", boom)
+    assert (
+        sf.main(
+            [
+                "--output-dir",
+                str(tmp_path),
+                "--version",
+                "v1",
+                "--tbd-out",
+                str(sidecar),
+            ]
+        )
+        == 1
+    )
