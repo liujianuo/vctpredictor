@@ -15,8 +15,11 @@ checked with :func:`scraper.vlr.assert_allowed`, team pages are fetched
 uncached, a configurable delay is slept before every HTTP request
 except the first, at most ``--max-teams`` teams are fetched per run,
 and per-team failures are recorded as ``failed`` while the run
-continues. A blocked response (HTTP 403/429 or repeated 5xx) stops the
-run immediately with whatever progress has been made recorded.
+continues. Logo images are only fetched from an allowlist of HTTPS
+hosts (:data:`ALLOWED_LOGO_HOSTS`), with redirects disabled and a
+streamed :data:`MAX_IMAGE_BYTES` cap. A blocked response (HTTP 403/429
+or repeated 5xx) stops the run immediately with whatever progress has
+been made recorded.
 
 Exit codes:
 
@@ -51,10 +54,12 @@ import re
 import sys
 import tempfile
 import time
+import warnings
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 
 from PIL import Image, UnidentifiedImageError
@@ -76,6 +81,10 @@ MAX_IMAGE_BYTES = 1024 * 1024
 LOGO_SIZE = 64
 MAX_ERROR_LENGTH = 120
 _TEAM_ID_RE = re.compile(r"^[0-9]+$")
+# Only these hosts (over https) may be fetched as a logo image: VLR's
+# image CDN and vlr.gg itself. A page-controlled src pointing anywhere
+# else is rejected before any request is made.
+ALLOWED_LOGO_HOSTS = frozenset({"owcdn.net", "vlr.gg", "www.vlr.gg"})
 
 # Reject decompression bombs; Pillow is only imported by this driver.
 Image.MAX_IMAGE_PIXELS = 16_000_000
@@ -388,7 +397,10 @@ def _load_existing_artifact(
         A ``(teams, error)`` tuple. When the file does not exist the
         result is ``({}, None)``. When valid, ``teams`` is the loaded
         ``teams`` mapping and ``error`` is ``None``. When invalid,
-        ``teams`` is ``None`` and ``error`` describes the problem.
+        ``teams`` is ``None`` and ``error`` describes the problem. A
+        team key that is not a string of ASCII digits
+        (``^[0-9]+$``) makes the artifact invalid, so no path is ever
+        built from an unvalidated key.
 
     Raises:
         Nothing; read/parse errors are reported in ``error``.
@@ -410,9 +422,13 @@ def _load_existing_artifact(
     if not isinstance(teams, dict):
         return None, f"{path} has no teams object"
     for team_id, entry in teams.items():
-        if not isinstance(team_id, str) or not isinstance(entry, dict):
+        if (
+            not isinstance(team_id, str)
+            or _TEAM_ID_RE.fullmatch(team_id) is None
+            or not isinstance(entry, dict)
+        ):
             return None, (
-                f"{path} teams must map string ids to objects"
+                f"{path} teams must map digit ids to objects"
             )
     return teams, None
 
@@ -786,31 +802,45 @@ def _normalise_logo(
         the list of 64x64 ``(r, g, b, a)`` canvas pixels.
 
     Raises:
-        _ImageError: If Pillow cannot decode the bytes or the image is
-            a decompression bomb.
+        _ImageError: If Pillow cannot decode the bytes, the image has
+            more pixels than :data:`Image.MAX_IMAGE_PIXELS` (a
+            ``DecompressionBombWarning`` is promoted to an error so
+            the 1x-2x band is rejected too), or the image is a
+            decompression bomb.
     """
     try:
-        with Image.open(BytesIO(data)) as img:
-            img.seek(0)
-            frame = img.convert("RGBA")
-            frame.thumbnail((LOGO_SIZE, LOGO_SIZE), Image.LANCZOS)
-            canvas = Image.new(
-                "RGBA", (LOGO_SIZE, LOGO_SIZE), (0, 0, 0, 0)
+        with warnings.catch_warnings():
+            warnings.simplefilter(
+                "error", Image.DecompressionBombWarning
             )
-            offset_x = (LOGO_SIZE - frame.width) // 2
-            offset_y = (LOGO_SIZE - frame.height) // 2
-            canvas.paste(frame, (offset_x, offset_y))
-            raw = canvas.tobytes()
-            pixels = [
-                (raw[i], raw[i + 1], raw[i + 2], raw[i + 3])
-                for i in range(0, len(raw), 4)
-            ]
-            buffer = BytesIO()
-            canvas.save(buffer, format="PNG", optimize=True)
-            return buffer.getvalue(), pixels
+            with Image.open(BytesIO(data)) as img:
+                max_pixels = Image.MAX_IMAGE_PIXELS
+                if (
+                    max_pixels is not None
+                    and img.width * img.height > max_pixels
+                ):
+                    raise _ImageError("too many pixels")
+                img.seek(0)
+                frame = img.convert("RGBA")
+                frame.thumbnail((LOGO_SIZE, LOGO_SIZE), Image.LANCZOS)
+                canvas = Image.new(
+                    "RGBA", (LOGO_SIZE, LOGO_SIZE), (0, 0, 0, 0)
+                )
+                offset_x = (LOGO_SIZE - frame.width) // 2
+                offset_y = (LOGO_SIZE - frame.height) // 2
+                canvas.paste(frame, (offset_x, offset_y))
+                raw = canvas.tobytes()
+                pixels = [
+                    (raw[i], raw[i + 1], raw[i + 2], raw[i + 3])
+                    for i in range(0, len(raw), 4)
+                ]
+                buffer = BytesIO()
+                canvas.save(buffer, format="PNG", optimize=True)
+                return buffer.getvalue(), pixels
     except (
         UnidentifiedImageError,
         Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
         OSError,
         ValueError,
     ) as exc:
@@ -851,6 +881,36 @@ def _validate_and_normalise_image(
     return _normalise_logo(data)
 
 
+def _logo_url_allowed(url: str) -> bool:
+    """Return whether ``url`` may be fetched as a logo image.
+
+    Accepts only ``https`` URLs whose host is in
+    :data:`ALLOWED_LOGO_HOSTS` (matching the parsed hostname exactly,
+    case-insensitively). Anything else — plain HTTP, other hosts,
+    ``data:``/relative/malformed URLs — is rejected.
+
+    Args:
+        url: The candidate logo URL from the team page.
+
+    Returns:
+        ``True`` when the URL is an allowlisted HTTPS URL, else
+        ``False``.
+
+    Raises:
+        Nothing; malformed URLs return ``False``.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme.lower() != "https":
+        return False
+    hostname = parts.hostname
+    if hostname is None:
+        return False
+    return hostname.lower() in ALLOWED_LOGO_HOSTS
+
+
 def _real_fetch_page(url: str) -> str:
     """Fetch one vlr.gg page without the page cache.
 
@@ -881,7 +941,7 @@ def run_branding(
     reextract: bool = False,
     now: Callable[[], datetime] = _utc_now,
     fetch_page: Callable[[str], str] = _real_fetch_page,
-    fetch_bytes: Callable[[str], tuple[bytes, str]] = vlr.fetch_bytes,
+    fetch_bytes: Callable[..., tuple[bytes, str]] = vlr.fetch_bytes,
     robots: Callable[[], RobotFileParser] = vlr.fetch_robots_parser,
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
@@ -918,7 +978,8 @@ def run_branding(
         now: Injectable clock returning the current datetime.
         fetch_page: Injectable team-page fetcher (``url -> html``).
         fetch_bytes: Injectable binary fetcher
-            (``url -> (bytes, content_type)``).
+            (``(url, max_bytes=...) -> (bytes, content_type)``). The
+            driver calls it with ``max_bytes=MAX_IMAGE_BYTES``.
         robots: Injectable robots.txt parser fetcher.
         sleep: Injectable sleep callable (``seconds -> None``).
 
@@ -1146,11 +1207,40 @@ def run_branding(
                     no_logo_count += 1
                     continue
 
+                if not _logo_url_allowed(page.logo_url):
+                    error = _format_error(
+                        "image", _ImageError("disallowed url")
+                    )
+                    logger.warning(
+                        "team %s logo failed: %s", team_id, error
+                    )
+                    teams_data[team_id] = {
+                        "attempts": (
+                            _attempts_of(teams_data.get(team_id)) + 1
+                        ),
+                        "chromatic_fraction": None,
+                        "last_attempt_at": last_attempt,
+                        "last_error": error,
+                        "logo_path": None,
+                        "logo_sha256": None,
+                        "logo_source_url": page.logo_url,
+                        "name": page.name,
+                        "primary": None,
+                        "secondary": None,
+                        "status": "failed",
+                        "tag": page.tag,
+                    }
+                    fetched += 1
+                    failed_count += 1
+                    continue
+
                 if requests_made:
                     sleep(delay)
                 requests_made += 1
                 try:
-                    body, content_type = fetch_bytes(page.logo_url)
+                    body, content_type = fetch_bytes(
+                        page.logo_url, max_bytes=MAX_IMAGE_BYTES
+                    )
                     png_bytes, pixels = _validate_and_normalise_image(
                         body, content_type
                     )

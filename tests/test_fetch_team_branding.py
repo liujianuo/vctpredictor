@@ -49,7 +49,7 @@ def _team_url(team_id: str) -> str:
 def _team_html(
     name: str = "Alpha",
     tag: str | None = "ALP",
-    logo_src: str | None = "//cdn.example/logo.png",
+    logo_src: str | None = "//owcdn.net/logo.png",
 ) -> str:
     """Build minimal team-page HTML matching the real VLR header DOM.
 
@@ -217,6 +217,8 @@ class _FakeNetwork:
             ``("image", url)`` and ``("sleep", seconds)`` tuples.
         page_calls: Page URLs fetched, in order.
         image_calls: Image URLs fetched, in order.
+        image_max_bytes: ``max_bytes`` values passed to image fetches,
+            in order.
         sleeps: Sleep durations, in order.
         robots_calls: Number of robots calls.
     """
@@ -249,6 +251,7 @@ class _FakeNetwork:
         self.events: list[tuple] = []
         self.page_calls: list[str] = []
         self.image_calls: list[str] = []
+        self.image_max_bytes: list[int | None] = []
         self.sleeps: list[float] = []
         self.robots_calls = 0
 
@@ -291,11 +294,15 @@ class _FakeNetwork:
             raise value
         return str(value)
 
-    def fetch_bytes(self, url: str) -> tuple[bytes, str]:
+    def fetch_bytes(
+        self, url: str, max_bytes: int | None = None
+    ) -> tuple[bytes, str]:
         """Return the configured image bytes/content-type or raise.
 
         Args:
             url: The image URL requested.
+            max_bytes: The size cap passed by the driver (recorded for
+                assertions; not enforced by the fake).
 
         Returns:
             The configured ``(body, content_type)`` tuple.
@@ -306,6 +313,7 @@ class _FakeNetwork:
         """
         self.events.append(("image", url))
         self.image_calls.append(url)
+        self.image_max_bytes.append(max_bytes)
         value = self.images.get(url)
         if value is None:
             raise vlr.VlrFetchError(f"HTTP 404 for {url}")
@@ -499,7 +507,7 @@ def test_eligibility_new_missing_retry_and_attempts(tmp_path):
     ids = ["1001", "1002", "1003", "1004", "1005", "1006", "1007"]
     for team_id in ids:
         url = _team_url(team_id)
-        logo_url = f"https://cdn.example/{team_id}.png"
+        logo_url = f"https://owcdn.net/{team_id}.png"
         net.pages[url] = _team_html(
             name=f"Team {team_id}", logo_src=logo_url
         )
@@ -516,6 +524,7 @@ def test_eligibility_new_missing_retry_and_attempts(tmp_path):
         _team_url("1006"),
     ]
     assert net.page_calls == expected_pages
+    assert net.image_max_bytes == [ftb.MAX_IMAGE_BYTES] * 4
     data = json.loads(
         _artifact_path(tmp_path).read_text(encoding="utf-8")
     )
@@ -539,7 +548,7 @@ def test_max_teams_caps_and_defers_rest(tmp_path, caplog):
     net = _FakeNetwork()
     ids = ["2001", "2002", "2003"]
     for team_id in ids:
-        logo_url = f"https://cdn.example/{team_id}.png"
+        logo_url = f"https://owcdn.net/{team_id}.png"
         net.pages[_team_url(team_id)] = _team_html(
             name=f"Team {team_id}", logo_src=logo_url
         )
@@ -563,9 +572,9 @@ def test_success_path_writes_png_and_artifact_entry(tmp_path, caplog):
     # colours and attempt metadata, and logs the exact summary line.
     caplog.set_level(logging.INFO)
     net = _FakeNetwork()
-    logo_url = "https://cdn.example/logo.png"
+    logo_url = "https://owcdn.net/logo.png"
     net.pages[_team_url("2593")] = _team_html(
-        name="FNATIC", tag="FNC", logo_src="//cdn.example/logo.png"
+        name="FNATIC", tag="FNC", logo_src="//owcdn.net/logo.png"
     )
     png = _make_png(left=(255, 0, 0, 255), right=(0, 0, 255, 255))
     net.images[logo_url] = (png, "image/png")
@@ -615,7 +624,7 @@ def test_non_square_tiny_and_large_images_normalise_to_64(tmp_path):
     sizes = {"11": (100, 40), "12": (8, 8), "13": (300, 300)}
     ids = list(sizes)
     for team_id, (width, height) in sizes.items():
-        logo_url = f"https://cdn.example/{team_id}.png"
+        logo_url = f"https://owcdn.net/{team_id}.png"
         net.pages[_team_url(team_id)] = _team_html(
             name=f"Team {team_id}", logo_src=logo_url
         )
@@ -683,8 +692,8 @@ def test_image_errors_mark_failed_and_run_continues(
     # next team still succeeds; the run exits 0.
     caplog.set_level(logging.INFO)
     net = _FakeNetwork()
-    bad_logo = "https://cdn.example/bad.png"
-    good_logo = "https://cdn.example/good.png"
+    bad_logo = "https://owcdn.net/bad.png"
+    good_logo = "https://owcdn.net/good.png"
     net.pages[_team_url("31")] = _team_html(
         name="Bad", tag="BAD", logo_src=bad_logo
     )
@@ -724,9 +733,9 @@ def test_robots_fetch_failure_exits_zero_without_requests(tmp_path):
         robots_error=vlr.VlrFetchError("robots unavailable")
     )
     net.pages[_team_url("41")] = _team_html(
-        logo_src="https://cdn.example/41.png"
+        logo_src="https://owcdn.net/41.png"
     )
-    net.images["https://cdn.example/41.png"] = (
+    net.images["https://owcdn.net/41.png"] = (
         _make_png(),
         "image/png",
     )
@@ -744,7 +753,7 @@ def test_disallowed_team_url_marks_failed_robots(tmp_path):
     parser.parse(["User-agent: *", "Disallow: /team/1002/"])
     net = _FakeNetwork(robots_parser=parser)
     for team_id in ("1001", "1002"):
-        logo_url = f"https://cdn.example/{team_id}.png"
+        logo_url = f"https://owcdn.net/{team_id}.png"
         net.pages[_team_url(team_id)] = _team_html(
             name=f"Team {team_id}", logo_src=logo_url
         )
@@ -752,7 +761,7 @@ def test_disallowed_team_url_marks_failed_robots(tmp_path):
     rc = _run_driver(tmp_path, net, ["1001", "1002"])
     assert rc == 0
     assert net.page_calls == [_team_url("1001")]
-    assert net.image_calls == ["https://cdn.example/1001.png"]
+    assert net.image_calls == ["https://owcdn.net/1001.png"]
     teams_out = json.loads(
         _artifact_path(tmp_path).read_text(encoding="utf-8")
     )["teams"]
@@ -771,20 +780,20 @@ def test_blocked_on_second_team_exits_5_and_keeps_progress(tmp_path):
     # blocked team, makes no further requests and exits 5.
     net = _FakeNetwork()
     net.pages[_team_url("3001")] = _team_html(
-        name="One", logo_src="https://cdn.example/3001.png"
+        name="One", logo_src="https://owcdn.net/3001.png"
     )
     net.pages[_team_url("3002")] = vlr.VlrBlockedError("HTTP 429")
     net.pages[_team_url("3003")] = _team_html(
-        name="Three", logo_src="https://cdn.example/3003.png"
+        name="Three", logo_src="https://owcdn.net/3003.png"
     )
-    net.images["https://cdn.example/3001.png"] = (
+    net.images["https://owcdn.net/3001.png"] = (
         _make_png(),
         "image/png",
     )
     rc = _run_driver(tmp_path, net, ["3001", "3002", "3003"])
     assert rc == 5
     assert net.page_calls == [_team_url("3001"), _team_url("3002")]
-    assert net.image_calls == ["https://cdn.example/3001.png"]
+    assert net.image_calls == ["https://owcdn.net/3001.png"]
     teams_out = json.loads(
         _artifact_path(tmp_path).read_text(encoding="utf-8")
     )["teams"]
@@ -798,7 +807,7 @@ def test_sleep_before_every_request_except_first(tmp_path):
     net = _FakeNetwork()
     ids = ["51", "52"]
     for team_id in ids:
-        logo_url = f"https://cdn.example/{team_id}.png"
+        logo_url = f"https://owcdn.net/{team_id}.png"
         net.pages[_team_url(team_id)] = _team_html(
             name=f"Team {team_id}", logo_src=logo_url
         )
@@ -812,11 +821,11 @@ def test_sleep_before_every_request_except_first(tmp_path):
     assert non_robot_events == [
         ("page", _team_url("51")),
         ("sleep", 1.5),
-        ("image", "https://cdn.example/51.png"),
+        ("image", "https://owcdn.net/51.png"),
         ("sleep", 1.5),
         ("page", _team_url("52")),
         ("sleep", 1.5),
-        ("image", "https://cdn.example/52.png"),
+        ("image", "https://owcdn.net/52.png"),
     ]
 
 
@@ -827,6 +836,8 @@ def test_sleep_before_every_request_except_first(tmp_path):
         '{"schema_version": 2, "teams": {}}\n',
         '{"schema_version": 1, "teams": []}\n',
         '{"schema_version": 1}\n',
+        '{"schema_version": 1, "teams": {"../x": {}}}\n',
+        '{"schema_version": 1, "teams": {"abc": {}}}\n',
     ],
 )
 def test_invalid_existing_artifact_exits_2_untouched(
@@ -840,9 +851,9 @@ def test_invalid_existing_artifact_exits_2_untouched(
     before = artifact.read_bytes()
     net = _FakeNetwork()
     net.pages[_team_url("61")] = _team_html(
-        logo_src="https://cdn.example/61.png"
+        logo_src="https://owcdn.net/61.png"
     )
-    net.images["https://cdn.example/61.png"] = (
+    net.images["https://owcdn.net/61.png"] = (
         _make_png(),
         "image/png",
     )
@@ -857,9 +868,9 @@ def test_second_run_makes_zero_requests_and_no_changes(tmp_path, caplog):
     # and mtime unchanged, logging fetched=0.
     net = _FakeNetwork()
     net.pages[_team_url("71")] = _team_html(
-        name="One", logo_src="https://cdn.example/71.png"
+        name="One", logo_src="https://owcdn.net/71.png"
     )
-    net.images["https://cdn.example/71.png"] = (
+    net.images["https://owcdn.net/71.png"] = (
         _make_png(),
         "image/png",
     )
@@ -887,9 +898,9 @@ def test_offline_and_reextract_make_zero_requests(tmp_path):
     # edited colours from the committed PNG without any network call.
     net = _FakeNetwork()
     net.pages[_team_url("81")] = _team_html(
-        name="Re", logo_src="https://cdn.example/81.png"
+        name="Re", logo_src="https://owcdn.net/81.png"
     )
-    net.images["https://cdn.example/81.png"] = (
+    net.images["https://owcdn.net/81.png"] = (
         _make_png(
             left=(255, 0, 0, 255), right=(0, 0, 255, 255)
         ),
@@ -929,7 +940,7 @@ def test_artifact_json_layout_is_deterministic(tmp_path):
     net = _FakeNetwork()
     ids = ["91", "92"]
     for team_id in ids:
-        logo_url = f"https://cdn.example/{team_id}.png"
+        logo_url = f"https://owcdn.net/{team_id}.png"
         net.pages[_team_url(team_id)] = _team_html(
             name=f"Team {team_id}", logo_src=logo_url
         )
@@ -949,6 +960,75 @@ def test_artifact_json_layout_is_deterministic(tmp_path):
     )
     assert text == expected
     assert list(parsed) == ["schema_version", "teams"]
+
+
+@pytest.mark.parametrize(
+    "logo_url",
+    [
+        "http://owcdn.net/logo.png",
+        "https://evil.example/logo.png",
+        "data:image/png;base64,AAAA",
+    ],
+)
+def test_disallowed_logo_url_marks_failed_without_request(
+    tmp_path, caplog, logo_url
+):
+    # Finding 1: only allowlisted HTTPS hosts are fetched; anything else
+    # fails with "image: disallowed url", makes zero image requests and
+    # spends no image sleep.
+    caplog.set_level(logging.INFO)
+    net = _FakeNetwork()
+    net.pages[_team_url("101")] = _team_html(
+        name="Bad", tag="BAD", logo_src=logo_url
+    )
+    rc = _run_driver(tmp_path, net, ["101"], delay=2.0)
+    assert rc == 0
+    assert net.page_calls == [_team_url("101")]
+    assert net.image_calls == []
+    assert net.sleeps == []
+    entry = json.loads(
+        _artifact_path(tmp_path).read_text(encoding="utf-8")
+    )["teams"]["101"]
+    assert entry["status"] == "failed"
+    assert entry["last_error"] == "image: disallowed url"
+    assert entry["logo_source_url"] == logo_url
+    assert entry["name"] == "Bad"
+    assert entry["tag"] == "BAD"
+    assert entry["attempts"] == 1
+    assert entry["primary"] is None
+    assert entry["chromatic_fraction"] is None
+    assert (
+        caplog.records[-1].getMessage()
+        == "branding: considered=1 fetched=1 ok=0 no_logo=0 "
+        "failed=1 deferred=0"
+    )
+
+
+def test_decompression_bomb_warning_band_marks_failed(
+    tmp_path, monkeypatch
+):
+    # Finding 3: an image between 1x and 2x MAX_IMAGE_PIXELS (where
+    # Pillow only warns) is rejected as an image failure.
+    monkeypatch.setattr(ftb.Image, "MAX_IMAGE_PIXELS", 100)
+    net = _FakeNetwork()
+    logo_url = "https://owcdn.net/pixels.png"
+    net.pages[_team_url("102")] = _team_html(
+        name="Pixels", tag="PIX", logo_src=logo_url
+    )
+    net.images[logo_url] = (
+        _make_png(width=15, height=10),
+        "image/png",
+    )
+    rc = _run_driver(tmp_path, net, ["102"])
+    assert rc == 0
+    entry = json.loads(
+        _artifact_path(tmp_path).read_text(encoding="utf-8")
+    )["teams"]["102"]
+    assert entry["status"] == "failed"
+    assert entry["last_error"].startswith("image:")
+    assert entry["logo_source_url"] == logo_url
+    assert entry["logo_path"] is None
+    assert not (_logo_dir(tmp_path) / "102.png").exists()
 
 
 def test_parse_args_defaults_and_validation():

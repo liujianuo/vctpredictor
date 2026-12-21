@@ -398,7 +398,14 @@ jobs:
             git add "data/${SITE_VERSION}/team_branding.json"
           fi
           if [[ -d web/public/logos ]]; then
-            git add web/public/logos
+            # Only stage digit-named PNGs, matching the guard regex;
+            # never stage stray/untracked files in the logos directory.
+            for f in web/public/logos/*.png; do
+              name="$(basename "$f")"
+              if [[ -f "$f" && "$name" =~ ^[0-9]+\.png$ ]]; then
+                git add -- "$f"
+              fi
+            done
           fi
           for f in \
             "data/${DATASET_VERSION}/ordinal_logit_model.json" \

@@ -699,21 +699,34 @@ def _parse_veto_note(note_text: str) -> list[VetoAction]:
 # --------------------------------------------------------------------------
 
 
-def _http_get(url: str) -> requests.Response:
+def _http_get(
+    url: str,
+    *,
+    stream: bool = False,
+    allow_redirects: bool = True,
+) -> requests.Response:
     """GET ``url`` over HTTP with the standard UA header and timeout.
 
-    Shared by :func:`fetch_page` and :func:`fetch_robots_parser` so the
-    two fetches cannot drift apart in transport-level behavior (header,
-    timeout, network-error conversion). Deliberately does *not* call
-    ``raise_for_status``: status handling differs per caller
-    (``fetch_page`` treats any non-2xx as fatal;
-    ``fetch_robots_parser`` maps 4xx responses to allow-all/disallow-all
-    parsers per ``RobotFileParser.read``'s convention and treats only
-    5xx as fatal), so that part stays with the callers via
-    :func:`_raise_for_status`.
+    Shared by :func:`fetch_page`, :func:`fetch_bytes` and
+    :func:`fetch_robots_parser` so the fetches cannot drift apart in
+    transport-level behavior (header, timeout, network-error
+    conversion). Deliberately does *not* call ``raise_for_status``:
+    status handling differs per caller (``fetch_page`` treats any
+    non-2xx as fatal; ``fetch_robots_parser`` maps 4xx responses to
+    allow-all/disallow-all parsers per ``RobotFileParser.read``'s
+    convention and treats only 5xx as fatal), so that part stays with
+    the callers via :func:`_raise_for_status`.
 
     Args:
         url: The absolute URL to GET.
+        stream: When ``True``, pass ``stream=True`` to
+            :func:`requests.get` so the body is read lazily via
+            ``iter_content`` instead of buffered in full. Defaults to
+            ``False`` (the existing buffered behavior).
+        allow_redirects: Whether :mod:`requests` may follow HTTP
+            redirects. Defaults to ``True``; :func:`fetch_bytes`
+            passes ``False`` so a redirect cannot point the fetch at a
+            different host.
 
     Returns:
         The raw :class:`requests.Response` (status not yet checked).
@@ -727,7 +740,11 @@ def _http_get(url: str) -> requests.Response:
     """
     try:
         return requests.get(
-            url, headers={"User-Agent": USER_AGENT}, timeout=REQUEST_TIMEOUT
+            url,
+            headers={"User-Agent": USER_AGENT},
+            timeout=REQUEST_TIMEOUT,
+            stream=stream,
+            allow_redirects=allow_redirects,
         )
     except requests.RequestException as exc:
         raise VlrFetchError(f"failed to fetch {url}: {exc}") from exc
@@ -884,7 +901,11 @@ def fetch_page(
     return html
 
 
-def fetch_bytes(url: str) -> tuple[bytes, str]:
+def fetch_bytes(
+    url: str,
+    *,
+    max_bytes: int | None = None,
+) -> tuple[bytes, str]:
     """Fetch a binary resource and return its body and Content-Type.
 
     Used for image downloads (team logos) where the page cache and HTML
@@ -892,9 +913,23 @@ def fetch_bytes(url: str) -> tuple[bytes, str]:
     ``USER_AGENT`` header and ``REQUEST_TIMEOUT`` via :func:`_http_get`,
     and status handling goes through :func:`_raise_for_status` so
     403/429 and repeated 5xx responses stop the caller immediately.
+    Redirects are never followed (``allow_redirects=False``): a 3xx
+    response surfaces as a :class:`VlrFetchError` instead of letting a
+    redirect point the fetch at another host.
+
+    When ``max_bytes`` is set the response is streamed
+    (``stream=True``): a declared ``Content-Length`` above the cap is
+    rejected before reading any body, and the body is read in chunks
+    via ``iter_content`` stopping as soon as more than ``max_bytes``
+    have arrived (raising :class:`VlrFetchError`). The response is
+    always closed. When ``max_bytes`` is ``None`` the body is read in
+    full as before (the response is still closed).
 
     Args:
         url: The absolute URL to GET.
+        max_bytes: Optional inclusive upper bound on the response body
+            size in bytes. ``None`` (the default) keeps the buffered
+            read with no size cap.
 
     Returns:
         A ``(body, content_type)`` tuple: the raw response body bytes
@@ -903,17 +938,58 @@ def fetch_bytes(url: str) -> tuple[bytes, str]:
 
     Raises:
         VlrFetchError: If the HTTP request fails at the transport level
-            (network error or timeout), or the response returns a
-            non-2xx status other than 403/429 (e.g. HTTP 404).
+            (network error or timeout), the response returns a non-2xx
+            status other than 403/429 (e.g. HTTP 404 or an unfollowed
+            3xx redirect), streaming the body fails, or the body would
+            exceed ``max_bytes`` (message ``response too large``).
         VlrBlockedError: If the response returns HTTP 403 or 429, or if
             :data:`MAX_CONSECUTIVE_5XX` consecutive HTTP 5xx responses
             have now been seen; the caller must stop immediately and
             not retry.
     """
-    resp = _http_get(url)
-    _raise_for_status(resp, url)
-    content_type = resp.headers.get("Content-Type", "") or ""
-    return resp.content, content_type
+    if max_bytes is None:
+        resp = _http_get(url, allow_redirects=False)
+        try:
+            _raise_for_status(resp, url)
+            if not 200 <= resp.status_code < 300:
+                raise VlrFetchError(
+                    f"failed to fetch {url}: HTTP {resp.status_code}"
+                )
+            content_type = resp.headers.get("Content-Type", "") or ""
+            return resp.content, content_type
+        finally:
+            resp.close()
+    resp = _http_get(url, stream=True, allow_redirects=False)
+    try:
+        _raise_for_status(resp, url)
+        if not 200 <= resp.status_code < 300:
+            raise VlrFetchError(
+                f"failed to fetch {url}: HTTP {resp.status_code}"
+            )
+        content_type = resp.headers.get("Content-Type", "") or ""
+        declared = resp.headers.get("Content-Length")
+        if declared is not None:
+            try:
+                declared_size = int(declared)
+            except (TypeError, ValueError):
+                declared_size = None
+            if declared_size is not None and declared_size > max_bytes:
+                raise VlrFetchError("response too large")
+        body = bytearray()
+        try:
+            for chunk in resp.iter_content(chunk_size=8192):
+                if not chunk:
+                    continue
+                body.extend(chunk)
+                if len(body) > max_bytes:
+                    raise VlrFetchError("response too large")
+        except requests.RequestException as exc:
+            raise VlrFetchError(
+                f"failed to fetch {url}: {exc}"
+            ) from exc
+        return bytes(body), content_type
+    finally:
+        resp.close()
 
 
 # --------------------------------------------------------------------------

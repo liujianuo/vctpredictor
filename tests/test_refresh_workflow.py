@@ -308,7 +308,14 @@ def test_commit_step_adds_log_conditionally():
     )
     assert 'git add "data/${SITE_VERSION}/team_branding.json"' in block
     assert "if [[ -d web/public/logos ]]; then" in block
-    assert "git add web/public/logos" in block
+    assert "for f in web/public/logos/*.png; do" in block
+    assert 'name="$(basename "$f")' in block
+    assert (
+        'if [[ -f "$f" && "$name" =~ ^[0-9]+\\.png$ ]]; then'
+        in block
+    )
+    assert 'git add -- "$f"' in block
+    assert "git add web/public/logos" not in block
     assert "if [[ -f tracked_events.json ]]; then" in block
     assert "git add tracked_events.json" in block
     assert "git diff --cached --quiet" in block
