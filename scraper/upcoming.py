@@ -425,19 +425,52 @@ def _decode_stored_outcome(data):
     return None
 
 
+def _stored_listing_item_count(stored: dict | None) -> int | None:
+    """Return a stored listing row's ``item_count`` when well-formed.
+
+    Args:
+        stored: The stored ``listing:<url>`` state row, or ``None``.
+
+    Returns:
+        The stored integer ``item_count`` (``bool`` rejected), or
+        ``None`` when the row, its ``data`` or the count is missing or
+        malformed.
+
+    Raises:
+        Nothing.
+    """
+    if not isinstance(stored, dict):
+        return None
+    data = stored.get("data")
+    if not isinstance(data, dict):
+        return None
+    count = data.get("item_count")
+    if not isinstance(count, int) or isinstance(count, bool):
+        return None
+    return count
+
+
 def _should_skip_empty_listing(
     stored: dict | None, now: datetime
 ) -> bool:
     """Return whether an empty listing can be reused without a fetch.
+
+    A listing is only skipped after two consecutive fetches returned
+    zero items: the stored row must record ``item_count == 0`` and
+    ``prev_item_count == 0`` (a >0 to 0 transition, or a first-ever
+    empty fetch, is re-fetched once to rule out a transient empty
+    page), and it was fetched under
+    :data:`INCREMENTAL_EMPTY_LISTING_HOURS` ago.
 
     Args:
         stored: The stored ``listing:<url>`` state row, or ``None``.
         now: The current naive UTC time.
 
     Returns:
-        ``True`` only when the stored row records ``item_count == 0``
-        and was fetched under :data:`INCREMENTAL_EMPTY_LISTING_HOURS`
-        ago (a malformed row or missing timestamp returns ``False``).
+        ``True`` only when the stored row records two consecutive zero
+        counts and was fetched under
+        :data:`INCREMENTAL_EMPTY_LISTING_HOURS` ago (a malformed row or
+        missing timestamp returns ``False``).
 
     Raises:
         Nothing.
@@ -448,10 +481,14 @@ def _should_skip_empty_listing(
     if not isinstance(data, dict):
         return False
     item_count = data.get("item_count")
+    prev_item_count = data.get("prev_item_count")
     if (
         not isinstance(item_count, int)
         or isinstance(item_count, bool)
         or item_count != 0
+        or not isinstance(prev_item_count, int)
+        or isinstance(prev_item_count, bool)
+        or prev_item_count != 0
     ):
         return False
     fetched_at = _parse_state_time(stored.get("fetched_at"))
@@ -533,8 +570,10 @@ def get_upcoming_fixtures(
     :func:`scraper.vlr.parse_event_listing_items` and join relative links
     against ``vlr.BASE_URL``. A match URL already seen in an earlier
     event is skipped before the robots gate (first occurrence wins). In
-    ``incremental`` mode an empty listing stored under
-    :data:`INCREMENTAL_EMPTY_LISTING_HOURS` is skipped without a fetch,
+    ``incremental`` mode a listing stored empty for two consecutive
+    fetches under :data:`INCREMENTAL_EMPTY_LISTING_HOURS` is skipped
+    without a fetch (a transition from nonempty to empty is re-fetched
+    once before the skip starts),
     and each listing card reuses its stored ``match:<id>`` outcome when
     all D16 conditions say fresh (no robots check or delay for a reuse);
     otherwise it is robots-gated, fetched uncached, parsed and converted
@@ -617,9 +656,15 @@ def get_upcoming_fixtures(
             logger.error("event %s failed: %s; skipping", event_url, exc)
             failed_events.append(event_url)
             continue
+        previous_item_count = _stored_listing_item_count(
+            stored_listing
+        )
         state_updates[listing_key] = {
             "fingerprint": None,
-            "data": {"item_count": len(items)},
+            "data": {
+                "item_count": len(items),
+                "prev_item_count": previous_item_count,
+            },
             "fetched_at": _format_state_time(now_naive),
         }
 

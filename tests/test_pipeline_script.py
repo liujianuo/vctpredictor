@@ -1533,9 +1533,9 @@ def test_site_version_usage_errors_exit_64(args, tmp_path):
 
 
 def test_refresh_all_region_incremental_argv(tmp_path):
-    # --incremental with refresh --all-region adds
-    # --cached-completed-listings to the head scrape and --incremental to
-    # scrape_fixtures.
+    # --incremental with refresh --all-region passes the pre-discovery
+    # tracked_events.json snapshot path to the head scrape's
+    # --cached-completed-listings and --incremental to scrape_fixtures.
     out = tmp_path / "out"
     proc, log = _run(
         [
@@ -1547,13 +1547,18 @@ def test_refresh_all_region_incremental_argv(tmp_path):
     )
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
-    assert argvs[1] == [
+    head_argv = argvs[1]
+    assert len(head_argv) == 9
+    assert head_argv[:8] == [
         "drivers.scrape",
         "--scope", "world",
         "--tracked-events", "tracked_events.json",
         "--delay", "3",
         "--cached-completed-listings",
     ]
+    snapshot = Path(head_argv[8])
+    assert snapshot.name.startswith("pipeline-events-baseline.")
+    assert not snapshot.exists()
     assert argvs[7:] == _live_tail_expected(
         "world", "v1", out, incremental=True
     )

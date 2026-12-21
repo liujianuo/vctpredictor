@@ -1064,6 +1064,31 @@ def _registry_with_status(tmp_path, event_id, status):
     return path
 
 
+def _write_registry_status(tmp_path, name, event_id, status):
+    """Write a named tmp registry copy with one event's status changed.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        name: The output filename under ``tmp_path``.
+        event_id: The event id whose status is changed.
+        status: The new status string.
+
+    Returns:
+        The path of the written tmp registry file.
+
+    Raises:
+        Nothing expected; propagates file-write errors.
+    """
+    src = Path(__file__).resolve().parents[1] / "tracked_events.json"
+    data = json.loads(src.read_text(encoding="utf-8"))
+    for event in data["events"]:
+        if event["id"] == event_id:
+            event["status"] = status
+    path = tmp_path / name
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
 def test_main_scope_world_scrapes_seed_events_only(monkeypatch, caplog):
     # --scope world scrapes the 11 seed URLs with refresh_listing=False
     # and skips the upcoming 2027 registry events.
@@ -1203,19 +1228,20 @@ def test_main_scope_world2026_kwargs_unchanged(monkeypatch):
 
 
 def test_parse_args_cached_completed_listings_flag():
-    # The P42 flag is off by default and on only when passed.
-    assert scrape.parse_args([]).cached_completed_listings is False
+    # The P42 snapshot path is None by default and set only when passed.
+    assert scrape.parse_args([]).cached_completed_listings is None
     assert (
-        scrape.parse_args(["--cached-completed-listings"])
-        .cached_completed_listings
-        is True
+        scrape.parse_args(
+            ["--cached-completed-listings", "snapshot.json"]
+        ).cached_completed_listings
+        == "snapshot.json"
     )
 
 
 def test_cached_completed_listings_only_affects_completed_registry_member(
     monkeypatch, caplog, tmp_path
 ):
-    # With the flag, a completed registry member gets
+    # With the snapshot, a completed registry member gets
     # refresh_listing=False while an ongoing member stays True; without
     # the flag the completed member keeps its True.
     caplog.set_level(logging.INFO)
@@ -1236,7 +1262,7 @@ def test_cached_completed_listings_only_affects_completed_registry_member(
         [
             "--scope", "world",
             "--tracked-events", str(registry_path),
-            "--cached-completed-listings",
+            "--cached-completed-listings", str(registry_path),
         ]
     ) == 0
     by_url = {r["url"]: r for r in records}
@@ -1259,3 +1285,74 @@ def test_cached_completed_listings_only_affects_completed_registry_member(
     ) == 0
     by_url = {r["url"]: r for r in records}
     assert by_url[completed_url]["refresh_listing"] is True
+
+
+def test_completed_snapshot_flip_refreshes_listing_once(
+    monkeypatch, caplog, tmp_path
+):
+    # An event ongoing in the pre-discovery snapshot but completed in
+    # the current registry must refresh its cached listing (the cached
+    # one predates the final result).
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _world_config())
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(scrape, "_sleep", lambda _: None)
+    snapshot = _write_registry_status(
+        tmp_path, "snapshot.json", 3176, "ongoing"
+    )
+    current = _write_registry_status(
+        tmp_path, "current.json", 3176, "completed"
+    )
+    records = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
+    )
+    assert scrape.main(
+        [
+            "--scope", "world",
+            "--tracked-events", str(current),
+            "--cached-completed-listings", str(snapshot),
+        ]
+    ) == 0
+    by_url = {r["url"]: r for r in records}
+    completed_url = (
+        "https://www.vlr.gg/event/matches/3176/"
+        "vct-2027-emea-kickoff/?group=completed"
+    )
+    assert by_url[completed_url]["refresh_listing"] is True
+
+
+@pytest.mark.parametrize("kind", ["missing", "invalid"])
+def test_cached_completed_listings_bad_snapshot_refreshes_all(
+    monkeypatch, caplog, tmp_path, kind
+):
+    # A missing or invalid snapshot fails safe: no completed listing is
+    # treated as cached and the current completed event refreshes.
+    caplog.set_level(logging.WARNING)
+    monkeypatch.setattr(scrape.config, "ACTIVE", _world_config())
+    monkeypatch.setattr(scrape.vlr, "fetch_robots_parser", _permissive_robots)
+    monkeypatch.setattr(scrape, "_sleep", lambda _: None)
+    current = _write_registry_status(
+        tmp_path, "current.json", 3176, "completed"
+    )
+    snapshot = tmp_path / "snapshot.json"
+    if kind == "invalid":
+        snapshot.write_text("{not json", encoding="utf-8")
+    records = []
+    monkeypatch.setattr(
+        scrape.vlr, "get_matches_from_event", _RecordingScraper(records)
+    )
+    assert scrape.main(
+        [
+            "--scope", "world",
+            "--tracked-events", str(current),
+            "--cached-completed-listings", str(snapshot),
+        ]
+    ) == 0
+    by_url = {r["url"]: r for r in records}
+    completed_url = (
+        "https://www.vlr.gg/event/matches/3176/"
+        "vct-2027-emea-kickoff/?group=completed"
+    )
+    assert by_url[completed_url]["refresh_listing"] is True
+    assert "ignoring --cached-completed-listings snapshot" in caplog.text

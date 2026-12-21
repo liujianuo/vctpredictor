@@ -805,6 +805,20 @@ def test_tbd_sidecar_untouched_on_failure(
         }
 
         def fake_fetch(url, use_cache=True, force_refresh=False):
+            """Serve mapped HTML except for the broken match URL.
+
+            Args:
+                url: The URL being fetched.
+                use_cache: Ignored cache flag forwarded by the driver.
+                force_refresh: Ignored force-refresh flag.
+
+            Returns:
+                The mapped listing or match HTML string.
+
+            Raises:
+                vlr.VlrFetchError: If ``url`` is the broken match URL.
+                KeyError: If ``url`` is absent from the test mapping.
+            """
             if url == broken:
                 raise vlr.VlrFetchError("network down")
             return html_by_url[url]
@@ -812,12 +826,37 @@ def test_tbd_sidecar_untouched_on_failure(
         monkeypatch.setattr(vlr, "fetch_page", fake_fetch)
     elif case == "blocked":
         def fake_fetch(url, use_cache=True, force_refresh=False):
+            """Simulate a vlr.gg rate limit on every fetch.
+
+            Args:
+                url: The URL being fetched (unused).
+                use_cache: Ignored cache flag forwarded by the driver.
+                force_refresh: Ignored force-refresh flag.
+
+            Returns:
+                Nothing; always raises.
+
+            Raises:
+                vlr.VlrBlockedError: Always, with HTTP 429.
+            """
             raise vlr.VlrBlockedError("page: HTTP 429")
 
         monkeypatch.setattr(vlr, "fetch_page", fake_fetch)
         monkeypatch.setattr(vlr, "reset_block_tracking", lambda: None)
     else:
         def disallow(url, rp=None):
+            """Reject every URL as robots.txt-disallowed.
+
+            Args:
+                url: The URL being checked (unused).
+                rp: The robots parser passed by the driver (unused).
+
+            Returns:
+                Nothing; always raises.
+
+            Raises:
+                vlr.VlrRobotsError: Always, with "disallowed".
+            """
             raise vlr.VlrRobotsError("disallowed")
 
         monkeypatch.setattr(vlr, "assert_allowed", disallow)
@@ -842,6 +881,18 @@ def test_tbd_sidecar_oserror_returns_1(monkeypatch, tmp_path):
     sidecar = tmp_path / "v1" / "tbd_fixtures.json"
 
     def boom(path, run):
+        """Fail the sidecar write with an OSError.
+
+        Args:
+            path: The sidecar path passed by the driver (unused).
+            run: The UpcomingRun passed by the driver (unused).
+
+        Returns:
+            Nothing; always raises.
+
+        Raises:
+            OSError: Always, with "disk full".
+        """
         raise OSError("disk full")
 
     monkeypatch.setattr(sf, "write_tbd_file", boom)

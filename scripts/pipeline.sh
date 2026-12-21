@@ -20,7 +20,11 @@
 #            --site-version is a usage error. `--incremental` (valid
 #            only with refresh --all-region) forwards --incremental and
 #            --scope to scrape_fixtures for the P42 fixture state reuse,
-#            and --cached-completed-listings to the head scrape.
+#            copies tracked_events.json to a temp pre-discovery snapshot
+#            and passes --cached-completed-listings <snapshot> to the
+#            head scrape so only events already completed before this
+#            run reuse their cached listing (a freshly completed event
+#            refreshes once, then is cached on later runs).
 #   retrain  the explicitly-triggered chain that refits the five
 #            export-consumed trainers in a safe order, stamps
 #            model_provenance.json last, then runs the refresh tail
@@ -118,8 +122,9 @@ Options:
                    mutually exclusive with --all-region
   --incremental    refresh --all-region only: forward --incremental and
                    --scope to scrape_fixtures (reuse fresh fixture
-                   state) and pass --cached-completed-listings to the
-                   head scrape
+                   state) and pass the pre-discovery tracked_events.json
+                   snapshot to the head scrape as
+                   --cached-completed-listings <snapshot>
   -h, --help       print this help and exit 0
 
 Exit codes:
@@ -320,6 +325,7 @@ LIVE_TAIL_STEPS=4
 daily_snapshot=""
 daily_restore_pending="no"
 daily_fitted_files=()
+incremental_snapshot=""
 trap 'if [[ "$daily_restore_pending" == "yes" ]]; then
         for f in "${daily_fitted_files[@]}"; do
           if [[ -f "$daily_snapshot/$f" ]]; then
@@ -329,7 +335,10 @@ trap 'if [[ "$daily_restore_pending" == "yes" ]]; then
           fi
         done
       fi
-      if [[ -n "$daily_snapshot" ]]; then rm -rf -- "$daily_snapshot"; fi' EXIT
+      if [[ -n "$daily_snapshot" ]]; then rm -rf -- "$daily_snapshot"; fi
+      if [[ -n "$incremental_snapshot" ]]; then
+        rm -f -- "$incremental_snapshot"
+      fi' EXIT
 
 rm_stale_stamp() {
   local stamp="$OUTPUT_DIR/$VERSION/model_provenance.json"
@@ -598,7 +607,20 @@ run_refresh_all_region() {
   local step
   local -a scrape_extra=()
   if [[ "$INCREMENTAL" == "yes" ]]; then
-    scrape_extra+=(--cached-completed-listings)
+    # Capture the registry before discover_events can flip an event
+    # from ongoing to completed; scrape uses the snapshot to cache
+    # listings only for events that were already completed.
+    incremental_snapshot="$(
+      mktemp "${TMPDIR:-/tmp}/pipeline-events-baseline.XXXXXX"
+    )"
+    if [[ -f tracked_events.json ]]; then
+      cp -- tracked_events.json "$incremental_snapshot"
+    else
+      rm -f -- "$incremental_snapshot"
+    fi
+    scrape_extra+=(
+      --cached-completed-listings "$incremental_snapshot"
+    )
   fi
 
   for step in "${head[@]}"; do
@@ -641,10 +663,6 @@ run_daily_all_region() {
   local index=0
   local total=15
   local step
-  local -a scrape_extra=()
-  if [[ "$INCREMENTAL" == "yes" ]]; then
-    scrape_extra+=(--cached-completed-listings)
-  fi
   if [[ -n "$SITE_VERSION" ]]; then
     total=19
   fi
@@ -658,8 +676,7 @@ run_daily_all_region() {
       scrape)
         run_step "$index" "$total" "$step" \
           --scope "$VERSION" \
-          --tracked-events tracked_events.json --delay 3 \
-          ${scrape_extra[@]+"${scrape_extra[@]}"}
+          --tracked-events tracked_events.json --delay 3
         ;;
       reparse_cache)
         run_step "$index" "$total" "$step" --scope "$VERSION"

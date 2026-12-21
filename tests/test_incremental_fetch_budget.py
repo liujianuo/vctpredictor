@@ -435,8 +435,9 @@ def test_v10_stored_fetched_at_24h_old_refetches(monkeypatch, tmp_path):
 def test_v10_empty_listing_skipped_until_six_hours(
     monkeypatch, tmp_path
 ):
-    # (vi) an empty listing is skipped while fetched under 6 h ago and
-    # fetched once 6 h have passed.
+    # (vi) two consecutive empty fetches are needed before the skip
+    # starts; after that the listing is skipped while the last fetch is
+    # under 6 h old and fetched once 6 h have passed.
     db = tmp_path / "state.sqlite3"
     mapping = {LISTING_URL: EMPTY_LISTING_HTML}
     _, first_fetch, _, _ = _run_once(
@@ -449,6 +450,17 @@ def test_v10_empty_listing_skipped_until_six_hours(
         name="empty-full",
     )
     assert first_fetch.count("listing") == 1
+    run, confirm_fetch, _, _ = _run_once(
+        monkeypatch,
+        tmp_path,
+        mode="incremental",
+        state_db=db,
+        now=NOW + timedelta(minutes=30),
+        mapping=mapping,
+        name="empty-confirm",
+    )
+    assert confirm_fetch.count("listing") == 1
+    assert run.skipped_listings == 0
     run, skip_fetch, _, _ = _run_once(
         monkeypatch,
         tmp_path,
@@ -467,12 +479,64 @@ def test_v10_empty_listing_skipped_until_six_hours(
         tmp_path,
         mode="incremental",
         state_db=db,
-        now=NOW + timedelta(hours=6),
+        now=NOW + timedelta(hours=6, minutes=30),
         mapping=mapping,
         name="empty-due",
     )
     assert due_fetch.count("listing") == 1
     assert run.skipped_listings == 0
+
+
+def test_v10_transient_empty_listing_after_nonempty_refetched(
+    monkeypatch, tmp_path
+):
+    # A >0 -> 0 transition is re-fetched on the next run (so one
+    # transient empty page does not hide an event for 6 h); only a
+    # second consecutive empty fetch allows the skip to start.
+    db = tmp_path / "state.sqlite3"
+    _run_once(
+        monkeypatch,
+        tmp_path,
+        mode="full",
+        state_db=db,
+        now=NOW,
+        mapping=_full_mapping(),
+        name="seed",
+    )
+    empty_mapping = {LISTING_URL: EMPTY_LISTING_HTML}
+    first, first_fetch, _, _ = _run_once(
+        monkeypatch,
+        tmp_path,
+        mode="incremental",
+        state_db=db,
+        now=NOW + timedelta(minutes=30),
+        mapping=empty_mapping,
+        name="first-empty",
+    )
+    assert first_fetch.count("listing") == 1
+    assert first.skipped_listings == 0
+    second, second_fetch, _, _ = _run_once(
+        monkeypatch,
+        tmp_path,
+        mode="incremental",
+        state_db=db,
+        now=NOW + timedelta(minutes=60),
+        mapping=empty_mapping,
+        name="confirm-empty",
+    )
+    assert second_fetch.count("listing") == 1
+    assert second.skipped_listings == 0
+    third, third_fetch, _, _ = _run_once(
+        monkeypatch,
+        tmp_path,
+        mode="incremental",
+        state_db=db,
+        now=NOW + timedelta(minutes=90),
+        mapping=empty_mapping,
+        name="skip-empty",
+    )
+    assert third_fetch.count("listing") == 0
+    assert third.skipped_listings == 1
 
 
 def test_v10_tbd_slot_within_three_hours_refetched(

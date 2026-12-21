@@ -783,6 +783,7 @@ def decide(
         reason += f" ({ignored} unparseable scheduled_at)"
     return (False, reason, "none")
 
+
 def _parse_now_arg(value: str) -> datetime:
     """Parse a ``--now`` value, raising an argparse usage error on bad input.
 

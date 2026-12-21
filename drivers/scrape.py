@@ -146,9 +146,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ``--event-id`` ids (empty when omitted); ``delay``
         (``float``): the polite delay in seconds between uncached
         match fetches (default ``POLITE_DELAY_SECONDS``, minimum 1.0);
-        and ``cached_completed_listings`` (``bool``): ``True`` when
-        ``--cached-completed-listings`` was passed, forcing completed
-        registry members to use their cached listing (P42 D17).
+        and ``cached_completed_listings`` (``Optional[str]``): the
+        path passed to ``--cached-completed-listings``, a
+        pre-discovery registry snapshot used to restrict cached-listing
+        reuse to events already completed before this run (P42 D17),
+        or ``None`` when the flag was not passed.
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior,
@@ -210,10 +212,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--cached-completed-listings",
-        action="store_true",
+        default=None,
+        metavar="PATH",
         help=(
-            "for registry scope members whose status is completed, use "
-            "the cached listing instead of refreshing it (P42 D17)"
+            "pre-discovery registry snapshot: for registry scope members "
+            "whose status is completed in both this snapshot and the "
+            "current registry, use the cached listing instead of "
+            "refreshing it; a missing or invalid snapshot refreshes all "
+            "(P42 D17)"
         ),
     )
     parser.add_argument(
@@ -409,9 +415,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             and policy are loaded first, members come from
             :func:`drivers.event_registry.scope_members`, and each
             event forwards its ``refresh_listing`` flag; with
-            ``--cached-completed-listings`` a registry member whose
-            status is ``completed`` is forced to ``refresh_listing=False``
-            (ongoing members keep refreshing, upcoming stay unscraped);
+            ``--cached-completed-listings PATH`` a registry member
+            whose status is ``completed`` in both the pre-discovery
+            snapshot at ``PATH`` and the current registry is forced to
+            ``refresh_listing=False`` (an event that just flipped to
+            completed refreshes its listing once; ongoing members keep
+            refreshing, upcoming stay unscraped; a missing or invalid
+            snapshot logs a WARNING and fails safe by refreshing all);
             an ``EventRegistryError`` logs and returns ``2`` before any
             HTTP. Default mode never reads ``event_scopes`` and
             forwards no ``db_path``. When ``--tracked-events`` is
@@ -481,6 +491,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     scope = None
     scope_members_list = None
     completed_ids: set[int] = set()
+    baseline_completed_ids: set[int] = set()
     if args.scope is not None:
         scopes = config.ACTIVE.event_scopes
         scope = scopes.get(args.scope)
@@ -515,6 +526,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                     for event in registry
                     if event.status == "completed"
                 }
+                if args.cached_completed_listings is not None:
+                    try:
+                        baseline = er.load_registry(
+                            args.cached_completed_listings
+                        )
+                        baseline_completed_ids = {
+                            event.id
+                            for event in baseline
+                            if event.status == "completed"
+                        }
+                    except er.EventRegistryError as exc:
+                        logger.warning(
+                            "ignoring --cached-completed-listings "
+                            "snapshot %s (%s); refreshing all completed "
+                            "listings",
+                            args.cached_completed_listings,
+                            exc,
+                        )
                 scope_members_list = er.scope_members(
                     scope, registry, policy
                 )
@@ -600,8 +629,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 member.completed_url: (
                     False
                     if (
-                        args.cached_completed_listings
+                        args.cached_completed_listings is not None
                         and member.id in completed_ids
+                        and member.id in baseline_completed_ids
                     )
                     else member.refresh_listing
                 )

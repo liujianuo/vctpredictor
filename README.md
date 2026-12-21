@@ -2623,9 +2623,9 @@ uses the saved upcoming-listing and match fixtures; a real one-off
 |---|---:|---:|---|
 | robots.txt | ~4 | ~4 | one per driver; scrape_fixtures itself uses 1 |
 | discover_events season hubs | ~1–2 | ~1–2 | always run so Kickoff flips to ongoing |
-| scrape: completed listings | ~2–6 | 0–2 | completed registry members use the cached listing; ongoing still refresh |
+| scrape: completed listings | ~2–6 | 0–2 | events completed in both the pre-discovery snapshot and current registry use the cached listing (a newly completed event refreshes once, D17); ongoing still refresh |
 | scrape: new completed match pages | ~0–2 | ~0–2 | fetched once, then cached |
-| scrape_fixtures: upcoming listings | 7 | 3 fetched + 4 skipped | empty listings (Masters/Champions 2027) are skipped for 6 h |
+| scrape_fixtures: upcoming listings | 7 | 3 fetched + 4 skipped | empty listings (Masters/Champions 2027) are skipped for 6 h after two consecutive empty fetches |
 | scrape_fixtures: match pages | 93 | 0 (93 reused) | every listed upcoming page was re-fetched uncached before |
 | **total** | **~110** (V8 scrape_fixtures alone: 101 = 1 robots + 7 listings + 93 match pages) | **~11–16** (V12 scrape_fixtures alone: 4 = 1 robots + 3 listings) | |
 
@@ -2647,9 +2647,16 @@ incremental state. `incremental` runs only on `event-window` cadence ticks
 (including `workflow_dispatch` with `cadence=true`): the workflow passes
 `--incremental` to `scripts/pipeline.sh refresh --all-region ...`,
 `pipeline.sh` forwards `--incremental --scope "$VERSION"` to
-`scrape_fixtures` and `--cached-completed-listings` to the head `scrape`.
-Any other `--incremental` combination is a usage error (exit 64). Both
-modes write state, so a full run re-baselines it.
+`scrape_fixtures` and copies `tracked_events.json` to a temp
+pre-discovery snapshot passed to the head `scrape` as
+`--cached-completed-listings <snapshot>` (P42 D17). A completed event
+uses its cached listing only when it was already completed in that
+snapshot **and** in the current registry; an event that flips to
+completed on this run refreshes its listing once, so the grand final
+and any late results land on the same cadence run. A missing or invalid
+snapshot fails safe by refreshing all completed listings. Any other
+`--incremental` combination is a usage error (exit 64). Both modes write
+state, so a full run re-baselines it.
 
 **Incremental state (D14).** `scraper/cache.py` adds a dedicated
 `upcoming_state` table (key `match:<id>` or `listing:<url>`, nullable
@@ -2665,8 +2672,11 @@ listing card over the two team names, match time, nearest preceding
 `wf-label mod-large` date header, `.ml-status`,
 `.match-item-event-series` and `.match-item-event`; ETA/countdown text,
 scores and VODs are excluded, and any missing field yields `None`
-("unknown → fetch"). A listing is fetched unless its stored `item_count`
-was 0 and it was fetched under 6 h ago. A match page is re-fetched when
+("unknown → fetch"). A listing is fetched unless its stored
+`item_count` and `prev_item_count` were both 0 (two consecutive empty
+fetches) and the last fetch was under 6 h ago; a >0→0 transition or a
+first-ever empty fetch is re-fetched once so a single transient empty
+page cannot hide an event for 6 h. A match page is re-fetched when
 there is no stored `match:<id>` row, either fingerprint is `None` or
 changed, the stored outcome is a TBD record due within 3 h or already
 past, the stored `fetched_at` is at least 24 h old, or the stored data is
