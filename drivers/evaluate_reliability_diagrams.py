@@ -6,10 +6,12 @@ combined artifact:
 
 - **Map arm** — the four-way map output: scores the fitted M20
   ordinal-logit Stage-2 map model (via :mod:`drivers.evaluate`'s
-  ``MODEL_REGISTRY["ordinal_logit"]`` factory, the exact pattern
-  ``drivers/evaluate_temperature_calibration.py`` already established
-  for "score the real M20 model on the M19 held-out map set") over the
-  M19 held-out ``split="test"`` map set
+  ``MODEL_REGISTRY["ordinal_logit"]`` factory on the no-sidecar
+  historical path, or the ``model_form.json`` serving closure resolved
+  by :func:`drivers.evaluate.harness_map_model_fn` when the sidecar is
+  present — the exact pattern ``drivers/evaluate_temperature_calibration.py``
+  already established for "score the real M20 model on the M19 held-out
+  map set") over the M19 held-out ``split="test"`` map set
   (:func:`evaluation.harness.build_held_out_maps` +
   :func:`evaluation.harness.score_held_out_maps`), extracts the
   ``(n_eval, 4)`` prediction matrix and the true ``outcome_ordinal``
@@ -396,8 +398,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     (:func:`evaluation.harness.build_held_out_maps` with
     ``split="test"``), the fitted M20 map model is obtained by reusing
     :mod:`drivers.evaluate`'s ``MODEL_REGISTRY["ordinal_logit"]``
-    factory (which owns the artifact loading and the
-    ``player_map_stats`` closure), the map set is scored via
+    factory on the no-sidecar historical path (when ``model_form.json``
+    is present, the map arm instead uses the serving closure resolved by
+    :func:`drivers.evaluate.harness_map_model_fn`), the map set is
+    scored via
     :func:`evaluation.harness.score_held_out_maps`, and the report is
     built from the scored table's prediction columns
     (:data:`evaluation.harness.PREDICTION_COLUMNS` -> ``prob_rows``)
@@ -409,9 +413,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     **Series arm** (decisions 8-9): the three fitted artifacts are
     loaded (:func:`_load_fitted_models`), the M31 arm's pluggable
     callables are wired exactly as ``drivers/evaluate_series.py`` does
-    (``map_model_fn`` = :func:`models.ordinal_logit.make_model_fn`
-    over the fitted ordinal model + ``player_map_stats.parquet``;
-    ``predictor_fn_by_action`` = the ban/pick conditional-logit
+    (``map_model_fn`` resolved once by
+    :func:`drivers.evaluate.harness_map_model_fn` — the raw
+    :func:`models.ordinal_logit.make_model_fn` closure when no
+    ``model_form.json`` sidecar exists, else the temperature-scaled
+    model-form serving closure; ``predictor_fn_by_action`` = the
+    ban/pick conditional-logit
     ``make_veto_step_predictor_fn`` closures), a single
     ``numpy.random.default_rng(args.seed)`` is constructed and passed
     into :func:`evaluation.veto_marginalized_series.make_series_model_fn`
@@ -460,6 +467,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             held-out map or series set is empty or malformed (from
             :func:`evaluation.harness.build_held_out_maps` /
             :func:`evaluation.series_evaluation.build_held_out_series`);
+            if model-form validation fails on a version carrying
+            ``model_form.json`` (propagated from
+            :func:`drivers.evaluate.harness_map_model_fn`);
             if a prediction fails the harness/metric validation (from
             the two ``score_*`` functions); if ``n_bins_map`` exceeds
             the map arm's ``n_eval`` (from
@@ -503,14 +513,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir, args.version
     )
 
+    ordinal_model, ban_model, pick_model = _load_fitted_models(
+        output_dir, args.version
+    )
+    series_map_model_fn, form_name = evaluate.harness_map_model_fn(
+        output_dir,
+        args.version,
+        ordinal_model,
+        player_map_stats_df,
+    )
+
     # --- Map arm (decision 7): the fitted M20 ordinal-logit model over
-    # the M19 held-out test map set, via the registry factory.
+    # the M19 held-out test map set. On the historical no-sidecar path
+    # keep the exact registry factory; with model_form.json use the
+    # resolved serving closure.
     held_out_maps = harness.build_held_out_maps(
         matches_df, maps_df, labels_df, splits_df, split="test"
     )
-    map_model_fn = evaluate.MODEL_REGISTRY["ordinal_logit"](
-        output_dir, args.version
-    )
+    if form_name is None:
+        map_model_fn = evaluate.MODEL_REGISTRY["ordinal_logit"](
+            output_dir, args.version
+        )
+    else:
+        map_model_fn = series_map_model_fn
     scored_maps = harness.score_held_out_maps(
         map_model_fn, held_out_maps, matches_df, maps_df
     )
@@ -524,12 +549,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     # --- Series arm (decision 8): the real M31 veto-marginalized
     # pipeline over the M33a held-out test series set, one scoring
     # pass at n_samples=args.n_samples.
-    ordinal_model, ban_model, pick_model = _load_fitted_models(
-        output_dir, args.version
-    )
-    series_map_model_fn = ordinal_logit.make_model_fn(
-        ordinal_model, player_map_stats_df
-    )
     predictor_fn_by_action = {
         "ban": conditional_logit_ban.make_veto_step_predictor_fn(ban_model),
         "pick": conditional_logit_pick.make_veto_step_predictor_fn(pick_model),
@@ -595,6 +614,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "n_samples": args.n_samples,
         "seed": args.seed,
     }
+    if form_name is not None:
+        report["map_model_form"] = form_name
 
     artifact_path = (
         output_dir / args.version / "reliability_diagrams_report.json"
