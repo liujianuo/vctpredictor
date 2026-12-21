@@ -63,8 +63,11 @@
  * HTML-side overtime treatment for non-chart consumers
  * (`tokens.css`/`tokens.md`); tokens.md cross-references this module so
  * the CSS texture is not read as orphaned (see tokens.md "A/B" /
- * "Regulation/overtime" notes). In-segment `<text>` uses `ON_FILL_TEXT`
- * only; no text fill references a team variable.
+ * "Regulation/overtime" notes). In-segment `<text>` paints its glyphs in
+ * `ON_FILL_LABEL_INK` (the text ink) with a surface-coloured halo stroke
+ * (`ON_FILL_HALO`, `paint-order: stroke`), so the label-to-halo contrast
+ * is the text-on-surface pair whatever the team colour underneath; no
+ * text fill or stroke references a team variable.
  *
  * ## Pattern-id scoping
  *
@@ -158,12 +161,28 @@ export const BAND_FILL_OPACITY = 0.15;
 export const OVERLAY_INK = "var(--vct-color-text)";
 
 /**
- * CSS variable reference for text drawn inside coloured segments. The
- * surface ink is the same in-fill label colour the four-way bar uses; the
- * contrast test checks it clears 3:1 against every shipped team colour in
- * both themes (and against the neutral fallback).
+ * CSS variable reference for the glyph ink of visible text drawn inside
+ * coloured segments (the four-way bar labels). It is the ordinary text
+ * ink, so the label sits at the text-on-surface contrast ratio (>= 4.5:1)
+ * against the halo it is outlined with.
  */
-export const ON_FILL_TEXT = "var(--vct-color-surface)";
+export const ON_FILL_LABEL_INK = OVERLAY_INK;
+
+/**
+ * CSS variable reference for the halo stroke painted behind in-segment
+ * text (the surface ink). The halo separates the label from the team
+ * colour underneath it; the contrast test checks that this halo clears
+ * 3:1 against every shipped team colour in both themes (and against the
+ * neutral fallback) — the non-text boundary bar.
+ */
+export const ON_FILL_HALO = "var(--vct-color-surface)";
+
+/**
+ * Stroke width of the in-segment label halo, in viewBox units. Wide enough
+ * to separate an 8-unit glyph from a saturated team fill, narrow enough
+ * that the glyph counters stay open.
+ */
+export const ON_FILL_HALO_WIDTH = 1.75;
 
 /**
  * Clamps a pair of axis values into [0, total] and expresses them as a

@@ -15,7 +15,9 @@
 //     against (light surfaces >= #f2f2f2 luminance, dark <= #2a2a2a);
 //   - the focus ring clears 3:1 against both surfaces per theme;
 //   - every shipped contract team colour clears 3:1 against both surfaces
-//     of its own theme and against the in-fill text ink (`ON_FILL_TEXT`).
+//     of its own theme and against the in-segment label halo
+//     (`ON_FILL_HALO`); the label ink (`ON_FILL_LABEL_INK`) is the text
+//     token, so it clears 4.5:1 against the surface halo it is painted on.
 //
 // One known-answer check pins the luminance formula itself (#000 vs #fff
 // is exactly 21:1).
@@ -25,7 +27,10 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { ON_FILL_TEXT } from "@/components/charts/svgSupport";
+import {
+  ON_FILL_HALO,
+  ON_FILL_LABEL_INK,
+} from "@/components/charts/svgSupport";
 
 /** Token names that carry text and must clear the 4.5:1 text bar. */
 const TEXT_TOKENS = ["text", "text-muted", "accent"] as const;
@@ -431,13 +436,36 @@ describe("shipped team colours clear 3:1 against the surfaces", () => {
   const css = readCss();
   const light = lightPalette(css);
   const dark = darkPalette(css);
-  const inkVariable = /^var\(--vct-color-([a-z-]+)\)$/.exec(ON_FILL_TEXT);
+  const haloVariable = /^var\(--vct-color-([a-z-]+)\)$/.exec(ON_FILL_HALO);
+  const haloToken = haloVariable?.[1] ?? "";
+  const inkVariable = /^var\(--vct-color-([a-z-]+)\)$/.exec(
+    ON_FILL_LABEL_INK,
+  );
   const inkToken = inkVariable?.[1] ?? "";
 
-  it("ON_FILL_TEXT resolves to a known colour token", () => {
-    expect(inkToken).not.toBe("");
+  it("ON_FILL_HALO resolves to a known colour token", () => {
+    expect(haloToken).not.toBe("");
+    expect(light[haloToken]).toBeDefined();
+    expect(dark[haloToken]).toBeDefined();
+  });
+
+  // The in-segment label ink is the ordinary text token, which the text
+  // group above already checks clears 4.5:1 on both surfaces; pin it to
+  // `text` so the label contrast cannot drift away from text-on-surface.
+  it("ON_FILL_LABEL_INK resolves to the text token", () => {
+    expect(inkToken).toBe("text");
     expect(light[inkToken]).toBeDefined();
     expect(dark[inkToken]).toBeDefined();
+    for (const scheme of ["light", "dark"] as const) {
+      const palette = scheme === "light" ? light : dark;
+      for (const surface of SURFACE_TOKENS) {
+        const ratio = contrastRatio(palette[inkToken], palette[surface]);
+        expect(
+          ratio,
+          `${scheme} label ink on ${surface} = ${ratio.toFixed(3)}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 
   const groups = loadShippedTeamColors();
@@ -456,15 +484,15 @@ describe("shipped team colours clear 3:1 against the surfaces", () => {
             `${source} dark ${color.dark} on ${surface} = ${darkRatio.toFixed(3)}`,
           ).toBeGreaterThanOrEqual(3);
         }
-        const inkLight = contrastRatio(color.light, light[inkToken]);
+        const haloLight = contrastRatio(color.light, light[haloToken]);
         expect(
-          inkLight,
-          `${source} light ${color.light} vs ON_FILL_TEXT = ${inkLight.toFixed(3)}`,
+          haloLight,
+          `${source} light ${color.light} vs ON_FILL_HALO = ${haloLight.toFixed(3)}`,
         ).toBeGreaterThanOrEqual(3);
-        const inkDark = contrastRatio(color.dark, dark[inkToken]);
+        const haloDark = contrastRatio(color.dark, dark[haloToken]);
         expect(
-          inkDark,
-          `${source} dark ${color.dark} vs ON_FILL_TEXT = ${inkDark.toFixed(3)}`,
+          haloDark,
+          `${source} dark ${color.dark} vs ON_FILL_HALO = ${haloDark.toFixed(3)}`,
         ).toBeGreaterThanOrEqual(3);
       }
     });

@@ -3034,7 +3034,9 @@ and dark surfaces stay inside the contrast envelope the export clamps team
 colours against (light ≥ #f2f2f2 luminance, dark ≤ #2a2a2a), that the focus
 ring clears 3:1, and that every shipped contract team colour (placeholder,
 corpus fixtures and the live artifact when present) clears 3:1 against both
-surfaces of its theme and the in-fill text ink; a separate guard rejects
+surfaces of its theme and the in-segment label halo (the surface colour); the
+label ink itself resolves to the text token, so it clears 4.5:1 on that halo;
+a separate guard rejects
 hard-coded colour literals and Tailwind palette utilities in `web/src`.
 A build-size baseline lives in
 `tasks/083-production-hardening/measurements.md` (no CI size budget — chunk

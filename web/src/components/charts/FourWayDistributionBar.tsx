@@ -27,9 +27,12 @@
  * `var(--vct-color-surface)`; the four states stay distinguishable with
  * no additional hue. The `--vct-color-overtime` gray token is not
  * consumed here; see svgSupport.tsx's top-of-file block for the full
- * reasoning. In-segment labels use `ON_FILL_TEXT` (the surface ink), never
- * a team variable; the contrast test checks that ink clears 3:1 against
- * every shipped team colour in both themes.
+ * reasoning. In-segment labels paint their glyphs in `ON_FILL_LABEL_INK`
+ * (the text ink) with a surface-coloured halo stroke (`ON_FILL_HALO`,
+ * `paint-order: stroke`), never a team variable; the text-to-halo contrast
+ * is therefore the text-on-surface pair, while the halo-to-fill boundary
+ * keeps the 3:1 guarantee the contrast test checks for every shipped team
+ * colour in both themes.
  *
  * ## Positional indexing (decision D / §6 contract rule — load-bearing)
  *
@@ -59,8 +62,9 @@
  * (team label for the regulation segments, "OT" for both overtime
  * segments), and every segment additionally exposes its literal percentage
  * via an SVG <title> regardless of width. Visible labels are supplementary:
- * the accessible name stays in the `<title>`, and no `<text>` fill is ever
- * a team variable.
+ * the accessible name stays in the `<title>`, and no `<text>` fill or
+ * stroke is ever a team variable — the glyphs are text ink outlined by a
+ * surface-coloured halo so they stay legible over any team fill.
  */
 
 import { useId } from "react";
@@ -71,7 +75,9 @@ import {
   FOUR_WAY_VIEWBOX_HEIGHT,
   FOUR_WAY_VIEWBOX_WIDTH,
   MIN_VISIBLE_SEGMENT_LABEL_WIDTH,
-  ON_FILL_TEXT,
+  ON_FILL_HALO,
+  ON_FILL_HALO_WIDTH,
+  ON_FILL_LABEL_INK,
   OvertimeHatchPattern,
   WHISKER_Y,
   pct,
@@ -249,12 +255,19 @@ export function FourWayDistributionBar({
               />
             ) : null}
             {showLabel ? (
+              // Text-ink glyphs outlined by a surface-coloured halo
+              // (paint-order: stroke) so the label keeps text-on-surface
+              // contrast over any team fill; the halo-to-fill edge keeps
+              // the 3:1 non-text guarantee.
               <text
                 x={roundSvg(centreX)}
                 y={BAR_THICKNESS}
                 textAnchor="middle"
                 dominantBaseline="central"
-                style={{ fill: ON_FILL_TEXT }}
+                style={{ fill: ON_FILL_LABEL_INK, stroke: ON_FILL_HALO }}
+                strokeWidth={ON_FILL_HALO_WIDTH}
+                strokeLinejoin="round"
+                paintOrder="stroke"
                 fontSize={8}
               >
                 {label}

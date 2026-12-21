@@ -87,7 +87,8 @@ token must be declared at least twice across the file). `contrast.test.ts`
 — text tokens ≥ 4.5:1, mark tokens (team-neutral, regulation, overtime)
 ≥ 3:1, grayscale guard, surface envelope, focus ring ≥ 3:1, and every
 shipped team colour ≥ 3:1 against both surfaces of its theme (and against
-the in-fill text ink). `no-hardcoded-colour.test.ts` — no colour literals
+the in-segment label halo, which is the surface colour).
+`no-hardcoded-colour.test.ts` — no colour literals
 or palette utilities in `web/src` TS/TSX.
 
 ---
@@ -247,8 +248,12 @@ two OT segments are adjacent, so a shared overtime treatment would erase
 the A-OT | B-OT boundary and collapse the bar to three readable states.
 Because a team colour can be similar on both sides (or both neutral),
 the bar also draws a thin separator line at each interior segment
-boundary (in `--vct-color-surface`), and the in-segment labels use the
-surface ink, which the contrast test checks clears 3:1 against every
+boundary (in `--vct-color-surface`). The in-segment labels (team names
+and `"OT"`) are painted in the ordinary text ink with a
+`--vct-color-surface` halo stroke (`paint-order: stroke`), so the
+glyph-to-halo contrast is the text-on-surface pair (≥ 4.5:1 in both
+themes) whatever team colour sits underneath; the halo-to-fill edge
+keeps the 3:1 non-text guarantee the contrast test checks against every
 shipped team colour in both themes.
 
 Because `background-image` is a CSS box-model property that does not
@@ -261,13 +266,14 @@ whose id is `useId()`-scoped per component instance — lives in
 texture is not orphaned by its absence from `.tsx` files. The charts
 consume the team variables and the hatch; `--vct-color-overtime` remains
 the HTML-side overtime gray for non-chart consumers — both stay
-single-source in `tokens.css`. No `<text>` fill in the charts references
-a team variable.
+single-source in `tokens.css`. No `<text>` fill or stroke in the charts
+references a team variable.
 
 **(c) Test pointers.** `tokens.test.ts` — the primitive-class presence
 and team-plumbing tests, the two-channel overtime test, and the
 no-team-text-colour test. `contrast.test.ts` — the shipped team colours
-clear 3:1 against the in-fill text ink.
+clear 3:1 against the label halo (surface ink), and the label ink
+resolves to the `text` token (≥ 4.5:1 on the surface it is outlined in).
 
 ---
 

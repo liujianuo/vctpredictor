@@ -156,9 +156,19 @@ describe("FourWayDistributionBar — synthetic values", () => {
     expect(
       container.querySelectorAll("[data-segment-separator]"),
     ).toHaveLength(3);
-    // No <text> fill ever references a team variable.
-    for (const text of Array.from(container.querySelectorAll("text"))) {
-      expect(text.getAttribute("style") ?? "").not.toContain("--vct-team");
+    // Every visible label is text-ink glyphs outlined by a surface halo
+    // (paint-order: stroke); no <text> fill or stroke references a team
+    // variable.
+    const labels = Array.from(container.querySelectorAll("text"));
+    expect(labels.length).toBeGreaterThan(0);
+    for (const text of labels) {
+      const style = text.getAttribute("style") ?? "";
+      expect(style).toContain("var(--vct-color-text)");
+      expect(style).toContain("var(--vct-color-surface)");
+      expect(style).not.toContain("--vct-team");
+      expect(text.getAttribute("paint-order")).toBe("stroke");
+      expect(text.getAttribute("stroke-linejoin")).toBe("round");
+      expect(Number(text.getAttribute("stroke-width"))).toBeGreaterThan(0);
     }
   });
 
