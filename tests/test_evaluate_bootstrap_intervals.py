@@ -708,3 +708,47 @@ def test_real_v1_smoke_finite_well_ordered_intervals(tmp_path):
     # The full report round-trips through json.dumps (every value is a
     # plain str/int/float/list/dict).
     json.dumps(report)
+
+
+# plan#11: model-form coverage path writes a deterministic report.
+def test_model_form_coverage_tiny_synthetic_run(tmp_path):
+    from tests.test_train_bootstrap_replicates import (
+        _write_synthetic_world_dir,
+    )
+
+    version_dir = _write_synthetic_world_dir(tmp_path, test_match_count=4)
+    args = [
+        "--version",
+        "world",
+        "--output-dir",
+        str(tmp_path),
+        "--n-bootstrap-map",
+        "3",
+        "--n-sim",
+        "2",
+        "--sim-seed",
+        "135",
+    ]
+    assert ebi.main(args) == 0
+    report_path = version_dir / "bootstrap_intervals_report.json"
+    assert report_path.exists()
+    first = report_path.read_text(encoding="utf-8")
+    report = json.loads(first)
+    assert report["artifact"] == (
+        "model_form_bootstrap_intervals_coverage"
+    )
+    assert report["schema"] == 1
+    assert report["model_form"] == "m48_sep_wide"
+    assert report["config"]["n_sim"] == 2
+    assert set(report["simulation"]) == {"0.90", "0.80"}
+    assert len(report["real_held_out"]["point_in_band_0_90"][
+        "per_category"
+    ]) == 4
+    assert len(report["real_held_out"]["reliability_bins_0_90"]) == 5
+    assert set(report["gates"]) == {"C1", "C2", "C3"}
+    for gate in ("C1", "C2", "C3"):
+        assert isinstance(report["gates"][gate]["passed"], bool)
+    assert isinstance(report["passed"], bool)
+    assert not list(version_dir.glob("*.tmp"))
+    assert ebi.main(args) == 0
+    assert report_path.read_text(encoding="utf-8") == first

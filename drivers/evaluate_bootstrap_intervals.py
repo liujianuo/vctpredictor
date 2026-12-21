@@ -186,13 +186,22 @@ Artifact written per run (scoped by dataset version):
   sort_keys=True)`` plus a trailing newline (the repo-wide
   convention).
 
-**Model-form versions are skipped.** This driver refits the
-13-feature ordinal design matrix itself rather than loading a served
-map closure, so it cannot bootstrap a version carrying a
-``model_form.json`` sidecar (the world model has no model-form
-bootstrap replicates, task 120 R2). When the sidecar is present the
-driver logs one warning naming the version and model form, writes no
-report (leaving any existing file untouched), and returns ``0``.
+**Model-form versions run the M52 coverage evaluation.** When a
+``model_form.json`` sidecar is present the driver runs the model-form
+coverage path instead of the v1 sections: Part S simulates labels from
+the fitted base model's raw probabilities at the train design, refits K
+block-bootstrap replicates per simulation and measures simulated
+coverage at the held-out test rows (levels 0.90 and 0.80, including the
+map-winner ``p0+p1`` band); Part R scores the real seed-2026 replicates
+with the served shared base temperature over the held-out test split
+(point-in-band rates, band widths, and a 5-quantile-bin reliability
+table). It gates on C1 (simulated mean per-category coverage at 0.90 in
+[0.70, 0.98] and every category >= 0.60), C2 (real mean per-category
+point-in-band rate at 0.90 >= 0.70) and C3 (every replicate finite),
+writes ``<output_dir>/<version>/bootstrap_intervals_report.json`` with
+``gates`` and ``passed``, and logs one summary line. ``--n-sim`` and
+``--sim-seed`` control the simulation count and seed. The v1 sections
+are unchanged.
 
 Exit codes:
 
@@ -205,22 +214,31 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
+import tempfile
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from drivers import evaluate, training_data
+from drivers import evaluate, train_model_form, training_data
 from evaluation import (
     bootstrap_intervals,
     harness,
     series_evaluation,
     veto_marginalized_series,
 )
-from features import map_win_rate
-from models import conditional_logit_ban, conditional_logit_pick, ordinal_logit
+from features import elo, map_win_rate
+from models import (
+    _shared,
+    conditional_logit_ban,
+    conditional_logit_pick,
+    ordinal_logit,
+    temperature_scaling,
+)
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
 logger = logging.getLogger(__name__)
@@ -241,6 +259,10 @@ DEFAULT_BOOTSTRAP_SEED = 2026
 DEFAULT_VETO_SEED = 2026
 DEFAULT_VETO_N_SAMPLES = 2
 DEFAULT_CI_LEVEL = 0.90
+# Model-form simulation-coverage defaults (M52, D6): --n-sim and
+# --sim-seed are overridden on the real run by the item-11 S formula.
+DEFAULT_N_SIM = 50
+DEFAULT_SIM_SEED = 135
 
 
 def _load_fitted_models(
@@ -500,6 +522,597 @@ def _games_backing_for_map(
     return bootstrap_intervals.n_games_backing(games_a, games_b)
 
 
+def _write_json_atomic(path: Path, obj: dict) -> None:
+    """Write one JSON report atomically with the deterministic format.
+
+    Args:
+        path: The destination report path; its parent is created if
+            missing.
+        obj: The JSON-serializable dict to write.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        TypeError: If ``obj`` is not JSON-serializable.
+        OSError: If the directory cannot be created, the temp file
+            cannot be written, or ``os.replace`` fails.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = json.dumps(obj, indent=2, sort_keys=True) + "\n"
+    fd = None
+    tmp_path = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(
+            dir=path.parent, prefix=path.name + ".", suffix=".tmp"
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = None
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp_path is not None:
+            try:
+                os.remove(tmp_path)
+            except FileNotFoundError:
+                pass
+
+
+def _predict_matrix(
+    X: np.ndarray,
+    model: ordinal_logit.OrdinalLogitModel,
+    temperatures: np.ndarray,
+) -> np.ndarray:
+    """Predict four-way probabilities for a matrix under per-row temps.
+
+    Standardizes the whole matrix with the model's stored standardizer,
+    computes ``eta`` per row and calls
+    :func:`models.temperature_scaling.predict_proba_with_temperature`
+    with each row's temperature.
+
+    Args:
+        X: The ``(n, p)`` raw feature matrix.
+        model: The fitted ordinal model.
+        temperatures: A length-``n`` array of positive temperatures.
+
+    Returns:
+        An ``(n, 4)`` float array of probabilities in ``OUTCOME_LABELS``
+        order.
+
+    Raises:
+        ValueError: If shapes mismatch or a temperature is invalid
+            (propagated from ``apply_standardizer`` /
+            ``predict_proba_with_temperature``).
+    """
+    X_arr = np.asarray(X, dtype=float)
+    temps = np.asarray(temperatures, dtype=float)
+    if temps.shape[0] != X_arr.shape[0]:
+        raise ValueError(
+            f"temperatures has {temps.shape[0]} entries but X has "
+            f"{X_arr.shape[0]} rows"
+        )
+    standardized = ordinal_logit.apply_standardizer(
+        X_arr, model.standardizer_means, model.standardizer_stds
+    )
+    etas = standardized @ model.coefficients
+    out = np.zeros((X_arr.shape[0], 4), dtype=float)
+    for index in range(X_arr.shape[0]):
+        out[index, :] = (
+            temperature_scaling.predict_proba_with_temperature(
+                float(etas[index]),
+                model.thresholds,
+                float(temps[index]),
+            )
+        )
+    return out
+
+
+def _models_finite(
+    models: Sequence[ordinal_logit.OrdinalLogitModel],
+) -> bool:
+    """Report whether every model has finite coefficients/thresholds.
+
+    Args:
+        models: The fitted replicate models to check.
+
+    Returns:
+        ``True`` iff every model's coefficients and thresholds are
+            finite.
+
+    Raises:
+        Nothing.
+    """
+    return all(
+        bool(
+            np.all(np.isfinite(model.coefficients))
+            and np.all(np.isfinite(model.thresholds))
+        )
+        for model in models
+    )
+
+
+def _band_hits_and_widths(
+    replicate_matrix: np.ndarray,
+    truth: np.ndarray,
+    ci_level: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute per-map category band hits and widths.
+
+    Args:
+        replicate_matrix: ``(n_replicates, n_maps, 4)`` replicate
+            probability tensor.
+        truth: ``(n_maps, 4)`` truth/point probability matrix.
+        ci_level: The band level in ``(0, 1)``.
+
+    Returns:
+        A ``(hits, widths)`` pair of ``(n_maps, 4)`` arrays: boolean
+            ``[lo <= truth <= hi]`` per category and ``hi - lo`` widths.
+
+    Raises:
+        ValueError: If the tensor/truth shapes mismatch or a band call
+            rejects its inputs.
+    """
+    n_maps = replicate_matrix.shape[1]
+    hits = np.zeros((n_maps, 4), dtype=bool)
+    widths = np.zeros((n_maps, 4), dtype=float)
+    for map_index in range(n_maps):
+        bands = bootstrap_intervals.replicate_matrix_intervals(
+            replicate_matrix[:, map_index, :], ci_level=ci_level
+        )
+        low = np.asarray([lo for lo, _hi in bands], dtype=float)
+        high = np.asarray([hi for _lo, hi in bands], dtype=float)
+        hits[map_index] = (truth[map_index] >= low) & (
+            truth[map_index] <= high
+        )
+        widths[map_index] = high - low
+    return hits, widths
+
+
+def _map_winner_bands(
+    replicate_matrix: np.ndarray,
+    ci_level: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute the per-map A-win probability band endpoints.
+
+    Args:
+        replicate_matrix: ``(n_replicates, n_maps, 4)`` replicate
+            probability tensor.
+        ci_level: The band level in ``(0, 1)``.
+
+    Returns:
+        A ``(low, high)`` pair of length-``n_maps`` arrays for the
+            ``p0 + p1`` map-winner probability.
+
+    Raises:
+        ValueError: If the tensor is empty or a band call rejects it.
+    """
+    n_maps = replicate_matrix.shape[1]
+    low = np.zeros(n_maps, dtype=float)
+    high = np.zeros(n_maps, dtype=float)
+    for map_index in range(n_maps):
+        values = (
+            replicate_matrix[:, map_index, 0]
+            + replicate_matrix[:, map_index, 1]
+        )
+        lo, hi = bootstrap_intervals.percentile_interval(
+            values, ci_level=ci_level
+        )
+        low[map_index] = lo
+        high[map_index] = hi
+    return low, high
+
+
+def _width_summary(widths: np.ndarray) -> dict:
+    """Summarize band widths with mean/median/p75/max.
+
+    Args:
+        widths: A 1-D array of ``hi - lo`` widths.
+
+    Returns:
+        A dict with float ``mean``, ``median``, ``p75`` and ``max``
+        entries.
+
+    Raises:
+        ValueError: If ``widths`` is empty.
+    """
+    arr = np.asarray(widths, dtype=float)
+    if arr.size == 0:
+        raise ValueError("width summary requires at least one value")
+    return {
+        "mean": float(np.mean(arr)),
+        "median": float(np.median(arr)),
+        "p75": float(np.percentile(arr, 75.0)),
+        "max": float(np.max(arr)),
+    }
+
+
+def _reliability_bins(
+    served_win: np.ndarray,
+    band_low: np.ndarray,
+    band_high: np.ndarray,
+    actual_win: np.ndarray,
+) -> list[dict]:
+    """Build the 5 quantile-bin reliability table for the map-winner.
+
+    Args:
+        served_win: Served ``p0 + p1`` per test map.
+        band_low: Map-winner band lower endpoint per test map.
+        band_high: Map-winner band upper endpoint per test map.
+        actual_win: Boolean actual A-win per test map.
+
+    Returns:
+        A list of 5 dicts (one per quantile bin) with ``bin``, ``n``,
+        ``mean_point``, ``mean_low``, ``mean_high``, ``a_win_rate`` and
+        ``wilson_90`` (all null except ``bin``/``n`` when a bin is
+        empty).
+
+    Raises:
+        Nothing.
+    """
+    edges = np.quantile(served_win, [0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+    bin_index = np.clip(
+        np.searchsorted(edges[1:-1], served_win, side="right"), 0, 4
+    )
+    rows: list[dict] = []
+    for bin_id in range(5):
+        mask = bin_index == bin_id
+        n = int(mask.sum())
+        if n == 0:
+            rows.append(
+                {
+                    "bin": bin_id,
+                    "n": 0,
+                    "mean_point": None,
+                    "mean_low": None,
+                    "mean_high": None,
+                    "a_win_rate": None,
+                    "wilson_90": None,
+                }
+            )
+            continue
+        successes = int(actual_win[mask].sum())
+        low, high = bootstrap_intervals.wilson_interval(
+            successes, n, 0.90
+        )
+        rows.append(
+            {
+                "bin": bin_id,
+                "n": n,
+                "mean_point": float(np.mean(served_win[mask])),
+                "mean_low": float(np.mean(band_low[mask])),
+                "mean_high": float(np.mean(band_high[mask])),
+                "a_win_rate": float(successes / n),
+                "wilson_90": [low, high],
+            }
+        )
+    return rows
+
+
+def _run_model_form_coverage(
+    args: argparse.Namespace,
+    output_dir: Path,
+    form_artifact: dict,
+) -> int:
+    """Run the M52 model-form simulation + real-held-out coverage report.
+
+    Part S simulates labels from the fitted base model's raw
+    probabilities at ``X_train``, refits K block-bootstrap replicates
+    per simulation and measures simulated truth coverage at test rows
+    (0.90 and 0.80). Part R evaluates the real seed-2026 replicates at
+    the served shared temperature over the real held-out test split:
+    point-in-band rates, band widths and a quantile-bin reliability
+    table. Writes the report atomically and logs one summary line.
+
+    Args:
+        args: The parsed CLI arguments.
+        output_dir: The resolved ``--output-dir`` path.
+        form_artifact: The validated ``model_form.json`` sidecar dict.
+
+    Returns:
+        ``0`` on success.
+
+    Raises:
+        ValueError: If the inputs are malformed or the temperature
+            artifact is stale against the base ordinal model.
+        FileNotFoundError: If a required table/artifact is missing.
+        AssertionError: If a valid persisted replicate file disagrees
+            with the refit real replicates.
+        OSError / TypeError: If the report cannot be written.
+    """
+    version_dir = output_dir / args.version
+    matches_df = evaluate.load_feature_matches_table(
+        output_dir, args.version
+    )
+    maps_df = evaluate.load_maps_table(output_dir, args.version)
+    labels_df = evaluate.load_labels_table(output_dir, args.version)
+    splits_df = evaluate.load_splits_table(output_dir, args.version)
+    player_map_stats_df = evaluate.load_player_map_stats_table(
+        output_dir, args.version
+    )
+    base_path = version_dir / "ordinal_logit_model.json"
+    with open(base_path, encoding="utf-8") as handle:
+        base_model = ordinal_logit.from_dict(json.load(handle))
+    temp_path = version_dir / "temperature_scaling_model.json"
+    with open(temp_path, encoding="utf-8") as handle:
+        temp_model = temperature_scaling.from_dict(json.load(handle))
+    if not np.allclose(temp_model.thresholds, base_model.thresholds):
+        raise ValueError(
+            "temperature_scaling_model.json was calibrated against a "
+            "different ordinal_logit_model.json; re-run "
+            "train_temperature_scaling.py"
+        )
+    design = train_model_form.build_model_form_design(
+        form_artifact["model_form"]["name"],
+        matches_df,
+        maps_df,
+        labels_df,
+        splits_df,
+        player_map_stats_df,
+    )
+    region = _shared.region_spec_from_dict(form_artifact["region_spec"])
+    held_out_maps = harness.build_held_out_maps(
+        matches_df, maps_df, labels_df, splits_df, split="test"
+    )
+    X_test = _shared.build_region_feature_matrix(
+        held_out_maps, matches_df, maps_df, player_map_stats_df, region
+    )
+    y_test = held_out_maps["outcome_ordinal"].to_numpy(dtype=int)
+    n_test = len(held_out_maps)
+    ones_test = np.ones(n_test, dtype=float)
+
+    # Part S: simulation coverage in raw space (T = 1).
+    n_train = len(design.rows)
+    train_raw = _predict_matrix(
+        design.X, base_model, np.ones(n_train, dtype=float)
+    )
+    test_raw = _predict_matrix(X_test, base_model, ones_test)
+    train_cumulative = np.cumsum(train_raw, axis=1)
+    rng = np.random.default_rng(args.sim_seed)
+    hits_90 = np.zeros(4, dtype=np.int64)
+    hits_80 = np.zeros(4, dtype=np.int64)
+    win_hits_90 = 0
+    win_hits_80 = 0
+    sim_models_list: list[ordinal_logit.OrdinalLogitModel] = []
+    truth_win = test_raw[:, 0] + test_raw[:, 1]
+    for _ in range(args.n_sim):
+        u = rng.random(n_train)
+        y_sim = (u[:, None] >= train_cumulative).sum(axis=1)
+        y_sim = np.clip(y_sim, 0, 3).astype(int)
+        sim_design = replace(design, y=y_sim)
+        replicate_models = train_model_form.fit_model_form_replicates(
+            sim_design, args.n_bootstrap_map, rng
+        )
+        sim_models_list.extend(replicate_models)
+        replicate_matrix = np.stack(
+            [
+                _predict_matrix(X_test, model, ones_test)
+                for model in replicate_models
+            ]
+        )
+        map_hits_90, _widths_90 = _band_hits_and_widths(
+            replicate_matrix, test_raw, 0.90
+        )
+        hits_90 += map_hits_90.sum(axis=0)
+        map_hits_80, _widths_80 = _band_hits_and_widths(
+            replicate_matrix, test_raw, 0.80
+        )
+        hits_80 += map_hits_80.sum(axis=0)
+        low_win_90, high_win_90 = _map_winner_bands(
+            replicate_matrix, 0.90
+        )
+        win_hits_90 += int(
+            (
+                (truth_win >= low_win_90)
+                & (truth_win <= high_win_90)
+            ).sum()
+        )
+        low_win_80, high_win_80 = _map_winner_bands(
+            replicate_matrix, 0.80
+        )
+        win_hits_80 += int(
+            (
+                (truth_win >= low_win_80)
+                & (truth_win <= high_win_80)
+            ).sum()
+        )
+    total_points = args.n_sim * n_test
+    cov_90_categories = hits_90 / float(total_points)
+    cov_80_categories = hits_80 / float(total_points)
+    sim_summary = {
+        "0.90": {
+            "per_category": [float(v) for v in cov_90_categories],
+            "mean": float(np.mean(cov_90_categories)),
+            "map_winner": float(win_hits_90 / float(total_points)),
+        },
+        "0.80": {
+            "per_category": [float(v) for v in cov_80_categories],
+            "mean": float(np.mean(cov_80_categories)),
+            "map_winner": float(win_hits_80 / float(total_points)),
+        },
+    }
+
+    # Part R: real held-out test split centring.
+    if temp_model.cross_temperature is not None:
+        cross_mask = elo.cross_region_pair_mask(
+            held_out_maps, matches_df
+        )
+    else:
+        cross_mask = np.zeros(n_test, dtype=bool)
+    selected_temps = np.asarray(
+        [
+            temperature_scaling.select_temperature(
+                bool(is_cross),
+                temp_model.temperature,
+                temp_model.cross_temperature,
+            )
+            for is_cross in cross_mask
+        ],
+        dtype=float,
+    )
+    real_models = train_model_form.fit_model_form_replicates(
+        design,
+        args.n_bootstrap_map,
+        np.random.default_rng(args.bootstrap_seed),
+    )
+    persisted_match: bool | None = None
+    load_result = evaluate.load_model_form_replicates(
+        output_dir, args.version
+    )
+    if load_result.status == "ok":
+        persisted = list(load_result.replicates)
+        if len(persisted) != len(real_models):
+            raise AssertionError(
+                "persisted replicates count differs from the refit count"
+            )
+        for refit_model, stored_model in zip(real_models, persisted):
+            if not (
+                np.allclose(
+                    refit_model.coefficients,
+                    stored_model.coefficients,
+                )
+                and np.allclose(
+                    refit_model.thresholds,
+                    stored_model.thresholds,
+                )
+                and np.allclose(
+                    refit_model.standardizer_means,
+                    stored_model.standardizer_means,
+                )
+                and np.allclose(
+                    refit_model.standardizer_stds,
+                    stored_model.standardizer_stds,
+                )
+            ):
+                raise AssertionError(
+                    "refit model-form replicates differ from the "
+                    "persisted model_form_bootstrap_replicates.json"
+                )
+        persisted_match = True
+    served_point = _predict_matrix(X_test, base_model, selected_temps)
+    real_matrix = np.stack(
+        [
+            _predict_matrix(X_test, model, selected_temps)
+            for model in real_models
+        ]
+    )
+    real_hits, real_widths = _band_hits_and_widths(
+        real_matrix, served_point, 0.90
+    )
+    point_in_band_categories = real_hits.mean(axis=0)
+    win_low_90, win_high_90 = _map_winner_bands(real_matrix, 0.90)
+    served_win = served_point[:, 0] + served_point[:, 1]
+    win_hit_mask = (served_win >= win_low_90) & (
+        served_win <= win_high_90
+    )
+    actual_win = (y_test == 0) | (y_test == 1)
+    widths_per_category = [
+        _width_summary(real_widths[:, category])
+        for category in range(4)
+    ]
+    real_summary = {
+        "n_test_maps": n_test,
+        "point_in_band_0_90": {
+            "per_category": [
+                float(v) for v in point_in_band_categories
+            ],
+            "mean": float(np.mean(point_in_band_categories)),
+            "map_winner": float(win_hit_mask.mean()),
+        },
+        "band_widths_0_90": {
+            "per_category": widths_per_category,
+            "overall": _width_summary(real_widths.ravel()),
+        },
+        "reliability_bins_0_90": _reliability_bins(
+            served_win,
+            win_low_90,
+            win_high_90,
+            actual_win,
+        ),
+        "persisted_replicates_match": persisted_match,
+    }
+
+    sim_mean_90 = sim_summary["0.90"]["mean"]
+    sim_min_90 = float(np.min(cov_90_categories))
+    c1_passed = (
+        0.70 <= sim_mean_90 <= 0.98 and sim_min_90 >= 0.60
+    )
+    point_mean = real_summary["point_in_band_0_90"]["mean"]
+    c2_passed = point_mean >= 0.70
+    c3_passed = _models_finite(sim_models_list) and _models_finite(
+        real_models
+    )
+    gates = {
+        "C1": {
+            "passed": bool(c1_passed),
+            "sim_mean_coverage_0_90": float(sim_mean_90),
+            "sim_min_category_coverage_0_90": float(sim_min_90),
+            "bounds": [0.70, 0.98],
+            "category_floor": 0.60,
+        },
+        "C2": {
+            "passed": bool(c2_passed),
+            "mean_point_in_band_rate_0_90": float(point_mean),
+            "floor": 0.70,
+        },
+        "C3": {
+            "passed": bool(c3_passed),
+            "all_replicates_finite": bool(c3_passed),
+        },
+    }
+    passed = bool(c1_passed and c2_passed and c3_passed)
+    report = {
+        "artifact": "model_form_bootstrap_intervals_coverage",
+        "schema": 1,
+        "model_form": form_artifact["model_form"]["name"],
+        "config": {
+            "n_bootstrap_map": args.n_bootstrap_map,
+            "bootstrap_seed": args.bootstrap_seed,
+            "n_sim": args.n_sim,
+            "sim_seed": args.sim_seed,
+            "ci_level": 0.90,
+        },
+        "simulation": sim_summary,
+        "real_held_out": real_summary,
+        "gates": gates,
+        "passed": passed,
+        "context": (
+            "Percentile bands from only 12 replicates under-cover "
+            "their nominal level: a 5th-95th percentile band from 12 "
+            "draws behaves like roughly an 80% band, so C1 near "
+            "0.75-0.85 is expected. The 0.70 floor flags substantially "
+            "too-narrow bands; the 0.98 ceiling flags vacuously wide "
+            "bands."
+        ),
+    }
+    artifact_path = version_dir / "bootstrap_intervals_report.json"
+    _write_json_atomic(artifact_path, report)
+    logger.info(
+        "model-form bootstrap coverage for %s/%s (form %s, n_sim=%d): "
+        "C1 sim_mean_0.90=%.4f min_cat=%.4f pass=%s; C2 "
+        "point_in_band_0.90=%.4f pass=%s; C3 finite=%s pass=%s; "
+        "passed=%s",
+        output_dir,
+        args.version,
+        form_artifact["model_form"]["name"],
+        args.n_sim,
+        sim_mean_90,
+        sim_min_90,
+        c1_passed,
+        point_mean,
+        c2_passed,
+        c3_passed,
+        c3_passed,
+        passed,
+    )
+    return 0
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse the evaluate_bootstrap_intervals.py command line.
 
@@ -510,7 +1123,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with nine attributes: ``version``
+        An ``argparse.Namespace`` with eleven attributes: ``version``
         (``str``, the input/output subdirectory name, default
         ``"v1"``), ``output_dir`` (``str``, the parent directory the
         version subdirectory lives under, default ``"data"``), the two
@@ -521,8 +1134,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         :data:`DEFAULT_BOOTSTRAP_SEED`) and ``veto_seed`` (``int``,
         default :data:`DEFAULT_VETO_SEED`), the M31 sampling knob
         ``veto_n_samples`` (``int``, default
-        :data:`DEFAULT_VETO_N_SAMPLES`), and the interval level
-        ``ci_level`` (``float``, default :data:`DEFAULT_CI_LEVEL`).
+        :data:`DEFAULT_VETO_N_SAMPLES`), the interval level
+        ``ci_level`` (``float``, default :data:`DEFAULT_CI_LEVEL`),
+        and the M52 model-form simulation knobs ``n_sim`` (``int``,
+        default :data:`DEFAULT_N_SIM`) and ``sim_seed`` (``int``,
+        default :data:`DEFAULT_SIM_SEED`).
         Together they locate the five input tables, the three fitted
         model artifacts, and the output artifact
         ``<output_dir>/<version>/bootstrap_intervals_report.json``.
@@ -626,6 +1242,25 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             f"(default: {DEFAULT_CI_LEVEL} — 5th/95th percentiles)"
         ),
     )
+    parser.add_argument(
+        "--n-sim",
+        type=int,
+        default=DEFAULT_N_SIM,
+        help=(
+            "model-form simulation-coverage simulation count "
+            f"(default: {DEFAULT_N_SIM}; the real M52 run passes the "
+            "item-11 S formula value)"
+        ),
+    )
+    parser.add_argument(
+        "--sim-seed",
+        type=int,
+        default=DEFAULT_SIM_SEED,
+        help=(
+            "seed for the model-form simulation default_rng "
+            f"(default: {DEFAULT_SIM_SEED})"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -634,11 +1269,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Logging is configured first so the summary line is visible from the
     CLI. After argument validation the optional ``model_form.json``
-    sidecar is checked; when present (a model-form version this driver
-    cannot bootstrap) one warning is logged naming the version and form
-    and the function returns ``0`` without writing any report or loading
-    any model or table. Otherwise the three fitted model artifacts are
-    loaded first
+    sidecar is checked; when present the function delegates to
+    :func:`_run_model_form_coverage` (the M52 simulation + real-held-out
+    coverage report) and returns its result. Otherwise the three fitted
+    model artifacts are loaded first
     (:func:`_load_fitted_models` — a missing artifact raises
     ``FileNotFoundError`` as the "run the training drivers first"
     signal), the five input tables are loaded for the requested version
@@ -691,10 +1325,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             ``None`` means ``sys.argv[1:]``.
 
     Returns:
-        ``0`` both after a normal report run and on the model-form skip
-            path (no report written). There is no nonzero exit-code
-            path: the hard failures are raises that propagate to the
-            caller, matching the rest of ``drivers/``'s doctrine.
+        ``0`` after either the v1 report run or the model-form coverage
+            run. There is no nonzero exit-code path: the hard failures
+            are raises that propagate to the caller, matching the rest
+            of ``drivers/``'s doctrine.
 
     Raises:
         FileNotFoundError: If any of the three fitted model artifacts
@@ -706,8 +1340,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         ValueError: If ``model_form.json`` exists but fails schema
             validation (propagated from
             :func:`drivers.evaluate.load_model_form_artifact`); if
-            ``n_bootstrap_map`` / ``n_bootstrap_series`` are
-            not positive or ``ci_level`` is not in ``(0, 1)``; if the
+            ``n_bootstrap_map`` / ``n_bootstrap_series`` / ``n_sim``
+            are not positive or ``ci_level`` is not in ``(0, 1)``; if
+            the model-form temperature artifact is stale; if a valid
+            persisted model-form replicate file disagrees with the
+            refit real replicates; if the
             test split's held-out map/series set is empty (from the
             harness); if a replicate fit's label vector is empty or a
             feature computation fails (from
@@ -745,22 +1382,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"{args.ci_level}"
         )
 
+    if args.n_sim < 1:
+        raise ValueError(
+            f"--n-sim must be a positive integer, got {args.n_sim}"
+        )
     output_dir = Path(args.output_dir)
     form_artifact = evaluate.load_model_form_artifact(
         output_dir, args.version
     )
     if form_artifact is not None:
-        logger.warning(
-            "bootstrap intervals skipped for %s/%s: model_form.json "
-            "(form %s) is present; this driver refits the 13-feature "
-            "ordinal design matrix and cannot bootstrap a model-form "
-            "artifact (no model-form bootstrap replicates, task 120 "
-            "R2); no report written",
-            output_dir,
-            args.version,
-            form_artifact["model_form"]["name"],
-        )
-        return 0
+        return _run_model_form_coverage(args, output_dir, form_artifact)
     _ordinal_model, ban_model, pick_model = _load_fitted_models(
         output_dir, args.version
     )

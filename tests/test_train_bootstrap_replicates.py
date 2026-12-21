@@ -587,7 +587,7 @@ def test_real_v1_driver_and_predict_auto_load_smoke(tmp_path):
 # --------------------------------------------------------------------------
 
 
-def _synthetic_world_tables():
+def _synthetic_world_tables(test_match_count: int = 0):
     """Build a 60-match synthetic world-style table set.
 
     Generates internally valid regulation maps (scores, round detail,
@@ -597,7 +597,8 @@ def _synthetic_world_tables():
     bootstrap resamples carry every category.
 
     Args:
-        Nothing.
+        test_match_count: How many of the final matches are labelled
+            ``"test"`` (default 0: all train).
 
     Returns:
         A ``(matches_df, maps_df, labels_df, splits_df, pms_df)`` tuple.
@@ -691,21 +692,27 @@ def _synthetic_world_tables():
     matches_df = pd.DataFrame(matches_rows)
     maps_df = pd.DataFrame(maps_rows)
     labels_df = pd.DataFrame(labels_rows)
+    n_matches = len(matches_df)
+    n_test = test_match_count
+    splits = ["train"] * (n_matches - n_test) + ["test"] * n_test
     splits_df = pd.DataFrame(
         {
             "match_id": matches_df["match_id"].tolist(),
-            "split": ["train"] * len(matches_df),
+            "split": splits,
         }
     )
     pms_df = pd.DataFrame(pms_rows)
     return matches_df, maps_df, labels_df, splits_df, pms_df
 
 
-def _write_synthetic_world_dir(tmp_path: Path) -> Path:
+def _write_synthetic_world_dir(
+    tmp_path: Path, test_match_count: int = 0
+) -> Path:
     """Write synthetic tables and a base model trained by train_model_form.
 
     Args:
         tmp_path: Temporary root to write ``world/`` under.
+        test_match_count: How many final matches are labelled ``"test"``.
 
     Returns:
         The ``world`` version directory path.
@@ -715,7 +722,7 @@ def _write_synthetic_world_dir(tmp_path: Path) -> Path:
     """
     from drivers import train_model_form
 
-    tables = _synthetic_world_tables()
+    tables = _synthetic_world_tables(test_match_count)
     version_dir = tmp_path / "world"
     version_dir.mkdir(parents=True, exist_ok=True)
     names = (
