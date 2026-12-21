@@ -185,8 +185,9 @@ def _assemble_artifact(core, best_of, best_of_int, map_leverage):
         map_leverage: The real computed map-leverage list.
 
     Returns:
-        A complete ``Artifact`` dict with a single fixture whose
-        ``map_leverage`` is the supplied list.
+        A complete v6 ``Artifact`` dict with a single fixture whose
+        ``map_leverage`` is the supplied list, provisional event identity
+        fields and a matching one-event index and home window.
 
     Raises:
         Nothing.
@@ -196,6 +197,9 @@ def _assemble_artifact(core, best_of, best_of_int, map_leverage):
         {
             "match_id": "1",
             "event": "Example Event",
+            "event_id": None,
+            "event_key": "n-example-event-0123abcd",
+            "in_home_window": True,
             "scheduled_at": "2026-08-28T12:00:00",
             "best_of": best_of,
             "best_of_int": best_of_int,
@@ -206,7 +210,7 @@ def _assemble_artifact(core, best_of, best_of_int, map_leverage):
         }
     )
     return {
-        "contract_version": 2,
+        "contract_version": 6,
         "generated_at": "2026-08-28T12:00:00",
         "model_version": "abc1234",
         "dataset_version": "v1",
@@ -215,6 +219,28 @@ def _assemble_artifact(core, best_of, best_of_int, map_leverage):
         "fixtures": [fixture],
         "results": [],
         "metrics": {},
+        "events": [
+            {
+                "key": "n-example-event-0123abcd",
+                "event_id": None,
+                "name": "Example Event",
+                "kind": None,
+                "region": None,
+                "season": None,
+                "status": "current",
+                "first_match_at": "2026-08-28T12:00:00",
+                "last_match_at": "2026-08-28T12:00:00",
+                "n_fixtures": 1,
+                "n_results": 0,
+            }
+        ],
+        "home": {
+            "window_days": 7,
+            "window_start": "2026-08-28T12:00:00",
+            "window_end": "2026-09-04T12:00:00",
+            "mode": "window",
+            "match_ids": ["1"],
+        },
     }
 
 
