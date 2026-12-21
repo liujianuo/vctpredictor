@@ -11,7 +11,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Artifact, CompletedFixture } from "@/data/loadArtifact";
 import { matchHref } from "@/routes";
 
-import { groupResultsByEvent, ResultsList } from "./ResultsList";
+import {
+  groupResultsByEvent,
+  ResultRowList,
+  ResultsList,
+} from "./ResultsList";
 
 /**
  * Reads one committed presentation fixture from the repo-root corpus.
@@ -198,5 +202,20 @@ describe("ResultsList — grouped rendering", () => {
     const { container } = render(<ResultsList results={[clone]} />);
     const row = rowFor(container, clone.match_id);
     expect(row?.textContent).toContain("✗ Wrong");
+  });
+});
+
+describe("ResultRowList (P41b)", () => {
+  it("renders a flat list of rows with no event heading", () => {
+    const { container } = render(
+      <ResultRowList results={[RESULT_9201, RESULT_9202]} />,
+    );
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+    expect(container.querySelector("h3")).toBeNull();
+    expect(container.querySelector("section")).toBeNull();
+    const firstRow = rowFor(container, "9201");
+    const secondRow = rowFor(container, "9202");
+    expect(firstRow).not.toBeNull();
+    expect(secondRow).not.toBeNull();
   });
 });

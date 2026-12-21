@@ -275,3 +275,27 @@ describe("FixtureRow — Bo5 experimental-format marker (P19)", () => {
     expect(container.textContent ?? "").toContain("Bo5");
   });
 });
+
+describe("FixtureRow — showEvent (P41b)", () => {
+  const fixture = DEV.fixtures[0];
+
+  it("includes the event name by default", () => {
+    const { container } = render(
+      <ul>
+        <FixtureRow fixture={fixture} />
+      </ul>,
+    );
+    expect(container.textContent).toContain(fixture.event);
+  });
+
+  it("omits the event name when showEvent is false", () => {
+    const { container } = render(
+      <ul>
+        <FixtureRow fixture={fixture} showEvent={false} />
+      </ul>,
+    );
+    const text = container.textContent ?? "";
+    expect(text).not.toContain(fixture.event);
+    expect(text).toContain("Bo3");
+  });
+});

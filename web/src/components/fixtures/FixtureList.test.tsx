@@ -126,3 +126,14 @@ describe("FixtureList — off-season (empty) artifact", () => {
     expect(text).toContain("once the export runs again");
   });
 });
+
+describe("FixtureList — showEvent option (P41b)", () => {
+  it("passes showEvent=false through to every row", () => {
+    const { container } = render(
+      <FixtureList fixtures={DEV.fixtures} showEvent={false} />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).not.toContain("VCT 2026 EMEA — Stage 3");
+    expect(text).not.toContain("Valorant Masters Example 2026");
+  });
+});

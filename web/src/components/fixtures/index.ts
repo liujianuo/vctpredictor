@@ -20,5 +20,6 @@
 export { FixtureList, type FixtureListProps } from "./FixtureList";
 export {
   FixtureTimestamp,
+  type FixtureTimestampFormat,
   type FixtureTimestampProps,
 } from "./FixtureTimestamp";

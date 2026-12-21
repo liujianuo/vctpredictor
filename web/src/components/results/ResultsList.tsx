@@ -1,8 +1,11 @@
 /*
- * ResultsList.tsx — the P34 home Results list, grouped by event.
+ * ResultsList.tsx — the P34 results lists: grouped by event for legacy
+ * consumers, and `ResultRowList` for a flat event-scoped list (P41b).
  *
  * The wire ships results newest first, so grouping by first-appearance
  * order keeps both the events and the rows inside each event newest first.
+ * `ResultRowList` renders a plain `<ul>` of `ResultRow`s with no event
+ * headings, for the Past events preview and the per-event page.
  */
 
 import type { JSX } from "react";
@@ -45,6 +48,33 @@ export function groupResultsByEvent(
   return groups;
 }
 
+/** Props of the flat results row list (see `ResultRowList`). */
+export interface ResultRowListProps {
+  /** The completed match records to render, in input order. */
+  results: CompletedFixture[];
+}
+
+/**
+ * Renders a flat list of completed-match rows with no event headings.
+ *
+ * Used by the Past events preview and each per-event page (P41b), and by
+ * `ResultsList` for each of its event groups. Input order is preserved.
+ *
+ * @param props.results - The completed match records to render.
+ * @returns A `<ul>` containing one `ResultRow` (`<li>`) per entry, in
+ *   input order. An empty array renders an empty `<ul>`.
+ * @throws Nothing — `ResultRow` is pure presentation.
+ */
+export function ResultRowList({ results }: ResultRowListProps): JSX.Element {
+  return (
+    <ul className="flex flex-col">
+      {results.map((result) => (
+        <ResultRow key={result.match_id} result={result} />
+      ))}
+    </ul>
+  );
+}
+
 /** Props of the grouped results list (see component doc). */
 export interface ResultsListProps {
   /** The artifact's `results` array. */
@@ -75,11 +105,7 @@ export function ResultsList({ results }: ResultsListProps): JSX.Element {
             <h3 id={headingId} className="text-base font-semibold">
               {group.event}
             </h3>
-            <ul className="flex flex-col">
-              {group.results.map((result) => (
-                <ResultRow key={result.match_id} result={result} />
-              ))}
-            </ul>
+            <ResultRowList results={group.results} />
           </section>
         );
       })}

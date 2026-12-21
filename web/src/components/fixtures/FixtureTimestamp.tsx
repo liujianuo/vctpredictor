@@ -47,6 +47,17 @@
  * hydration. The snapshot getters return strings, so their `Object.is`
  * comparison is value-based and cannot loop.
  *
+ * ## Date-only mode (`format="date"`, P41b)
+ *
+ * The optional `format` prop selects a date-only label ("Date" surfaces
+ * such as event date ranges). Server and hydration render the UTC date
+ * `YYYY-MM-DD` (derived from `formatUtcDate(parseNaiveUtc(...))`, or the
+ * raw string when unparsable); after hydration the client renders the local
+ * `Intl.DateTimeFormat` date (`year numeric, month short, day numeric`).
+ * The `<time dateTime>` attribute is still the UTC ISO instant, and the
+ * same `useSyncExternalStore` mechanism is used, so no hydration warning
+ * is needed. The default `"datetime"` mode keeps today's behaviour exactly.
+ *
  * ## Naive-string interpretation
  *
  * A `Date` parsed from `"...T10:00:00"` (no offset) is treated as *local*
@@ -67,7 +78,10 @@
 
 import { useSyncExternalStore, type JSX } from "react";
 
-import { parseNaiveUtc } from "@/time";
+import { formatUtcDate, parseNaiveUtc } from "@/time";
+
+/** How `FixtureTimestamp` formats its visible text (P41b). */
+export type FixtureTimestampFormat = "datetime" | "date";
 
 /** Props of the fixture timestamp (see component doc). */
 export interface FixtureTimestampProps {
@@ -76,6 +90,12 @@ export interface FixtureTimestampProps {
    * without a timezone offset (interpreted as UTC; see top-of-file note).
    */
   scheduledAt: string;
+  /**
+   * Visible format: `"datetime"` (default) renders date and time with a
+   * zone abbreviation after hydration; `"date"` renders a date-only label
+   * (see the top-of-file date-only note).
+   */
+  format?: FixtureTimestampFormat;
 }
 
 /**
@@ -94,23 +114,41 @@ const LOCAL_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
 };
 
 /**
+ * Options for the post-mount local rendering in date-only mode (P41b):
+ * a local calendar date with abbreviated month and no time or zone.
+ */
+const LOCAL_DATE_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+};
+
+/**
  * Renders the locale-independent UTC fallback label, e.g.
  * `"2026-09-13 10:00 UTC"`. Hand-built from `toISOString()` (an intrinsic
  * method that is independent of the runtime locale and timezone), so the
  * server and the pre-effect client renders are byte-identical.
  *
  * @param scheduledAt - The raw `scheduled_at` wire value.
- * @returns The `YYYY-MM-DD HH:MM UTC` label, or the raw input unchanged when
- *   it cannot be parsed (never throws — a malformed timestamp must not crash
+ * @param format - `"datetime"` for `YYYY-MM-DD HH:MM UTC`; `"date"` for the
+ *   UTC calendar date `YYYY-MM-DD`.
+ * @returns The UTC fallback label, or the raw input unchanged when it
+ *   cannot be parsed (never throws — a malformed timestamp must not crash
  *   a row).
  * @throws Nothing — `Date.prototype.toISOString` can throw `RangeError` for
  *   an invalid date, but that path is unreachable here because `parseNaiveUtc`
  *   has already rejected invalid inputs.
  */
-function formatUtcFallback(scheduledAt: string): string {
+function formatUtcFallback(
+  scheduledAt: string,
+  format: FixtureTimestampFormat,
+): string {
   const instant = parseNaiveUtc(scheduledAt);
   if (instant === null) {
     return scheduledAt;
+  }
+  if (format === "date") {
+    return formatUtcDate(instant);
   }
   return `${instant.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
@@ -120,6 +158,8 @@ function formatUtcFallback(scheduledAt: string): string {
  * explicit zone abbreviation, e.g. `"Sep 13, 2026, 06:00 AM EDT"`.
  *
  * @param scheduledAt - The raw `scheduled_at` wire value.
+ * @param format - `"datetime"` for date+time+zone; `"date"` for a local
+ *   date-only label.
  * @returns The local-timezone label, or the UTC fallback when the input is
  *   unparseable or `Intl` refuses to format it.
  * @throws Nothing — `Intl.DateTimeFormat` can throw `RangeError` for a
@@ -127,17 +167,20 @@ function formatUtcFallback(scheduledAt: string): string {
  *   spec-valid options, and any such `RangeError` is caught and degrades to
  *   the UTC fallback rather than propagating into the row render.
  */
-function formatLocalLabel(scheduledAt: string): string {
+function formatLocalLabel(
+  scheduledAt: string,
+  format: FixtureTimestampFormat,
+): string {
   const instant = parseNaiveUtc(scheduledAt);
   if (instant === null) {
-    return formatUtcFallback(scheduledAt);
+    return formatUtcFallback(scheduledAt, format);
   }
+  const options =
+    format === "date" ? LOCAL_DATE_FORMAT_OPTIONS : LOCAL_FORMAT_OPTIONS;
   try {
-    return new Intl.DateTimeFormat(undefined, LOCAL_FORMAT_OPTIONS).format(
-      instant,
-    );
+    return new Intl.DateTimeFormat(undefined, options).format(instant);
   } catch {
-    return formatUtcFallback(scheduledAt);
+    return formatUtcFallback(scheduledAt, format);
   }
 }
 
@@ -179,6 +222,8 @@ function subscribeToNothing(): () => void {
  *
  * @param props.scheduledAt - The fixture's ISO-8601 `scheduled_at` value
  *   (normally without an offset; interpreted as UTC).
+ * @param props.format - Visible format; `"datetime"` (default) renders
+ *   date+time+zone after hydration, `"date"` renders a date-only label.
  * @returns A `<time>` element whose `dateTime` is the UTC-normalised ISO
  *   string and whose text is the UTC fallback on the server/hydration render
  *   and the viewer's local rendering on the client.
@@ -188,14 +233,15 @@ function subscribeToNothing(): () => void {
  */
 export function FixtureTimestamp({
   scheduledAt,
+  format = "datetime",
 }: FixtureTimestampProps): JSX.Element {
   // getServerSnapshot runs during SSR and hydration; getSnapshot runs on the
   // client (including after hydration), which is where the local timezone is
   // available. Both return strings, so React's value comparison is stable.
   const text = useSyncExternalStore(
     subscribeToNothing,
-    () => formatLocalLabel(scheduledAt),
-    () => formatUtcFallback(scheduledAt),
+    () => formatLocalLabel(scheduledAt, format),
+    () => formatUtcFallback(scheduledAt, format),
   );
 
   return <time dateTime={toUtcIsoString(scheduledAt)}>{text}</time>;

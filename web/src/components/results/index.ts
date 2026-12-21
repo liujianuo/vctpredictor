@@ -9,8 +9,10 @@
 
 export {
   ResultsList,
+  ResultRowList,
   groupResultsByEvent,
   type ResultEventGroup,
+  type ResultRowListProps,
   type ResultsListProps,
 } from "./ResultsList";
 export {

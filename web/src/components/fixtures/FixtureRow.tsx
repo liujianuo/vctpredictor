@@ -47,22 +47,34 @@ export interface FixtureRowProps {
    * `bo5_unvalidated` for the P19 experimental-format marker).
    */
   fixture: Fixture;
+  /**
+   * Whether to include the event name in the row's metadata line
+   * (default `true`). Set to `false` when the row is already nested under
+   * its event's section, so the event name is not repeated per row (P41b).
+   */
+  showEvent?: boolean;
 }
 
 /**
  * Renders one fixture as a list row (see the top-of-file shape and A/B notes).
  *
  * @param props.fixture - The fixture record to render.
+ * @param props.showEvent - Whether the metadata line includes the event
+ *   name (default `true`); when `false` the line shows only the best-of
+ *   format (and the Bo5 marker when applicable).
  * @returns An `<li>` (must be placed inside the `FixtureList` `<ul>`) with the
- *   team names (a single link to the match detail page), event, best-of
- *   (plus a muted `data-bo5-marker` "experimental format" suffix when
- *   `bo5_unvalidated` is true), favourite badge, local-aware scheduled
- *   time, and veto-sensitivity indicator. `match_id` drives the row's
- *   `matchHref` link target.
+ *   team names (a single link to the match detail page), optional event,
+ *   best-of (plus a muted `data-bo5-marker` "experimental format" suffix
+ *   when `bo5_unvalidated` is true), favourite badge, local-aware
+ *   scheduled time, and veto-sensitivity indicator. `match_id` drives the
+ *   row's `matchHref` link target.
  * @throws Nothing — every child component handles its own malformed-input
  *   cases internally; this is pure composition.
  */
-export function FixtureRow({ fixture }: FixtureRowProps): JSX.Element {
+export function FixtureRow({
+  fixture,
+  showEvent = true,
+}: FixtureRowProps): JSX.Element {
   return (
     <li className="flex flex-col gap-2 border-b border-border py-4 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
       <div className="flex flex-col gap-1">
@@ -79,7 +91,8 @@ export function FixtureRow({ fixture }: FixtureRowProps): JSX.Element {
           <TeamMark team={fixture.team_b} />
         </Link>
         <p className="text-sm text-muted">
-          {fixture.event} · {fixture.best_of}
+          {showEvent ? `${fixture.event} · ` : null}
+          {fixture.best_of}
           {fixture.bo5_unvalidated ? (
             <span data-bo5-marker> · experimental format</span>
           ) : null}

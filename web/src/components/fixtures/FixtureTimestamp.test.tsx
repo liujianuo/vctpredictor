@@ -121,3 +121,38 @@ describe("FixtureTimestamp — post-mount local rendering", () => {
     expect(berlin).toMatch(/GMT\+2|CEST/);
   });
 });
+
+describe("FixtureTimestamp — date-only format (P41b)", () => {
+  // Server/no-JS and hydration renders show the UTC calendar date.
+  it("renders YYYY-MM-DD in static markup", () => {
+    const markup = renderToStaticMarkup(
+      <FixtureTimestamp scheduledAt={SCHEDULED_AT} format="date" />,
+    );
+    expect(markup).toContain("2026-09-13");
+    expect(markup).toContain('dateTime="2026-09-13T10:00:00.000Z"');
+    expect(markup).not.toContain("UTC");
+  });
+
+  it("falls back to the raw string for an unparseable date-only value", () => {
+    const markup = renderToStaticMarkup(
+      <FixtureTimestamp scheduledAt="not-a-date" format="date" />,
+    );
+    expect(markup).toContain("not-a-date");
+  });
+
+  it("swaps to the local date-only Intl label after mount", async () => {
+    const { container } = render(
+      <FixtureTimestamp scheduledAt={SCHEDULED_AT} format="date" />,
+    );
+    const expected = new Intl.DateTimeFormat(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    }).format(new Date("2026-09-13T10:00:00Z"));
+    const time = container.querySelector("time");
+    await waitFor(() => {
+      expect(time?.textContent).toBe(expected);
+    });
+    expect(time?.getAttribute("dateTime")).toBe("2026-09-13T10:00:00.000Z");
+  });
+});
