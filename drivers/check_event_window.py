@@ -49,13 +49,57 @@ _OK_EXIT = 0
 _CONFIG_ERROR_EXIT = 1
 _USAGE_EXIT = 2
 
-# The shipped P25 defaults (documented in README §14.8).
+# The shipped defaults (documented in README §14.8).
 _DEFAULT_CRON_INTERVAL_HOURS = 6
 _DEFAULT_LEAD_HOURS = 6
+_DEFAULT_ACTIVE_LEAD_HOURS = 2
+_DEFAULT_ACTIVE_TAIL_HOURS = 8
+_DEFAULT_ACTIVE_MIN_GAP_MINUTES = 45
+_DEFAULT_TBD_HORIZON_HOURS = 12
+_DEFAULT_TBD_MIN_GAP_MINUTES = 20
+_DEFAULT_FAILURE_BACKOFF_MINUTES = 60
+_DEFAULT_BLOCKED_BACKOFF_HOURS = 6
 
 # The only interval values that tile a 24-hour day (D9).
 _ALLOWED_INTERVALS = {1, 2, 3, 4, 6, 8, 12}
 _MAX_LEAD_HOURS = 48
+
+_EVENT_WINDOW_KEYS = {
+    "enabled",
+    "cron_interval_hours",
+    "lead_hours",
+    "active_lead_hours",
+    "active_tail_hours",
+    "active_min_gap_minutes",
+    "tbd_horizon_hours",
+    "tbd_min_gap_minutes",
+    "failure_backoff_minutes",
+    "blocked_backoff_hours",
+}
+
+_INT_RANGES = {
+    "active_lead_hours": (
+        _DEFAULT_ACTIVE_LEAD_HOURS, 0, 24,
+    ),
+    "active_tail_hours": (
+        _DEFAULT_ACTIVE_TAIL_HOURS, 1, 24,
+    ),
+    "active_min_gap_minutes": (
+        _DEFAULT_ACTIVE_MIN_GAP_MINUTES, 1, 180,
+    ),
+    "tbd_horizon_hours": (
+        _DEFAULT_TBD_HORIZON_HOURS, 1, 24,
+    ),
+    "tbd_min_gap_minutes": (
+        _DEFAULT_TBD_MIN_GAP_MINUTES, 1, 60,
+    ),
+    "failure_backoff_minutes": (
+        _DEFAULT_FAILURE_BACKOFF_MINUTES, 0, 720,
+    ),
+    "blocked_backoff_hours": (
+        _DEFAULT_BLOCKED_BACKOFF_HOURS, 0, 48,
+    ),
+}
 
 
 def _sanitize_reason(text: str) -> str:
@@ -151,8 +195,35 @@ def _is_bool(value: Any) -> bool:
     return isinstance(value, bool)
 
 
+def _validated_int(
+    section: dict, key: str, default: int, low: int, high: int
+) -> int:
+    """Validate one optional integer config key against an inclusive range.
+
+    Args:
+        section: The parsed ``event_window`` JSON object.
+        key: The config key to read (missing takes ``default``).
+        default: The value used when ``key`` is absent.
+        low: The inclusive minimum allowed value.
+        high: The inclusive maximum allowed value.
+
+    Returns:
+        The validated integer value.
+
+    Raises:
+        ValueError: If the value is not an ``int``, is a ``bool``, or
+            falls outside ``[low, high]``.
+    """
+    value = section.get(key, default)
+    if not isinstance(value, int) or _is_bool(value):
+        raise ValueError(f"{key} must be an int, got {value!r}")
+    if not low <= value <= high:
+        raise ValueError(f"{key} must be in [{low}, {high}], got {value}")
+    return value
+
+
 def load_config(path: str) -> dict:
-    """Load and strictly validate the P25 ``event_window`` config.
+    """Load and strictly validate the ``event_window`` config (P25/P42).
 
     Reads ``path``, parses it as JSON, then validates the top-level
     ``event_window`` section so a malformed config fails the run loudly
@@ -160,14 +231,21 @@ def load_config(path: str) -> dict:
     ``artifact_delta`` and ``map_pool_drift`` top-level sections are
     accepted but not validated here —
     :mod:`drivers.check_artifact_delta` and
-    :mod:`drivers.check_map_pool_drift` own them.
+    :mod:`drivers.check_map_pool_drift` own them. Missing optional keys
+    take their shipped defaults; unknown keys are rejected.
+    ``cron_interval_hours`` now names only the legacy lead-window width
+    (the cron itself ticks every 30 minutes).
 
     Args:
         path: Path to the automation config JSON file.
 
     Returns:
-        A dict with keys ``enabled`` (``bool``),
-        ``cron_interval_hours`` (``int``) and ``lead_hours`` (``int``).
+        A dict with the ten validated keys: ``enabled`` (``bool``),
+        ``cron_interval_hours`` (``int``), ``lead_hours`` (``int``),
+        ``active_lead_hours``, ``active_tail_hours``,
+        ``active_min_gap_minutes``, ``tbd_horizon_hours``,
+        ``tbd_min_gap_minutes``, ``failure_backoff_minutes`` and
+        ``blocked_backoff_hours`` (all ``int``).
 
     Raises:
         FileNotFoundError: If ``path`` does not exist.
@@ -177,8 +255,10 @@ def load_config(path: str) -> dict:
         ValueError: On any other validation failure — an unknown
             top-level or ``event_window`` key, a non-bool ``enabled``, a
             non-int (or bool) ``cron_interval_hours``/``lead_hours``, an
-            interval not in :data:`_ALLOWED_INTERVALS`, or a lead outside
-            ``[0, 48]``.
+            interval not in :data:`_ALLOWED_INTERVALS`, a lead outside
+            ``[0, 48]``, any of the seven P42 keys outside its allowed
+            range or not an int (or is a bool), or
+            ``tbd_min_gap_minutes > active_min_gap_minutes``.
     """
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
@@ -196,11 +276,7 @@ def load_config(path: str) -> dict:
     section = raw.get("event_window")
     if not isinstance(section, dict):
         raise TypeError("'event_window' must be an object")
-    unknown_keys = set(section) - {
-        "enabled",
-        "cron_interval_hours",
-        "lead_hours",
-    }
+    unknown_keys = set(section) - _EVENT_WINDOW_KEYS
     if unknown_keys:
         raise ValueError(
             f"unknown event_window config key(s): {sorted(unknown_keys)}"
@@ -231,11 +307,20 @@ def load_config(path: str) -> dict:
             f"lead_hours must be in [0, {_MAX_LEAD_HOURS}], got {lead}"
         )
 
-    return {
+    result = {
         "enabled": enabled,
         "cron_interval_hours": interval,
         "lead_hours": lead,
     }
+    for key, (default, low, high) in _INT_RANGES.items():
+        result[key] = _validated_int(section, key, default, low, high)
+    if result["tbd_min_gap_minutes"] > result["active_min_gap_minutes"]:
+        raise ValueError(
+            "tbd_min_gap_minutes must be <= active_min_gap_minutes, got "
+            f"{result['tbd_min_gap_minutes']} > "
+            f"{result['active_min_gap_minutes']}"
+        )
+    return result
 
 
 def load_artifact(path: str) -> dict | str:

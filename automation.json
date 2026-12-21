@@ -9,7 +9,14 @@
   "event_window": {
     "enabled": true,
     "cron_interval_hours": 6,
-    "lead_hours": 6
+    "lead_hours": 6,
+    "active_lead_hours": 2,
+    "active_tail_hours": 8,
+    "active_min_gap_minutes": 45,
+    "tbd_horizon_hours": 12,
+    "tbd_min_gap_minutes": 20,
+    "failure_backoff_minutes": 60,
+    "blocked_backoff_hours": 6
   },
   "map_pool_drift": {
     "ignore_through": "2026-08-23"
