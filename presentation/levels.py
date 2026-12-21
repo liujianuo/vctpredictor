@@ -436,7 +436,40 @@ def apply_display_levels(
         team_b_id: object,
         cutoff: object,
     ) -> tuple[VetoImpactLevel, dict | None, Exception | None]:
-        """Classify veto impact and look up backing for one record."""
+        """Classify veto impact and look up backing for one record.
+
+        Classifies the record's veto impact from ``mean_band_width`` via
+        :func:`veto_impact_level` and looks up its ``data_backing`` via
+        :func:`_lookup_backing` using the enclosing pass's
+        ``team_history`` lookup and the two team ids. The backing lookup
+        is fail-soft: lookup or backing-construction errors are returned
+        in the result pair rather than raised, so the caller can count
+        them and log one aggregated WARNING per pass.
+
+        Args:
+            mean_band_width: The record's
+                ``overall.veto_sensitivity.mean_band_width`` value.
+            team_a_id: Team A's query id (converted to ``str`` by the
+                history lookup).
+            team_b_id: Team B's query id (converted to ``str`` by the
+                history lookup).
+            cutoff: The cutoff ISO string passed to the history lookup
+                (``generated_at`` for fixtures, ``forecast["cutoff"]``
+                for results).
+
+        Returns:
+            A ``(impact, backing, error)`` 3-tuple where ``impact`` is
+            the ``"low"``/``"moderate"``/``"high"`` veto-impact level,
+            ``backing`` is the ``data_backing`` dict or ``None`` when
+            not computed or on a lookup failure, and ``error`` is the
+            captured fail-soft exception (``KeyError``, ``ValueError``,
+            ``TypeError`` or ``OSError``) or ``None`` on success.
+
+        Raises:
+            ValueError: If ``mean_band_width`` is not a finite
+                non-negative number (propagated from
+                :func:`veto_impact_level`).
+        """
         impact = veto_impact_level(mean_band_width)
         backing, error = _lookup_backing(
             team_history, team_a_id, team_b_id, cutoff
