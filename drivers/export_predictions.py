@@ -215,6 +215,15 @@ never written into the artifact (§8):
 - **D5.** ``bo5_unvalidated = (best_of_int == 5)`` — every Bo5 carries
   the flag, no Bo1/Bo3 does; it is deliberately not wired to a corpus
   count (see assumption A3).
+- **D5b.** The embedded ``metrics`` summary is only shipped when it
+  describes the live model design: the summary's optional
+  ``map_model_form`` (``None`` when absent) is compared with the
+  ``model_form.json`` sidecar's ``model_form.name`` (``None`` when the
+  sidecar is absent; loaded once, earlier, and reused by the D37
+  null-interval log). On a mismatch the export logs a WARNING naming
+  both and ships ``metrics = {}`` — absent, not wrong; on a match the
+  behaviour is unchanged (the log-only ``model_version`` warning stays).
+  v1 (no sidecar, no key) is unchanged.
 - **D6.** Team names come from ``matches.parquet`` loaded once via
   ``evaluate.load_matches_table`` → ``reshape.build_team_name_map``,
   beside the single ``Predictor`` construction (one extra read of a
@@ -2141,7 +2150,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     :class:`drivers.predict.Predictor` is then constructed
     **unconditionally** (D13's fatal path — no ``try`` around it, so
     the D10/temperature guards fire on every run, even an empty one),
-    the model version is read softly (D17), the fixture loop runs
+    the model version is read softly (D17). The optional
+    ``model_form.json`` sidecar is loaded once
+    (:func:`drivers.evaluate.load_model_form_artifact`, reused later by
+    the D37 null-interval log) and the committed metrics summary is
+    read (D5): absent logs a warning and ships ``metrics = {}``; a
+    summary whose ``map_model_form`` differs from the live sidecar's
+    form name logs a warning naming both and ships ``metrics = {}``
+    (D5b — absent, not wrong); on a match the summary is embedded
+    verbatim and a ``model_version`` mismatch only warns. The fixture
+    loop then runs
     (:func:`export_fixtures` with ``--unknown-team-policy``, timing
     each fixture's ``predict`` and ``build_fixture``; unknown-team
     drops under ``exclude`` are removed from ``attempted``), the P6
@@ -2210,7 +2228,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         ValueError: If the committed ``metrics_summary.json`` is present
             but malformed (invalid JSON or wrong shape) — propagated
             from :func:`presentation.metrics.load_metrics_summary`; a
-            corrupt committed summary is a bug, not a soft miss.
+            corrupt committed summary is a bug, not a soft miss. Also
+            if ``model_form.json`` exists but fails validation —
+            propagated from
+            :func:`drivers.evaluate.load_model_form_artifact`.
         FileNotFoundError: If the fixtures file, ``matches.parquet`` or
             a required fitted artifact does not exist — propagated
             unchanged (a missing *default* fixtures file is first
@@ -2343,10 +2364,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     model_version = model_provenance.read_model_version(
         output_dir, args.version
     )
+    # Load the optional model-form sidecar once, earlier than the
+    # null-interval log below: D5b needs its form name to decide whether
+    # the committed metrics summary still describes the live design.
+    model_form = evaluate.load_model_form_artifact(output_dir, args.version)
+    live_model_form = (
+        None if model_form is None else model_form["model_form"]["name"]
+    )
 
-    # D5: read the committed P21a metrics summary, softly. Absent -> {}
-    # plus a warning; malformed -> ValueError (a corrupt committed file is
-    # a bug); a model_version mismatch only warns.
+    # D5/D5b: read the committed P21a metrics summary, softly. Absent
+    # -> {} plus a warning; malformed -> ValueError (a corrupt committed
+    # file is a bug). A map_model_form that differs from the live
+    # sidecar ships {} (absent, not wrong) plus a warning; otherwise
+    # v1 behaviour holds (a model_version mismatch only warns).
     metrics_summary = metrics.load_metrics_summary(
         output_dir / args.version / metrics.SUMMARY_FILENAME
     )
@@ -2358,6 +2388,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             output_dir / args.version / metrics.SUMMARY_FILENAME,
         )
         metrics_block: Mapping[str, object] = {}
+    elif metrics_summary.get("map_model_form") != live_model_form:
+        logger.warning(
+            "metrics_summary.json map_model_form %r differs from the "
+            "live model form %r; the artifact's metrics will be {}",
+            metrics_summary.get("map_model_form"),
+            live_model_form,
+        )
+        metrics_block = {}
     else:
         metrics_block = metrics_summary
         summary_model_version = metrics_summary.get("model_version")
@@ -2416,9 +2454,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 diagnostic.gap,
             )
 
-    model_form = evaluate.load_model_form_artifact(
-        output_dir, args.version
-    )
     if null_maps > 0 and model_form is not None:
         logger.info(
             "%d of %d exported per_map entries carry null intervals; "

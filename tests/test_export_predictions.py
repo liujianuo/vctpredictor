@@ -1323,6 +1323,41 @@ def _write_metrics_summary(tmp_path, summary, version="v1"):
     return path
 
 
+def _write_model_form_sidecar(tmp_path, name, version="v1"):
+    """Write a minimal valid ``model_form.json`` sidecar.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        name: The model-form name recorded in ``model_form.name``.
+        version: The version subdirectory name.
+
+    Returns:
+        The path written.
+
+    Raises:
+        OSError: If the file cannot be written.
+    """
+    version_dir = tmp_path / version
+    version_dir.mkdir(parents=True, exist_ok=True)
+    path = version_dir / "model_form.json"
+    path.write_text(
+        json.dumps(
+            {
+                "artifact": "model_form",
+                "schema": 1,
+                "feature_names": [],
+                "region_spec": {},
+                "model_form": {"name": name},
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def _write_provenance_sidecar(tmp_path, git_sha, version="v1"):
     """Write a model_provenance.json sidecar with a git SHA.
 
@@ -3960,3 +3995,59 @@ def test_results_forecast_data_backing_uses_its_cutoff(tmp_path):
     assert fixture_backing["level"] == "limited"
     assert forecast_backing["level"] == "limited"
     assert level_stats["backing_limited"] == 2
+
+
+def test_main_sidecar_without_summary_form_ships_empty_metrics(
+    tmp_path, monkeypatch, caplog
+):
+    # Sidecar present but the summary carries no map_model_form: the
+    # export warns naming both and ships metrics {} (D5b).
+    _write_model_form_sidecar(tmp_path, "m48_sep_wide")
+    _write_metrics_summary(tmp_path, _metrics_summary())
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(tmp_path, monkeypatch, [_good_record()], [], stub)
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert artifact["metrics"] == {}
+    assert "map_model_form" in caplog.text
+    assert "m48_sep_wide" in caplog.text
+
+
+def test_main_sidecar_with_differing_summary_form_ships_empty_metrics(
+    tmp_path, monkeypatch, caplog
+):
+    # A summary describing another model form is not embedded either.
+    _write_model_form_sidecar(tmp_path, "m48_sep_wide")
+    summary = _metrics_summary()
+    summary["map_model_form"] = "m48_other"
+    _write_metrics_summary(tmp_path, summary)
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(tmp_path, monkeypatch, [_good_record()], [], stub)
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert artifact["metrics"] == {}
+    assert "m48_other" in caplog.text
+    assert "m48_sep_wide" in caplog.text
+
+
+def test_main_matching_model_form_embeds_summary_verbatim(
+    tmp_path, monkeypatch, caplog
+):
+    # Sidecar and summary carrying the same form: embedded verbatim and
+    # no form-mismatch warning.
+    _write_model_form_sidecar(tmp_path, "m48_sep_wide")
+    summary = _metrics_summary()
+    summary["map_model_form"] = "m48_sep_wide"
+    _write_metrics_summary(tmp_path, summary)
+    stub = _StubPredictor(results=[_make_result()])
+    caplog.set_level(logging.WARNING)
+    _run_export_main(tmp_path, monkeypatch, [_good_record()], [], stub)
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert artifact["metrics"] == summary
+    assert "map_model_form" not in caplog.text
