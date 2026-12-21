@@ -41,6 +41,7 @@
 
 import type { JSX } from "react";
 
+import { SideSwatch } from "@/components/team";
 import type { RankedVeto } from "@/data/loadArtifact";
 
 import { favouriteSide, formatPercent } from "./SeriesHeadline";
@@ -95,7 +96,6 @@ export function FavouriteFlipNote({
   const flippedName = side === "a" ? teamAName : teamBName;
   const flippedProbability =
     side === "a" ? topVeto.p_a_wins_series : 1 - topVeto.p_a_wins_series;
-  const sideClass = side === "a" ? "vct-side-a" : "vct-side-b";
   // One decimal (not whole percent): veto_probability is an exact joint
   // probability that ranges down to a few percent, so whole-percent rounding
   // would erase most of its information.
@@ -107,7 +107,10 @@ export function FavouriteFlipNote({
         The top-ranked veto flips the favourite
       </p>
       <p className="max-w-prose text-sm">
-        <span className={sideClass}>{flippedName}</span>
+        <span data-side={side}>
+          <SideSwatch side={side} />
+          {flippedName}
+        </span>
         {" — "}
         {formatPercent(flippedProbability)} to win the series under that veto
         sequence, which carries a joint probability of {vetoProbabilityPercent}.

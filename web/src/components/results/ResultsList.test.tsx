@@ -144,6 +144,30 @@ describe("ResultsList — grouped rendering", () => {
     }
   });
 
+  it("renders each result row's two team marks in A,B order", () => {
+    const { container } = render(
+      <ResultsList results={[RESULT_9201]} />,
+    );
+    const row = rowFor(container, "9201");
+    const names = Array.from(
+      row?.querySelectorAll("[data-team-name]") ?? [],
+    ).map((el) => el.textContent);
+    expect(names).toEqual([RESULT_9201.team_a.name, RESULT_9201.team_b.name]);
+    expect(row?.querySelectorAll("[data-team-swatch]")).toHaveLength(2);
+    expect(row?.querySelectorAll("[data-team-monogram]")).toHaveLength(2);
+    const link = row?.querySelector("a");
+    const linkText = (link?.textContent ?? "").replace(/\s+/g, " ").trim();
+    expect(linkText).toContain(RESULT_9201.team_a.name);
+    expect(linkText).toContain("vs");
+    expect(linkText).toContain(RESULT_9201.team_b.name);
+    expect(linkText.indexOf(RESULT_9201.team_a.name)).toBeLessThan(
+      linkText.indexOf("vs"),
+    );
+    expect(linkText.indexOf("vs")).toBeLessThan(
+      linkText.indexOf(RESULT_9201.team_b.name),
+    );
+  });
+
   it("renders 9201 with its final score, winner and verdict", () => {
     const { container } = render(
       <ResultsList results={[RESULT_9201]} />,

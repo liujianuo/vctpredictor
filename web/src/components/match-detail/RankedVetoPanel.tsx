@@ -106,6 +106,8 @@ export function RankedVetoPanel({
         vetos={fixture.top_vetos}
         teamAName={fixture.team_a.name}
         teamBName={fixture.team_b.name}
+        teamAId={fixture.team_a.id}
+        teamBId={fixture.team_b.id}
         scorelineLabels={fixture.scoreline_labels}
       />
     </div>

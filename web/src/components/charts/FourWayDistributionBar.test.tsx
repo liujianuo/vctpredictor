@@ -146,6 +146,37 @@ describe("FourWayDistributionBar — synthetic values", () => {
     expect(baseRects[2]?.getAttribute("x")).toBe("160");
     expect(baseRects[3]?.getAttribute("x")).toBe("240");
     expect(baseRects[3]?.getAttribute("width")).toBe("80");
+    // Base fills use the per-record team variables (never fixed tokens).
+    expect(baseRects[0]?.getAttribute("style")).toContain("--vct-team-a");
+    expect(baseRects[1]?.getAttribute("style")).toContain("--vct-team-a");
+    expect(baseRects[2]?.getAttribute("style")).toContain("--vct-team-b");
+    expect(baseRects[3]?.getAttribute("style")).toContain("--vct-team-b");
+    expect(container.innerHTML).not.toContain("--vct-color-team-");
+    // Three interior separators for four positive segments.
+    expect(
+      container.querySelectorAll("[data-segment-separator]"),
+    ).toHaveLength(3);
+    // No <text> fill ever references a team variable.
+    for (const text of Array.from(container.querySelectorAll("text"))) {
+      expect(text.getAttribute("style") ?? "").not.toContain("--vct-team");
+    }
+  });
+
+  // Zero-width interior segments collapse to fewer separators: only the
+  // 0→1 boundary at startFraction 0.5 separates two positive segments.
+  it("draws a separator only where adjacent positive segments meet", () => {
+    const { container } = render(
+      <FourWayDistributionBar probabilities={[0.5, 0, 0, 0.5]} />,
+    );
+    const separators = container.querySelectorAll("[data-segment-separator]");
+    expect(separators).toHaveLength(1);
+    expect(separators[0].getAttribute("x1")).toBe("160");
+    expect(separators[0].getAttribute("y1")).toBe("6");
+    expect(separators[0].getAttribute("y2")).toBe("18");
+    expect(separators[0].getAttribute("style")).toContain(
+      "--vct-color-surface",
+    );
+    expect(separators[0].getAttribute("pointer-events")).toBe("none");
   });
 
   // The OT segments (indexes 1 and 2) carry the hatch overlay rect, the
@@ -276,6 +307,7 @@ describe("FourWayDistributionBar — real dev_artifact values (Lotus)", () => {
     const mainLines = [...container.querySelectorAll("line")].filter(
       (l) =>
         outsideDefs(l) &&
+        !l.hasAttribute("data-segment-separator") &&
         l.getAttribute("y1") === l.getAttribute("y2"),
     );
     expect(mainLines.length).toBe(4);
@@ -296,6 +328,7 @@ describe("FourWayDistributionBar — real dev_artifact values (Lotus)", () => {
     const caps = [...container.querySelectorAll("line")].filter(
       (l) =>
         outsideDefs(l) &&
+        !l.hasAttribute("data-segment-separator") &&
         l.getAttribute("x1") === l.getAttribute("x2"),
     );
     expect(caps.length).toBe(8);
@@ -341,9 +374,12 @@ describe("FourWayDistributionBar — edge cases", () => {
         intervalHigh={asFourOrNull(map.interval_high)}
       />,
     );
-    // Only the <defs> hatch line exists — no whisker lines at all.
+    // Only the <defs> hatch line plus interior segment separators exist —
+    // no whisker lines at all.
     const linesOutsideDefs = [...container.querySelectorAll("line")].filter(
-      (l) => l.closest("defs") === null,
+      (l) =>
+        l.closest("defs") === null &&
+        !l.hasAttribute("data-segment-separator"),
     );
     expect(linesOutsideDefs.length).toBe(0);
     // The four segments themselves are unaffected.

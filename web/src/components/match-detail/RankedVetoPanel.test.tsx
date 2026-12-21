@@ -150,3 +150,24 @@ describe("RankedVetoPanel — empty listing (synthetic)", () => {
     expect(list?.children).toHaveLength(0);
   });
 });
+
+describe("RankedVetoPanel — acting-side swatches (P40)", () => {
+  it("threads the fixture team ids down to the expanded veto sequence", () => {
+    const container = renderPanel(LOW_FIXTURE);
+    const expectedSides: string[] = [];
+    for (const veto of LOW_FIXTURE.top_vetos) {
+      for (const action of veto.actions) {
+        if (action.team === LOW_FIXTURE.team_a.id) {
+          expectedSides.push("a");
+        } else if (action.team === LOW_FIXTURE.team_b.id) {
+          expectedSides.push("b");
+        }
+      }
+    }
+    expect(expectedSides.length).toBeGreaterThan(0);
+    const sides = Array.from(
+      container.querySelectorAll("ol ol [data-side-swatch]"),
+    ).map((el) => el.getAttribute("data-side-swatch"));
+    expect(sides).toEqual(expectedSides);
+  });
+});

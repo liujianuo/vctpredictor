@@ -42,6 +42,7 @@ function readArtifact(fileName: string): Artifact {
 }
 
 const DEV = readArtifact("dev_artifact.json");
+const EDGE = readArtifact("edge_unanimous_favourite.json");
 
 /**
  * Builds the expected local-timezone rendering of a UTC instant using the
@@ -115,22 +116,56 @@ describe("FixtureRow — dev_artifact 9101", () => {
     );
   });
 
-  // A/B position is structural: team A must precede team B in the DOM and
-  // carry the colour-half classes; team names are the label half.
-  it("keeps team A before team B with the A/B colour classes", () => {
+  // A/B position is structural: team A's mark precedes team B's in the
+  // DOM, each carrying a swatch, a monogram (dev logos are null) and the
+  // visible name; the link text still reads "A vs B".
+  it("keeps team A before team B with two team marks and intact link text", () => {
     const { container } = render(
       <ul>
         <FixtureRow fixture={fixture} />
       </ul>,
     );
-    const text = container.textContent ?? "";
-    expect(text.indexOf("Team Alpha")).toBeLessThan(text.indexOf("Team Bravo"));
-    expect(container.querySelector(".vct-side-a")?.textContent).toBe(
-      "Team Alpha",
+    const names = Array.from(
+      container.querySelectorAll("[data-team-name]"),
+    ).map((el) => el.textContent);
+    expect(names).toEqual(["Team Alpha", "Team Bravo"]);
+    expect(container.querySelectorAll("[data-team-swatch]")).toHaveLength(2);
+    expect(container.querySelectorAll("[data-team-monogram]")).toHaveLength(2);
+    expect(container.querySelector("img")).toBeNull();
+    const link = container.querySelector("a");
+    const linkText = (link?.textContent ?? "").replace(/\s+/g, " ").trim();
+    expect(linkText).toContain("Team Alpha");
+    expect(linkText).toContain("vs");
+    expect(linkText).toContain("Team Bravo");
+    expect(linkText.indexOf("Team Alpha")).toBeLessThan(linkText.indexOf("vs"));
+    expect(linkText.indexOf("vs")).toBeLessThan(linkText.indexOf("Team Bravo"));
+  });
+
+  // Edge corpus teams have null tag/logo/colour: the mark falls back to
+  // the name initial and the neutral custom-property reference.
+  it("renders neutral colour vars and name monograms for edge-file teams", () => {
+    const edgeFixture = EDGE.fixtures[0];
+    const { container } = render(
+      <ul>
+        <FixtureRow fixture={edgeFixture} />
+      </ul>,
     );
-    expect(container.querySelector(".vct-side-b")?.textContent).toBe(
-      "Team Bravo",
-    );
+    const marks = container.querySelectorAll(".vct-team-mark");
+    expect(marks).toHaveLength(2);
+    for (const mark of Array.from(marks)) {
+      const element = mark as HTMLElement;
+      expect(element.style.getPropertyValue("--vct-team-light")).toBe(
+        "var(--vct-color-team-neutral)",
+      );
+      expect(element.style.getPropertyValue("--vct-team-dark")).toBe(
+        "var(--vct-color-team-neutral)",
+      );
+    }
+    expect(
+      Array.from(container.querySelectorAll("[data-team-monogram]")).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["T", "T"]);
   });
 
   // The row is a flat <li>: no disclosure/expand control (P13a is out of

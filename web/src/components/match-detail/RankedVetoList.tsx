@@ -63,6 +63,16 @@ export interface RankedVetoListProps {
   /** Team B's display name, forwarded to every row. */
   teamBName: string;
   /**
+   * Team A's stable id, forwarded to every row for the expanded veto
+   * sequence's acting-side swatches. Optional: omitted means no swatches.
+   */
+  teamAId?: string;
+  /**
+   * Team B's stable id, forwarded to every row alongside `teamAId`.
+   * Optional.
+   */
+  teamBId?: string;
+  /**
    * `fixture.scoreline_labels`: display labels parallel to every veto's
    * `series_probabilities`, forwarded unchanged to every row's expanded
    * detail (fixture-level, so identical for all ranks because `best_of` is
@@ -78,6 +88,8 @@ export interface RankedVetoListProps {
  * @param props.vetos - The ranked exact veto entries, in rank order.
  * @param props.teamAName - Team A's display name.
  * @param props.teamBName - Team B's display name.
+ * @param props.teamAId - Team A's stable id, forwarded to every row.
+ * @param props.teamBId - Team B's stable id, forwarded to every row.
  * @param props.scorelineLabels - `fixture.scoreline_labels`, forwarded to
  *   every row.
  * @returns An `<ol>` with one `RankedVetoRow` (`<li>`) per entry, keyed by
@@ -91,6 +103,8 @@ export function RankedVetoList({
   vetos,
   teamAName,
   teamBName,
+  teamAId,
+  teamBId,
   scorelineLabels,
 }: RankedVetoListProps): JSX.Element {
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -159,6 +173,8 @@ export function RankedVetoList({
           veto={veto}
           teamAName={teamAName}
           teamBName={teamBName}
+          teamAId={teamAId}
+          teamBId={teamBId}
           scorelineLabels={scorelineLabels}
           index={index}
           registerToggle={registerToggle}

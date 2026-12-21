@@ -63,9 +63,12 @@ describe("FavouriteFlipNote — flipped branches (synthetic, data gap)", () => {
     expect(text).toContain("65%");
     expect(text).toContain("11.0%");
     expect(text).not.toContain("Team Alpha");
-    expect(container.querySelector(".vct-side-b")?.textContent).toBe(
+    expect(container.querySelector('[data-side="b"]')?.textContent).toBe(
       "Team Bravo",
     );
+    expect(
+      container.querySelector('[data-side-swatch="b"]'),
+    ).not.toBeNull();
   });
 
   // p_a > 0.5 under the flipped veto: the note names team A, and the joint

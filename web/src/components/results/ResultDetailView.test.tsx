@@ -301,3 +301,80 @@ describe("ResultDetailView — malformed or edge-case clones", () => {
     ).toThrow(/not parallel/);
   });
 });
+
+describe("ResultDetailView — team colour scope and veto swatches (P40)", () => {
+  it("puts the scope class and four per-record custom properties on the root", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9201} headings />,
+    );
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.classList.contains("vct-team-scope")).toBe(true);
+    const colorA = RESULT_9201.team_a.color;
+    const colorB = RESULT_9201.team_b.color;
+    if (colorA === null || colorB === null) {
+      throw new Error("dev result teams must carry shipped colours");
+    }
+    expect(root.style.getPropertyValue("--vct-team-a-light")).toBe(
+      colorA.light,
+    );
+    expect(root.style.getPropertyValue("--vct-team-a-dark")).toBe(colorA.dark);
+    expect(root.style.getPropertyValue("--vct-team-b-light")).toBe(
+      colorB.light,
+    );
+    expect(root.style.getPropertyValue("--vct-team-b-dark")).toBe(colorB.dark);
+  });
+
+  it("uses neutral vars when the record teams have null colours", () => {
+    const clone = cloneResult(RESULT_9201);
+    clone.team_a.color = null;
+    clone.team_b.color = null;
+    const { container } = render(
+      <ResultDetailView result={clone} headings />,
+    );
+    const root = container.firstElementChild as HTMLElement;
+    for (const key of [
+      "--vct-team-a-light",
+      "--vct-team-a-dark",
+      "--vct-team-b-light",
+      "--vct-team-b-dark",
+    ]) {
+      expect(root.style.getPropertyValue(key)).toBe(
+        "var(--vct-color-team-neutral)",
+      );
+    }
+  });
+
+  it("shows side swatches for resolved veto teams", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9201} headings />,
+    );
+    const swatches = container.querySelectorAll("ol [data-side-swatch]");
+    expect(swatches.length).toBeGreaterThan(0);
+    const sides = new Set(
+      Array.from(swatches).map((el) => el.getAttribute("data-side-swatch")),
+    );
+    expect(sides.has("a")).toBe(true);
+    expect(sides.has("b")).toBe(true);
+  });
+
+  it("shows no swatch when the veto step team is null", () => {
+    const clone = cloneResult(RESULT_9201);
+    const comparison = comparisonOf(clone);
+    if (
+      clone.result.veto === null ||
+      comparison.veto_aligned_actions === null
+    ) {
+      throw new Error("expected 9201 veto data");
+    }
+    for (const action of clone.result.veto) {
+      action.team = null;
+    }
+    for (const action of comparison.veto_aligned_actions) {
+      action.team = null;
+    }
+    const { container } = render(
+      <ResultDetailView result={clone} headings />,
+    );
+    expect(container.querySelectorAll("ol [data-side-swatch]")).toHaveLength(0);
+  });
+});

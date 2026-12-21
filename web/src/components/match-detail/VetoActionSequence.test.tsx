@@ -91,6 +91,54 @@ describe("VetoActionSequence — dev_artifact wire-order sequence", () => {
   });
 });
 
+describe("VetoActionSequence — acting-side swatches (P40)", () => {
+  it("marks team A and team B ban/pick steps and leaves the decider bare", () => {
+    const fixture = DEV.fixtures[0];
+    const { container } = render(
+      <VetoActionSequence
+        actions={DEV_ACTIONS}
+        teamAId={fixture.team_a.id}
+        teamBId={fixture.team_b.id}
+      />,
+    );
+    const sides = Array.from(
+      container.querySelectorAll("ol li [data-side-swatch]"),
+    ).map((el) => el.getAttribute("data-side-swatch"));
+    expect(sides).toEqual(["a", "b", "a", "b", "a", "b"]);
+    // Sentences are unchanged by the decorative swatch.
+    expect(stepTexts(container)).toEqual([
+      "Team Alpha bans Ascent.",
+      "Team Bravo bans Bind.",
+      "Team Alpha picks Lotus.",
+      "Team Bravo picks Split.",
+      "Team Alpha bans Haven.",
+      "Team Bravo bans Pearl.",
+      "Sunset is the decider.",
+    ]);
+    // The decider step carries no swatch.
+    const items = container.querySelectorAll("ol li");
+    expect(
+      items[6].querySelectorAll("[data-side-swatch]"),
+    ).toHaveLength(0);
+  });
+
+  it("renders no swatches when the team ids are missing", () => {
+    const { container } = render(<VetoActionSequence actions={DEV_ACTIONS} />);
+    expect(container.querySelectorAll("[data-side-swatch]")).toHaveLength(0);
+  });
+
+  it("renders no swatch for a team id matching neither side", () => {
+    const { container } = render(
+      <VetoActionSequence
+        actions={DEV_ACTIONS}
+        teamAId="unknown-a"
+        teamBId="unknown-b"
+      />,
+    );
+    expect(container.querySelectorAll("[data-side-swatch]")).toHaveLength(0);
+  });
+});
+
 describe("VetoActionSequence — never re-sorts", () => {
   it("renders a deliberately out-of-order array exactly as given", () => {
     const outOfOrder: VetoAction[] = [

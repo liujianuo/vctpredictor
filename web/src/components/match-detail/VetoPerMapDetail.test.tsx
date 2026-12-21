@@ -104,7 +104,9 @@ describe("VetoPerMapDetail — populated per_map with null intervals", () => {
       titles(container).filter((title) => title.startsWith("interval ")),
     ).toEqual([]);
     const whiskerLines = Array.from(container.querySelectorAll("line")).filter(
-      (line) => line.getAttribute("stroke-opacity") === null,
+      (line) =>
+        line.getAttribute("stroke-opacity") === null &&
+        !line.hasAttribute("data-segment-separator"),
     );
     expect(whiskerLines.length).toBe(0);
     expect(container.textContent).not.toContain(EMPTY_PER_MAP_NOTE);
@@ -135,7 +137,9 @@ describe("VetoPerMapDetail — synthetic non-null intervals (decision 10)", () =
     expect(intervalTitles).toContain("interval 0.10–0.60");
     // 4 whiskers x 3 line elements (main span + 2 caps).
     const whiskerLines = Array.from(container.querySelectorAll("line")).filter(
-      (line) => line.getAttribute("stroke-opacity") === null,
+      (line) =>
+        line.getAttribute("stroke-opacity") === null &&
+        !line.hasAttribute("data-segment-separator"),
     );
     expect(whiskerLines.length).toBe(12);
   });

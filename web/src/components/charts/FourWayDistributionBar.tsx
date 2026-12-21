@@ -15,17 +15,21 @@
  * is 0.1 = 10% of the bar; a floor may become a follow-up if a future
  * export produces near-zero values, out of scope here).
  *
- * ## Colour composition (plan checklist #2's open call — recorded)
+ * ## Colour composition
  *
- * A/B → colour channel (`--vct-color-team-a` / `--vct-color-team-b` base
- * fills); regulation/overtime → texture channel (flat vs the SVG-native
- * hatch from svgSupport.tsx, whose stripe colour/opacity exactly mirrors
- * `--vct-texture-overtime`'s surface-raised-at-55% formula). The two OT
- * segments keep their team colours and are marked by the hatch, so the
- * A-OT | B-OT boundary stays visible and all four states are
- * distinguishable with no fifth colour. The `--vct-color-overtime` amber
- * token is intentionally not consumed here; see svgSupport.tsx's
- * top-of-file block for the full reasoning and the rejected alternative.
+ * A/B → per-record team colour (`var(--vct-team-a)` / `var(--vct-team-b)`
+ * base fills, resolved from the enclosing `.vct-team-scope`'s inline
+ * contract colours); regulation/overtime → texture channel (flat vs the
+ * SVG-native hatch from svgSupport.tsx, whose stripe colour/opacity
+ * exactly mirrors `--vct-texture-overtime`'s surface-raised-at-55%
+ * formula). Because the two sides can be similar or both neutral, every
+ * interior segment boundary draws a thin separator line in
+ * `var(--vct-color-surface)`; the four states stay distinguishable with
+ * no additional hue. The `--vct-color-overtime` gray token is not
+ * consumed here; see svgSupport.tsx's top-of-file block for the full
+ * reasoning. In-segment labels use `ON_FILL_TEXT` (the surface ink), never
+ * a team variable; the contrast test checks that ink clears 3:1 against
+ * every shipped team colour in both themes.
  *
  * ## Positional indexing (decision D / §6 contract rule — load-bearing)
  *
@@ -54,7 +58,9 @@
  * Each segment carries a visible in-segment label when its width allows
  * (team label for the regulation segments, "OT" for both overtime
  * segments), and every segment additionally exposes its literal percentage
- * via an SVG <title> regardless of width.
+ * via an SVG <title> regardless of width. Visible labels are supplementary:
+ * the accessible name stays in the `<title>`, and no `<text>` fill is ever
+ * a team variable.
  */
 
 import { useId } from "react";
@@ -189,8 +195,8 @@ export function FourWayDistributionBar({
         const isTeamA = segment.index === 0 || segment.index === 1;
         const isOvertime = segment.index === 1 || segment.index === 2;
         const baseColour = isTeamA
-          ? "var(--vct-color-team-a)"
-          : "var(--vct-color-team-b)";
+          ? "var(--vct-team-a)"
+          : "var(--vct-team-b)";
         const label =
           segment.index === 0
             ? teamALabel
@@ -223,6 +229,23 @@ export function FourWayDistributionBar({
                 height={BAR_THICKNESS}
                 fill={`url(#${patternId})`}
                 pointerEvents="none"
+              />
+            ) : null}
+            {segment.index > 0 &&
+            segment.fraction > 0 &&
+            segment.startFraction > 0 ? (
+              // Interior boundary separator: keeps adjacent segments
+              // legible when the two team colours are similar or both
+              // neutral (surface ink, never a team colour).
+              <line
+                x1={x}
+                y1={BAR_THICKNESS / 2}
+                x2={x}
+                y2={BAR_THICKNESS / 2 + BAR_THICKNESS}
+                style={{ stroke: "var(--vct-color-surface)" }}
+                strokeWidth={1}
+                pointerEvents="none"
+                data-segment-separator
               />
             ) : null}
             {showLabel ? (

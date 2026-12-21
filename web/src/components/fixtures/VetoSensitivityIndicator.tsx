@@ -44,9 +44,8 @@
  * `--vct-color-text-muted` (mapped to `bg-muted`) for the fill — because
  * extent/length is the primary channel and the level word is the second, so
  * no new colour needs to carry meaning. `--vct-color-accent` is deliberately
- * NOT spent here (reserved for the ranked veto list, §9), and the team-a/b
- * and regulation/overtime tokens are not repurposed. `tokens.css` /
- * `tokens.md` are therefore untouched by this milestone.
+ * NOT spent here (reserved for the ranked veto list, §9), and the team
+ * colour plumbing and regulation/overtime tokens are not repurposed.
  */
 
 import type { JSX } from "react";

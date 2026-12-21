@@ -97,7 +97,9 @@ describe("EpistemicMapUncertainty — dev_artifact (intervals present)", () => {
     // Each whisker is 3 line elements (main span + 2 caps); the OT hatch
     // stripes are the `<line>`s carrying `stroke-opacity`.
     const whiskerLines = Array.from(container.querySelectorAll("line")).filter(
-      (line) => line.getAttribute("stroke-opacity") === null,
+      (line) =>
+        line.getAttribute("stroke-opacity") === null &&
+        !line.hasAttribute("data-segment-separator"),
     );
     expect(whiskerLines.length).toBe(24);
 
@@ -131,7 +133,9 @@ describe("EpistemicMapUncertainty — edge_intervals_absent", () => {
     // No whisker line glyphs at all. The only other <line> elements are the
     // OT hatch pattern's decorative stripes, which carry `stroke-opacity`.
     const whiskerLines = Array.from(container.querySelectorAll("line")).filter(
-      (line) => line.getAttribute("stroke-opacity") === null,
+      (line) =>
+        line.getAttribute("stroke-opacity") === null &&
+        !line.hasAttribute("data-segment-separator"),
     );
     expect(whiskerLines.length).toBe(0);
     expect(

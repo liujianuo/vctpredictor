@@ -2,15 +2,18 @@
  * ResultRow.tsx — one row of the P34 home Results list.
  *
  * Mirrors FixtureRow's flat bordered-row shape (not a card) and A/B
- * position channel. The only interactive element is the team-line link to
- * `/match/<id>/`; the result, model line and verdict are plain text so a
- * row can be scanned without confusing which part is clickable.
+ * position channel: each team renders as a `TeamMark` (per-record colour
+ * swatch, VLR logo or monogram, visible name) in A-then-B order. The only
+ * interactive element is the team-line link to `/match/<id>/`; the result,
+ * model line and verdict are plain text so a row can be scanned without
+ * confusing which part is clickable.
  */
 
 import Link from "next/link";
 import type { JSX } from "react";
 
 import { FixtureTimestamp } from "@/components/fixtures";
+import { TeamMark } from "@/components/team";
 import type { CompletedFixture, Forecast } from "@/data/loadArtifact";
 import { matchHref } from "@/routes";
 
@@ -76,9 +79,9 @@ export function ResultRow({ result }: ResultRowProps): JSX.Element {
           href={matchHref(result.match_id)}
           className="flex flex-wrap items-baseline gap-x-2 text-base font-medium"
         >
-          <span className="vct-side-a">{result.team_a.name}</span>
+          <TeamMark team={result.team_a} />
           <span className="text-sm font-normal text-muted">vs</span>
-          <span className="vct-side-b">{result.team_b.name}</span>
+          <TeamMark team={result.team_b} />
         </Link>
         <p className="text-sm text-muted">
           {result.best_of} ·{" "}

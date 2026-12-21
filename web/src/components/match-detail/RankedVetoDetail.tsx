@@ -49,6 +49,15 @@ export interface RankedVetoDetailProps {
   /** Team B's display name, forwarded to the per-map bar labels. */
   teamBName: string;
   /**
+   * Team A's stable id, forwarded to `VetoActionSequence` so ban/pick
+   * steps show the acting side's swatch. Optional.
+   */
+  teamAId?: string;
+  /**
+   * Team B's stable id, forwarded to `VetoActionSequence`. Optional.
+   */
+  teamBId?: string;
+  /**
    * `fixture.scoreline_labels`: display labels parallel to
    * `veto.series_probabilities`, threaded down so the scoreline section can
    * render positional tick labels (the array is fixture-level and identical
@@ -64,6 +73,8 @@ export interface RankedVetoDetailProps {
  * @param props.veto - The ranked veto to expand.
  * @param props.teamAName - Team A's display name.
  * @param props.teamBName - Team B's display name.
+ * @param props.teamAId - Team A's stable id, forwarded to the sequence.
+ * @param props.teamBId - Team B's stable id, forwarded to the sequence.
  * @param props.scorelineLabels - `fixture.scoreline_labels`, forwarded to the
  *   scoreline section.
  * @returns A layout `<div>` stacking `VetoActionSequence`,
@@ -77,11 +88,17 @@ export function RankedVetoDetail({
   veto,
   teamAName,
   teamBName,
+  teamAId,
+  teamBId,
   scorelineLabels,
 }: RankedVetoDetailProps): JSX.Element {
   return (
     <div className="flex flex-col gap-4">
-      <VetoActionSequence actions={veto.actions} />
+      <VetoActionSequence
+        actions={veto.actions}
+        teamAId={teamAId}
+        teamBId={teamBId}
+      />
       <VetoPerMapDetail
         perMap={veto.per_map}
         teamAName={teamAName}

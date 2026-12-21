@@ -63,6 +63,7 @@ import { ArtifactStateNotices } from "@/components/artifact-state";
 import { FixtureTimestamp } from "@/components/fixtures";
 import { Bo5Caveat, MatchDetailView } from "@/components/match-detail";
 import { ResultDetailView } from "@/components/results";
+import { TeamMark } from "@/components/team";
 import { getArtifact } from "@/data/loadArtifact";
 import type {
   Artifact,
@@ -218,9 +219,9 @@ export function MatchPageBody({
         ← All fixtures
       </Link>
       <h1 className="flex flex-wrap items-baseline gap-x-2 text-2xl font-semibold">
-        <span className="vct-side-a">{fixture.team_a.name}</span>
+        <TeamMark team={fixture.team_a} />
         <span className="text-muted">vs</span>
-        <span className="vct-side-b">{fixture.team_b.name}</span>
+        <TeamMark team={fixture.team_b} />
       </h1>
       <p className="text-sm text-muted">
         {fixture.event} · {fixture.best_of} ·{" "}
@@ -274,9 +275,9 @@ export function ResultPageBody({
         ← All matches
       </Link>
       <h1 className="flex flex-wrap items-baseline gap-x-2 text-2xl font-semibold">
-        <span className="vct-side-a">{result.team_a.name}</span>
+        <TeamMark team={result.team_a} />
         <span className="text-muted">vs</span>
-        <span className="vct-side-b">{result.team_b.name}</span>
+        <TeamMark team={result.team_b} />
       </h1>
       <p className="text-sm text-muted">
         {result.event} · {result.best_of} ·{" "}

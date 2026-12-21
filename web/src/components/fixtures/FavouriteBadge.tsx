@@ -21,9 +21,9 @@
  *
  * ## Colour is deliberately NOT the favourite channel
  *
- * `--vct-color-team-a` / `--vct-color-team-b` are reserved for A/B position
- * (tokens.md "A/B"); repurposing them to mean "favourite" would make the
- * colour carry two meanings. The favourite is carried instead by the visible
+ * Team colours are per-record A/B position marks (tokens.md "A/B");
+ * repurposing them to mean "favourite" would make the colour carry two
+ * meanings. The favourite is carried instead by the visible
  * "Favourite" word plus the team name and percentage, on neutral surface
  * styling. `--vct-color-accent` is likewise not spent here (it is reserved
  * for the ranked veto list, §9).
@@ -97,7 +97,7 @@ function formatPercent(probability: number): string {
  * @param props.pAWinsSeries - `overall.p_a_wins_series` for the fixture.
  * @returns A `<span>` containing the visible "Favourite" label and either
  *   "«name» «pct»%", or the neutral "Even matchup — 50%" text at exactly
- *   0.5 (no team named). Never renders team-a/team-b colour as the favourite
+ *   0.5 (no team named). Never renders team colour as the favourite
  *   signal.
  * @throws Nothing — the pure selection function and percentage formatter
  *   cannot throw.

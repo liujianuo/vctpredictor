@@ -13,11 +13,16 @@
  * only selects the intro text and top-veto probability (D5). The component
  * throws on a malformed record so a bad artifact fails the static-export
  * build rather than rendering a misleading page.
+ *
+ * The root carries the `.vct-team-scope` class and the record's per-team
+ * colour custom properties, so every `TeamMark`/`SideSwatch` and four-way
+ * bar inside picks up this record's own colours (never a global lookup).
  */
 
 import Link from "next/link";
 import type { JSX } from "react";
 
+import { SideSwatch, TeamMark, TEAM_SCOPE_CLASS, teamScopeStyle } from "@/components/team";
 import type { CompletedFixture } from "@/data/loadArtifact";
 import { PAST_FORECASTS_HREF } from "@/routes";
 
@@ -33,7 +38,6 @@ import {
   priorMapsLabel,
   toFourWayTuple,
   vetoStepText,
-  type VetoStepLike,
 } from "./resultFormat";
 
 /** Props of the internal section-heading helper. */
@@ -159,7 +163,10 @@ export function ResultDetailView({
         : null;
 
   return (
-    <div className="flex flex-col gap-8">
+    <div
+      className={`${TEAM_SCOPE_CLASS} flex flex-col gap-8`}
+      style={teamScopeStyle(result.team_a, result.team_b)}
+    >
       <section aria-labelledby="result-score">
         <SectionHeading
           id="result-score"
@@ -167,11 +174,11 @@ export function ResultDetailView({
           headings={headings}
         />
         <p className="text-lg">
-          <span className="vct-side-a">{result.team_a.name}</span>{" "}
+          <TeamMark team={result.team_a} />{" "}
           <span className="font-medium">
             {formatSeriesScore(actual.series_score)}
           </span>{" "}
-          <span className="vct-side-b">{result.team_b.name}</span>
+          <TeamMark team={result.team_b} />
         </p>
         <p>
           {winnerName === null
@@ -445,8 +452,7 @@ function VetoBlock({
   } else {
     intro = "Predicted: the model's step-by-step most likely veto.";
   }
-  const predictedActions: VetoStepLike[] | null =
-    comparison.veto_aligned_actions;
+  const predictedActions = comparison.veto_aligned_actions;
   if (predictedActions === null) {
     throw new Error(
       `ResultDetailView: match ${result.match_id} has a veto but no veto_aligned_actions`,
@@ -487,6 +493,11 @@ function VetoBlock({
       <ol className="flex flex-col">
         {Array.from({ length: stepCount }, (_, i) => {
           const flag = stepMatches?.[i] ?? false;
+          const predictedAction =
+            i < predictedActions.length ? predictedActions[i] : undefined;
+          const actualAction = i < actualVeto.length ? actualVeto[i] : undefined;
+          const predictedSide = vetoSwatchSide(predictedAction?.team, result);
+          const actualSide = vetoSwatchSide(actualAction?.team, result);
           return (
             <li
               key={i}
@@ -497,9 +508,12 @@ function VetoBlock({
               <span className="text-muted">Step {i + 1}</span>
               <span>
                 <span className="text-muted">Predicted: </span>
-                {i < predictedActions.length ? (
+                {predictedAction !== undefined ? (
                   <>
-                    {vetoStepText(predictedActions[i])}
+                    {predictedSide === null ? null : (
+                      <SideSwatch side={predictedSide} />
+                    )}
+                    {vetoStepText(predictedAction)}
                     {swapped?.[i] ? (
                       <span className="text-xs text-muted">
                         {" (reordered within stage)"}
@@ -512,7 +526,16 @@ function VetoBlock({
               </span>
               <span>
                 <span className="text-muted">Actual: </span>
-                {i < actualVeto.length ? vetoStepText(actualVeto[i]) : "—"}
+                {actualAction !== undefined ? (
+                  <>
+                    {actualSide === null ? null : (
+                      <SideSwatch side={actualSide} />
+                    )}
+                    {vetoStepText(actualAction)}
+                  </>
+                ) : (
+                  "—"
+                )}
               </span>
               <span>
                 {flag ? (
@@ -531,6 +554,35 @@ function VetoBlock({
       </ol>
     </section>
   );
+}
+
+/**
+ * Returns the side ("a" or "b") that acted in a veto step, for the
+ * decorative side swatch, or null when the step is unresolved or the id
+ * matches neither team of this record.
+ *
+ * @param teamId - The step's acting team id (`VetoAction.team` /
+ *   `ResultVetoAction.team`), possibly null on a decider/unresolved step.
+ * @param result - The completed match record carrying `team_a.id` /
+ *   `team_b.id`.
+ * @returns `"a"` when `teamId` equals team A's id, `"b"` when it equals
+ *   team B's id, otherwise null.
+ * @throws Nothing.
+ */
+function vetoSwatchSide(
+  teamId: string | null | undefined,
+  result: CompletedFixture,
+): "a" | "b" | null {
+  if (teamId === undefined || teamId === null) {
+    return null;
+  }
+  if (teamId === result.team_a.id) {
+    return "a";
+  }
+  if (teamId === result.team_b.id) {
+    return "b";
+  }
+  return null;
 }
 
 /** Props of the internal maps block. */

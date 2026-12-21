@@ -31,12 +31,13 @@
  *
  * ## Bar colour
  *
- * Bars are painted with `--vct-color-regulation` (slate — the quiet,
- * majority-mass token) as a neutral ink for the probability mass; the
+ * Bars are painted with `--vct-color-regulation` (a neutral gray — the
+ * quiet, majority-mass token) as neutral ink for the probability mass; the
  * scoreline bars are a distribution, not an A/B or regulation/OT channel
- * encoding, so no team/amber colour is spent on them. (The A/B attribution
- * of each scoreline is legible from the label and the series headline
- * `p_a_wins_series`, which P11 renders beside this chart.)
+ * encoding, so no team colour is spent on them (colouring by winning side
+ * would require deriving the winner from `outcome_order`, which the
+ * contract forbids in the frontend). The A/B attribution of each scoreline
+ * is legible from the label and the series headline `p_a_wins_series`.
  *
  * ## Positional indexing (decision D / §6 contract rule — load-bearing)
  *

@@ -38,6 +38,7 @@
 
 import type { JSX } from "react";
 
+import { SideSwatch } from "@/components/team";
 import type { VetoAction } from "@/data/loadArtifact";
 
 /** Props of the seven-step veto sequence (see the component doc). */
@@ -48,6 +49,45 @@ export interface VetoActionSequenceProps {
    * 0-based `step_index` is the React key.
    */
   actions: VetoAction[];
+  /**
+   * Team A's stable id. A ban/pick step whose `action.team` equals it is
+   * prefixed with the A-side swatch; omit to render no swatches.
+   */
+  teamAId?: string;
+  /**
+   * Team B's stable id. A ban/pick step whose `action.team` equals it is
+   * prefixed with the B-side swatch; omit to render no swatches.
+   */
+  teamBId?: string;
+}
+
+/**
+ * Returns the swatch side for a veto step, or null when the step is a
+ * decider, unresolved, or matches neither supplied team id.
+ *
+ * @param action - One wire veto step.
+ * @param teamAId - Team A's stable id, or undefined when not supplied.
+ * @param teamBId - Team B's stable id, or undefined when not supplied.
+ * @returns `"a"` when the acting team id equals `teamAId`, `"b"` when it
+ *   equals `teamBId`, otherwise null (including the decider step, whose
+ *   `team` is null).
+ * @throws Nothing.
+ */
+function swatchSideFor(
+  action: VetoAction,
+  teamAId: string | undefined,
+  teamBId: string | undefined,
+): "a" | "b" | null {
+  if (action.action === "decider" || action.team === null) {
+    return null;
+  }
+  if (teamAId !== undefined && action.team === teamAId) {
+    return "a";
+  }
+  if (teamBId !== undefined && action.team === teamBId) {
+    return "b";
+  }
+  return null;
 }
 
 /**
@@ -146,21 +186,33 @@ function formatActionSentence(action: VetoAction): string {
  *
  * @param props.actions - The veto's steps, already in wire/`step_index`
  *   order; rendered in that order and keyed by `step_index`.
+ * @param props.teamAId - Team A's stable id for the acting-side swatch.
+ * @param props.teamBId - Team B's stable id for the acting-side swatch.
  * @returns A real `<ol>` whose native markers are the visible step numbers
  *   and whose `<li>`s each hold one exact ban/pick/decider sentence (`1.` for
- *   `step_index` 0, matching the 1-based display convention).
+ *   `step_index` 0, matching the 1-based display convention), optionally
+ *   preceded by an `aria-hidden` side swatch when the acting team's id
+ *   matches `teamAId`/`teamBId`.
  * @throws Error — propagated from `formatActionSentence` when an action
  *   value is unknown or a ban/pick step has no team; a malformed payload
  *   must not render a half-sentence silently.
  */
 export function VetoActionSequence({
   actions,
+  teamAId,
+  teamBId,
 }: VetoActionSequenceProps): JSX.Element {
   return (
     <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm">
-      {actions.map((action) => (
-        <li key={action.step_index}>{formatActionSentence(action)}</li>
-      ))}
+      {actions.map((action) => {
+        const side = swatchSideFor(action, teamAId, teamBId);
+        return (
+          <li key={action.step_index}>
+            {side === null ? null : <SideSwatch side={side} />}
+            {formatActionSentence(action)}
+          </li>
+        );
+      })}
     </ol>
   );
 }

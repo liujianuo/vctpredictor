@@ -84,10 +84,12 @@ describe("SeriesHeadline — rendering", () => {
     expect(text).toContain("Team Alpha");
     expect(text).toContain("55% to win the series");
     expect(text).not.toContain("Team Bravo");
-    // Team A position carries the A/B colour channel (not "favourite").
-    expect(container.querySelector(".vct-side-a")?.textContent).toBe(
-      "Team Alpha",
-    );
+    // Team A position carries a side wrapper + A swatch (not "favourite").
+    const side = container.querySelector('[data-side="a"]');
+    expect(side?.textContent).toBe("Team Alpha");
+    expect(
+      side?.querySelector('[data-side-swatch="a"]')?.getAttribute("aria-hidden"),
+    ).toBe("true");
   });
 
   // Data gap (assumption 5): synthetic team_b-favoured case — the percentage
@@ -104,9 +106,12 @@ describe("SeriesHeadline — rendering", () => {
     expect(text).toContain("Team Bravo");
     expect(text).toContain("55% to win the series");
     expect(text).not.toContain("Team Alpha");
-    expect(container.querySelector(".vct-side-b")?.textContent).toBe(
+    expect(container.querySelector('[data-side="b"]')?.textContent).toBe(
       "Team Bravo",
     );
+    expect(
+      container.querySelector('[data-side-swatch="b"]'),
+    ).not.toBeNull();
   });
 
   // Exactly 0.5 is a genuine coin flip: neutral copy, no team named and no
@@ -124,6 +129,7 @@ describe("SeriesHeadline — rendering", () => {
     expect(text).toContain("50% to win the series");
     expect(text).not.toContain("Team Alpha");
     expect(text).not.toContain("Team Bravo");
-    expect(container.querySelector(".vct-side-a, .vct-side-b")).toBeNull();
+    expect(container.querySelector("[data-side]")).toBeNull();
+    expect(container.querySelector("[data-side-swatch]")).toBeNull();
   });
 });

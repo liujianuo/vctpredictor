@@ -13,6 +13,9 @@ import { cleanup, render } from "@testing-library/react";
 import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { FixtureRow } from "@/components/fixtures/FixtureRow";
+import type { Artifact } from "@/data/loadArtifact";
+
 import Home from "./page";
 import MatchPage from "./match/[matchId]/page";
 import MethodologyPage from "./methodology/page";
@@ -119,6 +122,74 @@ describe("axe-core audit", () => {
         }),
       );
       await expectNoViolations(container);
+    }
+  });
+
+  it("every edge-corpus home and match page (null colours) has no violations", async () => {
+    const edgeFiles = [
+      "edge_intervals_absent.json",
+      "edge_low_coverage.json",
+      "edge_stale_generated_at.json",
+      "edge_unanimous_favourite.json",
+      "edge_zero_backing.json",
+    ];
+    for (const file of edgeFiles) {
+      setArtifact(file);
+      cleanup();
+      const home = render(await Home());
+      await expectNoViolations(home.container);
+      const artifact = readArtifact(file);
+      for (const fixture of artifact.fixtures) {
+        cleanup();
+        const page = render(
+          await MatchPage({
+            params: Promise.resolve({ matchId: fixture.match_id }),
+          }),
+        );
+        await expectNoViolations(page.container);
+      }
+    }
+  });
+
+  it("FixtureRow with a real logo img inside the link has no violations", async () => {
+    const devPath = path.join(
+      process.cwd(),
+      "..",
+      "tests",
+      "fixtures",
+      "presentation",
+      "dev_artifact.json",
+    );
+    const dev = JSON.parse(readFileSync(devPath, "utf8")) as Artifact;
+    const fixture = structuredClone(dev.fixtures[0]);
+    fixture.team_a.logo = "/logos/101.png";
+    const original = Object.getOwnPropertyDescriptor(
+      HTMLImageElement.prototype,
+      "naturalWidth",
+    );
+    Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+      configurable: true,
+      get: () => 64,
+    });
+    try {
+      const { container } = render(
+        <ul>
+          <FixtureRow fixture={fixture} />
+        </ul>,
+      );
+      expect(container.querySelector('img[alt=""]')).not.toBeNull();
+      await expectNoViolations(container);
+    } finally {
+      if (original === undefined) {
+        delete (HTMLImageElement.prototype as { naturalWidth?: number })
+          .naturalWidth;
+      } else {
+        Object.defineProperty(
+          HTMLImageElement.prototype,
+          "naturalWidth",
+          original,
+        );
+      }
     }
   });
 

@@ -44,6 +44,8 @@ function readArtifact(fileName: string): Artifact {
 
 const UNANIMOUS = readArtifact("edge_unanimous_favourite.json");
 const UNANIMOUS_FIXTURE = UNANIMOUS.fixtures[0];
+const DEV = readArtifact("dev_artifact.json");
+const DEV_FIXTURE = DEV.fixtures[0];
 
 /**
  * Renders the composed view for one fixture.
@@ -366,5 +368,44 @@ describe("MatchDetailView — headings mode", () => {
         element.textContent === "Likely vetos",
     );
     expect(labelParagraphs).toHaveLength(2);
+  });
+});
+
+describe("MatchDetailView — team colour scope (P40)", () => {
+  it("puts the scope class and four per-record custom properties on the root", () => {
+    const container = renderView(DEV_FIXTURE, true, 30);
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.classList.contains("vct-team-scope")).toBe(true);
+    const colorA = DEV_FIXTURE.team_a.color;
+    const colorB = DEV_FIXTURE.team_b.color;
+    expect(colorA).not.toBeNull();
+    expect(colorB).not.toBeNull();
+    if (colorA === null || colorB === null) {
+      throw new Error("dev fixture teams must carry shipped colours");
+    }
+    expect(root.style.getPropertyValue("--vct-team-a-light")).toBe(
+      colorA.light,
+    );
+    expect(root.style.getPropertyValue("--vct-team-a-dark")).toBe(colorA.dark);
+    expect(root.style.getPropertyValue("--vct-team-b-light")).toBe(
+      colorB.light,
+    );
+    expect(root.style.getPropertyValue("--vct-team-b-dark")).toBe(colorB.dark);
+  });
+
+  it("falls back to neutral vars when the fixture teams have null colours", () => {
+    const container = renderView(UNANIMOUS_FIXTURE, false, 30);
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.classList.contains("vct-team-scope")).toBe(true);
+    for (const key of [
+      "--vct-team-a-light",
+      "--vct-team-a-dark",
+      "--vct-team-b-light",
+      "--vct-team-b-dark",
+    ]) {
+      expect(root.style.getPropertyValue(key)).toBe(
+        "var(--vct-color-team-neutral)",
+      );
+    }
   });
 });

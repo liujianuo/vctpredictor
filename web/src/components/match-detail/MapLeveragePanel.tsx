@@ -84,6 +84,7 @@
 
 import type { JSX } from "react";
 
+import { SideSwatch } from "@/components/team";
 import type { Fixture, MapLeverage } from "@/data/loadArtifact";
 
 import { MapLeverageGlyph, MapLeverageShapeKey } from "./MapLeverageGlyph";
@@ -367,9 +368,11 @@ export function MapLeveragePanel({
                     Played
                   </th>
                   <th scope="col" className="py-1 pr-3 font-medium">
+                    <SideSwatch side="a" />
                     {teamAName}&apos;s series chance
                   </th>
                   <th scope="col" className="py-1 pr-3 font-medium">
+                    <SideSwatch side="a" />
                     {teamAName} swing
                   </th>
                   <th scope="col" className="py-1 pr-3 font-medium">

@@ -33,16 +33,21 @@
  * here, exported for the sibling file and its unit tests, and deliberately
  * NOT re-exported from the `match-detail` barrel (internal-only surface).
  *
- * ## Colour
+ * ## Colour and side mark
  *
- * The favourite's name carries `.vct-side-a` / `.vct-side-b`, which encode
- * the A/B POSITION channel (the named team really is team A or team B, not
- * "the favourite") — the word "favoured" and the percentage carry the
- * favourite claim, so colour never acquires a second meaning (tokens.md
- * "A/B"). The even case names no team and so uses no side class.
+ * The favourite's name sits in a `[data-side]` span preceded by a
+ * `SideSwatch`, which paints the A/B TEAM COLOUR from the enclosing
+ * `.vct-team-scope` while the position wrapper records which side it is
+ * (the named team really is team A or team B, not "the favourite"). The
+ * visible name is the label channel and is ordinary text colour — team
+ * colour is never applied to text. The word "favoured" and the percentage
+ * carry the favourite claim, so colour never acquires a second meaning
+ * (tokens.md "A/B"). The even case names no team and shows no swatch.
  */
 
 import type { JSX } from "react";
+
+import { SideSwatch } from "@/components/team";
 
 /** Props of the series headline (see component doc). */
 export interface SeriesHeadlineProps {
@@ -131,11 +136,13 @@ export function SeriesHeadline({
 
   const favouriteName = side === "a" ? teamAName : teamBName;
   const favouriteProbability = side === "a" ? pAWinsSeries : 1 - pAWinsSeries;
-  const sideClass = side === "a" ? "vct-side-a" : "vct-side-b";
 
   return (
     <p className="text-xl font-semibold">
-      <span className={sideClass}>{favouriteName}</span>
+      <span data-side={side}>
+        <SideSwatch side={side} />
+        {favouriteName}
+      </span>
       {" favoured — "}
       {formatPercent(favouriteProbability)} to win the series
     </p>

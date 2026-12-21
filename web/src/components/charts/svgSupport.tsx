@@ -38,30 +38,33 @@
  * token pairs collide on the same bar, and one of the four documented
  * channels must be sacrificed per distinction:
  *
- *   - Chosen: **A/B → colour channel** (`--vct-color-team-a` /
- *     `--vct-color-team-b` base fills); **regulation/overtime → texture
- *     channel** (flat vs the hatch below). Result:
+ *   - Chosen: **A/B → team colour channel** (`var(--vct-team-a)` /
+ *     `var(--vct-team-b)` base fills, resolved from the enclosing
+ *     `.vct-team-scope`'s per-record contract colours);
+ *     **regulation/overtime → texture channel** (flat vs the hatch
+ *     below). Result:
  *     [A-reg flat team-a | A-OT hatched team-a | B-OT hatched team-b |
- *     B-reg flat team-b] — four visually distinct states, zero new
- *     colours. Every interior boundary is visible: the A-OT/B-OT boundary
- *     (the two adjacent OT slices) is a team-colour change, so the split
- *     of overtime mass between the sides — the decision-relevant state —
- *     never collapses into one undifferentiated "OT region".
- *   - Rejected: colour → regulation/overtime (amber hatched OT pair,
- *     slate regulation), A/B left to position alone. The two OT slices
- *     are adjacent and would share one amber+hatch treatment, so the
- *     A-OT | B-OT boundary becomes invisible and the bar reads as three
- *     states (A-reg, OT-total, B-reg) — failing §7.2's "four
- *     distinguishable states" requirement.
+ *     B-reg flat team-b] — four visually distinct states, no fifth
+ *     colour. Every interior boundary is also marked by a thin separator
+ *     line in the surface ink, so the A-OT/B-OT boundary stays visible
+ *     even when the two team colours are similar or both neutral, and the
+ *     split of overtime mass between the sides — the decision-relevant
+ *     state — never collapses into one undifferentiated "OT region".
+ *   - Rejected: grayscale regulation vs grayscale overtime hatch, A/B
+ *     left to position alone. The two OT slices are adjacent and would
+ *     share one hatch treatment, so the A-OT | B-OT boundary becomes
+ *     invisible and the bar reads as three states (A-reg, OT-total,
+ *     B-reg) — failing §7.2's "four distinguishable states" requirement.
  *
- * Consequence, stated explicitly: this milestone's charts do **not**
- * consume the `--vct-color-overtime` (amber) token — the A/B channel owns
- * colour on the four-way bar, and the hatch stripe colour (surface-raised)
- * is fill-independent by design. The amber token and its CSS texture
- * remain the HTML-side overtime treatment for non-chart consumers
+ * Consequence, stated explicitly: the four-way bar's chart does **not**
+ * consume the `--vct-color-overtime` token — team colour owns the A/B
+ * fills, and the hatch stripe colour (surface-raised) is fill-independent
+ * by design. The gray overtime token and its CSS texture remain the
+ * HTML-side overtime treatment for non-chart consumers
  * (`tokens.css`/`tokens.md`); tokens.md cross-references this module so
  * the CSS texture is not read as orphaned (see tokens.md "A/B" /
- * "Regulation/overtime" notes).
+ * "Regulation/overtime" notes). In-segment `<text>` uses `ON_FILL_TEXT`
+ * only; no text fill references a team variable.
  *
  * ## Pattern-id scoping
  *
@@ -154,7 +157,12 @@ export const BAND_FILL_OPACITY = 0.15;
 /** CSS variable reference for the neutral overlay ink (whiskers, bands). */
 export const OVERLAY_INK = "var(--vct-color-text)";
 
-/** CSS variable reference for text drawn inside coloured segments. */
+/**
+ * CSS variable reference for text drawn inside coloured segments. The
+ * surface ink is the same in-fill label colour the four-way bar uses; the
+ * contrast test checks it clears 3:1 against every shipped team colour in
+ * both themes (and against the neutral fallback).
+ */
 export const ON_FILL_TEXT = "var(--vct-color-surface)";
 
 /**

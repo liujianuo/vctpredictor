@@ -45,6 +45,7 @@
 
 import type { JSX } from "react";
 
+import { TEAM_SCOPE_CLASS, teamScopeStyle } from "@/components/team";
 import type { Fixture } from "@/data/loadArtifact";
 
 import { Bo5Caveat } from "./Bo5Caveat";
@@ -144,7 +145,10 @@ export function MatchDetailView({
     : { "aria-label": VETOS_LABEL };
 
   return (
-    <div className="flex flex-col gap-8">
+    <div
+      className={`${TEAM_SCOPE_CLASS} flex flex-col gap-8`}
+      style={teamScopeStyle(fixture.team_a, fixture.team_b)}
+    >
       <Bo5Caveat unvalidated={fixture.bo5_unvalidated} />
       <section {...overallSectionProps}>
         {headings ? (

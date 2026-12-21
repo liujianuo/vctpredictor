@@ -80,6 +80,7 @@
 
 import { useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 
+import { SideSwatch } from "@/components/team";
 import type { RankedVeto } from "@/data/loadArtifact";
 
 import { RankedVetoDetail } from "./RankedVetoDetail";
@@ -99,6 +100,17 @@ export interface RankedVetoRowProps {
   teamAName: string;
   /** Team B's display name (position, not favourite). */
   teamBName: string;
+  /**
+   * Team A's stable id, forwarded to `RankedVetoDetail` and on to
+   * `VetoActionSequence` so each ban/pick step can show the acting side's
+   * colour swatch. Optional: without it the sequence renders no swatches.
+   */
+  teamAId?: string;
+  /**
+   * Team B's stable id, forwarded alongside `teamAId` for the sequence's
+   * acting-side swatches. Optional.
+   */
+  teamBId?: string;
   /**
    * `fixture.scoreline_labels`: display labels parallel to the veto's
    * `series_probabilities`, forwarded unchanged to `RankedVetoDetail` for its
@@ -175,6 +187,10 @@ function mapsPlayedLabel(veto: RankedVeto): string {
  * @param props.veto - The ranked veto record to render.
  * @param props.teamAName - Team A's display name.
  * @param props.teamBName - Team B's display name.
+ * @param props.teamAId - Team A's stable id, forwarded for the sequence's
+ *   acting-side swatches.
+ * @param props.teamBId - Team B's stable id, forwarded for the sequence's
+ *   acting-side swatches.
  * @param props.scorelineLabels - `fixture.scoreline_labels`, forwarded to the
  *   expanded panel's scoreline section.
  * @param props.index - This row's 0-based position in the list; forwarded to
@@ -188,7 +204,7 @@ function mapsPlayedLabel(veto: RankedVeto): string {
  *   indicator, a `<button aria-expanded aria-controls>` toggle whose visible
  *   text switches between "Show detail" and "Hide detail", and a
  *   hidden panel (no landmark role) whose body is `RankedVetoDetail`.
- *   Team names use the A/B position+colour+label channel; the flip
+ *   Team names use the A/B swatch+position+label channel; the flip
  *   indicator is the row's single accent application.
  * @throws Error — propagated from `RankedVetoDetail` when the veto's vectors
  *   are malformed or a ban/pick step has no team (the row itself reads only
@@ -198,6 +214,8 @@ export function RankedVetoRow({
   veto,
   teamAName,
   teamBName,
+  teamAId,
+  teamBId,
   scorelineLabels,
   index,
   registerToggle,
@@ -260,7 +278,8 @@ export function RankedVetoRow({
             </span>
           ) : (
             <span className="text-sm">
-              <span className={side === "a" ? "vct-side-a" : "vct-side-b"}>
+              <span data-side={side}>
+                <SideSwatch side={side} />
                 {side === "a" ? teamAName : teamBName}
               </span>{" "}
               favoured —{" "}
@@ -312,6 +331,8 @@ export function RankedVetoRow({
             veto={veto}
             teamAName={teamAName}
             teamBName={teamBName}
+            teamAId={teamAId}
+            teamBId={teamBId}
             scorelineLabels={scorelineLabels}
           />
         </div>

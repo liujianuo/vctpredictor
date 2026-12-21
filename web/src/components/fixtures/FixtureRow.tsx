@@ -20,14 +20,17 @@
  *
  * Team A is always first in DOM order (and so left on wide layouts) and
  * team B always second — never swapped by who is favoured (tokens.md "A/B").
- * The `.vct-side-a` / `.vct-side-b` classes supply the colour half; the
- * visible team name is the required label half. The favourite is carried by
- * `FavouriteBadge`, so colour never means "favourite".
+ * Each team is rendered with `TeamMark`, which supplies the per-record
+ * colour swatch, the VLR logo thumbnail (or monogram fallback) and the
+ * visible team name — position, mark and label are all present. The
+ * favourite is carried by `FavouriteBadge`, so colour never means
+ * "favourite".
  */
 
 import Link from "next/link";
 import type { JSX } from "react";
 
+import { TeamMark } from "@/components/team";
 import type { Fixture } from "@/data/loadArtifact";
 import { matchHref } from "@/routes";
 
@@ -71,9 +74,9 @@ export function FixtureRow({ fixture }: FixtureRowProps): JSX.Element {
           href={matchHref(fixture.match_id)}
           className="flex flex-wrap items-baseline gap-x-2 text-base font-medium"
         >
-          <span className="vct-side-a">{fixture.team_a.name}</span>
+          <TeamMark team={fixture.team_a} />
           <span className="text-sm font-normal text-muted">vs</span>
-          <span className="vct-side-b">{fixture.team_b.name}</span>
+          <TeamMark team={fixture.team_b} />
         </Link>
         <p className="text-sm text-muted">
           {fixture.event} · {fixture.best_of}

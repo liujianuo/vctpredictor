@@ -265,6 +265,18 @@ describe("MapLeveragePanel — semantics and copy constraints", () => {
     expect(container.querySelectorAll('th[scope="row"]').length).toBe(6);
   });
 
+  it("marks the two team-A column headers with A side swatches", () => {
+    const container = renderPanel(LOW_FIXTURE);
+    const headers = Array.from(container.querySelectorAll("th"));
+    const withSwatch = headers.filter(
+      (th) => th.querySelector('[data-side-swatch="a"]') !== null,
+    );
+    expect(withSwatch).toHaveLength(2);
+    for (const th of withSwatch) {
+      expect(th.textContent).toContain(LOW_FIXTURE.team_a.name);
+    }
+  });
+
   it("renders no rank numbers and spends no accent colour", () => {
     const container = renderPanel(LOW_FIXTURE);
     // §9: ranking is not a sequence — no "1." / "2" rank marker anywhere.
