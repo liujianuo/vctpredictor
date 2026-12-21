@@ -1,5 +1,5 @@
 {
-  "contract_version": 4,
+  "contract_version": 5,
   "dataset_version": "world",
   "fixtures": [
     {
@@ -176,12 +176,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#e90012",
+          "light": "#e60012"
+        },
         "id": "18299",
-        "name": "QT DIG\u221e"
+        "logo": "/logos/18299.png",
+        "name": "QT DIG\u221e",
+        "tag": "QTD"
       },
       "team_b": {
+        "color": {
+          "dark": "#d2b984",
+          "light": "#a8863e"
+        },
         "id": "17",
-        "name": "Gen.G"
+        "logo": "/logos/17.png",
+        "name": "Gen.G",
+        "tag": "GEN"
       },
       "top_vetos": [
         {
@@ -1458,12 +1470,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "5448",
-        "name": "ZETA DIVISION"
+        "logo": "/logos/5448.png",
+        "name": "ZETA DIVISION",
+        "tag": "ZETA"
       },
       "team_b": {
+        "color": {
+          "dark": "#e90510",
+          "light": "#d9050f"
+        },
         "id": "277",
-        "name": "Crazy Raccoon"
+        "logo": "/logos/277.png",
+        "name": "Crazy Raccoon",
+        "tag": "CR"
       },
       "top_vetos": [
         {
@@ -2749,12 +2773,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#f3aa36",
+          "light": "#c27b0c"
+        },
         "id": "878",
-        "name": "Rex Regum Qeon"
+        "logo": "/logos/878.png",
+        "name": "Rex Regum Qeon",
+        "tag": "RRQ"
       },
       "team_b": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#2e2e2e"
+        },
         "id": "23700",
-        "name": "GAM Esports"
+        "logo": "/logos/23700.png",
+        "name": "GAM Esports",
+        "tag": "GAM"
       },
       "top_vetos": [
         {
@@ -4031,12 +4067,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#2d69f7",
+          "light": "#04236d"
+        },
         "id": "623",
-        "name": "Sharper Esports"
+        "logo": "/logos/623.png",
+        "name": "Sharper Esports",
+        "tag": "SP"
       },
       "team_b": {
+        "color": {
+          "dark": "#e90000",
+          "light": "#cc0000"
+        },
         "id": "17167",
-        "name": "Xipto Esports"
+        "logo": "/logos/17167.png",
+        "name": "Xipto Esports",
+        "tag": "XIP"
       },
       "top_vetos": [
         {
@@ -5322,12 +5370,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#e0252e",
+          "light": "#781116"
+        },
         "id": "23069",
-        "name": "Mix My Miks"
+        "logo": "/logos/23069.png",
+        "name": "Mix My Miks",
+        "tag": "MMM"
       },
       "team_b": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "12694",
-        "name": "Gentle Mates"
+        "logo": "/logos/12694.png",
+        "name": "Gentle Mates",
+        "tag": "M8"
       },
       "top_vetos": [
         {
@@ -6613,12 +6673,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#e71d36",
+          "light": "#e71d36"
+        },
         "id": "7967",
-        "name": "Mandatory"
+        "logo": "/logos/7967.png",
+        "name": "Mandatory",
+        "tag": "MDR"
       },
       "team_b": {
+        "color": {
+          "dark": "#fd9d06",
+          "light": "#c67902"
+        },
         "id": "4572",
-        "name": "Galatasaray"
+        "logo": "/logos/4572.png",
+        "name": "Galatasaray",
+        "tag": "GS"
       },
       "top_vetos": [
         {
@@ -7886,12 +7958,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#69acdd",
+          "light": "#3891d2"
+        },
         "id": "2359",
-        "name": "LEVIAT\u00c1N"
+        "logo": "/logos/2359.png",
+        "name": "LEVIAT\u00c1N",
+        "tag": "LEV"
       },
       "team_b": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "7386",
-        "name": "MIBR"
+        "logo": "/logos/7386.png",
+        "name": "MIBR",
+        "tag": "MIBR"
       },
       "top_vetos": [
         {
@@ -9168,12 +9252,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "367",
-        "name": "9z Globant"
+        "logo": "/logos/367.png",
+        "name": "9z Globant",
+        "tag": "9ZG"
       },
       "team_b": {
+        "color": {
+          "dark": "#7f52fa",
+          "light": "#794afa"
+        },
         "id": "15072",
-        "name": "2Game Esports"
+        "logo": "/logos/15072.png",
+        "name": "2Game Esports",
+        "tag": "2G"
       },
       "top_vetos": [
         {
@@ -10450,12 +10546,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#e1ab11",
+          "light": "#ae840d"
+        },
         "id": "1001",
-        "name": "Team Heretics"
+        "logo": "/logos/1001.png",
+        "name": "Team Heretics",
+        "tag": "TH"
       },
       "team_b": {
+        "color": {
+          "dark": "#e80039",
+          "light": "#d70035"
+        },
         "id": "14461",
-        "name": "Bar\u00e7a eSports"
+        "logo": "/logos/14461.png",
+        "name": "Bar\u00e7a eSports",
+        "tag": "BAR"
       },
       "top_vetos": [
         {
@@ -11732,12 +11840,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#ff5900",
+          "light": "#f45500"
+        },
         "id": "2593",
-        "name": "FNATIC"
+        "logo": "/logos/2593.png",
+        "name": "FNATIC",
+        "tag": "FNC"
       },
       "team_b": {
+        "color": {
+          "dark": "#c39109",
+          "light": "#b18308"
+        },
         "id": "397",
-        "name": "BBL Esports"
+        "logo": "/logos/397.png",
+        "name": "BBL Esports",
+        "tag": "BBL"
       },
       "top_vetos": [
         {
@@ -13032,12 +13152,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#ff198f",
+          "light": "#ff198f"
+        },
         "id": "2355",
-        "name": "KR\u00dc Esports"
+        "logo": "/logos/2355.png",
+        "name": "KR\u00dc Esports",
+        "tag": "KR\u00dc"
       },
       "team_b": {
+        "color": {
+          "dark": "#4b66f2",
+          "light": "#1031df"
+        },
         "id": "5038",
-        "name": "YFP"
+        "logo": "/logos/5038.png",
+        "name": "YFP",
+        "tag": "YFP"
       },
       "top_vetos": [
         {
@@ -14323,12 +14455,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "9353",
-        "name": "Shopify Rebellion Black"
+        "logo": "/logos/9353.png",
+        "name": "Shopify Rebellion Black",
+        "tag": "SRB"
       },
       "team_b": {
+        "color": {
+          "dark": "#e7003e",
+          "light": "#ce0037"
+        },
         "id": "2",
-        "name": "Sentinels"
+        "logo": "/logos/2.png",
+        "name": "Sentinels",
+        "tag": "SEN"
       },
       "top_vetos": [
         {
@@ -17308,12 +17452,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#13ff00",
+          "light": "#0ca100"
+        },
         "id": "6961",
-        "name": "LOUD"
+        "logo": "/logos/6961.png",
+        "name": "LOUD",
+        "tag": "LOUD"
       },
       "team_b": {
+        "color": {
+          "dark": "#ffe500",
+          "light": "#9b8c00"
+        },
         "id": "2059",
-        "name": "Team Vitality"
+        "logo": "/logos/2059.png",
+        "name": "Team Vitality",
+        "tag": "VIT"
       }
     },
     {
@@ -19236,12 +19392,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ffe500",
+          "light": "#9b8c00"
+        },
         "id": "2059",
-        "name": "Team Vitality"
+        "logo": "/logos/2059.png",
+        "name": "Team Vitality",
+        "tag": "VIT"
       },
       "team_b": {
+        "color": {
+          "dark": "#ed3333",
+          "light": "#ed3333"
+        },
         "id": "120",
-        "name": "100 Thieves"
+        "logo": "/logos/120.png",
+        "name": "100 Thieves",
+        "tag": "100T"
       }
     },
     {
@@ -20788,12 +20956,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ed3333",
+          "light": "#ed3333"
+        },
         "id": "120",
-        "name": "100 Thieves"
+        "logo": "/logos/120.png",
+        "name": "100 Thieves",
+        "tag": "100T"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "11058",
-        "name": "G2 Esports"
+        "logo": "/logos/11058.png",
+        "name": "G2 Esports",
+        "tag": "G2"
       }
     },
     {
@@ -22308,12 +22488,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ffe500",
+          "light": "#9b8c00"
+        },
         "id": "2059",
-        "name": "Team Vitality"
+        "logo": "/logos/2059.png",
+        "name": "Team Vitality",
+        "tag": "VIT"
       },
       "team_b": {
+        "color": {
+          "dark": "#13ff00",
+          "light": "#0ca100"
+        },
         "id": "6961",
-        "name": "LOUD"
+        "logo": "/logos/6961.png",
+        "name": "LOUD",
+        "tag": "LOUD"
       }
     },
     {
@@ -23819,12 +24011,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e2231a",
+          "light": "#e2231a"
+        },
         "id": "11058",
-        "name": "G2 Esports"
+        "logo": "/logos/11058.png",
+        "name": "G2 Esports",
+        "tag": "G2"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "14",
-        "name": "T1"
+        "logo": "/logos/14.png",
+        "name": "T1",
+        "tag": "T1"
       }
     },
     {
@@ -25285,12 +25489,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#f83d0a",
+          "light": "#f83d0a"
+        },
         "id": "1034",
-        "name": "NRG"
+        "logo": "/logos/1034.png",
+        "name": "NRG",
+        "tag": "NRG"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "120",
-        "name": "100 Thieves"
+        "logo": "/logos/120.png",
+        "name": "100 Thieves",
+        "tag": "100T"
       }
     },
     {
@@ -26779,12 +26995,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e2231a",
+          "light": "#e2231a"
+        },
         "id": "11058",
-        "name": "G2 Esports"
+        "logo": "/logos/11058.png",
+        "name": "G2 Esports",
+        "tag": "G2"
       },
       "team_b": {
+        "color": {
+          "dark": "#ffe500",
+          "light": "#9b8c00"
+        },
         "id": "2059",
-        "name": "Team Vitality"
+        "logo": "/logos/2059.png",
+        "name": "Team Vitality",
+        "tag": "VIT"
       }
     },
     {
@@ -28290,12 +28518,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#f83d0a",
+          "light": "#f83d0a"
+        },
         "id": "1034",
-        "name": "NRG"
+        "logo": "/logos/1034.png",
+        "name": "NRG",
+        "tag": "NRG"
       },
       "team_b": {
+        "color": {
+          "dark": "#13ff00",
+          "light": "#0ca100"
+        },
         "id": "6961",
-        "name": "LOUD"
+        "logo": "/logos/6961.png",
+        "name": "LOUD",
+        "tag": "LOUD"
       }
     },
     {
@@ -29824,12 +30064,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ed3333",
+          "light": "#ed3333"
+        },
         "id": "120",
-        "name": "100 Thieves"
+        "logo": "/logos/120.png",
+        "name": "100 Thieves",
+        "tag": "100T"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "11060",
-        "name": "Nongshim RedForce"
+        "logo": "/logos/11060.png",
+        "name": "Nongshim RedForce",
+        "tag": "NS"
       }
     },
     {
@@ -31358,12 +31610,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e8012e",
+          "light": "#e2012d"
+        },
         "id": "14",
-        "name": "T1"
+        "logo": "/logos/14.png",
+        "name": "T1",
+        "tag": "T1"
       },
       "team_b": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "624",
-        "name": "Paper Rex"
+        "logo": "/logos/624.png",
+        "name": "Paper Rex",
+        "tag": "PRX"
       }
     },
     {
@@ -32845,12 +33109,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ffe500",
+          "light": "#9b8c00"
+        },
         "id": "2059",
-        "name": "Team Vitality"
+        "logo": "/logos/2059.png",
+        "name": "Team Vitality",
+        "tag": "VIT"
       },
       "team_b": {
+        "color": {
+          "dark": "#e0252b",
+          "light": "#de2027"
+        },
         "id": "11060",
-        "name": "Nongshim RedForce"
+        "logo": "/logos/11060.png",
+        "name": "Nongshim RedForce",
+        "tag": "NS"
       }
     },
     {
@@ -34348,12 +34624,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ed3333",
+          "light": "#ed3333"
+        },
         "id": "120",
-        "name": "100 Thieves"
+        "logo": "/logos/120.png",
+        "name": "100 Thieves",
+        "tag": "100T"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "11058",
-        "name": "G2 Esports"
+        "logo": "/logos/11058.png",
+        "name": "G2 Esports",
+        "tag": "G2"
       }
     },
     {
@@ -35856,12 +36144,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "624",
-        "name": "Paper Rex"
+        "logo": "/logos/624.png",
+        "name": "Paper Rex",
+        "tag": "PRX"
       },
       "team_b": {
+        "color": {
+          "dark": "#13ff00",
+          "light": "#0ca100"
+        },
         "id": "6961",
-        "name": "LOUD"
+        "logo": "/logos/6961.png",
+        "name": "LOUD",
+        "tag": "LOUD"
       }
     },
     {
@@ -37355,12 +37655,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#f83d0a",
+          "light": "#f83d0a"
+        },
         "id": "1034",
-        "name": "NRG"
+        "logo": "/logos/1034.png",
+        "name": "NRG",
+        "tag": "NRG"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "14",
-        "name": "T1"
+        "logo": "/logos/14.png",
+        "name": "T1",
+        "tag": "T1"
       }
     },
     {
@@ -38858,12 +39170,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ef1a3a",
+          "light": "#ef1a3a"
+        },
         "id": "1184",
-        "name": "FUT Esports"
+        "logo": "/logos/1184.png",
+        "name": "FUT Esports",
+        "tag": "FUT"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "14",
-        "name": "T1"
+        "logo": "/logos/14.png",
+        "name": "T1",
+        "tag": "T1"
       }
     },
     {
@@ -40361,12 +40685,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#13ff00",
+          "light": "#0ca100"
+        },
         "id": "6961",
-        "name": "LOUD"
+        "logo": "/logos/6961.png",
+        "name": "LOUD",
+        "tag": "LOUD"
       },
       "team_b": {
+        "color": {
+          "dark": "#2d70dd",
+          "light": "#184692"
+        },
         "id": "918",
-        "name": "Global Esports"
+        "logo": "/logos/918.png",
+        "name": "Global Esports",
+        "tag": "GE"
       }
     },
     {
@@ -41872,12 +42208,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#2368ff",
+          "light": "#1e64ff"
+        },
         "id": "8877",
-        "name": "Karmine Corp"
+        "logo": "/logos/8877.png",
+        "name": "Karmine Corp",
+        "tag": "KC"
       },
       "team_b": {
+        "color": {
+          "dark": "#e0252b",
+          "light": "#de2027"
+        },
         "id": "11060",
-        "name": "Nongshim RedForce"
+        "logo": "/logos/11060.png",
+        "name": "Nongshim RedForce",
+        "tag": "NS"
       }
     },
     {
@@ -43362,12 +43710,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e2231a",
+          "light": "#e2231a"
+        },
         "id": "11058",
-        "name": "G2 Esports"
+        "logo": "/logos/11058.png",
+        "name": "G2 Esports",
+        "tag": "G2"
       },
       "team_b": {
+        "color": {
+          "dark": "#1e78c8",
+          "light": "#1e78c8"
+        },
         "id": "474",
-        "name": "Team Liquid"
+        "logo": "/logos/474.png",
+        "name": "Team Liquid",
+        "tag": "TL"
       }
     },
     {
@@ -44878,12 +45238,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e8012e",
+          "light": "#e2012d"
+        },
         "id": "14",
-        "name": "T1"
+        "logo": "/logos/14.png",
+        "name": "T1",
+        "tag": "T1"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "13576",
-        "name": "JD Gaming"
+        "logo": "/logos/13576.png",
+        "name": "JD Gaming",
+        "tag": "JDG"
       }
     },
     {
@@ -46367,12 +46739,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#2d70dd",
+          "light": "#184692"
+        },
         "id": "918",
-        "name": "Global Esports"
+        "logo": "/logos/918.png",
+        "name": "Global Esports",
+        "tag": "GE"
       },
       "team_b": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "1120",
-        "name": "EDward Gaming"
+        "logo": "/logos/1120.png",
+        "name": "EDward Gaming",
+        "tag": "EDG"
       }
     },
     {
@@ -47866,12 +48250,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#01bab7",
+          "light": "#019b99"
+        },
         "id": "13581",
-        "name": "Xi Lai Gaming"
+        "logo": "/logos/13581.png",
+        "name": "Xi Lai Gaming",
+        "tag": "XLG"
       },
       "team_b": {
+        "color": {
+          "dark": "#e0252b",
+          "light": "#de2027"
+        },
         "id": "11060",
-        "name": "Nongshim RedForce"
+        "logo": "/logos/11060.png",
+        "name": "Nongshim RedForce",
+        "tag": "NS"
       }
     },
     {
@@ -49386,12 +49782,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ce423f",
+          "light": "#b4302e"
+        },
         "id": "731",
-        "name": "TYLOO"
+        "logo": "/logos/731.png",
+        "name": "TYLOO",
+        "tag": "TYL"
       },
       "team_b": {
+        "color": {
+          "dark": "#1e78c8",
+          "light": "#1e78c8"
+        },
         "id": "474",
-        "name": "Team Liquid"
+        "logo": "/logos/474.png",
+        "name": "Team Liquid",
+        "tag": "TL"
       }
     },
     {
@@ -50875,12 +51283,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ed3333",
+          "light": "#ed3333"
+        },
         "id": "120",
-        "name": "100 Thieves"
+        "logo": "/logos/120.png",
+        "name": "100 Thieves",
+        "tag": "100T"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "1184",
-        "name": "FUT Esports"
+        "logo": "/logos/1184.png",
+        "name": "FUT Esports",
+        "tag": "FUT"
       }
     },
     {
@@ -52360,12 +52780,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ffe500",
+          "light": "#9b8c00"
+        },
         "id": "2059",
-        "name": "Team Vitality"
+        "logo": "/logos/2059.png",
+        "name": "Team Vitality",
+        "tag": "VIT"
       },
       "team_b": {
+        "color": {
+          "dark": "#13ff00",
+          "light": "#0ca100"
+        },
         "id": "6961",
-        "name": "LOUD"
+        "logo": "/logos/6961.png",
+        "name": "LOUD",
+        "tag": "LOUD"
       }
     },
     {
@@ -53885,12 +54317,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#2368ff",
+          "light": "#1e64ff"
+        },
         "id": "8877",
-        "name": "Karmine Corp"
+        "logo": "/logos/8877.png",
+        "name": "Karmine Corp",
+        "tag": "KC"
       },
       "team_b": {
+        "color": {
+          "dark": "#f83d0a",
+          "light": "#f83d0a"
+        },
         "id": "1034",
-        "name": "NRG"
+        "logo": "/logos/1034.png",
+        "name": "NRG",
+        "tag": "NRG"
       }
     },
     {
@@ -55405,12 +55849,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e2231a",
+          "light": "#e2231a"
+        },
         "id": "11058",
-        "name": "G2 Esports"
+        "logo": "/logos/11058.png",
+        "name": "G2 Esports",
+        "tag": "G2"
       },
       "team_b": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "624",
-        "name": "Paper Rex"
+        "logo": "/logos/624.png",
+        "name": "Paper Rex",
+        "tag": "PRX"
       }
     },
     {
@@ -56913,12 +57369,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e51235",
+          "light": "#c8102e"
+        },
         "id": "13576",
-        "name": "JD Gaming"
+        "logo": "/logos/13576.png",
+        "name": "JD Gaming",
+        "tag": "JDG"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "1184",
-        "name": "FUT Esports"
+        "logo": "/logos/1184.png",
+        "name": "FUT Esports",
+        "tag": "FUT"
       }
     },
     {
@@ -58421,12 +58889,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ed3333",
+          "light": "#ed3333"
+        },
         "id": "120",
-        "name": "100 Thieves"
+        "logo": "/logos/120.png",
+        "name": "100 Thieves",
+        "tag": "100T"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "14",
-        "name": "T1"
+        "logo": "/logos/14.png",
+        "name": "T1",
+        "tag": "T1"
       }
     },
     {
@@ -59915,12 +60395,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#13ff00",
+          "light": "#0ca100"
+        },
         "id": "6961",
-        "name": "LOUD"
+        "logo": "/logos/6961.png",
+        "name": "LOUD",
+        "tag": "LOUD"
       },
       "team_b": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "1120",
-        "name": "EDward Gaming"
+        "logo": "/logos/1120.png",
+        "name": "EDward Gaming",
+        "tag": "EDG"
       }
     },
     {
@@ -61426,12 +61918,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#2d70dd",
+          "light": "#184692"
+        },
         "id": "918",
-        "name": "Global Esports"
+        "logo": "/logos/918.png",
+        "name": "Global Esports",
+        "tag": "GE"
       },
       "team_b": {
+        "color": {
+          "dark": "#ffe500",
+          "light": "#9b8c00"
+        },
         "id": "2059",
-        "name": "Team Vitality"
+        "logo": "/logos/2059.png",
+        "name": "Team Vitality",
+        "tag": "VIT"
       }
     },
     {
@@ -62911,12 +63415,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#2368ff",
+          "light": "#1e64ff"
+        },
         "id": "8877",
-        "name": "Karmine Corp"
+        "logo": "/logos/8877.png",
+        "name": "Karmine Corp",
+        "tag": "KC"
       },
       "team_b": {
+        "color": {
+          "dark": "#01bab7",
+          "light": "#019b99"
+        },
         "id": "13581",
-        "name": "Xi Lai Gaming"
+        "logo": "/logos/13581.png",
+        "name": "Xi Lai Gaming",
+        "tag": "XLG"
       }
     },
     {
@@ -64409,12 +64925,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e0252b",
+          "light": "#de2027"
+        },
         "id": "11060",
-        "name": "Nongshim RedForce"
+        "logo": "/logos/11060.png",
+        "name": "Nongshim RedForce",
+        "tag": "NS"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "1034",
-        "name": "NRG"
+        "logo": "/logos/1034.png",
+        "name": "NRG",
+        "tag": "NRG"
       }
     },
     {
@@ -65908,12 +66436,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#ce423f",
+          "light": "#b4302e"
+        },
         "id": "731",
-        "name": "TYLOO"
+        "logo": "/logos/731.png",
+        "name": "TYLOO",
+        "tag": "TYL"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "11058",
-        "name": "G2 Esports"
+        "logo": "/logos/11058.png",
+        "name": "G2 Esports",
+        "tag": "G2"
       }
     },
     {
@@ -67428,12 +67968,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#1e78c8",
+          "light": "#1e78c8"
+        },
         "id": "474",
-        "name": "Team Liquid"
+        "logo": "/logos/474.png",
+        "name": "Team Liquid",
+        "tag": "TL"
       },
       "team_b": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "624",
-        "name": "Paper Rex"
+        "logo": "/logos/624.png",
+        "name": "Paper Rex",
+        "tag": "PRX"
       }
     }
   ]
