@@ -48,10 +48,15 @@ export interface MetricsTablesProps {
 /**
  * Renders the three metrics tables and the provenance line.
  *
+ * Each table sits in a horizontally scrollable, keyboard-reachable
+ * `role="region"` wrapper (the MapLeveragePanel pattern) so a narrow
+ * viewport scrolls the table rather than overflowing the page.
+ *
  * @param props.summary - The narrowed summary.
  * @param props.artifactModelVersion - The artifact's model version.
- * @returns Three `<table>`s with `data-metrics-table` hooks, then the
- *   provenance block: when `summary.map_model_form` is present, one
+ * @returns Three `<table>`s with `data-metrics-table` hooks inside
+ *   scrollable regions, then the provenance block: when
+ *   `summary.map_model_form` is present, one
  *   paragraph describing the model-form design (D5, replacing both the
  *   dataset/model provenance line and the mismatch note); otherwise the
  *   v1 provenance paragraph and, when the model versions differ (and
@@ -69,10 +74,16 @@ export function MetricsTables({
 
   return (
     <div className="flex flex-col gap-6">
-      <table
-        data-metrics-table="per-map"
-        className="border-collapse text-sm"
+      <div
+        role="region"
+        aria-label="Per-map evaluation table"
+        tabIndex={0}
+        className="min-w-0 overflow-x-auto"
       >
+        <table
+          data-metrics-table="per-map"
+          className="w-full min-w-[34rem] border-collapse text-sm"
+        >
         <caption className="text-left text-xs text-muted">
           Per-map, four-way outcome — {summary.per_map.n_eval} held-out maps.
         </caption>
@@ -114,12 +125,19 @@ export function MetricsTables({
             </td>
           </tr>
         </tbody>
-      </table>
+        </table>
+      </div>
 
-      <table
-        data-metrics-table="series"
-        className="border-collapse text-sm"
+      <div
+        role="region"
+        aria-label="Series evaluation table"
+        tabIndex={0}
+        className="min-w-0 overflow-x-auto"
       >
+        <table
+          data-metrics-table="series"
+          className="w-full min-w-[34rem] border-collapse text-sm"
+        >
         <caption className="text-left text-xs text-muted">
           Series (Bo3) — {summary.series.n_eval} held-out series,{" "}
           {summary.series.n_samples} sampled vetos per series, seed{" "}
@@ -165,9 +183,19 @@ export function MetricsTables({
             </td>
           </tr>
         </tbody>
-      </table>
+        </table>
+      </div>
 
-      <table data-metrics-table="veto" className="border-collapse text-sm">
+      <div
+        role="region"
+        aria-label="Veto evaluation table"
+        tabIndex={0}
+        className="min-w-0 overflow-x-auto"
+      >
+        <table
+          data-metrics-table="veto"
+          className="w-full min-w-[34rem] border-collapse text-sm"
+        >
         <caption className="text-left text-xs text-muted">
           Veto steps — ban {summary.veto.ban.n_steps} steps, pick{" "}
           {summary.veto.pick.n_steps} steps.
@@ -229,7 +257,8 @@ export function MetricsTables({
             <td>{fmtAccuracy(summary.veto.pick.baseline.top3_accuracy)}</td>
           </tr>
         </tbody>
-      </table>
+        </table>
+      </div>
 
       {summary.map_model_form !== undefined ? (
         <p className="text-sm text-muted">
