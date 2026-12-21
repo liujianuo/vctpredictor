@@ -205,3 +205,43 @@ describe("TeamMark — pre-hydration failure (default happy-dom naturalWidth 0)"
     ).toBe("A");
   });
 });
+
+describe("TeamMark — failed logo resets on logo change (P41b)", () => {
+  beforeEach(() => {
+    Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+      configurable: true,
+      get: () => 64,
+    });
+  });
+
+  it("shows the monogram after an error, then the new logo, then the monogram again", () => {
+    const { container, rerender } = render(
+      <TeamMark team={makeTeam({ logo: "/logos/101.png" })} />,
+    );
+    const firstImg = container.querySelector("img");
+    expect(firstImg).not.toBeNull();
+    if (firstImg === null) {
+      throw new Error("expected logo img");
+    }
+    fireEvent.error(firstImg);
+    expect(container.querySelector("img")).toBeNull();
+    expect(
+      container.querySelector("[data-team-monogram]")?.textContent,
+    ).toBe("A");
+
+    rerender(<TeamMark team={makeTeam({ logo: "/logos/202.png" })} />);
+    const secondImg = container.querySelector("img");
+    expect(secondImg).not.toBeNull();
+    expect(secondImg?.getAttribute("src")).toBe("/logos/202.png");
+    expect(container.querySelector("[data-team-monogram]")).toBeNull();
+
+    if (secondImg === null) {
+      throw new Error("expected new logo img");
+    }
+    fireEvent.error(secondImg);
+    expect(container.querySelector("img")).toBeNull();
+    expect(
+      container.querySelector("[data-team-monogram]")?.textContent,
+    ).toBe("A");
+  });
+});

@@ -173,7 +173,7 @@ export function ResultDetailView({
           label="Result"
           headings={headings}
         />
-        <p className="text-lg">
+        <p className="flex flex-wrap items-baseline gap-x-3 text-lg">
           <TeamMark team={result.team_a} />{" "}
           <span className="font-medium">
             {formatSeriesScore(actual.series_score)}

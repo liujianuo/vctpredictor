@@ -14,7 +14,9 @@
  * `<img>` is rendered on the server and on the first client render (no
  * hydration mismatch); the effect catches an error that fired before
  * hydration attached React's `onError`, when `img.complete` is true and
- * `naturalWidth` is 0.
+ * `naturalWidth` is 0. The failed state records the failed `logo` path
+ * (`failedLogo`), not a boolean, so a different logo resets the fallback
+ * automatically without an extra effect (P41b polish).
  */
 
 import { useEffect, useRef, useState, type JSX } from "react";
@@ -69,7 +71,8 @@ function monogramInitial(team: Team): string {
  *   inline `--vct-team-light/-dark` properties, containing the
  *   `aria-hidden` swatch, either the decorative (`alt=""`) logo image or
  *   the `aria-hidden` monogram box, and the visible `data-team-name`
- *   name span. Team colour is never applied to text.
+ *   name span. Team colour is never applied to text. A failed logo falls
+ *   back to the monogram until the `team.logo` value changes.
  * @throws Nothing.
  */
 export function TeamMark({
@@ -77,15 +80,15 @@ export function TeamMark({
   label,
   className,
 }: TeamMarkProps): JSX.Element {
-  const [failed, setFailed] = useState(false);
+  const [failedLogo, setFailedLogo] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const visibleLabel = label ?? team.name;
-  const showImage = team.logo !== null && !failed;
+  const showImage = team.logo !== null && failedLogo !== team.logo;
 
   useEffect(() => {
     const img = imgRef.current;
     if (img !== null && img.complete && img.naturalWidth === 0) {
-      setFailed(true);
+      setFailedLogo(team.logo);
     }
   }, [team.logo]);
 
@@ -111,7 +114,7 @@ export function TeamMark({
           loading="lazy"
           decoding="async"
           data-team-logo
-          onError={() => setFailed(true)}
+          onError={() => setFailedLogo(team.logo)}
           className="h-[1em] w-[1em] self-center rounded-[2px] bg-[var(--vct-logo-plate)] p-px object-contain"
         />
       ) : (

@@ -12,12 +12,16 @@
  * reads its own `series_probabilities` into the same component — same
  * component, different source field.
  *
- * ## Layout (plan item 5's orientation call — recorded)
+ * ## Layout (plan item 5's orientation call — recorded; P41b polish)
  *
- * Vertical bars (height ∝ probability, linear [0, 1] axis) labelled
- * underneath: the conventional distribution-histogram shape, and the shape
- * that leaves room for `BandExtent` overlays drawn as vertical soft
- * regions above/around each bar top.
+ * Vertical bars labelled underneath: the conventional
+ * distribution-histogram shape, and the shape that leaves room for
+ * `BandExtent` overlays drawn as vertical soft regions above/around each bar
+ * top. The axis stays linear from zero but is max-normalised: the largest
+ * value among the probabilities and band highs (clamped to at most 1, with
+ * a fallback of 1 when non-finite or non-positive) reaches the full bar
+ * height, so bar-height ratios equal probability ratios. Every bar prints
+ * its percentage (`pct(p)`) above its bar/band top.
  *
  * ## Band extent overlay
  *
@@ -51,7 +55,9 @@
  * The root is an `<svg viewBox>` with `width: 100%`/`height: auto` and no
  * DOM measurement (server-renderable, decision C). The viewBox width is
  * computed from the bar count so bars keep a fixed slot pitch; heights use
- * the fixed linear [0, 1] probability axis.
+ * the max-normalised linear probability axis. The rendered size is capped
+ * with `maxWidth: viewBoxWidth × SCORELINE_MAX_RENDER_SCALE` pixels so a
+ * four-bar Bo3 chart renders at most 288×148px.
  */
 
 import type { JSX } from "react";
@@ -62,26 +68,58 @@ import {
   SCORELINE_BAR_WIDTH,
   SCORELINE_BASELINE_Y,
   SCORELINE_LABEL_Y,
+  SCORELINE_MAX_BAR_HEIGHT,
+  SCORELINE_MAX_RENDER_SCALE,
   SCORELINE_SLOT_WIDTH,
   SCORELINE_VIEWBOX_HEIGHT,
+  pct,
   roundSvg,
 } from "./svgSupport";
 
-/** Distance (viewBox units) between the baseline and the y=1.0 top. */
-const MAX_BAR_HEIGHT = 70;
-
 /**
- * Maps a probability to its bar-top y position on the linear [0, 1] axis.
+ * Computes the max-normalised axis maximum from the probabilities and
+ * optional band highs.
  *
- * @param probability - The bar's probability in [0, 1].
- * @returns The y (viewBox units) of the bar top: baseline at probability
- *   0, top of the axis (baseline − MAX_BAR_HEIGHT) at probability 1;
- *   inputs outside [0, 1] are clamped into that range defensively.
+ * @param probabilities - The bar probabilities.
+ * @param bandHigh - Optional band-high endpoints (included so the highest
+ *   band top also reaches full height).
+ * @returns The maximum value clamped to at most 1, or 1 when that maximum
+ *   is not finite or is ≤ 0 (no NaN or Infinity reaches the geometry).
  * @throws Nothing.
  */
-function yOfProbability(probability: number): number {
-  const clamped = Math.min(Math.max(probability, 0), 1);
-  return SCORELINE_BASELINE_Y - clamped * MAX_BAR_HEIGHT;
+function axisMaximum(
+  probabilities: number[],
+  bandHigh: number[] | undefined,
+): number {
+  const values = bandHigh === undefined ? probabilities : [
+    ...probabilities,
+    ...bandHigh,
+  ];
+  const max = values.reduce((acc, value) => Math.max(acc, value), -Infinity);
+  if (!Number.isFinite(max) || max <= 0) {
+    return 1;
+  }
+  return Math.min(max, 1);
+}
+
+/**
+ * Maps a probability to its bar-top y position on the max-normalised linear
+ * axis from zero.
+ *
+ * @param probability - The bar's probability.
+ * @param axisMax - The axis maximum (always finite and > 0, from
+ *   `axisMaximum`).
+ * @returns The y (viewBox units) of the bar top: baseline at probability 0,
+ *   top of the axis (baseline − SCORELINE_MAX_BAR_HEIGHT) at probability
+ *   `axisMax`; inputs outside [0, axisMax] are clamped defensively.
+ * @throws Nothing.
+ */
+function yOfProbability(probability: number, axisMax: number): number {
+  const clamped = Math.min(Math.max(probability, 0), axisMax);
+  return (
+    SCORELINE_BASELINE_Y -
+    (clamped / axisMax) * SCORELINE_MAX_BAR_HEIGHT
+  );
 }
 
 /**
@@ -110,9 +148,10 @@ function yOfProbability(probability: number): number {
  * @param props.highlightIndex - Optional index of the actual outcome to
  *   mark; null/undefined marks nothing. Must be an integer in `0..n-1`.
  * @returns An `<svg>` element with one bar (and optional band region) per
- *   index plus the tick labels; band regions carry "spread …" <title>
- *   fallbacks. The highlighted bar carries `data-actual-score="true"`, a
- *   text-coloured outline stroke and a bolder tick label.
+ *   index plus a printed percentage value label (`data-scoreline-value`)
+ *   and the tick labels; band regions carry "spread …" <title> fallbacks.
+ *   The highlighted bar carries `data-actual-score="true"`, a
+ *   text-coloured outline stroke and bolder labels.
  * @throws Error — when `probabilities` is empty, when `labels.length` does
  *   not match `probabilities.length`, when `highlightIndex` is not an
  *   integer in `0..n-1`, or when exactly one of `bandLow`/`bandHigh` is
@@ -160,6 +199,7 @@ export function ScorelineDistributionBar({
     );
   }
 
+  const axisMax = axisMaximum(probabilities, bandHigh);
   const viewBoxWidth = n * SCORELINE_SLOT_WIDTH;
   const indexes = probabilities.map((_, i) => i);
 
@@ -167,14 +207,23 @@ export function ScorelineDistributionBar({
     <svg
       viewBox={`0 0 ${viewBoxWidth} ${SCORELINE_VIEWBOX_HEIGHT}`}
       preserveAspectRatio="xMidYMid meet"
-      style={{ display: "block", width: "100%", height: "auto" }}
+      style={{
+        display: "block",
+        width: "100%",
+        height: "auto",
+        maxWidth: `${viewBoxWidth * SCORELINE_MAX_RENDER_SCALE}px`,
+      }}
     >
       {indexes.map((i) => {
         const probability = probabilities[i];
         const centreX = (i + 0.5) * SCORELINE_SLOT_WIDTH;
         const barX = centreX - SCORELINE_BAR_WIDTH / 2;
-        const barTop = yOfProbability(probability);
+        const barTop = yOfProbability(probability, axisMax);
         const barHeight = roundSvg(SCORELINE_BASELINE_Y - barTop);
+        const bandTop = hasBands
+          ? yOfProbability(bandHigh![i], axisMax)
+          : barTop;
+        const valueLabelY = roundSvg(Math.min(barTop, bandTop) - 3);
         const label = labels[i];
         const isHighlight = i === highlightIndex;
         return (
@@ -183,8 +232,8 @@ export function ScorelineDistributionBar({
               <BandExtent
                 x={barX}
                 width={SCORELINE_BAR_WIDTH}
-                yTop={roundSvg(yOfProbability(bandHigh![i]))}
-                yBottom={roundSvg(yOfProbability(bandLow![i]))}
+                yTop={roundSvg(bandTop)}
+                yBottom={roundSvg(yOfProbability(bandLow![i], axisMax))}
                 bandLow={bandLow![i]}
                 bandHigh={bandHigh![i]}
               />
@@ -205,6 +254,17 @@ export function ScorelineDistributionBar({
                   : {}),
               }}
             />
+            <text
+              data-scoreline-value
+              x={roundSvg(centreX)}
+              y={valueLabelY}
+              textAnchor="middle"
+              style={{ fill: "var(--vct-color-text)" }}
+              fontSize={CHART_FONT_SIZE}
+              fontWeight={isHighlight ? 600 : undefined}
+            >
+              {pct(probability)}
+            </text>
             <text
               x={roundSvg(centreX)}
               y={SCORELINE_LABEL_Y}

@@ -142,14 +142,29 @@ export const SCORELINE_SLOT_WIDTH = 36;
 /** Width of each scoreline bar, user units. */
 export const SCORELINE_BAR_WIDTH = 22;
 
+/**
+ * Vertical space above the tallest scoreline bar reserved for the printed
+ * value labels, user units (baseline − max bar height = 60 − 48 = 12).
+ */
+export const SCORELINE_VALUE_LABEL_SPACE = 12;
+
+/** Maximum height of a scoreline bar at the top of the axis, user units. */
+export const SCORELINE_MAX_BAR_HEIGHT = 48;
+
 /** Y of the probability=0 baseline (bar bottoms), user units. */
-export const SCORELINE_BASELINE_Y = 78;
+export const SCORELINE_BASELINE_Y = 60;
 
 /** Y of the scoreline tick-label text baseline, user units. */
-export const SCORELINE_LABEL_Y = 88;
+export const SCORELINE_LABEL_Y = 70;
 
 /** Scoreline bar chart viewBox height, user units. */
-export const SCORELINE_VIEWBOX_HEIGHT = 92;
+export const SCORELINE_VIEWBOX_HEIGHT = 74;
+
+/**
+ * Maximum rendered pixels per viewBox unit for the scoreline chart (caps
+ * the chart's on-screen size while remaining scalable on narrow screens).
+ */
+export const SCORELINE_MAX_RENDER_SCALE = 2;
 
 /** Stroke width of the whisker/band overlay glyphs, user units. */
 export const OVERLAY_STROKE_WIDTH = 1.5;

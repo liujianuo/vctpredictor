@@ -378,3 +378,21 @@ describe("ResultDetailView — team colour scope and veto swatches (P40)", () =>
     expect(container.querySelectorAll("ol [data-side-swatch]")).toHaveLength(0);
   });
 });
+
+describe("ResultDetailView — result score line spacing (P41b)", () => {
+  it("uses a wrapping flex score line with gap-x-3", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9201} headings />,
+    );
+    const scoreLine = Array.from(
+      container.querySelectorAll('section[aria-labelledby="result-score"] p'),
+    ).find((p) => p.querySelectorAll(".vct-team-mark").length === 2);
+    expect(scoreLine).not.toBeUndefined();
+    const classes = (scoreLine?.getAttribute("class") ?? "").split(/\s+/);
+    expect(classes).toContain("flex");
+    expect(classes).toContain("flex-wrap");
+    expect(classes).toContain("items-baseline");
+    expect(classes).toContain("gap-x-3");
+    expect(classes).toContain("text-lg");
+  });
+});
