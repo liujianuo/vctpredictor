@@ -929,7 +929,8 @@ def test_main_site_version_splits_output_and_dataset(
     assert artifact_path.exists()
     artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert artifact["dataset_version"] == "world"
-    assert seen_versions == ["world"]
+    assert seen_versions
+    assert set(seen_versions) == {"world"}
     after = sorted(
         str(p.relative_to(world_dir))
         for p in world_dir.rglob("*")

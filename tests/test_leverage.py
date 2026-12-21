@@ -207,10 +207,12 @@ def _assemble_artifact(core, best_of, best_of_int, map_leverage):
             "status": "upcoming",
             "map_leverage": map_leverage,
             "narrative": "",
+            "data_backing": None,
+            "veto_impact": "high",
         }
     )
     return {
-        "contract_version": 6,
+        "contract_version": 7,
         "generated_at": "2026-08-28T12:00:00",
         "model_version": "abc1234",
         "dataset_version": "v1",
@@ -240,6 +242,13 @@ def _assemble_artifact(core, best_of, best_of_int, map_leverage):
             "window_end": "2026-09-04T12:00:00",
             "mode": "window",
             "match_ids": ["1"],
+        },
+        "display_levels": {
+            "data_backing": {"limited_below_maps": 20},
+            "veto_impact": {
+                "moderate_from": 0.02,
+                "high_from": 0.03,
+            },
         },
     }
 
