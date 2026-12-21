@@ -43,12 +43,14 @@
 #            metric-only rejection), re-stamps, then runs the refresh
 #            tail; otherwise it runs the refresh tail only
 #            (retrained=no). With --all-region (P37) daily runs the
-#            shadow all-region chain instead: 15 steps ending at
-#            model_provenance with no refresh tail (8 steps when up to
-#            date, 14 on a rejection). With --all-region
+#            shadow all-region chain instead: 16 steps ending at
+#            model_provenance (after the optional
+#            train_bootstrap_replicates --only-if-present step) with no
+#            refresh tail (8 steps when up to date, 14 on a rejection).
+#            With --all-region
 #            --site-version S (P38) it appends the four-step live tail
 #            (site fixtures, team branding, world export to the site
-#            dir, forecast log), totalling 19/12/18 steps on
+#            dir, forecast log), totalling 20/12/18 steps on
 #            retrain/up-to-date/rejected.
 #   report   the reproducible-results chain (M42), run after `retrain`:
 #            refits the two comparison-only trainers, then runs every
@@ -98,9 +100,9 @@ Sequence the existing python -m drivers.* CLIs end to end.
   --all-region     daily or refresh: run the world chain (discover,
                    scoped scrape/reparse, materialize, identities,
                    labels, drift check). daily without --site-version is
-                   the P37 shadow chain (15 steps, no refresh tail;
+                   the P37 shadow chain (16 steps, no refresh tail;
                    8/14 when up to date/rejected). daily with
-                   --site-version S appends the live tail (19/12/18
+                   --site-version S appends the live tail (20/12/18
                    steps). refresh requires --site-version S (11 steps)
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
@@ -661,10 +663,10 @@ run_daily_all_region() {
   )
   local retrained="no"
   local index=0
-  local total=15
+  local total=16
   local step
   if [[ -n "$SITE_VERSION" ]]; then
-    total=19
+    total=20
   fi
 
   for step in "${head[@]}"; do
@@ -807,6 +809,13 @@ run_daily_all_region() {
   run_step "$index" "$total" model_provenance \
     --drivers "train_model_form.py,train_conditional_logit_ban.py,train_conditional_logit_pick.py" \
     --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  # M52: opt-in refresh of the model-form bootstrap replicates after a
+  # promoted retrain only (the tracked file's existence is the switch;
+  # --only-if-present is a no-op otherwise). Optional: a failure logs a
+  # WARNING and the stale-fingerprint rule turns intervals off.
+  index=$((index + 1))
+  run_optional_step "$index" "$total" train_bootstrap_replicates \
+    --only-if-present --version "$VERSION" --output-dir "$OUTPUT_DIR"
   if [[ -n "$SITE_VERSION" ]]; then
     run_live_tail "$index" "$total"
     index=$((index + LIVE_TAIL_STEPS))

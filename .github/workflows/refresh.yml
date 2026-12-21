@@ -42,7 +42,7 @@
 #                                 data/v1/tbd_fixtures.json,
 #                                 data/v1/team_branding.json),
 #                                 web/public/logos/<id>.png,
-#                                 tracked_events.json and the eight
+#                                 tracked_events.json and the nine
 #                                 world model files may change; v1
 #                                 model files may no longer change.
 #               3. delta          drivers/check_artifact_delta.py
@@ -62,6 +62,7 @@
 # web/public/logos/*.png when present), tracked_events.json and the
 # world model files (data/world/{ordinal_logit_model.json,
 # temperature_scaling_model.json,model_form.json,
+# model_form_bootstrap_replicates.json,
 # conditional_logit_ban_model.json,conditional_logit_pick_model.json,
 # model_provenance.json,training_set.json,promotion_rejected.json}).
 # The registry file is written only by the bot so a rebase cannot
@@ -372,6 +373,7 @@ jobs:
             -e "data/${DATASET_VERSION}/ordinal_logit_model.json"
             -e "data/${DATASET_VERSION}/temperature_scaling_model.json"
             -e "data/${DATASET_VERSION}/model_form.json"
+            -e "data/${DATASET_VERSION}/model_form_bootstrap_replicates.json"
             -e "data/${DATASET_VERSION}/conditional_logit_ban_model.json"
             -e "data/${DATASET_VERSION}/conditional_logit_pick_model.json"
             -e "data/${DATASET_VERSION}/model_provenance.json"
@@ -471,6 +473,7 @@ jobs:
             "data/${DATASET_VERSION}/ordinal_logit_model.json" \
             "data/${DATASET_VERSION}/temperature_scaling_model.json" \
             "data/${DATASET_VERSION}/model_form.json" \
+            "data/${DATASET_VERSION}/model_form_bootstrap_replicates.json" \
             "data/${DATASET_VERSION}/conditional_logit_ban_model.json" \
             "data/${DATASET_VERSION}/conditional_logit_pick_model.json" \
             "data/${DATASET_VERSION}/model_provenance.json" \
