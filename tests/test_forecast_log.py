@@ -809,3 +809,71 @@ def test_build_retrospective_entry_display_fields_match_bare_v4_hash():
     decorated_entry = build_retrospective_entry(decorated, **kwargs)
     assert decorated_entry["content_hash"] == bare_entry["content_hash"]
     assert decorated_entry["fixture"] == bare_entry["fixture"]
+
+
+def _v7_display_fixture(match_id="m1",
+                        scheduled_at="2026-01-02T00:00:00"):
+    """Build a v7 fixture carrying both new display keys and identity.
+
+    Args:
+        match_id: The fixture match id string.
+        scheduled_at: The ISO-8601 scheduled start string.
+
+    Returns:
+        A v6-decorated fixture plus ``data_backing`` and
+        ``veto_impact``.
+
+    Raises:
+        Nothing.
+    """
+    fixture = _display_field_fixture(match_id, scheduled_at)
+    fixture["data_backing"] = {
+        "level": "solid",
+        "team_a": {"matches": 25, "maps": 30, "cold_start": False},
+        "team_b": {"matches": 25, "maps": 35, "cold_start": False},
+        "cold_start": False,
+    }
+    fixture["veto_impact"] = "moderate"
+    return fixture
+
+
+def test_freeze_fixture_strips_v7_display_keys_without_mutating():
+    # A v7 fixture freezes to the same bare fixture; both display keys
+    # are stripped and the input is untouched.
+    bare = _fixture("m1", "2026-01-02T00:00:00")
+    decorated = _v7_display_fixture("m1", "2026-01-02T00:00:00")
+    original = json.loads(json.dumps(decorated))
+    frozen = freeze_fixture(decorated)
+    assert frozen == bare
+    assert "data_backing" not in frozen
+    assert "veto_impact" not in frozen
+    assert decorated == original
+
+
+def test_build_entry_v7_display_fields_match_bare_hash_and_shape():
+    # Live entries built from a v7 fixture hash and store exactly like
+    # the bare fixture.
+    bare = _fixture("m1", "2026-01-02T00:00:00")
+    decorated = _v7_display_fixture("m1", "2026-01-02T00:00:00")
+    artifact = _artifact([bare], "2026-01-01T00:00:00")
+    bare_entry = build_entry(artifact, bare)
+    decorated_entry = build_entry(artifact, decorated)
+    assert decorated_entry["content_hash"] == bare_entry["content_hash"]
+    assert decorated_entry["fixture"] == bare_entry["fixture"]
+
+
+def test_build_retrospective_entry_v7_display_fields_match_bare_hash():
+    # Retrospective entries strip both v7 display keys too.
+    bare = _fixture("m1", "2026-01-02T00:00:00")
+    decorated = _v7_display_fixture("m1", "2026-01-02T00:00:00")
+    kwargs = {
+        "logged_at": "2026-12-18T12:00:00",
+        "model_version": "retro-m",
+        "dataset_version": "v1",
+        "cutoff": "2026-01-01T00:00:00",
+        "provenance": {"train_before": "2026-01-01"},
+    }
+    bare_entry = build_retrospective_entry(bare, **kwargs)
+    decorated_entry = build_retrospective_entry(decorated, **kwargs)
+    assert decorated_entry["content_hash"] == bare_entry["content_hash"]
+    assert decorated_entry["fixture"] == bare_entry["fixture"]

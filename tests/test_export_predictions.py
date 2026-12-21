@@ -43,6 +43,7 @@ from models.greedy_veto_simulator import SimulatedVetoAction
 from presentation import (
     contract,
     forecast_log,
+    levels,
     metrics,
     narrative,
     results_archive,
@@ -543,15 +544,19 @@ _FIXTURE_KEYS = {
     "map_leverage",
     "narrative",
     "status",
+    "data_backing",
+    "veto_impact",
 }
 
 
 def test_build_fixture_exact_sixteen_keys():
-    # Exactly the nineteen schema-required keys; identity fields verbatim
-    # from the spec; the event keys are provisional (event_id None, the
-    # fallback event_key, in_home_window False); status is upcoming;
-    # narrative is the decline headline for an empty listing;
-    # map_leverage [] for an empty listing.
+    # Exactly the twenty-one schema-required keys; identity fields
+    # verbatim from the spec; the event keys are provisional (event_id
+    # None, the fallback event_key, in_home_window False); status is
+    # upcoming; narrative is the decline headline for an empty listing;
+    # map_leverage [] for an empty listing; the v7 display keys carry
+    # provisional values (data_backing None, veto_impact high for the
+    # 0.2 mean_band_width).
     result = _make_result()
     spec = _make_spec("1")
     fixture = ep.build_fixture(result, spec, _team_names())
@@ -569,6 +574,8 @@ def test_build_fixture_exact_sixteen_keys():
     assert fixture["scheduled_at"] == "2026-09-13T10:00:00"
     assert fixture["best_of"] == "Bo3"
     assert fixture["map_leverage"] == []
+    assert fixture["data_backing"] is None
+    assert fixture["veto_impact"] == "high"
 
 
 @pytest.mark.parametrize(
@@ -760,9 +767,11 @@ def test_full_artifact_validates_and_round_trips_json():
         "metrics",
         "events",
         "home",
+        "display_levels",
     }
     assert artifact["contract_version"] == contract.CONTRACT_VERSION
-    assert contract.CONTRACT_VERSION == 6
+    assert contract.CONTRACT_VERSION == 7
+    assert artifact["display_levels"] == levels.display_levels()
     assert artifact["results"] == []
 
 

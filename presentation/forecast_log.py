@@ -29,10 +29,10 @@ key order is alphabetical. The eleven keys are, as a set,
   ``model_version`` + ``dataset_version`` (D4; ``logged_at`` excluded);
 - ``fixture`` — the exported contract ``Fixture`` with team identity
   and display-only event/home fields stripped, D8 (``Team.tag`` /
-  ``Team.logo`` / ``Team.color`` and ``event_id`` / ``event_key`` /
-  ``in_home_window`` are display-only and must not enter frozen
-  forecasts or their hashes), so the frozen forecast needs no
-  recomputation;
+  ``Team.logo`` / ``Team.color``, ``event_id`` / ``event_key`` /
+  ``in_home_window``, and the v7 ``data_backing`` / ``veto_impact``
+  are display-only and must not enter frozen forecasts or their
+  hashes), so the frozen forecast needs no recomputation;
 - ``log_schema`` — the int constant :data:`FORECAST_LOG_SCHEMA` (``1``).
 
 Timestamps are single ISO-8601 strings, not table columns, so they are
@@ -99,10 +99,17 @@ REQUIRED_KEYS = frozenset({
 # The three additional keys a schema-2 retrospective entry carries.
 SCHEMA2_EXTRA_KEYS = frozenset({"forecast_kind", "cutoff", "provenance"})
 
-# Display-only fixture keys stripped before freezing (task 129, v6):
-# event identity and the generated_at-relative home-window flag.
+# Display-only fixture keys stripped before freezing (task 129, v6;
+# task 132, v7): event identity, the generated_at-relative home-window
+# flag, and the display-derived data-backing / veto-impact levels.
 DISPLAY_ONLY_FIXTURE_KEYS = frozenset(
-    {"event_id", "event_key", "in_home_window"}
+    {
+        "event_id",
+        "event_key",
+        "in_home_window",
+        "data_backing",
+        "veto_impact",
+    }
 )
 
 # The exact schema-2 key set (14 keys).
@@ -170,15 +177,16 @@ def content_hash(
 def freeze_fixture(fixture: dict) -> dict:
     """Return a copy of a fixture with display-only fields stripped (D8).
 
-    Team identity (``tag`` / ``logo`` / ``color``) and the
-    display-only event/home fields (:data:`DISPLAY_ONLY_FIXTURE_KEYS`)
-    are display-only and must not enter frozen forecasts or their
-    hashes, otherwise every upcoming fixture would be re-logged
-    whenever a colour, override or generated_at-relative home-window
-    flag changes. Returns a shallow copy of ``fixture`` whose
+    Team identity (``tag`` / ``logo`` / ``color``), the display-only
+    event/home fields and the v7 ``data_backing`` / ``veto_impact``
+    levels (all named in :data:`DISPLAY_ONLY_FIXTURE_KEYS`) are
+    display-only and must not enter frozen forecasts or their hashes,
+    otherwise every upcoming fixture would be re-logged whenever a
+    colour, override, generated_at-relative home-window flag or
+    display level changes. Returns a shallow copy of ``fixture`` whose
     ``team_a`` and ``team_b`` are reduced to ``{"id", "name"}`` and
     which omits the display-only keys; the input is not mutated.
-    Because v4/v5 fixtures had none of those keys, hashes of existing
+    Because v4-v6 fixtures had none of the v7 keys, hashes of existing
     entries are reproduced unchanged.
 
     Args:
@@ -188,8 +196,8 @@ def freeze_fixture(fixture: dict) -> dict:
 
     Returns:
         A new dict: a shallow copy of ``fixture`` with two-key
-        ``{"id", "name"}`` team dicts and the display-only event/home
-        keys removed.
+        ``{"id", "name"}`` team dicts and every display-only key
+        (event/home and the v7 display levels) removed.
 
     Raises:
         KeyError: If ``fixture`` lacks ``team_a``/``team_b`` or either

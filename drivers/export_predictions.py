@@ -383,6 +383,7 @@ from presentation import (
     derived,
     events,
     forecast_log,
+    levels,
     leverage,
     metrics,
     narrative,
@@ -916,7 +917,7 @@ def build_fixture(
     *,
     thresholds: narrative.NarrativeThresholds | None = None,
 ) -> contract.Fixture:
-    """Assemble one fixture's full nineteen-key wire record (D4).
+    """Assemble one fixture's full twenty-one-key wire record (D4).
 
     The single site where a :class:`presentation.contract.Fixture` is
     built: the seven P3-owned keys from
@@ -927,16 +928,20 @@ def build_fixture(
     :func:`presentation.leverage.compute_map_leverage`, the seven
     P5-owned identity keys (``match_id``, ``event``, ``scheduled_at``,
     ``best_of``, ``best_of_int``, ``bo5_unvalidated`` per D5, and
-    ``status: "upcoming"``), and the P20-owned ``narrative`` from
-    :func:`presentation.narrative.build_narrative`.
+    ``status: "upcoming"``), the P20-owned ``narrative`` from
+    :func:`presentation.narrative.build_narrative`, and the two v7
+    display keys (``veto_impact`` derived provisionally from the
+    overall ``mean_band_width`` and ``data_backing: None``).
 
-    The narrative is built **last**, over the assembled sixteen-key
+    The narrative is built **last**, over the assembled twenty-key
     dict, so it is a pure function of the exact numbers the page shows
     (D2). The event-identity keys carry provisional values
     (``event_id: None``, the name-derived fallback ``event_key``, and
     ``in_home_window: False``) so per-record validation stays valid
     before one :func:`presentation.events.apply_event_index` pass
-    fills the final values in :func:`build_artifact`.
+    fills the final values in :func:`build_artifact`; the single
+    :func:`presentation.levels.apply_display_levels` pass fills the
+    final ``data_backing`` there too.
 
     Args:
         result: The top-level
@@ -953,7 +958,7 @@ def build_fixture(
 
     Returns:
         The assembled :class:`presentation.contract.Fixture` dict with
-        exactly the nineteen schema-required keys and a non-empty
+        exactly the twenty-one schema-required keys and a non-empty
         ``narrative``.
 
     Raises:
@@ -963,9 +968,10 @@ def build_fixture(
             (a ``ValueError`` subclass, hence covered by
             :data:`PER_FIXTURE_ERRORS`).
         ValueError: If the top-level result's ``veto_sensitivity`` is
-            ``None`` or a ranked entry's ``outcome_order`` mismatches
-            the hoisted copy — propagated unchanged from
-            :func:`presentation.reshape.reshape_fixture_core`.
+            ``None``, a ranked entry's ``outcome_order`` mismatches the
+            hoisted copy, or the overall ``mean_band_width`` is not a
+            finite non-negative number (propagated from
+            :func:`presentation.levels.veto_impact_level`).
         AttributeError: Propagated unchanged from the reshaping helpers
             for a malformed action record (never caught — D13).
         ConfigError: If ``thresholds`` is ``None`` and the config file
@@ -988,6 +994,10 @@ def build_fixture(
         "status": "upcoming",
         "map_leverage": leverage.compute_map_leverage(result.top_vetos),
     }
+    fixture["veto_impact"] = levels.veto_impact_level(
+        fixture["overall"]["veto_sensitivity"]["mean_band_width"]
+    )
+    fixture["data_backing"] = None
     if thresholds is None:
         thresholds = narrative.load_thresholds()
     fixture["narrative"] = narrative.build_narrative(fixture, thresholds)
@@ -1616,20 +1626,23 @@ def build_artifact(
     results: Sequence[contract.CompletedFixture] | None = None,
     event_catalog: events.EventCatalog | None = None,
     event_stats: dict | None = None,
+    team_history: levels.TeamHistory | None = None,
+    level_stats: dict | None = None,
 ) -> contract.Artifact:
-    """Assemble the top-level eleven-key artifact dict.
+    """Assemble the top-level twelve-key artifact dict.
 
-    Fills exactly the eleven required
+    Fills exactly the twelve required
     :class:`presentation.contract.Artifact` keys
     (``additionalProperties: false`` on the schema means nothing else
     may be present): ``contract_version`` (:data:`contract.CONTRACT_VERSION`),
     the assembled ``fixtures`` and ``results`` (annotated by one
-    :func:`presentation.events.apply_event_index` pass), the shared
+    :func:`presentation.events.apply_event_index` pass and then one
+    :func:`presentation.levels.apply_display_levels` pass), the shared
     ``generated_at``/``model_version``/``dataset_version``, the
     ``knobs`` block, the D12 ``intervals_present`` bool, ``metrics``
     — the P21a summary block (``{}`` when ``metrics`` is ``None``, the
-    soft-missing default) — plus the v6 ``events`` list and ``home``
-    window derived in that pass.
+    soft-missing default) — the v6 ``events`` list and ``home`` window
+    derived in the events pass, and the v7 ``display_levels`` block.
 
     Args:
         fixtures: The assembled per-fixture wire records.
@@ -1653,15 +1666,29 @@ def build_artifact(
         event_stats: An optional dict populated in place with the
             :func:`presentation.events.apply_event_index` stats
             mapping (keyword-only); ``None`` discards them.
+        team_history: The data-backing history lookup
+            (keyword-only); ``None`` ships ``data_backing: null`` on
+            every record.
+        level_stats: An optional dict populated in place with the
+            :func:`presentation.levels.apply_display_levels` stats
+            (keyword-only); ``None`` discards them.
 
     Returns:
         The assembled :class:`presentation.contract.Artifact` dict with
-        exactly the eleven required keys.
+        exactly the twelve required keys.
 
     Raises:
         ValueError: If ``generated_at`` is unparseable or
             timezone-aware (propagated from
-            :func:`presentation.events.apply_event_index`).
+            :func:`presentation.events.apply_event_index`), or if a
+            record's ``mean_band_width`` is malformed (propagated from
+            :func:`presentation.levels.apply_display_levels`).
+        KeyError: If a fixture or forecast lacks the display-level
+            input structure (propagated from
+            :func:`presentation.levels.apply_display_levels`).
+        OSError: Propagated from ``team_history`` lookups only when a
+            caller's history lets it escape (the standard lookup is
+            fail-soft).
     """
     raw_results = [] if results is None else list(results)
     new_fixtures, new_results, event_list, home, stats = (
@@ -1674,6 +1701,14 @@ def build_artifact(
     )
     if event_stats is not None:
         event_stats.update(stats)
+    new_fixtures, new_results, lvl_stats = levels.apply_display_levels(
+        new_fixtures,
+        new_results,
+        generated_at=generated_at,
+        team_history=team_history,
+    )
+    if level_stats is not None:
+        level_stats.update(lvl_stats)
     return {
         "contract_version": contract.CONTRACT_VERSION,
         "generated_at": generated_at,
@@ -1686,6 +1721,7 @@ def build_artifact(
         "metrics": {} if metrics is None else metrics,
         "events": event_list,
         "home": home,
+        "display_levels": levels.display_levels(),
     }
 
 

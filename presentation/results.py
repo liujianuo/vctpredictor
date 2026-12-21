@@ -59,7 +59,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from presentation import contract, derived, events, forecast_log, reshape
+from presentation import (
+    contract,
+    derived,
+    events,
+    forecast_log,
+    levels,
+    reshape,
+)
 from utils import asof, series_paths
 from utils.config import (
     DEFAULT_CONFIG_PATH,
@@ -501,7 +508,11 @@ def build_forecast_block(entry: dict) -> contract.Forecast:
     Copies the prediction fields from the entry's frozen ``fixture``
     plus that entry's provenance (derived through
     :func:`presentation.forecast_log.forecast_provenance`), never
-    embedding the frozen fixture itself.
+    embedding the frozen fixture itself. Emits the v7 provisional keys:
+    ``veto_impact`` derived from ``overall``'s ``mean_band_width`` and
+    ``data_backing: None``; the artifact's single
+    :func:`presentation.levels.apply_display_levels` pass fills the
+    final data backing at ``cutoff``.
 
     Args:
         entry: One parsed forecast-log entry dict.
@@ -511,7 +522,10 @@ def build_forecast_block(entry: dict) -> contract.Forecast:
 
     Raises:
         ValueError: If the entry's ``log_schema`` is not understood by
-            :func:`presentation.forecast_log.forecast_provenance`.
+            :func:`presentation.forecast_log.forecast_provenance`, or
+            if the frozen fixture's ``mean_band_width`` is not a finite
+            non-negative number (propagated from
+            :func:`presentation.levels.veto_impact_level`).
         KeyError: If the entry or its frozen fixture lacks a required
             field.
     """
@@ -529,6 +543,10 @@ def build_forecast_block(entry: dict) -> contract.Forecast:
         "coverage_mass": fixture["coverage_mass"],
         "map_leverage": fixture["map_leverage"],
         "narrative": fixture["narrative"],
+        "data_backing": None,
+        "veto_impact": levels.veto_impact_level(
+            fixture["overall"]["veto_sensitivity"]["mean_band_width"]
+        ),
     }
 
 
