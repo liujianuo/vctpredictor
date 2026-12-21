@@ -65,6 +65,21 @@ describe("getArtifact — bundled source (default path)", () => {
     ]);
     expect(teamNames).toContain("Team Alpha");
     expect(teamNames).toContain("Team Bravo");
+    // P39b: every placeholder team carries lowercase hex theme colours.
+    const hexPair = /^#[0-9a-f]{6}$/;
+    for (const fixture of artifact.fixtures) {
+      for (const team of [fixture.team_a, fixture.team_b]) {
+        expect(team.color).not.toBeNull();
+        expect(team.color?.light).toMatch(hexPair);
+        expect(team.color?.dark).toMatch(hexPair);
+      }
+    }
+    for (const record of artifact.results) {
+      for (const team of [record.team_a, record.team_b]) {
+        expect(team.color?.light).toMatch(hexPair);
+        expect(team.color?.dark).toMatch(hexPair);
+      }
+    }
     for (const fixture of artifact.fixtures) {
       expect(fixture.outcome_order).toHaveLength(fixture.best_of_int + 1);
       expect(fixture.overall.series_probabilities).toHaveLength(

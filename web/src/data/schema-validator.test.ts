@@ -70,3 +70,63 @@ describe("canonical wire schema (presentation/contract.schema.json)", () => {
     expect(validate(null)).toBe(false);
   });
 });
+
+
+interface MutableTeam {
+  [key: string]: unknown;
+  color?: unknown;
+  logo?: unknown;
+}
+
+interface MutableRecord {
+  team_a: MutableTeam;
+  team_b: MutableTeam;
+}
+
+interface MutableArtifact {
+  fixtures: MutableRecord[];
+  results: MutableRecord[];
+}
+
+function clonePlaceholderArtifact(): MutableArtifact {
+  // Parse a fresh mutable copy of the committed placeholder for the
+  // negative schema cases below.
+  return JSON.parse(
+    readFileSync(ARTIFACT_PATH, "utf8"),
+  ) as MutableArtifact;
+}
+
+describe("Team identity schema rules (contract v5)", () => {
+  // A Team missing the required-nullable color key is rejected.
+  it("rejects a team missing color", () => {
+    const validate = compileCanonicalSchema();
+    const artifact = clonePlaceholderArtifact();
+    delete artifact.fixtures[0].team_a.color;
+    expect(validate(artifact)).toBe(false);
+  });
+
+  // TeamColor hexes must be lowercase #rrggbb.
+  it("rejects an uppercase TeamColor hex", () => {
+    const validate = compileCanonicalSchema();
+    const artifact = clonePlaceholderArtifact();
+    artifact.fixtures[0].team_a.color = {
+      light: "#CE0037",
+      dark: "#e7003e",
+    };
+    expect(validate(artifact)).toBe(false);
+  });
+
+  // logo must be a /logos/<digits>.png site path.
+  it("rejects a logo outside /logos/", () => {
+    const validate = compileCanonicalSchema();
+    for (const badLogo of [
+      "https://example.com/logos/1.png",
+      "logos/1.png",
+      "/logos/../x.png",
+    ]) {
+      const artifact = clonePlaceholderArtifact();
+      artifact.fixtures[0].team_a.logo = badLogo;
+      expect(validate(artifact)).toBe(false);
+    }
+  });
+});

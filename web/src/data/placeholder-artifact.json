@@ -1,5 +1,5 @@
 {
-  "contract_version": 4,
+  "contract_version": 5,
   "dataset_version": "v1",
   "fixtures": [
     {
@@ -278,12 +278,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#e7003e",
+          "light": "#ce0037"
+        },
         "id": "101",
-        "name": "Team Alpha"
+        "logo": null,
+        "name": "Team Alpha",
+        "tag": "T101"
       },
       "team_b": {
+        "color": {
+          "dark": "#2368ff",
+          "light": "#1e64ff"
+        },
         "id": "102",
-        "name": "Team Bravo"
+        "logo": null,
+        "name": "Team Bravo",
+        "tag": "T102"
       },
       "top_vetos": [
         {
@@ -816,12 +828,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#e1ab11",
+          "light": "#ae840d"
+        },
         "id": "103",
-        "name": "Team Charlie"
+        "logo": null,
+        "name": "Team Charlie",
+        "tag": "T103"
       },
       "team_b": {
+        "color": {
+          "dark": "#e80039",
+          "light": "#d70035"
+        },
         "id": "104",
-        "name": "Team Delta"
+        "logo": null,
+        "name": "Team Delta",
+        "tag": null
       },
       "top_vetos": [
         {
@@ -1290,12 +1314,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#e8012e",
+          "light": "#e2012d"
+        },
         "id": "105",
-        "name": "Team Echo"
+        "logo": null,
+        "name": "Team Echo",
+        "tag": "T105"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "106",
-        "name": "Team Foxtrot"
+        "logo": null,
+        "name": "Team Foxtrot",
+        "tag": "T106"
       },
       "top_vetos": [
         {
@@ -1800,12 +1836,24 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": {
+          "dark": "#7a7a7a",
+          "light": "#7a7a7a"
+        },
         "id": "107",
-        "name": "Team Golf"
+        "logo": null,
+        "name": "Team Golf",
+        "tag": "T107"
       },
       "team_b": {
+        "color": {
+          "dark": "#d4d4d4",
+          "light": "#2e2e2e"
+        },
         "id": "108",
-        "name": "Team Hotel"
+        "logo": null,
+        "name": "Team Hotel",
+        "tag": null
       },
       "top_vetos": [
         {
@@ -2802,12 +2850,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e7003e",
+          "light": "#ce0037"
+        },
         "id": "101",
-        "name": "Team Alpha"
+        "logo": null,
+        "name": "Team Alpha",
+        "tag": "T101"
       },
       "team_b": {
+        "color": {
+          "dark": "#2368ff",
+          "light": "#1e64ff"
+        },
         "id": "102",
-        "name": "Team Bravo"
+        "logo": null,
+        "name": "Team Bravo",
+        "tag": "T102"
       }
     },
     {
@@ -2876,12 +2936,24 @@
       ],
       "status": "completed",
       "team_a": {
+        "color": {
+          "dark": "#e1ab11",
+          "light": "#ae840d"
+        },
         "id": "103",
-        "name": "Team Charlie"
+        "logo": null,
+        "name": "Team Charlie",
+        "tag": "T103"
       },
       "team_b": {
+        "color": {
+          "dark": "#e80039",
+          "light": "#d70035"
+        },
         "id": "104",
-        "name": "Team Delta"
+        "logo": null,
+        "name": "Team Delta",
+        "tag": null
       }
     }
   ]

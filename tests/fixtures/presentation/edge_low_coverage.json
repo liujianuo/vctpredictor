@@ -1,5 +1,5 @@
 {
-  "contract_version": 4,
+  "contract_version": 5,
   "dataset_version": "v1",
   "fixtures": [
     {
@@ -217,12 +217,18 @@
       ],
       "status": "upcoming",
       "team_a": {
+        "color": null,
         "id": "A",
-        "name": "Team A"
+        "logo": null,
+        "name": "Team A",
+        "tag": null
       },
       "team_b": {
+        "color": null,
         "id": "B",
-        "name": "Team B"
+        "logo": null,
+        "name": "Team B",
+        "tag": null
       },
       "top_vetos": [
         {

@@ -62,7 +62,7 @@ import pandas as pd
 from drivers import export_predictions as ep
 from drivers import predict
 from models.greedy_veto_simulator import SimulatedVetoAction
-from presentation import forecast_log, metrics, results
+from presentation import branding, forecast_log, metrics, results
 from tests._presentation_fixture_builders import (
     _make_per_map,
     _make_ranked_entry,
@@ -124,6 +124,72 @@ _DEV_TEAM_NAMES = {
     "106": "Team Foxtrot",
     "107": "Team Golf",
     "108": "Team Hotel",
+}
+
+# The synthetic in-code branding data for the dev artifact's eight
+# teams (P39b/D12). Applied with logo_root=None (so every logo stays
+# null and no fake files live under web/public). The four fixture pairs
+# are chosen so the committed dev artifact exercises every identity
+# case: 101/102 two brand colours with no clash; 103/104 resolved by
+# rule 2 (104's secondary); 105/106 rule 4 (106 neutral); 107/108 two
+# colourless teams (base + alt). Teams 104 and 108 have null tags.
+_DEV_BRANDING_TEAMS = {
+    "101": {
+        "status": "ok",
+        "tag": "T101",
+        "logo_path": "logos/101.png",
+        "primary": "#ce0037",
+        "secondary": None,
+    },
+    "102": {
+        "status": "ok",
+        "tag": "T102",
+        "logo_path": "logos/102.png",
+        "primary": "#1e64ff",
+        "secondary": None,
+    },
+    "103": {
+        "status": "ok",
+        "tag": "T103",
+        "logo_path": "logos/103.png",
+        "primary": "#e1ab11",
+        "secondary": None,
+    },
+    "104": {
+        "status": "ok",
+        "tag": None,
+        "logo_path": "logos/104.png",
+        "primary": "#eaba00",
+        "secondary": "#d70035",
+    },
+    "105": {
+        "status": "ok",
+        "tag": "T105",
+        "logo_path": "logos/105.png",
+        "primary": "#e2012d",
+        "secondary": None,
+    },
+    "106": {
+        "status": "ok",
+        "tag": "T106",
+        "logo_path": "logos/106.png",
+        "primary": "#ef1a3a",
+        "secondary": None,
+    },
+    "107": {
+        "status": "ok",
+        "tag": "T107",
+        "logo_path": "logos/107.png",
+        "primary": None,
+        "secondary": None,
+    },
+    "108": {
+        "status": "ok",
+        "tag": None,
+        "logo_path": "logos/108.png",
+        "primary": None,
+        "secondary": None,
+    },
 }
 
 # The 15-name map pool the veto-sequence builder bans from. Pool order
@@ -204,7 +270,7 @@ def _make_veto_sequence(pick_a, pick_b, decider, *, team_a_id="A",
 
 def _export_artifact(
     entries, team_names, *, generated_at, output_name, metrics=None,
-    results=None
+    results=None, branding_doc=None
 ):
     """Run the real P5 assembly chain for one artifact and write it.
 
@@ -237,6 +303,11 @@ def _export_artifact(
         results: The completed-match records to embed, or ``None`` for
             the empty ``[]`` default (every artifact except the dev
             one).
+        branding_doc: Optional synthetic team-branding teams mapping.
+            When given, the P39b identity pass is applied to both
+            fixtures and results with ``logo_root=None`` (so every
+            logo is null); ``None`` (the edge files) leaves teams
+            unbranded (null tag/logo/color).
 
     Returns:
         The written artifact's path (``FIXTURE_DIR / output_name``).
@@ -268,6 +339,15 @@ def _export_artifact(
             f"{output_name}: {failures} fixture(s) failed the export "
             "loop; fix the canned results"
         )
+    if branding_doc is not None:
+        identities = branding.build_identities(
+            branding_doc, {}, logo_root=None
+        )
+        result_list = list(results) if results is not None else []
+        fixtures, result_list, _stats = branding.apply_identities(
+            fixtures, result_list, identities
+        )
+        results = result_list
     artifact = ep.build_artifact(
         fixtures,
         generated_at=generated_at,
@@ -1211,6 +1291,7 @@ def generate_dev_artifact():
         output_name="dev_artifact.json",
         metrics=dev_metrics_summary(),
         results=_dev_results(entries[0][1]),
+        branding_doc=_DEV_BRANDING_TEAMS,
     )
 
 

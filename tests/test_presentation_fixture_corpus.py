@@ -40,7 +40,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from presentation import contract, metrics
+from presentation import branding, contract, metrics
 from tests.fixtures.presentation import generate_fixtures
 
 # The committed-corpus directory, resolved relative to this file so
@@ -94,6 +94,31 @@ def _load_artifact(name):
     """
     path = _FIXTURE_DIR / name
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _is_neutral_team(team):
+    """Report whether a wire Team carries one of the neutral gray pairs.
+
+    Args:
+        team: One ``Team`` dict from an artifact fixture or result.
+
+    Returns:
+        ``True`` when ``team["color"]`` equals the neutral base pair
+        (``#7a7a7a`` both themes) or the per-theme alternative pair
+        (``#2e2e2e`` light / ``#d4d4d4`` dark), else ``False``.
+
+    Raises:
+        KeyError: If ``team`` lacks ``color`` or the color lacks a
+            theme key.
+    """
+    neutral = {
+        ("#7a7a7a", "#7a7a7a"),
+        ("#2e2e2e", "#d4d4d4"),
+    }
+    color_pair = team["color"]
+    if color_pair is None:
+        return False
+    return (color_pair["light"], color_pair["dark"]) in neutral
 
 
 def _per_map_records(fixture):
@@ -324,9 +349,9 @@ def test_metrics_block_populated_only_in_dev_artifact():
             assert artifact["metrics"] == {}
 
 
-def test_every_artifact_has_contract_version_4():
-    # P35: every committed corpus artifact carries contract_version 4.
-    assert contract.CONTRACT_VERSION == 4
+def test_every_artifact_has_contract_version_5():
+    # P39b: every committed corpus artifact carries contract_version 5.
+    assert contract.CONTRACT_VERSION == 5
     for name in _ARTIFACT_NAMES:
         artifact = _load_artifact(name)
         assert artifact["contract_version"] == contract.CONTRACT_VERSION
@@ -369,3 +394,64 @@ def test_placeholder_artifact_is_byte_identical_to_dev_artifact():
         / "placeholder-artifact.json"
     )
     assert placeholder.read_bytes() == dev.read_bytes()
+
+
+def test_dev_artifact_identity_conditions():
+    # P39b D12: the dev artifact covers two brand colours with no clash,
+    # a rule-2/3 secondary resolution, a rule-4 neutral, a colourless
+    # team, and a null tag; all logos are null (logo_root=None).
+    artifact = _load_artifact("dev_artifact.json")
+    records = artifact["fixtures"] + artifact["results"]
+    teams_by_id = {
+        team["id"]: team
+        for record in records
+        for team in (record["team_a"], record["team_b"])
+    }
+    assert any(
+        not _is_neutral_team(record["team_a"])
+        and not _is_neutral_team(record["team_b"])
+        and branding.palette_delta(
+            record["team_a"]["color"], record["team_b"]["color"]
+        )
+        >= branding.CLASH_DELTA_E
+        for record in records
+    )
+    secondary_light, secondary_dark = branding.theme_pair("#d70035")
+    primary_light, primary_dark = branding.theme_pair("#eaba00")
+    assert teams_by_id["104"]["color"] == {
+        "light": secondary_light,
+        "dark": secondary_dark,
+    }
+    assert teams_by_id["104"]["color"] != {
+        "light": primary_light,
+        "dark": primary_dark,
+    }
+    assert any(
+        _is_neutral_team(record["team_a"])
+        != _is_neutral_team(record["team_b"])
+        for record in records
+    )
+    assert teams_by_id["107"]["color"] is not None
+    assert _is_neutral_team(teams_by_id["107"])
+    assert any(
+        team["tag"] is None for team in teams_by_id.values()
+    )
+    assert all(
+        team["logo"] is None for team in teams_by_id.values()
+    )
+
+
+def test_edge_artifacts_have_unbranded_null_identity():
+    # P39b D12: the six edge files stay unbranded (tag/logo/color null
+    # on every team), preserving the P40 null-path fixtures.
+    edge_names = [
+        name for name in _ARTIFACT_NAMES if name != "dev_artifact.json"
+    ]
+    for name in edge_names:
+        artifact = _load_artifact(name)
+        for record in artifact["fixtures"] + artifact["results"]:
+            for side in ("team_a", "team_b"):
+                team = record[side]
+                assert team["tag"] is None
+                assert team["logo"] is None
+                assert team["color"] is None

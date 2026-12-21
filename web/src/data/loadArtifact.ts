@@ -118,12 +118,33 @@ export interface Knobs {
   top_n: number;
 }
 
-/** One side of a fixture: stable team id plus derived display name. */
+/** Per-theme wire colours for one team (contract v5, P39b). */
+export interface TeamColor {
+  /** Light-theme colour variant: lowercase #rrggbb, >= 3:1 contrast. */
+  light: string;
+  /** Dark-theme colour variant: lowercase #rrggbb, >= 3:1 contrast. */
+  dark: string;
+}
+
+/**
+ * One side of a fixture: stable team id, derived display name, and
+ * non-text presentation identity (contract v5).
+ */
 export interface Team {
   /** Stable team id (string per the wire schema). */
   id: string;
   /** Derived display name. */
   name: string;
+  /** Short team tag (e.g. "SEN"), or null when unknown. */
+  tag: string | null;
+  /** Site path of the self-hosted 64x64 thumbnail under `/logos/`, or null. */
+  logo: string | null;
+  /**
+   * Theme-clamped colour pair. A non-text channel only (swatch/bar/marker),
+   * never text; when null, render the neutral token rather than computing
+   * a colour in the frontend.
+   */
+  color: TeamColor | null;
 }
 
 /** One step of a veto sequence. Nullable only on the decider step. */
@@ -456,7 +477,7 @@ export interface CompletedFixture {
 
 /** Top-level artifact written atomically by the export driver (§5.3). */
 export interface Artifact {
-  /** Wire contract version (4 for this schema). */
+  /** Wire contract version (5 for this schema). */
   contract_version: number;
   /** ISO-8601 export run time (== as_of_date). */
   generated_at: string;
