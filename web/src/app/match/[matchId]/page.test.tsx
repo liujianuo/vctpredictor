@@ -22,7 +22,7 @@ import { FixtureList } from "@/components/fixtures";
 import { INTERVALS_ABSENT_NOTE } from "@/components/match-detail/EpistemicMapUncertainty";
 import { ResultsList } from "@/components/results";
 import type { Artifact } from "@/data/loadArtifact";
-import { matchHref } from "@/routes";
+import { eventHref, matchHref } from "@/routes";
 
 import MatchPage, {
   findFixture,
@@ -194,8 +194,19 @@ describe("MatchPage — default happy path", () => {
         expect(title).toContain(fixture.team_a.name);
         expect(title).toContain(fixture.team_b.name);
 
-        // A back link to the fixture list.
-        expect(container.querySelector('a[href="/"]')).not.toBeNull();
+        // A back link to the fixture's event page, named for the event.
+        const backLink = Array.from(container.querySelectorAll("a")).find(
+          (a) =>
+            normalizeHref(a.getAttribute("href")) ===
+            normalizeHref(eventHref(fixture.event_key)),
+        );
+        expect(backLink?.textContent).toBe(`← ${fixture.event}`);
+        // The fixture page marks the Events tab as the current section.
+        const current = container.querySelectorAll(
+          'nav [aria-current="true"]',
+        );
+        expect(current).toHaveLength(1);
+        expect(current[0].textContent).toBe("Events");
 
         // The page opts into headings: exactly three <h2>.
         expect(container.querySelectorAll("h2")).toHaveLength(3);
@@ -286,15 +297,22 @@ describe("MatchPage — narrative in the server markup (P20)", () => {
 });
 
 describe("MatchPage — result pages (P34)", () => {
-  it("renders 9201 with one h1, the ← All matches link and five h2s", async () => {
+  it("renders 9201 with one h1, its event back link and five h2s", async () => {
     process.env.PRESENTATION_ARTIFACT_PATH =
       "../tests/fixtures/presentation/dev_artifact.json";
     const { container } = render(
       await MatchPage({ params: Promise.resolve({ matchId: "9201" }) }),
     );
     expect(container.querySelectorAll("h1")).toHaveLength(1);
-    const backLink = container.querySelector('a[href="/"]');
-    expect(backLink?.textContent).toContain("← All matches");
+    const backLink = Array.from(container.querySelectorAll("a")).find(
+      (a) =>
+        normalizeHref(a.getAttribute("href")) ===
+        normalizeHref(eventHref("9301")),
+    );
+    expect(backLink?.textContent).toBe("← VCT 2026 EMEA — Stage 3");
+    const current = container.querySelectorAll('nav [aria-current="true"]');
+    expect(current).toHaveLength(1);
+    expect(current[0].textContent).toBe("Events");
     const headings = Array.from(container.querySelectorAll("h2")).map(
       (h) => h.textContent,
     );
@@ -307,7 +325,7 @@ describe("MatchPage — result pages (P34)", () => {
     ]);
   });
 
-  it("renders the Forecast h2 for 9202", async () => {
+  it("renders the Forecast h2 for 9202 with its completed-event back link", async () => {
     process.env.PRESENTATION_ARTIFACT_PATH =
       "../tests/fixtures/presentation/dev_artifact.json";
     const { container } = render(
@@ -317,6 +335,15 @@ describe("MatchPage — result pages (P34)", () => {
       (h) => h.textContent,
     );
     expect(headings).toEqual(["Result", "Forecast"]);
+    const backLink = Array.from(container.querySelectorAll("a")).find(
+      (a) =>
+        normalizeHref(a.getAttribute("href")) ===
+        normalizeHref(eventHref("9300")),
+    );
+    expect(backLink?.textContent).toBe("← VCT 2026 EMEA — Stage 2");
+    const current = container.querySelectorAll('nav [aria-current="true"]');
+    expect(current).toHaveLength(1);
+    expect(current[0].textContent).toBe("Past events");
   });
 
   it("renders data-actual-score in the server markup of 9201", async () => {

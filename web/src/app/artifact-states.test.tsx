@@ -41,11 +41,16 @@ import {
 } from "@/data/loadArtifact";
 import { parseNaiveUtc } from "@/time";
 
+import EventPage, {
+  generateStaticParams as eventStaticParams,
+} from "./events/[eventKey]/page";
+import EventsPage from "./events/page";
 import Home from "./page";
 import MatchPage, {
   generateMetadata,
   generateStaticParams,
 } from "./match/[matchId]/page";
+import PastPage from "./past/page";
 
 /** Milliseconds per day, for shifting the controlled clock. */
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -188,6 +193,30 @@ describe("stale artifact banner", () => {
       expect(
         list.container.querySelector("[data-stale-artifact-banner]"),
       ).not.toBeNull();
+      expect(
+        list.container.querySelector("main")?.firstElementChild?.hasAttribute(
+          "data-stale-artifact-banner",
+        ),
+      ).toBe(true);
+
+      const events = render(await EventsPage());
+      expect(
+        events.container.querySelector("[data-stale-artifact-banner]"),
+      ).not.toBeNull();
+      const past = render(await PastPage());
+      expect(
+        past.container.querySelector("[data-stale-artifact-banner]"),
+      ).not.toBeNull();
+      if (artifact.events.length > 0) {
+        const eventPage = render(
+          await EventPage({
+            params: Promise.resolve({ eventKey: artifact.events[0].key }),
+          }),
+        );
+        expect(
+          eventPage.container.querySelector("[data-stale-artifact-banner]"),
+        ).not.toBeNull();
+      }
 
       for (const fixture of artifact.fixtures) {
         const page = render(
@@ -212,6 +241,24 @@ describe("stale artifact banner", () => {
       expect(
         list.container.querySelector("[data-stale-artifact-banner]"),
       ).toBeNull();
+      const events = render(await EventsPage());
+      expect(
+        events.container.querySelector("[data-stale-artifact-banner]"),
+      ).toBeNull();
+      const past = render(await PastPage());
+      expect(
+        past.container.querySelector("[data-stale-artifact-banner]"),
+      ).toBeNull();
+      if (artifact.events.length > 0) {
+        const eventPage = render(
+          await EventPage({
+            params: Promise.resolve({ eventKey: artifact.events[0].key }),
+          }),
+        );
+        expect(
+          eventPage.container.querySelector("[data-stale-artifact-banner]"),
+        ).toBeNull();
+      }
 
       for (const fixture of artifact.fixtures) {
         const page = render(
@@ -317,6 +364,14 @@ describe("missing or invalid artifact", () => {
     process.env.PRESENTATION_ARTIFACT_PATH = "/nonexistent/predictions.json";
 
     await expect(Home()).rejects.toBeInstanceOf(ArtifactLoadError);
+    await expect(EventsPage()).rejects.toBeInstanceOf(ArtifactLoadError);
+    await expect(PastPage()).rejects.toBeInstanceOf(ArtifactLoadError);
+    await expect(
+      EventPage({ params: Promise.resolve({ eventKey: "9301" }) }),
+    ).rejects.toBeInstanceOf(ArtifactLoadError);
+    await expect(eventStaticParams()).rejects.toBeInstanceOf(
+      ArtifactLoadError,
+    );
     await expect(
       MatchPage({ params: Promise.resolve({ matchId: "9101" }) }),
     ).rejects.toBeInstanceOf(ArtifactLoadError);
@@ -340,6 +395,16 @@ describe("missing or invalid artifact", () => {
       process.env.PRESENTATION_ARTIFACT_PATH = tempPath;
 
       await expect(Home()).rejects.toBeInstanceOf(ArtifactValidationError);
+      await expect(EventsPage()).rejects.toBeInstanceOf(
+        ArtifactValidationError,
+      );
+      await expect(PastPage()).rejects.toBeInstanceOf(ArtifactValidationError);
+      await expect(
+        EventPage({ params: Promise.resolve({ eventKey: "9301" }) }),
+      ).rejects.toBeInstanceOf(ArtifactValidationError);
+      await expect(eventStaticParams()).rejects.toBeInstanceOf(
+        ArtifactValidationError,
+      );
       await expect(
         MatchPage({ params: Promise.resolve({ matchId: "9101" }) }),
       ).rejects.toBeInstanceOf(ArtifactValidationError);

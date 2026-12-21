@@ -8,3 +8,10 @@
  */
 
 export { DateRange, type DateRangeProps } from "./DateRange";
+export { EventMeta, type EventMetaProps } from "./EventMeta";
+export { EventSection, type EventSectionProps } from "./EventSection";
+export {
+  PastEventSection,
+  PAST_EVENT_PREVIEW,
+  type PastEventSectionProps,
+} from "./PastEventSection";

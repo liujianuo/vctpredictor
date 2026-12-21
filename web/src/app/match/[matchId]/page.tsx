@@ -59,10 +59,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { JSX } from "react";
 
-import { ArtifactStateNotices } from "@/components/artifact-state";
 import { FixtureTimestamp } from "@/components/fixtures";
 import { Bo5Caveat, MatchDetailView } from "@/components/match-detail";
 import { ResultDetailView } from "@/components/results";
+import { PageShell } from "@/components/site";
 import { TeamMark } from "@/components/team";
 import { getArtifact } from "@/data/loadArtifact";
 import type {
@@ -70,7 +70,8 @@ import type {
   CompletedFixture,
   Fixture,
 } from "@/data/loadArtifact";
-import { METHODOLOGY_HREF } from "@/routes";
+import { findEvent, navSectionForEvent } from "@/eventIndex";
+import { METHODOLOGY_HREF, eventHref } from "@/routes";
 
 /**
  * When `false`, an id missing from `generateStaticParams` resolves to a
@@ -187,8 +188,8 @@ export interface MatchPageBodyProps {
 }
 
 /**
- * The synchronous body of the match detail page: back link, `<h1>`, the
- * metadata line, and the `headings`-on `MatchDetailView`.
+ * The synchronous body of the match detail page: back link to the event,
+ * `<h1>`, the metadata line, and the `headings`-on `MatchDetailView`.
  *
  * Extracted from the async page so the route test can await the async
  * `MatchPage` and render the synchronous element it resolves to (see the
@@ -198,10 +199,11 @@ export interface MatchPageBodyProps {
  * @param props.intervalsPresent - `artifact.intervals_present`.
  * @param props.sampleCount - `artifact.knobs.n_samples`.
  * @param props.generatedAt - `artifact.generated_at`, forwarded to the
- *   stale-artifact banner rendered as the first child of `<main>`.
- * @returns The page `<main>` with the stale-artifact banner, the back link,
- *   `<h1>`, metadata line and composed match view, using the same container
- *   classes as `app/page.tsx`.
+ *   stale-artifact banner rendered as the first child of `<main>` by
+ *   `PageShell`.
+ * @returns The page shell with the Events tab marked current, the back link
+ *   to the fixture's event page, `<h1>`, metadata line and composed match
+ *   view.
  * @throws Error — propagated from `MatchDetailView` when the fixture's
  *   vectors are malformed (a bad fixture must fail the build, never render
  *   partially wrong).
@@ -213,10 +215,12 @@ export function MatchPageBody({
   generatedAt,
 }: MatchPageBodyProps): JSX.Element {
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 p-8 font-sans">
-      <ArtifactStateNotices generatedAt={generatedAt} />
-      <Link href="/" className="text-sm text-muted hover:underline">
-        ← All fixtures
+    <PageShell active="events" currentIs="section" generatedAt={generatedAt}>
+      <Link
+        href={eventHref(fixture.event_key)}
+        className="text-sm text-muted hover:underline"
+      >
+        ← {fixture.event}
       </Link>
       <h1 className="flex flex-wrap items-baseline gap-x-2 text-2xl font-semibold">
         <TeamMark team={fixture.team_a} />
@@ -238,7 +242,7 @@ export function MatchPageBody({
           How the predictions work
         </Link>
       </p>
-    </main>
+    </PageShell>
   );
 }
 
@@ -248,18 +252,26 @@ export interface ResultPageBodyProps {
   result: CompletedFixture;
   /** `artifact.generated_at` for the stale-artifact banner. */
   generatedAt: string;
+  /**
+   * Which top-level tab owns this result: `"past"` when the result's event
+   * is completed or missing, `"events"` otherwise (computed by the page).
+   */
+  activeTab: "events" | "past";
 }
 
 /**
- * The synchronous body of a completed-match result page: back link,
- * `<h1>`, metadata line, Bo5 caveat, the `headings`-on
+ * The synchronous body of a completed-match result page: back link to the
+ * event, `<h1>`, metadata line, Bo5 caveat, the `headings`-on
  * `ResultDetailView`, and the methodology link.
  *
  * @param props.result - The matched completed result to display.
  * @param props.generatedAt - `artifact.generated_at`, forwarded to the
- *   stale-artifact banner rendered as the first child of `<main>`.
- * @returns The page `<main>` with the same container classes as
- *   `MatchPageBody`.
+ *   stale-artifact banner rendered as the first child of `<main>` via
+ *   `PageShell`.
+ * @param props.activeTab - The nav tab to mark current (`"events"` or
+ *   `"past"`), computed from the event's status.
+ * @returns The page shell with the active sub-page tab, the back link to
+ *   the event page and the result view.
  * @throws Error — propagated from `ResultDetailView` when the record is
  *   malformed (a bad record must fail the build, never render partially
  *   wrong).
@@ -267,12 +279,15 @@ export interface ResultPageBodyProps {
 export function ResultPageBody({
   result,
   generatedAt,
+  activeTab,
 }: ResultPageBodyProps): JSX.Element {
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 p-8 font-sans">
-      <ArtifactStateNotices generatedAt={generatedAt} />
-      <Link href="/" className="text-sm text-muted hover:underline">
-        ← All matches
+    <PageShell active={activeTab} currentIs="section" generatedAt={generatedAt}>
+      <Link
+        href={eventHref(result.event_key)}
+        className="text-sm text-muted hover:underline"
+      >
+        ← {result.event}
       </Link>
       <h1 className="flex flex-wrap items-baseline gap-x-2 text-2xl font-semibold">
         <TeamMark team={result.team_a} />
@@ -292,7 +307,7 @@ export function ResultPageBody({
           How the predictions work
         </Link>
       </p>
-    </main>
+    </PageShell>
   );
 }
 
@@ -331,7 +346,12 @@ export default async function MatchPage({
   if (result === undefined) {
     notFound();
   }
+  const activeTab = navSectionForEvent(findEvent(artifact, result.event_key));
   return (
-    <ResultPageBody result={result} generatedAt={artifact.generated_at} />
+    <ResultPageBody
+      result={result}
+      generatedAt={artifact.generated_at}
+      activeTab={activeTab}
+    />
   );
 }

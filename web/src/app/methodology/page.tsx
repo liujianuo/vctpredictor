@@ -8,10 +8,8 @@
  */
 
 import type { Metadata } from "next";
-import Link from "next/link";
 import type { JSX } from "react";
 
-import { ArtifactStateNotices } from "@/components/artifact-state";
 import {
   ArchitectureSection,
   DailyRetrainSection,
@@ -22,6 +20,7 @@ import {
   ScaleCaveat,
   Specifics,
 } from "@/components/methodology";
+import { PageShell } from "@/components/site";
 import { getArtifact } from "@/data/loadArtifact";
 import type { Artifact } from "@/data/loadArtifact";
 
@@ -46,10 +45,10 @@ export interface MethodologyBodyProps {
  * The synchronous body of the methodology page.
  *
  * @param props.artifact - The validated artifact.
- * @returns The `<main>` with the shared notices, a back link, the `<h1>`
- *   and the sections (architecture, forecasts, daily retrain, metrics or
- *   the empty state, the conditional specifics with `metricsPresent`
- *   tied to `summary !== null`, and the scale caveat).
+ * @returns The `PageShell` with the Methodology tab current, shared
+ *   notices, the `<h1>` and the sections (architecture, forecasts, daily
+ *   retrain, metrics or the empty state, the conditional specifics with
+ *   `metricsPresent` tied to `summary !== null`, and the scale caveat).
  * @throws Error - Propagated from `readMetricsSummary` when `metrics` is
  *   non-empty but malformed (a Python/TypeScript contract drift).
  */
@@ -59,11 +58,7 @@ export function MethodologyBody({
   const summary = readMetricsSummary(artifact.metrics);
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-6 p-8 font-sans">
-      <ArtifactStateNotices generatedAt={artifact.generated_at} />
-      <Link href="/" className="text-sm text-muted hover:underline">
-        ← All fixtures
-      </Link>
+    <PageShell active="methodology" generatedAt={artifact.generated_at}>
       <h1 className="text-2xl font-semibold">How the predictions work</h1>
 
       <ArchitectureSection />
@@ -94,7 +89,7 @@ export function MethodologyBody({
       />
 
       <ScaleCaveat summary={summary} />
-    </main>
+    </PageShell>
   );
 }
 

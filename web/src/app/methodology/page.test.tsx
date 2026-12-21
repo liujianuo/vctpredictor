@@ -325,3 +325,20 @@ describe("MethodologyBody — methodology copy", () => {
     );
   });
 });
+
+describe("MethodologyBody — navigation (P41b)", () => {
+  it("removes the back link and marks Methodology current", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/dev_artifact.json";
+    const { container } = render(await MethodologyPage());
+    const main = container.querySelector("main");
+    const backLinks = Array.from(main?.querySelectorAll("a") ?? []).filter(
+      (a) => (a.textContent ?? "").includes("←"),
+    );
+    expect(backLinks).toEqual([]);
+    const current = container.querySelectorAll("[aria-current]");
+    expect(current).toHaveLength(1);
+    expect(current[0].textContent).toBe("Methodology");
+    expect(current[0].getAttribute("aria-current")).toBe("page");
+  });
+});
