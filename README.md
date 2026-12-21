@@ -3027,8 +3027,16 @@ dead match link, which the designed 404 covers.
 screen (with `color-contrast` off, since happy-dom has no layout) and a
 token contrast test that computes WCAG ratios from `tokens.css` for both
 palettes: text colours (text, muted, accent) reach ≥ 4.5:1 against both
-surfaces, and the data-mark colours (team-a/b, regulation, overtime) reach
-≥ 3:1 (WCAG 1.4.11); `border` is decorative. A build-size baseline lives in
+surfaces, and the data-mark colours (team-neutral, regulation, overtime)
+reach ≥ 3:1 (WCAG 1.4.11); `border` is decorative. The same suite guards
+that every hex literal in the CSS is grayscale (R = G = B), that the light
+and dark surfaces stay inside the contrast envelope the export clamps team
+colours against (light ≥ #f2f2f2 luminance, dark ≤ #2a2a2a), that the focus
+ring clears 3:1, and that every shipped contract team colour (placeholder,
+corpus fixtures and the live artifact when present) clears 3:1 against both
+surfaces of its theme and the in-fill text ink; a separate guard rejects
+hard-coded colour literals and Tailwind palette utilities in `web/src`.
+A build-size baseline lives in
 `tasks/083-production-hardening/measurements.md` (no CI size budget — chunk
 sizes shift across Next patch releases).
 
