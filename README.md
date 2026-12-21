@@ -1930,9 +1930,11 @@ metrics), mapped from the five raw evaluation reports by
 `metrics: {}` and logs a WARNING; when it is present but malformed the export
 aborts. Regenerating it is a manual step (see the runbook in §14.7).
 
-**Results block (P33).** The artifact carries `contract_version: 5` and a
+**Results block (P33).** The artifact carries `contract_version: 6` and a
 top-level `results` array alongside `fixtures` (every upcoming fixture now
-carries `status: "upcoming"`). Contract v5 adds the required-nullable
+carries `status: "upcoming"`). Contract v6 adds `events`, `home`, and the
+per-record `event_id`/`event_key` (plus `Fixture.in_home_window`) fields
+(see §14.5e). Contract v5 adds the required-nullable
 `Team.tag` / `Team.logo` / `Team.color` identity fields (see §14.5d); the
 frozen `forecast` block and the forecast log store identity-stripped
 fixtures, so forecasts are unchanged. Contract v4 adds
@@ -2219,6 +2221,64 @@ python -m drivers.rebrand_artifact --output-dir data --site-version v1
 The rebrand driver re-applies the same identities, bumps `contract_version`,
 and writes atomically; it is idempotent and leaves every forecast field
 (and both `data/v1/forecast_log.jsonl` and `results_archive.json`) untouched.
+
+### 14.5e Event index and home window (P41a)
+
+Contract v6 ships the event index and the Home page's fixture selection in
+the artifact so the frontend never computes a date window or an event
+status. Everything is derived in `presentation/events.py`:
+
+- **Catalog.** Event metadata comes from two sources merged by VLR event id:
+  the repo-root `tracked_events.json` registry (read fail-soft by
+  `load_tracked_events` — a missing or malformed file only logs a WARNING)
+  and the dataset version's `config.json` `event_scopes.<version>.events`
+  (so the `world` dataset's scope backfills Valorant Champions 2026 as id
+  2766). The registry entry wins on conflicts; the scope fills missing
+  fields. Names resolve by exact, whitespace-normalised lookup, and every
+  source name (registry and scope) is indexed. Missing `kind`/`season` are
+  inferred from the name (`Champions`/`Masters`/`VCT 20xx: <region>` and the
+  first `20xx` token); `region` is never inferred.
+- **Keys.** A resolved event's key is `str(event_id)`; an unresolved event's
+  key is `n-<slug>-<sha8>` (or `n-<sha8>` when the slug is empty), where the
+  hash is the first 8 hex chars of `sha256(normalised_name)` and the slug is
+  the NFKD-ASCII lowercased name truncated to 48 chars. Records keep their
+  verbatim `event` string and carry `event_id` + `event_key`.
+- **Listed events.** Exactly the events that have at least one fixture or
+  result in the artifact (registry events with nothing to show are not
+  listed). Events are ordered current → upcoming → completed; current and
+  upcoming by `first_match_at` ascending, completed by `last_match_at`
+  descending (nulls last; ties by name then key). `first_match_at` /
+  `last_match_at` are the original `scheduled_at` strings of the earliest /
+  latest parseable fixture or result (the last known match for a current
+  event).
+- **Status rules (D4; `IMMINENT_DAYS = 7`).** First match wins: (1) no
+  fixtures and the tracked status is not `ongoing`/`upcoming` → `completed`;
+  (2) no fixtures but tracked `ongoing`/`upcoming` → `current`; (3) any
+  result or tracked `ongoing` → `current`; (4) earliest parseable fixture
+  is within 7 days of `generated_at` (inclusive) → `current`; (5) otherwise
+  `upcoming`. Invariants: completed ⇒ no fixtures and ≥1 result; upcoming ⇒
+  no results and ≥1 fixture.
+- **Home window (D6; `HOME_WINDOW_DAYS = 7`).** `Fixture.in_home_window` is
+  `generated_at <= scheduled_at <= generated_at + 7 days` (inclusive;
+  unparseable/timezone-aware timestamps are false and excluded with one
+  WARNING). Top-level `home` carries `window_days`, `window_start`
+  (`generated_at` verbatim), `window_end`, `mode` and `match_ids`:
+  `"window"` = the in-window fixtures; `"next"` = the window is empty but
+  future fixtures exist, listing the first week of upcoming fixtures from
+  the earliest candidate (`F0 <= scheduled_at <= F0 + 7 days`); `"empty"` =
+  no candidate fixtures. `match_ids` are ordered by `(scheduled_at,
+  match_id)`.
+- **Forecast log.** `event_id`, `event_key` and `in_home_window` are
+  display-only, so `presentation/forecast_log.py::freeze_fixture` strips
+  them (along with team identity) before freezing and hashing; existing log
+  entries and hashes are unchanged.
+- **Re-deriving without export.** `python -m drivers.rebrand_artifact
+  --output-dir data --site-version v1` re-applies team identity **and**
+  re-derives `events`, `home`, the record event keys and `in_home_window`
+  from `--tracked-events` plus the dataset scope, using the artifact's own
+  `generated_at` (never the current time). It is idempotent and validates
+  the result before writing atomically. The export itself accepts
+  `--tracked-events` (default `<repo>/tracked_events.json`).
 
 ### 14.6 Tests
 
