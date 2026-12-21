@@ -327,6 +327,8 @@ jobs:
               extra+=(--force-promote)
             fi
             scripts/pipeline.sh daily --all-region --version "$DATASET_VERSION" --site-version "$SITE_VERSION" "${extra[@]}"
+          elif [[ "$TRIGGER" == "event-window" ]]; then
+            scripts/pipeline.sh refresh --all-region --version "$DATASET_VERSION" --site-version "$SITE_VERSION" --incremental
           else
             scripts/pipeline.sh refresh --all-region --version "$DATASET_VERSION" --site-version "$SITE_VERSION"
           fi

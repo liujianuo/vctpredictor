@@ -1046,3 +1046,18 @@ def test_attempt_step_is_first_refresh_step():
         line.strip() for line in steps if line.strip().startswith("- name:")
     )
     assert first_name == "- name: Record refresh attempt start"
+
+
+def test_pipeline_uses_incremental_only_in_event_window_branch():
+    # The refresh pipeline call carries --incremental only in the
+    # event-window branch; daily and manual/weekly stay full mode.
+    text = _load()
+    block = _step_block_by_id(text, "pipeline")
+    assert block.count("--incremental") == 1
+    assert (
+        'elif [[ "$TRIGGER" == "event-window" ]]; then\n'
+        "            scripts/pipeline.sh refresh --all-region --version "
+        '"$DATASET_VERSION" --site-version "$SITE_VERSION" --incremental'
+        in block
+    )
+    assert "${{" not in _run_blocks(block)[0]
