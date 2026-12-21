@@ -1,6 +1,15 @@
 {
-  "contract_version": 6,
+  "contract_version": 7,
   "dataset_version": "world",
+  "display_levels": {
+    "data_backing": {
+      "limited_below_maps": 20
+    },
+    "veto_impact": {
+      "high_from": 0.03,
+      "moderate_from": 0.02
+    }
+  },
   "events": [
     {
       "event_id": 3181,
@@ -61,6 +70,20 @@
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.005281981850315259,
+      "data_backing": {
+        "cold_start": false,
+        "level": "limited",
+        "team_a": {
+          "cold_start": false,
+          "maps": 6,
+          "matches": 2
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 32,
+          "matches": 12
+        }
+      },
       "event": "VCT 2027: Pacific Kickoff",
       "event_id": 3181,
       "event_key": "3181",
@@ -1323,13 +1346,28 @@
           ],
           "veto_probability": 0.0005130812929244557
         }
-      ]
+      ],
+      "veto_impact": "low"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.005507208621012837,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": false,
+          "maps": 33,
+          "matches": 13
+        },
+        "team_b": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 0
+        }
+      },
       "event": "VCT 2027: Pacific Kickoff",
       "event_id": 3181,
       "event_key": "3181",
@@ -2620,13 +2658,28 @@
           ],
           "veto_probability": 0.0005455504417654658
         }
-      ]
+      ],
+      "veto_impact": "low"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.004054627479103435,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": false,
+          "maps": 40,
+          "matches": 15
+        },
+        "team_b": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 0
+        }
+      },
       "event": "VCT 2027: Pacific Kickoff",
       "event_id": 3181,
       "event_key": "3181",
@@ -3926,13 +3979,28 @@
           ],
           "veto_probability": 0.0004020326728066253
         }
-      ]
+      ],
+      "veto_impact": "low"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.006533963084640384,
+      "data_backing": {
+        "cold_start": false,
+        "level": "limited",
+        "team_a": {
+          "cold_start": false,
+          "maps": 12,
+          "matches": 4
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 5,
+          "matches": 2
+        }
+      },
       "event": "VCT 2027: Pacific Kickoff",
       "event_id": 3181,
       "event_key": "3181",
@@ -5223,13 +5291,28 @@
           ],
           "veto_probability": 0.0006317308382540943
         }
-      ]
+      ],
+      "veto_impact": "low"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.003773744926792654,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 0
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 43,
+          "matches": 18
+        }
+      },
       "event": "VCT 2027: EMEA Kickoff",
       "event_id": 3176,
       "event_key": "3176",
@@ -6529,13 +6612,28 @@
           ],
           "veto_probability": 0.0003737666139129269
         }
-      ]
+      ],
+      "veto_impact": "low"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.002015453988654744,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 0
+        },
+        "team_b": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 0
+        }
+      },
       "event": "VCT 2027: EMEA Kickoff",
       "event_id": 3176,
       "event_key": "3176",
@@ -7835,13 +7933,28 @@
           ],
           "veto_probability": 0.00020149577654675978
         }
-      ]
+      ],
+      "veto_impact": "low"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.010388876979068585,
+      "data_backing": {
+        "cold_start": false,
+        "level": "solid",
+        "team_a": {
+          "cold_start": false,
+          "maps": 68,
+          "matches": 25
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 38,
+          "matches": 17
+        }
+      },
       "event": "VCT 2027: Americas Kickoff",
       "event_id": 3178,
       "event_key": "3178",
@@ -9123,13 +9236,28 @@
           ],
           "veto_probability": 0.000916530174258584
         }
-      ]
+      ],
+      "veto_impact": "low"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.003053269860508207,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 0
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 5,
+          "matches": 2
+        }
+      },
       "event": "VCT 2027: Americas Kickoff",
       "event_id": 3178,
       "event_key": "3178",
@@ -10420,13 +10548,28 @@
           ],
           "veto_probability": 0.00030451394045310506
         }
-      ]
+      ],
+      "veto_impact": "low"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.004245267672716199,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": false,
+          "maps": 55,
+          "matches": 21
+        },
+        "team_b": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 0
+        }
+      },
       "event": "VCT 2027: EMEA Kickoff",
       "event_id": 3176,
       "event_key": "3176",
@@ -11717,13 +11860,28 @@
           ],
           "veto_probability": 0.00042256692378970823
         }
-      ]
+      ],
+      "veto_impact": "low"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.0064131624800712215,
+      "data_backing": {
+        "cold_start": false,
+        "level": "solid",
+        "team_a": {
+          "cold_start": false,
+          "maps": 35,
+          "matches": 15
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 41,
+          "matches": 16
+        }
+      },
       "event": "VCT 2027: EMEA Kickoff",
       "event_id": 3176,
       "event_key": "3176",
@@ -13014,13 +13172,28 @@
           ],
           "veto_probability": 0.0006026113992295195
         }
-      ]
+      ],
+      "veto_impact": "moderate"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.0048382811451290215,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": false,
+          "maps": 40,
+          "matches": 17
+        },
+        "team_b": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 0
+        }
+      },
       "event": "VCT 2027: Americas Kickoff",
       "event_id": 3178,
       "event_key": "3178",
@@ -14329,13 +14502,28 @@
           ],
           "veto_probability": 0.0004784310933539597
         }
-      ]
+      ],
+      "veto_impact": "low"
     },
     {
       "best_of": "Bo3",
       "best_of_int": 3,
       "bo5_unvalidated": false,
       "coverage_mass": 0.003492411299112582,
+      "data_backing": {
+        "cold_start": true,
+        "level": "no_history",
+        "team_a": {
+          "cold_start": true,
+          "maps": 0,
+          "matches": 0
+        },
+        "team_b": {
+          "cold_start": false,
+          "maps": 32,
+          "matches": 13
+        }
+      },
       "event": "VCT 2027: Americas Kickoff",
       "event_id": 3178,
       "event_key": "3178",
@@ -15635,7 +15823,8 @@
           ],
           "veto_probability": 0.0003466749403880653
         }
-      ]
+      ],
+      "veto_impact": "low"
     }
   ],
   "generated_at": "2026-12-21T17:35:34",
@@ -15832,6 +16021,20 @@
         "bo5_unvalidated": true,
         "coverage_mass": 0.010754217849767066,
         "cutoff": "2026-10-18T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 60,
+            "matches": 23
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 74,
+            "matches": 28
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T22:34:25",
@@ -17415,7 +17618,8 @@
             ],
             "veto_probability": 0.0010262162333423833
           }
-        ]
+        ],
+        "veto_impact": "low"
       },
       "match_id": "754737",
       "no_forecast_reason": null,
@@ -17747,6 +17951,20 @@
         "bo5_unvalidated": true,
         "coverage_mass": 0.006496584716979655,
         "cutoff": "2026-10-17T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 70,
+            "matches": 27
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 56,
+            "matches": 23
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T22:27:13",
@@ -19357,7 +19575,8 @@
             ],
             "veto_probability": 0.0006169696632270662
           }
-        ]
+        ],
+        "veto_impact": "low"
       },
       "match_id": "754743",
       "no_forecast_reason": null,
@@ -19673,6 +19892,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.006194626725671044,
         "cutoff": "2026-10-16T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 53,
+            "matches": 22
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 93,
+            "matches": 37
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T22:19:54",
@@ -20943,7 +21176,8 @@
             ],
             "veto_probability": 0.0006055960446310184
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "754742",
       "no_forecast_reason": null,
@@ -21234,6 +21468,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.007947850447499186,
         "cutoff": "2026-10-16T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 67,
+            "matches": 26
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 57,
+            "matches": 22
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T22:19:54",
@@ -22477,7 +22725,8 @@
             ],
             "veto_probability": 0.0007595017253215192
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "754736",
       "no_forecast_reason": null,
@@ -22768,6 +23017,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.008402112488037319,
         "cutoff": "2026-10-11T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 90,
+            "matches": 36
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 65,
+            "matches": 28
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T22:12:29",
@@ -24002,7 +24265,8 @@
             ],
             "veto_probability": 0.0007928314361064277
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "754741",
       "no_forecast_reason": null,
@@ -24277,6 +24541,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.009804713099962926,
         "cutoff": "2026-10-11T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 81,
+            "matches": 31
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 51,
+            "matches": 21
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T22:12:29",
@@ -25492,7 +25770,8 @@
             ],
             "veto_probability": 0.0009183194860016424
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "754740",
       "no_forecast_reason": null,
@@ -25757,6 +26036,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.00874383113553179,
         "cutoff": "2026-10-10T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 88,
+            "matches": 35
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 65,
+            "matches": 25
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T22:05:09",
@@ -27000,7 +27293,8 @@
             ],
             "veto_probability": 0.0008041551339367278
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "754734",
       "no_forecast_reason": null,
@@ -27281,6 +27575,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.018461028355515188,
         "cutoff": "2026-10-10T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 78,
+            "matches": 30
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 54,
+            "matches": 21
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T22:05:09",
@@ -28515,7 +28823,8 @@
             ],
             "veto_probability": 0.001659741679378848
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "754735",
       "no_forecast_reason": null,
@@ -28811,6 +29120,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.0067624295713535265,
         "cutoff": "2026-10-09T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 48,
+            "matches": 20
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 69,
+            "matches": 25
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:57:51",
@@ -30063,7 +30386,8 @@
             ],
             "veto_probability": 0.0006355543540643079
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "754738",
       "no_forecast_reason": null,
@@ -30359,6 +30683,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.012641870556795732,
         "cutoff": "2026-10-09T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 62,
+            "matches": 27
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 89,
+            "matches": 33
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:57:51",
@@ -31611,7 +31949,8 @@
             ],
             "veto_probability": 0.0011933682213519851
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "754739",
       "no_forecast_reason": null,
@@ -31897,6 +32236,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.009245121008815567,
         "cutoff": "2026-10-08T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 62,
+            "matches": 24
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 66,
+            "matches": 24
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:50:38",
@@ -33112,7 +33465,8 @@
             ],
             "veto_probability": 0.0008183365364991757
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "754731",
       "no_forecast_reason": null,
@@ -33387,6 +33741,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.007065272244069031,
         "cutoff": "2026-10-08T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 46,
+            "matches": 19
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 86,
+            "matches": 34
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:50:38",
@@ -34639,7 +35007,8 @@
             ],
             "veto_probability": 0.0006767877310296665
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "754730",
       "no_forecast_reason": null,
@@ -34909,6 +35278,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.012177570698298334,
         "cutoff": "2026-10-07T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 87,
+            "matches": 32
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 52,
+            "matches": 20
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:43:28",
@@ -36161,7 +36544,8 @@
             ],
             "veto_probability": 0.001101534101142145
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "754733",
       "no_forecast_reason": null,
@@ -36431,6 +36815,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.012960408838935355,
         "cutoff": "2026-10-07T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 76,
+            "matches": 29
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 60,
+            "matches": 26
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:43:28",
@@ -37674,7 +38072,8 @@
             ],
             "veto_probability": 0.0011684165371124086
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "754732",
       "no_forecast_reason": null,
@@ -37939,6 +38338,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.010633514792558425,
         "cutoff": "2026-10-04T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 69,
+            "matches": 27
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 58,
+            "matches": 25
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:36:21",
@@ -39191,7 +39604,8 @@
             ],
             "veto_probability": 0.0010160250622715291
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "753448",
       "no_forecast_reason": null,
@@ -39456,6 +39870,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.009333083975736317,
         "cutoff": "2026-10-04T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 50,
+            "matches": 19
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 64,
+            "matches": 24
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:36:21",
@@ -40708,7 +41136,8 @@
             ],
             "veto_probability": 0.0008301397640594732
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "753453",
       "no_forecast_reason": null,
@@ -40989,6 +41418,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.01107098077478291,
         "cutoff": "2026-10-03T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 39,
+            "matches": 15
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 63,
+            "matches": 23
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:29:13",
@@ -42223,7 +42666,8 @@
             ],
             "veto_probability": 0.0010065386428715767
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "753463",
       "no_forecast_reason": null,
@@ -42503,6 +42947,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.00870598520047907,
         "cutoff": "2026-10-03T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 84,
+            "matches": 33
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 56,
+            "matches": 23
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:29:13",
@@ -43737,7 +44195,8 @@
             ],
             "veto_probability": 0.0008117264719845216
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "753458",
       "no_forecast_reason": null,
@@ -44023,6 +44482,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.006768674657228342,
         "cutoff": "2026-10-02T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 55,
+            "matches": 24
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 57,
+            "matches": 24
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:22:05",
@@ -45257,7 +45730,8 @@
             ],
             "veto_probability": 0.0006565219895606308
           }
-        ]
+        ],
+        "veto_impact": "low"
       },
       "match_id": "753447",
       "no_forecast_reason": null,
@@ -45527,6 +46001,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.005665464272541513,
         "cutoff": "2026-10-02T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 62,
+            "matches": 23
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 67,
+            "matches": 26
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:22:05",
@@ -46770,7 +47258,8 @@
             ],
             "veto_probability": 0.0005135716769747598
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "753452",
       "no_forecast_reason": null,
@@ -47040,6 +47529,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.009591174361863773,
         "cutoff": "2026-10-01T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 77,
+            "matches": 29
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 61,
+            "matches": 22
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:15:02",
@@ -48283,7 +48786,8 @@
             ],
             "veto_probability": 0.0008608196893143972
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "753462",
       "no_forecast_reason": null,
@@ -48564,6 +49068,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.005861971377213297,
         "cutoff": "2026-10-01T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 56,
+            "matches": 22
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 53,
+            "matches": 22
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:15:02",
@@ -49807,7 +50325,8 @@
             ],
             "veto_probability": 0.0005729746569365765
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "753457",
       "no_forecast_reason": null,
@@ -50077,6 +50596,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.009699700667384282,
         "cutoff": "2026-09-30T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 44,
+            "matches": 18
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 67,
+            "matches": 26
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:08:01",
@@ -51320,7 +51853,8 @@
             ],
             "veto_probability": 0.0008737580608692439
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "753446",
       "no_forecast_reason": null,
@@ -51585,6 +52119,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.008493544906620278,
         "cutoff": "2026-09-30T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 60,
+            "matches": 23
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 48,
+            "matches": 18
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:08:01",
@@ -52819,7 +53367,8 @@
             ],
             "veto_probability": 0.0007999228146467138
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "753451",
       "no_forecast_reason": null,
@@ -53105,6 +53654,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.01286158629540493,
         "cutoff": "2026-09-29T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 36,
+            "matches": 14
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 73,
+            "matches": 28
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:01:02",
@@ -54348,7 +54911,8 @@
             ],
             "veto_probability": 0.0011931431822180334
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "753461",
       "no_forecast_reason": null,
@@ -54639,6 +55203,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.0128470932573037,
         "cutoff": "2026-09-29T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 81,
+            "matches": 32
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 84,
+            "matches": 31
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T21:01:02",
@@ -55882,7 +56460,8 @@
             ],
             "veto_probability": 0.0011729422971367308
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "753456",
       "no_forecast_reason": null,
@@ -56162,6 +56741,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.008426035737014082,
         "cutoff": "2026-09-27T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 55,
+            "matches": 23
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 65,
+            "matches": 25
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T20:54:06",
@@ -57414,7 +58007,8 @@
             ],
             "veto_probability": 0.0007968824440581732
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "753445",
       "no_forecast_reason": null,
@@ -57684,6 +58278,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.006491578357816617,
         "cutoff": "2026-09-27T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 42,
+            "matches": 17
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 53,
+            "matches": 23
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T20:54:06",
@@ -58936,7 +59544,8 @@
             ],
             "veto_probability": 0.0006197751659181852
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "753444",
       "no_forecast_reason": null,
@@ -59201,6 +59810,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.007230716302747924,
         "cutoff": "2026-09-26T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 46,
+            "matches": 17
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 65,
+            "matches": 25
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T20:47:13",
@@ -60444,7 +61067,8 @@
             ],
             "veto_probability": 0.0007050048133749299
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "753450",
       "no_forecast_reason": null,
@@ -60725,6 +61349,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.005460697074133418,
         "cutoff": "2026-09-26T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 59,
+            "matches": 22
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 57,
+            "matches": 22
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T20:47:13",
@@ -61959,7 +62597,8 @@
             ],
             "veto_probability": 0.0005234354394442515
           }
-        ]
+        ],
+        "veto_impact": "low"
       },
       "match_id": "753449",
       "no_forecast_reason": null,
@@ -62234,6 +62873,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.007951103416682584,
         "cutoff": "2026-09-25T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 34,
+            "matches": 13
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 75,
+            "matches": 28
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T20:40:19",
@@ -63468,7 +64121,8 @@
             ],
             "veto_probability": 0.0007751720203927539
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "753459",
       "no_forecast_reason": null,
@@ -63728,6 +64382,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.0104070419823721,
         "cutoff": "2026-09-25T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 59,
+            "matches": 21
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 71,
+            "matches": 27
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T20:40:19",
@@ -64980,7 +65648,8 @@
             ],
             "veto_probability": 0.001014757121224565
           }
-        ]
+        ],
+        "veto_impact": "high"
       },
       "match_id": "753460",
       "no_forecast_reason": null,
@@ -65250,6 +65919,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.009969293405489354,
         "cutoff": "2026-09-24T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 54,
+            "matches": 21
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 79,
+            "matches": 31
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T20:33:28",
@@ -66493,7 +67176,8 @@
             ],
             "veto_probability": 0.0009230485161709407
           }
-        ]
+        ],
+        "veto_impact": "moderate"
       },
       "match_id": "753454",
       "no_forecast_reason": null,
@@ -66774,6 +67458,20 @@
         "bo5_unvalidated": false,
         "coverage_mass": 0.007213917675984922,
         "cutoff": "2026-09-24T00:00:00",
+        "data_backing": {
+          "cold_start": false,
+          "level": "solid",
+          "team_a": {
+            "cold_start": false,
+            "maps": 50,
+            "matches": 21
+          },
+          "team_b": {
+            "cold_start": false,
+            "maps": 81,
+            "matches": 30
+          }
+        },
         "dataset_version": "world2026",
         "forecast_kind": "retrospective",
         "logged_at": "2026-12-20T20:33:28",
@@ -68017,7 +68715,8 @@
             ],
             "veto_probability": 0.0006762424683158748
           }
-        ]
+        ],
+        "veto_impact": "low"
       },
       "match_id": "753455",
       "no_forecast_reason": null,
