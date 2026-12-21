@@ -348,6 +348,42 @@ def test_load_tracked_events_invalid_shapes_warn_and_return_empty(
     ) == 1
 
 
+def test_load_tracked_events_undecodable_bytes_warn_and_return_empty(
+    tmp_path, caplog
+):
+    # Invalid UTF-8 bytes never raise; one warning and an empty tuple.
+    path = tmp_path / "tracked_events.json"
+    path.write_bytes(b"\xff\xfe")
+    with caplog.at_level(logging.WARNING, logger="presentation.events"):
+        result = events.load_tracked_events(path)
+    assert result == ()
+    assert len(
+        [r for r in caplog.records if r.levelno == logging.WARNING]
+    ) == 1
+
+
+def test_load_tracked_events_truncated_multibyte_returns_empty(
+    tmp_path, caplog
+):
+    # A file cut mid-multibyte-character ("KRÜ") is fail-soft.
+    path = tmp_path / "tracked_events.json"
+    payload = json.dumps(
+        {
+            "schema_version": 1,
+            "events": [{"id": 1, "name": "KRÜ"}],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    cut = payload.index(b"\xc3\x9c") + 1
+    path.write_bytes(payload[:cut])
+    with caplog.at_level(logging.WARNING, logger="presentation.events"):
+        result = events.load_tracked_events(path)
+    assert result == ()
+    assert len(
+        [r for r in caplog.records if r.levelno == logging.WARNING]
+    ) == 1
+
+
 def test_load_tracked_events_skips_invalid_entries_with_one_warning(
     tmp_path, caplog
 ):

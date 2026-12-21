@@ -252,14 +252,15 @@ def load_tracked_events(path) -> tuple[EventMeta, ...]:
     """Read the tracked-events registry fail-soft for display metadata.
 
     Never raises for data problems: a missing file logs one WARNING
-    (event ids then come from the config scope only); an unreadable
-    file, invalid JSON, a non-object top level, a wrong
-    ``schema_version`` (must be the int 1) or a non-list ``events``
-    logs one WARNING and returns ``()``. An entry whose ``id`` is not
-    a positive int (bools rejected) or whose ``name`` is not a
-    non-empty string is skipped with one aggregated WARNING naming the
-    count. An optional field (``kind``, ``region``, ``season``,
-    ``status``) with an invalid value becomes ``None`` for that field.
+    (event ids then come from the config scope only); an unreadable or
+    undecodable file (invalid or truncated UTF-8), invalid JSON, a
+    non-object top level, a wrong ``schema_version`` (must be the int
+    1) or a non-list ``events`` logs one WARNING and returns ``()``.
+    An entry whose ``id`` is not a positive int (bools rejected) or
+    whose ``name`` is not a non-empty string is skipped with one
+    aggregated WARNING naming the count. An optional field (``kind``,
+    ``region``, ``season``, ``status``) with an invalid value becomes
+    ``None`` for that field.
 
     Args:
         path: Path to the registry JSON file.
@@ -277,7 +278,7 @@ def load_tracked_events(path) -> tuple[EventMeta, ...]:
             path,
         )
         return ()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         logger.warning(
             "tracked events file %s could not be read (%s); event ids "
             "will come from config scopes only",

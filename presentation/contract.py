@@ -43,7 +43,7 @@ kept in lockstep with the Python side by a drift-guard test
   :func:`validate_completed_fixture` in Python, because draft-07 JSON
   Schema cannot express cross-field length parity;
 - the artifact is versioned by the required top-level
-  ``contract_version`` (:data:`CONTRACT_VERSION` = 5; the unversioned
+  ``contract_version`` (:data:`CONTRACT_VERSION` = 6; the unversioned
   original artifact counts as version 1; v4 adds
   ``veto_aligned_actions`` / ``veto_step_swapped``, v5 adds
   ``Team.tag`` / ``Team.logo`` / ``Team.color``, and v6 adds
