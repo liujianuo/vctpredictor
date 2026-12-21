@@ -8,12 +8,11 @@
  * single import site for a subtree's public surface.
  *
  * The internal-only pieces — `FixtureRow`, `FavouriteBadge`,
- * `VetoSensitivityIndicator`, `EmptyState`, and the pure `favouriteSide` /
- * `vetoSensitivityLevel` helpers — are deliberately NOT re-exported here.
- * Nothing outside this directory needs them yet (P13a will own row
- * expansion and can promote what it needs then), so keeping them
- * file-private avoids freezing contracts this milestone does not exercise.
- * The component tests import them directly from their files, matching the
+ * `EmptyState`, and the pure `favouriteSide` helper — are deliberately
+ * NOT re-exported here. The v7 `DataBackingBadge` and
+ * `VetoImpactIndicator` ARE exported because the match detail page and
+ * result detail view compose them outside this directory. The component
+ * tests import internal pieces directly from their files, matching the
  * P10 test convention.
  */
 
@@ -23,3 +22,11 @@ export {
   type FixtureTimestampFormat,
   type FixtureTimestampProps,
 } from "./FixtureTimestamp";
+export {
+  DataBackingBadge,
+  type DataBackingBadgeProps,
+} from "./DataBackingBadge";
+export {
+  VetoImpactIndicator,
+  type VetoImpactIndicatorProps,
+} from "./VetoImpactIndicator";

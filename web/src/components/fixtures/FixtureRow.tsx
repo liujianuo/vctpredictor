@@ -1,8 +1,8 @@
 /*
  * FixtureRow.tsx — one row of the P11 fixture list (roadmap P11;
  * presentation_layer.md §7.1's per-row field list: "both team names, event,
- * scheduled time, the favourite with `p_a_wins_series`, and ... a compact
- * veto-sensitivity indicator").
+ * scheduled time, the favourite with `p_a_wins_series`, the data-backing
+ * badge, and ... a compact veto-impact indicator").
  *
  * ## Shape: a list row, not a card
  *
@@ -34,17 +34,19 @@ import { TeamMark } from "@/components/team";
 import type { Fixture } from "@/data/loadArtifact";
 import { matchHref } from "@/routes";
 
+import { DataBackingBadge } from "./DataBackingBadge";
 import { FavouriteBadge } from "./FavouriteBadge";
 import { FixtureTimestamp } from "./FixtureTimestamp";
-import { VetoSensitivityIndicator } from "./VetoSensitivityIndicator";
+import { VetoImpactIndicator } from "./VetoImpactIndicator";
 
 /** Props of one fixture list row (see component doc). */
 export interface FixtureRowProps {
   /**
    * The fixture to render: one entry of `Artifact.fixtures`. Only the §7.1
    * fields shown here are read (teams, event, best_of, scheduled_at,
-   * `overall.p_a_wins_series`, `overall.veto_sensitivity.mean_band_width`,
-   * `bo5_unvalidated` for the P19 experimental-format marker).
+   * `overall.p_a_wins_series`, `bo5_unvalidated` for the P19
+   * experimental-format marker, the v7 `data_backing` badge and
+   * `veto_impact` level).
    */
   fixture: Fixture;
   /**
@@ -65,9 +67,10 @@ export interface FixtureRowProps {
  * @returns An `<li>` (must be placed inside the `FixtureList` `<ul>`) with the
  *   team names (a single link to the match detail page), optional event,
  *   best-of (plus a muted `data-bo5-marker` "experimental format" suffix
- *   when `bo5_unvalidated` is true), favourite badge, local-aware
- *   scheduled time, and veto-sensitivity indicator. `match_id` drives the
- *   row's `matchHref` link target.
+ *   when `bo5_unvalidated` is true), favourite badge with the
+ *   data-backing badge on the same wrapped line, local-aware scheduled
+ *   time, and the veto-impact indicator. `match_id` drives the row's
+ *   `matchHref` link target.
  * @throws Nothing — every child component handles its own malformed-input
  *   cases internally; this is pure composition.
  */
@@ -99,14 +102,23 @@ export function FixtureRow({
         </p>
       </div>
       <div className="flex flex-col gap-1 sm:items-end">
-        <FavouriteBadge
-          teamAName={fixture.team_a.name}
-          teamBName={fixture.team_b.name}
-          pAWinsSeries={fixture.overall.p_a_wins_series}
-        />
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+          <FavouriteBadge
+            teamAName={fixture.team_a.name}
+            teamBName={fixture.team_b.name}
+            pAWinsSeries={fixture.overall.p_a_wins_series}
+          />
+          <DataBackingBadge
+            backing={fixture.data_backing}
+            teamAName={fixture.team_a.name}
+            teamBName={fixture.team_b.name}
+            variant="compact"
+          />
+        </div>
         <FixtureTimestamp scheduledAt={fixture.scheduled_at} />
-        <VetoSensitivityIndicator
-          meanBandWidth={fixture.overall.veto_sensitivity.mean_band_width}
+        <VetoImpactIndicator
+          level={fixture.veto_impact}
+          variant="compact"
         />
       </div>
     </li>

@@ -79,11 +79,13 @@ describe("FixtureList — ordinary artifact", () => {
     expect(text).toContain("VCT 2026 EMEA — Stage 3");
     expect(text).toContain("Favourite");
     expect(text).toContain("55%");
-    const glyphs = container.querySelectorAll('[role="img"]');
-    expect(glyphs.length).toBe(DEV.fixtures.length);
-    expect(glyphs[0].getAttribute("aria-label")).toBe(
-      "Veto sensitivity: moderate, mean band width 0.20",
-    );
+    const impacts = container.querySelectorAll("[data-veto-impact]");
+    expect(impacts.length).toBe(DEV.fixtures.length);
+    expect(impacts[0].getAttribute("data-veto-impact")).toBe("high");
+    expect(impacts[0].textContent).toContain("Veto impact: high");
+    expect(
+      container.querySelectorAll("[data-data-backing]").length,
+    ).toBe(DEV.fixtures.length);
   });
 
   // Data gap (plan item 10's favourite edge case): every committed fixture is

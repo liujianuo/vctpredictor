@@ -5,7 +5,7 @@
  * Composes the four Tier-A elements in the order §7.2 implies, each fed its
  * own narrow slice of the fixture (the same narrow-prop pattern P11's
  * `FixtureRow` uses to compose `FavouriteBadge` / `FixtureTimestamp` /
- * `VetoSensitivityIndicator`):
+ * the veto-impact indicator):
  *
  *   1. `FavouriteFlipNote`  — the conditional headline claim, FIRST, so a
  *      flipped top-ranked veto is not buried beneath the chart (§7.2).
@@ -114,6 +114,7 @@ export function OverallResultPanel({
         bandLow={overall.veto_sensitivity.unweighted_band_low}
         bandHigh={overall.veto_sensitivity.unweighted_band_high}
         meanBandWidth={overall.veto_sensitivity.mean_band_width}
+        vetoImpact={fixture.veto_impact}
       />
       <EpistemicMapUncertainty
         perMap={overall.per_map}

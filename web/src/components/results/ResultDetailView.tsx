@@ -23,6 +23,7 @@ import Link from "next/link";
 import type { JSX } from "react";
 
 import { SideSwatch, TeamMark, TEAM_SCOPE_CLASS, teamScopeStyle } from "@/components/team";
+import { DataBackingBadge } from "@/components/fixtures";
 import type { CompletedFixture } from "@/data/loadArtifact";
 import { PAST_FORECASTS_HREF } from "@/routes";
 
@@ -115,6 +116,11 @@ export interface ResultDetailViewProps {
   result: CompletedFixture;
   /** When true, block labels are `<h2>` (the page passes this). */
   headings?: boolean;
+  /**
+   * `artifact.display_levels.data_backing.limited_below_maps`, used only
+   * to name the threshold in the full data-backing description.
+   */
+  limitedBelowMaps?: number;
 }
 
 /**
@@ -123,6 +129,8 @@ export interface ResultDetailViewProps {
  * @param props.result - The completed match record to render.
  * @param props.headings - When true, render each block label as `<h2>`
  *   (default false renders a bold `<p>`).
+ * @param props.limitedBelowMaps - Optional shipped data-backing threshold
+ *   passed to the full badge description.
  * @returns A `<div>` stacking the Result block, the Forecast block (when
  *   there is no forecast) or the Prediction / Series score / Veto / Maps
  *   blocks, and the past-forecasts methodology link.
@@ -136,6 +144,7 @@ export interface ResultDetailViewProps {
 export function ResultDetailView({
   result,
   headings = false,
+  limitedBelowMaps,
 }: ResultDetailViewProps): JSX.Element {
   const actual = result.result;
   const forecast = result.forecast;
@@ -209,6 +218,7 @@ export function ResultDetailView({
             forecast={forecast}
             comparison={comparison}
             headings={headings}
+            limitedBelowMaps={limitedBelowMaps}
           />
           <section aria-labelledby="result-series">
             <SectionHeading
@@ -261,6 +271,8 @@ interface PredictionBlockProps {
   comparison: NonNullable<CompletedFixture["comparison"]>;
   /** Whether block labels are `<h2>` (true) or bold `<p>` (false). */
   headings: boolean;
+  /** Optional shipped data-backing threshold for the badge description. */
+  limitedBelowMaps?: number;
 }
 
 /**
@@ -270,6 +282,8 @@ interface PredictionBlockProps {
  * @param props.forecast - The frozen forecast block.
  * @param props.comparison - The comparison block.
  * @param props.headings - Whether the block label is an `<h2>`.
+ * @param props.limitedBelowMaps - Optional data-backing threshold for the
+ *   badge description.
  * @returns The prediction-vs-result `<section>`.
  * @throws Error — propagated from `formatUtc` when a timestamp is invalid.
  */
@@ -278,6 +292,7 @@ function PredictionBlock({
   forecast,
   comparison,
   headings,
+  limitedBelowMaps,
 }: PredictionBlockProps): JSX.Element {
   const pASeries = forecast.overall.p_a_wins_series;
   const favouriteSentence =
@@ -316,6 +331,15 @@ function PredictionBlock({
         ) : null}
       </p>
       <p className="text-sm text-muted">{provenance}</p>
+      {forecast.data_backing !== null ? (
+        <DataBackingBadge
+          backing={forecast.data_backing}
+          teamAName={result.team_a.name}
+          teamBName={result.team_b.name}
+          variant="full"
+          limitedBelowMaps={limitedBelowMaps}
+        />
+      ) : null}
       <p className="text-sm">Pre-match summary: {forecast.narrative}</p>
     </section>
   );

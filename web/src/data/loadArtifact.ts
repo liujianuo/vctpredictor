@@ -321,6 +321,64 @@ export interface HomeWindow {
   match_ids: string[];
 }
 
+/** Data-backing level vocabulary computed in Python (contract v7). */
+export type DataBackingLevel = "solid" | "limited" | "no_history";
+
+/** Veto-impact level vocabulary computed in Python (contract v7). */
+export type VetoImpactLevel = "low" | "moderate" | "high";
+
+/**
+ * One team's prior-completion counts and cold-start flag (contract v7).
+ * Computed in Python as of the record's cutoff; the frontend never
+ * recomputes it.
+ */
+export interface DataBackingSide {
+  /** Completed matches strictly before the record's cutoff. */
+  matches: number;
+  /** Finished maps strictly before the record's cutoff. */
+  maps: number;
+  /** True iff maps is zero (cold-start means zero completed maps). */
+  cold_start: boolean;
+}
+
+/**
+ * Display-only data-backing level and inputs (contract v7).
+ *
+ * Computed in Python from the dataset tables as of the record's cutoff.
+ * The level is `solid` / `limited` / `no_history`; the frontend maps the
+ * level to copy and never thresholds counts itself.
+ */
+export interface DataBacking {
+  /** Level computed in Python from the weaker side's map count. */
+  level: DataBackingLevel;
+  /** Team A's counts and cold-start flag. */
+  team_a: DataBackingSide;
+  /** Team B's counts and cold-start flag. */
+  team_b: DataBackingSide;
+  /** True iff either team is a cold start. */
+  cold_start: boolean;
+}
+
+/**
+ * Thresholds both display levels use (contract v7), shipped by the
+ * artifact so it describes itself. The frontend never thresholds: these
+ * are provided for descriptive copy only.
+ */
+export interface DisplayLevels {
+  /** Data-backing thresholds. */
+  data_backing: {
+    /** Exclusive upper bound for the limited level (integer >= 1). */
+    limited_below_maps: number;
+  };
+  /** Veto-impact thresholds. */
+  veto_impact: {
+    /** Inclusive lower bound for moderate. */
+    moderate_from: number;
+    /** Inclusive lower bound for high. */
+    high_from: number;
+  };
+}
+
 /** One upcoming fixture's self-contained prediction record (§6). */
 export interface Fixture {
   /** Stable match id. */
@@ -361,6 +419,13 @@ export interface Fixture {
   map_leverage: MapLeverage[];
   /** Deterministic template narrative (§10), filled by the P20 generator; never null. */
   narrative: string;
+  /** Display-only data-backing level and counts, or null when not computed (v7). */
+  data_backing: DataBacking | null;
+  /**
+   * Display-only veto-impact level computed in Python from
+   * `overall.veto_sensitivity.mean_band_width` (v7).
+   */
+  veto_impact: VetoImpactLevel;
 }
 
 /**
@@ -446,6 +511,13 @@ export interface Forecast {
   map_leverage: MapLeverage[];
   /** Copied from the frozen fixture. */
   narrative: string;
+  /** Display-only data-backing level and counts at cutoff, or null (v7). */
+  data_backing: DataBacking | null;
+  /**
+   * Display-only veto-impact level computed in Python from
+   * `overall.veto_sensitivity.mean_band_width` (v7).
+   */
+  veto_impact: VetoImpactLevel;
 }
 
 /** One map's forecast-vs-actual comparison (P33). */
@@ -557,7 +629,7 @@ export interface CompletedFixture {
 
 /** Top-level artifact written atomically by the export driver (§5.3). */
 export interface Artifact {
-  /** Wire contract version (6 for this schema). */
+  /** Wire contract version (7 for this schema). */
   contract_version: number;
   /** ISO-8601 export run time (== as_of_date). */
   generated_at: string;
@@ -579,6 +651,8 @@ export interface Artifact {
   events: EventSummary[];
   /** Which fixtures the Home page lists (computed in Python). */
   home: HomeWindow;
+  /** Thresholds both display levels use (contract v7). */
+  display_levels: DisplayLevels;
 }
 
 /**

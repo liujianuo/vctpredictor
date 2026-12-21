@@ -54,6 +54,24 @@ describe("getArtifact — bundled source (default path)", () => {
       top_n: 10,
     });
     expect(artifact.fixtures).toHaveLength(4);
+    expect(artifact.display_levels).toEqual({
+      data_backing: { limited_below_maps: 20 },
+      veto_impact: { moderate_from: 0.02, high_from: 0.03 },
+    });
+    for (const fixture of artifact.fixtures) {
+      expect(["low", "moderate", "high"]).toContain(fixture.veto_impact);
+      expect(fixture.data_backing === null ||
+        ["solid", "limited", "no_history"].includes(
+          fixture.data_backing.level,
+        )).toBe(true);
+    }
+    for (const record of artifact.results) {
+      if (record.forecast !== null) {
+        expect(["low", "moderate", "high"]).toContain(
+          record.forecast.veto_impact,
+        );
+      }
+    }
 
     // Fixture-shape assertions that survive fixture-list reordering: the
     // committed fixture corpus uses the fixed literal team names

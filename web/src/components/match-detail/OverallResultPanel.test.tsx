@@ -70,6 +70,7 @@ describe("OverallResultPanel — dev_artifact fixture 9101", () => {
     expect(text).toContain("Series scoreline distribution");
     expect(text).toContain("2-0");
     expect(text).toContain("Mean veto band width: 0.20");
+    expect(text).toContain("Veto impact: high");
     expect(text).toContain("Marginal, not joint");
     expect(titles(container)).toContain("spread 0.30–0.50");
 

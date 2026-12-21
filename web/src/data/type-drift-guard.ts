@@ -1,7 +1,9 @@
 import type {
   Artifact,
+  DataBackingLevel,
   EventSummary,
   HomeWindow,
+  VetoImpactLevel,
 } from "./loadArtifact";
 import bundledArtifactJson from "./placeholder-artifact.json";
 
@@ -50,4 +52,36 @@ export const driftGuardArtifact: Artifact = {
     ...bundledArtifactJson.home,
     mode: bundledArtifactJson.home.mode as HomeWindow["mode"],
   },
+  // v7: JSON imports widen string literals to string; narrow the closed
+  // level unions back to their schema types.
+  fixtures: bundledArtifactJson.fixtures.map((fixture) => ({
+    ...fixture,
+    data_backing:
+      fixture.data_backing === null
+        ? null
+        : {
+            ...fixture.data_backing,
+            level: fixture.data_backing.level as DataBackingLevel,
+          },
+    veto_impact: fixture.veto_impact as VetoImpactLevel,
+  })),
+  results: bundledArtifactJson.results.map((record) => ({
+    ...record,
+    forecast:
+      record.forecast === null
+        ? null
+        : {
+            ...record.forecast,
+            data_backing:
+              record.forecast.data_backing === null
+                ? null
+                : {
+                    ...record.forecast.data_backing,
+                    level: record.forecast.data_backing
+                      .level as DataBackingLevel,
+                  },
+            veto_impact:
+              record.forecast.veto_impact as VetoImpactLevel,
+          },
+  })),
 };

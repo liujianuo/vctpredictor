@@ -346,6 +346,41 @@ describe("MatchPage — result pages (P34)", () => {
     expect(current[0].textContent).toBe("Past events");
   });
 
+  it("renders both v7 badges on a fixture page and the backing badge on a result page", async () => {
+    process.env.PRESENTATION_ARTIFACT_PATH =
+      "../tests/fixtures/presentation/dev_artifact.json";
+    const fixtureRender = render(
+      await MatchPage({ params: Promise.resolve({ matchId: "9101" }) }),
+    );
+    expect(
+      fixtureRender.container.querySelector('[data-data-backing="solid"]')
+        ?.textContent,
+    ).toBe("Solid history");
+    expect(fixtureRender.container.textContent ?? "").toContain(
+      "Both teams have at least 20 completed maps",
+    );
+    expect(
+      fixtureRender.container.querySelector('[data-veto-impact="high"]'),
+    ).not.toBeNull();
+    expect(fixtureRender.container.textContent ?? "").toContain(
+      "Veto impact: high",
+    );
+
+    const resultRender = render(
+      await MatchPage({ params: Promise.resolve({ matchId: "9201" }) }),
+    );
+    expect(
+      resultRender.container.querySelector('[data-data-backing="solid"]')
+        ?.textContent,
+    ).toBe("Solid history");
+    expect(resultRender.container.textContent ?? "").toContain(
+      "Both teams have at least 20 completed maps",
+    );
+    expect(
+      resultRender.container.querySelector("[data-veto-impact]"),
+    ).toBeNull();
+  });
+
   it("renders data-actual-score in the server markup of 9201", async () => {
     process.env.PRESENTATION_ARTIFACT_PATH =
       "../tests/fixtures/presentation/dev_artifact.json";

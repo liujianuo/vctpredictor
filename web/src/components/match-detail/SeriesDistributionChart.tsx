@@ -45,6 +45,8 @@
 import type { JSX } from "react";
 
 import { ScorelineDistributionBar } from "../charts";
+import { VetoImpactIndicator } from "../fixtures/VetoImpactIndicator";
+import type { VetoImpactLevel } from "@/data/loadArtifact";
 
 /** Props of the series distribution chart (see component doc). */
 export interface SeriesDistributionChartProps {
@@ -76,6 +78,11 @@ export interface SeriesDistributionChartProps {
    * mean of the per-veto band widths), rendered as visible text.
    */
   meanBandWidth: number;
+  /**
+   * `fixture.veto_impact`: the Python-computed display level, rendered as
+   * the full veto-impact indicator in the figcaption.
+   */
+  vetoImpact: VetoImpactLevel;
 }
 
 /**
@@ -99,6 +106,8 @@ export const MARGINAL_BANDS_CAPTION =
  * @param props.bandHigh - Upper band endpoints, passed through as `bandHigh`.
  * @param props.meanBandWidth - The scalar, rendered as `"Mean veto band
  *   width: «0.00»"` in real DOM text beneath the chart.
+ * @param props.vetoImpact - The Python-computed `low` | `moderate` | `high`
+ *   level, rendered as the full `VetoImpactIndicator` above the scalar.
  * @returns A `<figure>` whose chart is a `ScorelineDistributionBar` (each bar
  *   carrying a soft band region and a "spread lo–hi" `<title>`), and whose
  *   `<figcaption>` carries the chart label, the scalar, and the marginal-
@@ -114,6 +123,7 @@ export function SeriesDistributionChart({
   bandLow,
   bandHigh,
   meanBandWidth,
+  vetoImpact,
 }: SeriesDistributionChartProps): JSX.Element {
   return (
     <figure className="flex flex-col gap-2">
@@ -125,6 +135,7 @@ export function SeriesDistributionChart({
       />
       <figcaption className="flex flex-col gap-1">
         <p className="text-base font-medium">Series scoreline distribution</p>
+        <VetoImpactIndicator level={vetoImpact} variant="full" />
         <p className="text-sm">
           Mean veto band width: {meanBandWidth.toFixed(2)}
         </p>

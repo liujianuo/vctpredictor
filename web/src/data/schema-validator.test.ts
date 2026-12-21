@@ -83,6 +83,18 @@ interface MutableRecord {
   team_b: MutableTeam;
   event_key?: string;
   in_home_window?: boolean;
+  data_backing?: {
+    level?: string;
+    team_a?: Record<string, unknown>;
+    team_b?: Record<string, unknown>;
+    cold_start?: boolean;
+    extra?: unknown;
+  } | null;
+  veto_impact?: string;
+  forecast?: {
+    data_backing?: unknown;
+    veto_impact?: string;
+  } | null;
 }
 
 interface MutableEvent {
@@ -100,6 +112,10 @@ interface MutableArtifact {
   results: MutableRecord[];
   events?: MutableEvent[];
   home?: MutableHome;
+  display_levels?: {
+    data_backing?: { limited_below_maps?: number };
+    veto_impact?: { moderate_from?: number; high_from?: number };
+  };
 }
 
 function clonePlaceholderArtifact(): MutableArtifact {
@@ -215,6 +231,51 @@ describe("Event index and home window schema rules (contract v6)", () => {
     const validate = compileCanonicalSchema();
     const artifact = clonePlaceholderArtifact();
     delete artifact.fixtures[0].in_home_window;
+    expect(validate(artifact)).toBe(false);
+  });
+});
+
+describe("Display levels and data backing schema rules (contract v7)", () => {
+  it("placeholder has display_levels and every fixture/forecast has v7 fields", () => {
+    const artifact = clonePlaceholderArtifact();
+    expect(artifact.display_levels).toEqual({
+      data_backing: { limited_below_maps: 20 },
+      veto_impact: { moderate_from: 0.02, high_from: 0.03 },
+    });
+    for (const fixture of artifact.fixtures) {
+      expect(fixture.veto_impact).toBeDefined();
+      expect("data_backing" in fixture).toBe(true);
+    }
+    for (const record of artifact.results) {
+      if (record.forecast !== null && record.forecast !== undefined) {
+        expect(record.forecast.veto_impact).toBeDefined();
+        expect("data_backing" in record.forecast).toBe(true);
+      }
+    }
+  });
+
+  it("rejects a missing display_levels", () => {
+    const validate = compileCanonicalSchema();
+    const artifact = clonePlaceholderArtifact();
+    delete artifact.display_levels;
+    expect(validate(artifact)).toBe(false);
+  });
+
+  it("rejects a bad veto_impact value", () => {
+    const validate = compileCanonicalSchema();
+    const artifact = clonePlaceholderArtifact();
+    artifact.fixtures[0].veto_impact = "extreme";
+    expect(validate(artifact)).toBe(false);
+  });
+
+  it("rejects a DataBacking object with an extra key", () => {
+    const validate = compileCanonicalSchema();
+    const artifact = clonePlaceholderArtifact();
+    if (artifact.fixtures[0].data_backing === null ||
+        artifact.fixtures[0].data_backing === undefined) {
+      throw new Error("expected placeholder fixture data_backing");
+    }
+    artifact.fixtures[0].data_backing.extra = "nope";
     expect(validate(artifact)).toBe(false);
   });
 });

@@ -396,3 +396,39 @@ describe("ResultDetailView — result score line spacing (P41b)", () => {
     expect(classes).toContain("text-lg");
   });
 });
+
+describe("ResultDetailView — data backing (v7)", () => {
+  it("renders the full badge with the threshold wording when present", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9201} headings limitedBelowMaps={20} />,
+    );
+    const badge = container.querySelector('[data-data-backing="solid"]');
+    expect(badge?.textContent).toBe("Solid history");
+    const text = container.textContent ?? "";
+    expect(text).toContain(
+      "Both teams have at least 20 completed maps in the model's match data before this forecast.",
+    );
+    expect(text).toContain("Team Alpha:");
+    expect(text).toContain("Team Bravo:");
+    expect(container.querySelector("[title]")).toBeNull();
+  });
+
+  it("is absent when forecast.data_backing is null", () => {
+    const clone = cloneResult(RESULT_9201);
+    if (clone.forecast === null) {
+      throw new Error("expected 9201 to carry a forecast");
+    }
+    clone.forecast.data_backing = null;
+    const { container } = render(
+      <ResultDetailView result={clone} headings />,
+    );
+    expect(container.querySelector("[data-data-backing]")).toBeNull();
+  });
+
+  it("renders no veto-impact UI on the result page", () => {
+    const { container } = render(
+      <ResultDetailView result={RESULT_9201} headings />,
+    );
+    expect(container.querySelector("[data-veto-impact]")).toBeNull();
+  });
+});

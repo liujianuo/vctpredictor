@@ -59,7 +59,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { JSX } from "react";
 
-import { FixtureTimestamp } from "@/components/fixtures";
+import { DataBackingBadge, FixtureTimestamp } from "@/components/fixtures";
 import { Bo5Caveat, MatchDetailView } from "@/components/match-detail";
 import { ResultDetailView } from "@/components/results";
 import { PageShell } from "@/components/site";
@@ -185,6 +185,11 @@ export interface MatchPageBodyProps {
   sampleCount: number;
   /** `artifact.generated_at` for the stale-artifact banner (P16). */
   generatedAt: string;
+  /**
+   * `artifact.display_levels.data_backing.limited_below_maps`, used only
+   * to name the threshold in the full badge description.
+   */
+  limitedBelowMaps: number;
 }
 
 /**
@@ -201,9 +206,11 @@ export interface MatchPageBodyProps {
  * @param props.generatedAt - `artifact.generated_at`, forwarded to the
  *   stale-artifact banner rendered as the first child of `<main>` by
  *   `PageShell`.
+ * @param props.limitedBelowMaps - `artifact.display_levels` data-backing
+ *   threshold for the full badge description.
  * @returns The page shell with the Events tab marked current, the back link
- *   to the fixture's event page, `<h1>`, metadata line and composed match
- *   view.
+ *   to the fixture's event page, `<h1>`, metadata line, full data-backing
+ *   badge and composed match view.
  * @throws Error — propagated from `MatchDetailView` when the fixture's
  *   vectors are malformed (a bad fixture must fail the build, never render
  *   partially wrong).
@@ -213,6 +220,7 @@ export function MatchPageBody({
   intervalsPresent,
   sampleCount,
   generatedAt,
+  limitedBelowMaps,
 }: MatchPageBodyProps): JSX.Element {
   return (
     <PageShell active="events" currentIs="section" generatedAt={generatedAt}>
@@ -231,6 +239,13 @@ export function MatchPageBody({
         {fixture.event} · {fixture.best_of} ·{" "}
         <FixtureTimestamp scheduledAt={fixture.scheduled_at} />
       </p>
+      <DataBackingBadge
+        backing={fixture.data_backing}
+        teamAName={fixture.team_a.name}
+        teamBName={fixture.team_b.name}
+        variant="full"
+        limitedBelowMaps={limitedBelowMaps}
+      />
       <MatchDetailView
         fixture={fixture}
         intervalsPresent={intervalsPresent}
@@ -257,6 +272,11 @@ export interface ResultPageBodyProps {
    * is completed or missing, `"events"` otherwise (computed by the page).
    */
   activeTab: "events" | "past";
+  /**
+   * `artifact.display_levels.data_backing.limited_below_maps`, used only
+   * to name the threshold in the full badge description.
+   */
+  limitedBelowMaps?: number;
 }
 
 /**
@@ -270,6 +290,8 @@ export interface ResultPageBodyProps {
  *   `PageShell`.
  * @param props.activeTab - The nav tab to mark current (`"events"` or
  *   `"past"`), computed from the event's status.
+ * @param props.limitedBelowMaps - Optional shipped data-backing threshold
+ *   passed to the result view's full badge description.
  * @returns The page shell with the active sub-page tab, the back link to
  *   the event page and the result view.
  * @throws Error — propagated from `ResultDetailView` when the record is
@@ -280,6 +302,7 @@ export function ResultPageBody({
   result,
   generatedAt,
   activeTab,
+  limitedBelowMaps,
 }: ResultPageBodyProps): JSX.Element {
   return (
     <PageShell active={activeTab} currentIs="section" generatedAt={generatedAt}>
@@ -301,7 +324,11 @@ export function ResultPageBody({
       <Bo5Caveat
         unvalidated={result.forecast?.bo5_unvalidated ?? false}
       />
-      <ResultDetailView result={result} headings />
+      <ResultDetailView
+        result={result}
+        headings
+        limitedBelowMaps={limitedBelowMaps}
+      />
       <p className="text-sm text-muted">
         <Link href={METHODOLOGY_HREF} className="hover:underline">
           How the predictions work
@@ -339,6 +366,9 @@ export default async function MatchPage({
         intervalsPresent={artifact.intervals_present}
         sampleCount={artifact.knobs.n_samples}
         generatedAt={artifact.generated_at}
+        limitedBelowMaps={
+          artifact.display_levels.data_backing.limited_below_maps
+        }
       />
     );
   }
@@ -352,6 +382,9 @@ export default async function MatchPage({
       result={result}
       generatedAt={artifact.generated_at}
       activeTab={activeTab}
+      limitedBelowMaps={
+        artifact.display_levels.data_backing.limited_below_maps
+      }
     />
   );
 }

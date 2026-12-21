@@ -101,11 +101,18 @@ describe("FixtureRow — dev_artifact 9101", () => {
     // Favourite (team_a at 0.55) with its percentage.
     expect(text).toContain("Favourite");
     expect(text).toContain("55%");
-    // Veto-sensitivity indicator, raw value exposed to assistive tech.
-    const glyph = container.querySelector('[role="img"]');
-    expect(glyph?.getAttribute("aria-label")).toBe(
-      "Veto sensitivity: moderate, mean band width 0.20",
-    );
+    // v7 display levels: data-backing badge next to the favourite and the
+    // veto-impact label with its three-step meter.
+    const backing = container.querySelector('[data-data-backing="solid"]');
+    expect(backing?.textContent).toBe("Solid history");
+    const row = backing?.closest("div.flex-wrap");
+    expect(row?.textContent ?? "").toContain("Favourite");
+    expect(row?.textContent ?? "").toContain("Team Alpha");
+    const impact = container.querySelector('[data-veto-impact="high"]');
+    expect(impact?.textContent).toContain("Veto impact: high");
+    expect(
+      impact?.querySelectorAll('[data-filled="true"]'),
+    ).toHaveLength(3);
     // Scheduled time renders a <time> element with the normalised UTC
     // instant; the visible text is the client (post-hydration) local
     // rendering, since testing-library mounts on the client.

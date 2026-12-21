@@ -73,8 +73,8 @@
  * ## Uncalibrated threshold (decision 7 — MUST be revisited)
  *
  * `LEVERAGE_MEANINGFUL_SWING` is a documented, provisional cut point, not an
- * empirical one, exactly like P11's `SENSITIVITY_*` constants
- * (`VetoSensitivityIndicator.tsx`). It exists so the panel can say "the veto
+ * empirical one, exactly like the provisional P11 thresholds the old
+ * row indicator used. It exists so the panel can say "the veto
  * has little effect here" instead of manufacturing drama (§9) when every
  * map's swing is small. The committed P7b corpus only distinguishes the note
  * being on (`edge_intervals_absent`: every |swing| = 0.04) from off

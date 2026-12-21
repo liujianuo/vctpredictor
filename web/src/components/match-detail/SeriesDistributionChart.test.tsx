@@ -65,6 +65,7 @@ describe("SeriesDistributionChart — real dev_artifact values (fixture 9101)", 
         bandLow={SENSITIVITY.unweighted_band_low}
         bandHigh={SENSITIVITY.unweighted_band_high}
         meanBandWidth={SENSITIVITY.mean_band_width}
+        vetoImpact={DEV_FIXTURE.veto_impact}
       />,
     );
 
@@ -89,6 +90,16 @@ describe("SeriesDistributionChart — real dev_artifact values (fixture 9101)", 
     // The scalar is real visible DOM text, not a title/aria-only attribute.
     expect(container.textContent).toContain("Mean veto band width: 0.20");
 
+    // The v7 full veto-impact indicator sits above the scalar line.
+    expect(container.textContent).toContain("Veto impact: high");
+    expect(
+      container.querySelectorAll('[data-veto-impact="high"] [data-filled="true"]'),
+    ).toHaveLength(3);
+    const textBefore = container.textContent ?? "";
+    expect(textBefore.indexOf("Veto impact: high")).toBeLessThan(
+      textBefore.indexOf("Mean veto band width"),
+    );
+
     // §7.2's anti-overclaim caption, rendered unconditionally.
     const text = container.textContent ?? "";
     expect(text).toContain("Marginal, not joint");
@@ -109,6 +120,7 @@ describe("SeriesDistributionChart — fail-loud misalignment", () => {
           bandLow={[0.3, 0.2, 0.1]}
           bandHigh={[0.5, 0.4, 0.3]}
           meanBandWidth={0.2}
+          vetoImpact="high"
         />,
       ),
     ).toThrow();
