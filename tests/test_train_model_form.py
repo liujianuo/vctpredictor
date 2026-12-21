@@ -424,3 +424,206 @@ def test_trainer_rows_match_m49_rows_world2026():
     )
     assert trainer_keys == m49_keys
     assert len(trainer_keys) == 1182
+
+
+def _model_form_league_tables():
+    """Build the synthetic league tables plus labels and splits.
+
+    Uses the existing four-match synthetic league from
+    ``tests/test_build_feature_matrix.py`` and adds a deterministic
+    label table (one outcome ordinal per map) and an all-train splits
+    table.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A ``(matches_df, maps_df, labels_df, splits_df, pms_df)`` tuple.
+
+    Raises:
+        Nothing.
+    """
+    from tests.test_build_feature_matrix import _synthetic_league
+
+    _rows, matches_df, maps_df, pms_df = _synthetic_league()
+    labels_df = pd.DataFrame(
+        {
+            "match_id": maps_df["match_id"].tolist(),
+            "map_index": maps_df["map_index"].tolist(),
+            "outcome_ordinal": [3, 0, 1, 2][: len(maps_df)],
+        }
+    )
+    splits_df = pd.DataFrame(
+        {
+            "match_id": matches_df["match_id"].tolist(),
+            "split": ["train"] * len(matches_df),
+        }
+    )
+    return matches_df, maps_df, labels_df, splits_df, pms_df
+
+
+# fit_model_form gives identical output through the design builder.
+def test_fit_model_form_identical_via_design_builder(monkeypatch):
+    matches_df, maps_df, labels_df, splits_df, pms_df = (
+        _model_form_league_tables()
+    )
+    calls = []
+
+    def fake_fit_window(
+        X, y, ids, mask, train_matches_df, l2_lambda, **kwargs
+    ):
+        """Record arguments and return a stub WindowFit encoding them.
+
+        Args:
+            X: Design matrix.
+            y: Outcome ordinals.
+            ids: Row match ids.
+            mask: Train mask.
+            train_matches_df: Train match table.
+            l2_lambda: L2 strength.
+            **kwargs: Remaining kwargs.
+
+        Returns:
+            A stub WindowFit.
+
+        Raises:
+            Nothing.
+        """
+        calls.append((X.copy(), y.copy(), list(ids), l2_lambda, kwargs))
+        return region_splits.WindowFit(
+            model=_tiny_model(X.shape[1]),
+            temperature=0.75,
+            calibration_nll_at_t1=10.0,
+            calibration_nll_at_t_star=9.0,
+            oof_coverage={},
+        )
+
+    from evaluation import region_splits as rs
+
+    monkeypatch.setattr(rs, "fit_window", fake_fit_window)
+    fit_model_form_result = train_model_form.fit_model_form(
+        "m48_sep_wide",
+        matches_df,
+        maps_df,
+        labels_df,
+        splits_df,
+        pms_df,
+    )
+    first = calls[-1]
+    design = train_model_form.build_model_form_design(
+        "m48_sep_wide",
+        matches_df,
+        maps_df,
+        labels_df,
+        splits_df,
+        pms_df,
+    )
+    second = rs.fit_window(
+        design.X,
+        design.y,
+        design.rows["match_id"].to_numpy(),
+        np.ones(len(design.rows), dtype=bool),
+        design.train_matches_df,
+        design.l2_lambda,
+        feature_names=design.feature_names,
+        penalty_weights=design.penalty_weights,
+        row_is_cross=design.row_is_cross,
+        cross_temperature_prior_sd=design.cross_temperature_prior_sd,
+    )
+    assert ordinal_logit.to_dict(
+        fit_model_form_result.model
+    ) == ordinal_logit.to_dict(second.model)
+    assert fit_model_form_result.temperature == second.temperature
+    assert calls[-1][3] == first[3]
+    assert np.array_equal(calls[-1][0], first[0])
+    assert np.array_equal(calls[-1][1], first[1])
+
+
+# indexing the prebuilt matrix equals rebuilding over the resampled rows.
+def test_indexing_design_matrix_equals_rebuilding():
+    from evaluation import bootstrap_intervals
+
+    matches_df, maps_df, labels_df, splits_df, pms_df = (
+        _model_form_league_tables()
+    )
+    design = train_model_form.build_model_form_design(
+        "m48_sep_wide",
+        matches_df,
+        maps_df,
+        labels_df,
+        splits_df,
+        pms_df,
+    )
+    idx = bootstrap_intervals.block_bootstrap_row_indices(
+        design.rows["match_id"].to_numpy(),
+        np.random.default_rng(2026),
+    )
+    resampled = design.rows.iloc[idx].reset_index(drop=True)
+    region = _shared.M48_FEATURE_SPECS[
+        _shared.MODEL_FORM_SPECS["m48_sep_wide"].feature_set
+    ]
+    rebuilt = _shared.build_region_feature_matrix(
+        resampled, matches_df, maps_df, pms_df, region
+    )
+    assert np.array_equal(design.X[idx], rebuilt)
+    assert np.array_equal(design.y[idx], resampled["outcome_ordinal"])
+
+
+# fit_model_form_replicates is deterministic per seed and returns K models
+# of the right width.
+def test_fit_model_form_replicates_deterministic_and_width(monkeypatch):
+    matches_df, maps_df, labels_df, splits_df, pms_df = (
+        _model_form_league_tables()
+    )
+    design = train_model_form.build_model_form_design(
+        "m48_sep_wide",
+        matches_df,
+        maps_df,
+        labels_df,
+        splits_df,
+        pms_df,
+    )
+    seen = []
+
+    def fake_fit(X, y, **kwargs):
+        """Record inputs and return a fixed-width stub model.
+
+        Args:
+            X: Resampled design matrix.
+            y: Resampled labels.
+            **kwargs: Fit keyword arguments.
+
+        Returns:
+            A stub model of width ``X.shape[1]``.
+
+        Raises:
+            Nothing.
+        """
+        seen.append((X.copy(), y.copy(), kwargs))
+        return _tiny_model(X.shape[1])
+
+    from models import ordinal_logit as ol
+
+    monkeypatch.setattr(ol, "fit", fake_fit)
+    first = train_model_form.fit_model_form_replicates(
+        design, 2, np.random.default_rng(2026)
+    )
+    first_seen = len(seen)
+    second = train_model_form.fit_model_form_replicates(
+        design, 2, np.random.default_rng(2026)
+    )
+    assert len(first) == len(second) == 2
+    for model in first:
+        assert len(model.coefficients) == 14
+        assert model.feature_names == design.feature_names
+    assert first_seen == 2
+    for i in range(2):
+        assert np.array_equal(seen[i][0], seen[2 + i][0])
+        assert np.array_equal(seen[i][1], seen[2 + i][1])
+        assert seen[i][2]["l2_lambda"] == design.l2_lambda
+        assert seen[i][2]["feature_names"] == design.feature_names
+        assert seen[i][2]["penalty_weights"] is design.penalty_weights
+    with pytest.raises(ValueError, match="positive"):
+        train_model_form.fit_model_form_replicates(
+            design, 0, np.random.default_rng(2026)
+        )

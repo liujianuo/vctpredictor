@@ -41,13 +41,14 @@ import json
 import logging
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from drivers import evaluate
 from drivers.evaluate import MODEL_FORM_FILENAME
-from evaluation import harness, region_splits
+from evaluation import bootstrap_intervals, harness, region_splits
 from features import elo
 from models import _shared, ordinal_logit, temperature_scaling
 from utils.table_io import DEFAULT_OUTPUT_DIR
@@ -56,6 +57,173 @@ logger = logging.getLogger(__name__)
 
 # The model_form.json artifact schema version (D2).
 MODEL_FORM_ARTIFACT_SCHEMA = 1
+
+
+@dataclass(frozen=True)
+class ModelFormDesign:
+    """The shared model-form train design built once for fitting.
+
+    Attributes:
+        form_name: The resolved concrete model-form key.
+        rows: The held-out train row table the design was built over.
+        X: The ``(n, p)`` extended region feature matrix.
+        y: The ``(n,)`` integer outcome-ordinal label vector.
+        feature_names: The ordered feature-name tuple.
+        penalty_weights: The per-feature L2 penalty vector, or ``None``.
+        l2_lambda: The L2 regularization strength.
+        train_matches_df: The ``match_id``/``date`` train match table.
+        row_is_cross: The cross-region boolean mask, or ``None`` when the
+            form has no cross temperature.
+        cross_temperature_prior_sd: The form's cross temperature prior
+            SD, or ``None``.
+    """
+
+    form_name: str
+    rows: object
+    X: np.ndarray
+    y: np.ndarray
+    feature_names: tuple[str, ...]
+    penalty_weights: np.ndarray | None
+    l2_lambda: float
+    train_matches_df: object
+    row_is_cross: np.ndarray | None
+    cross_temperature_prior_sd: float | None
+
+
+def build_model_form_design(
+    name: str,
+    matches_df,
+    maps_df,
+    labels_df,
+    splits_df,
+    player_map_stats_df,
+) -> ModelFormDesign:
+    """Build the shared extended design matrix for one model form.
+
+    Resolves ``name``, collects the same train rows
+    :func:`fit_model_form` uses, builds the extended region feature
+    matrix once with
+    :func:`models._shared.build_region_feature_matrix`, and returns a
+    :class:`ModelFormDesign` holding the rows, matrix, labels, feature
+    names, penalty weights, fold table and optional cross mask.
+
+    Args:
+        name: The model-form key or ``"adopted"``.
+        matches_df: The materialised (identity-re-keyed) ``matches``
+            table.
+        maps_df: The materialised ``maps`` table.
+        labels_df: The materialised ``labels`` table.
+        splits_df: The materialised ``splits`` table.
+        player_map_stats_df: The materialised ``player_map_stats``
+            table.
+
+    Returns:
+        The :class:`ModelFormDesign` for the resolved form.
+
+    Raises:
+        ValueError: If ``name`` is unknown (propagated from
+            :func:`resolve_model_form`), the train split is empty
+            (propagated from :func:`evaluation.harness
+            .build_held_out_maps`), or a feature computation fails.
+        KeyError: If a table lacks a required column.
+    """
+    resolved = resolve_model_form(name)
+    form = _shared.MODEL_FORM_SPECS[resolved]
+    region = _shared.M48_FEATURE_SPECS[form.feature_set]
+    names = _shared.region_feature_names(region)
+    penalty = _shared.model_form_penalty_vector(form, names)
+    rows = harness.build_held_out_maps(
+        matches_df, maps_df, labels_df, splits_df, split="train"
+    )
+    X = _shared.build_region_feature_matrix(
+        rows, matches_df, maps_df, player_map_stats_df, region
+    )
+    y = rows["outcome_ordinal"].to_numpy(dtype=int)
+    train_ids = set(
+        splits_df.loc[splits_df["split"] == "train", "match_id"]
+    )
+    train_matches_df = (
+        matches_df[matches_df["match_id"].isin(train_ids)][
+            ["match_id", "date"]
+        ]
+        .reset_index(drop=True)
+    )
+    row_is_cross = (
+        elo.cross_region_pair_mask(rows, matches_df)
+        if form.cross_temperature_prior_sd is not None
+        else None
+    )
+    return ModelFormDesign(
+        form_name=resolved,
+        rows=rows,
+        X=X,
+        y=y,
+        feature_names=names,
+        penalty_weights=penalty,
+        l2_lambda=float(form.l2_lambda),
+        train_matches_df=train_matches_df,
+        row_is_cross=row_is_cross,
+        cross_temperature_prior_sd=form.cross_temperature_prior_sd,
+    )
+
+
+def fit_model_form_replicates(
+    design: ModelFormDesign,
+    n_replicates: int,
+    rng: np.random.Generator,
+) -> list[ordinal_logit.OrdinalLogitModel]:
+    """Fit ``n_replicates`` match-block-bootstrap model-form refits.
+
+    Each replicate draws match-level block row indices via
+    :func:`evaluation.bootstrap_intervals.block_bootstrap_row_indices`
+    from the design's train row match ids, consuming ``rng``
+    sequentially, then indexes the prebuilt ``design.X``/``design.y``
+    and refits with the form's ``l2_lambda``, feature names and
+    penalty weights. Non-converged fits are kept.
+
+    Args:
+        design: The shared :class:`ModelFormDesign` to resample.
+        n_replicates: The number of replicate models to fit; must be
+            positive.
+        rng: The ``numpy.random.Generator`` consumed sequentially, one
+            draw per replicate.
+
+    Returns:
+        A list of ``n_replicates`` fitted
+            :class:`models.ordinal_logit.OrdinalLogitModel` objects.
+
+    Raises:
+        ValueError: If ``n_replicates`` is not positive, if a
+            replicate has non-finite coefficients or thresholds, or if
+            ``models.ordinal_logit.fit`` rejects the resampled inputs.
+    """
+    if n_replicates < 1:
+        raise ValueError(
+            f"n_replicates must be a positive integer, got {n_replicates}"
+        )
+    row_match_ids = design.rows["match_id"].to_numpy()
+    models: list[ordinal_logit.OrdinalLogitModel] = []
+    for replicate_index in range(n_replicates):
+        idx = bootstrap_intervals.block_bootstrap_row_indices(
+            row_match_ids, rng
+        )
+        model = ordinal_logit.fit(
+            design.X[idx],
+            design.y[idx],
+            l2_lambda=design.l2_lambda,
+            feature_names=design.feature_names,
+            penalty_weights=design.penalty_weights,
+        )
+        if not (
+            np.all(np.isfinite(model.coefficients))
+            and np.all(np.isfinite(model.thresholds))
+        ):
+            raise ValueError(
+                f"replicate {replicate_index} produced non-finite "
+                "coefficients or thresholds"
+            )
+        models.append(model)
+    return models
 
 # The literal alias that resolves to models._shared.ADOPTED_MODEL_FORM at
 # run time.
@@ -177,43 +345,25 @@ def fit_model_form(
         KeyError: If a table lacks a required column (propagated from
             the harness / feature modules).
     """
-    resolved = resolve_model_form(name)
-    form = _shared.MODEL_FORM_SPECS[resolved]
-    region = _shared.M48_FEATURE_SPECS[form.feature_set]
-    names = _shared.region_feature_names(region)
-    penalty = _shared.model_form_penalty_vector(form, names)
-    rows = harness.build_held_out_maps(
-        matches_df, maps_df, labels_df, splits_df, split="train"
-    )
-    X = _shared.build_region_feature_matrix(
-        rows, matches_df, maps_df, player_map_stats_df, region
-    )
-    y = rows["outcome_ordinal"].to_numpy(dtype=int)
-    train_ids = set(
-        splits_df.loc[splits_df["split"] == "train", "match_id"]
-    )
-    train_matches_df = (
-        matches_df[matches_df["match_id"].isin(train_ids)][
-            ["match_id", "date"]
-        ]
-        .reset_index(drop=True)
-    )
-    row_is_cross = (
-        elo.cross_region_pair_mask(rows, matches_df)
-        if form.cross_temperature_prior_sd is not None
-        else None
+    design = build_model_form_design(
+        name,
+        matches_df,
+        maps_df,
+        labels_df,
+        splits_df,
+        player_map_stats_df,
     )
     return region_splits.fit_window(
-        X,
-        y,
-        rows["match_id"].to_numpy(),
-        np.ones(len(rows), dtype=bool),
-        train_matches_df,
-        float(form.l2_lambda),
-        feature_names=names,
-        penalty_weights=penalty,
-        row_is_cross=row_is_cross,
-        cross_temperature_prior_sd=form.cross_temperature_prior_sd,
+        design.X,
+        design.y,
+        design.rows["match_id"].to_numpy(),
+        np.ones(len(design.rows), dtype=bool),
+        design.train_matches_df,
+        design.l2_lambda,
+        feature_names=design.feature_names,
+        penalty_weights=design.penalty_weights,
+        row_is_cross=design.row_is_cross,
+        cross_temperature_prior_sd=design.cross_temperature_prior_sd,
     )
 
 
