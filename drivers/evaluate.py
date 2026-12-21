@@ -42,10 +42,12 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -72,6 +74,396 @@ ModelFactory = Callable[[Path, str], harness.ModelFn]
 # temperature factory to the extended-feature serving path; its absence
 # keeps the historical 13-feature path (v1 has no such file).
 MODEL_FORM_FILENAME = "model_form.json"
+
+# The model-form bootstrap-replicates artifact filename (M52, task 135):
+# written by ``drivers/train_bootstrap_replicates.py`` in model-form
+# mode. Optional; its absence is the soft no-interval case.
+MODEL_FORM_REPLICATES_FILENAME = "model_form_bootstrap_replicates.json"
+
+
+@dataclass(frozen=True)
+class ModelFormReplicatesLoad:
+    """Result of loading a model-form bootstrap-replicates artifact.
+
+    Attributes:
+        status: One of ``"absent"`` (no file), ``"stale"`` (present but
+            the base fingerprint differs from the files on disk) or
+            ``"ok"`` (loaded and fingerprint-matching).
+        replicates: The loaded replicate models, non-empty only when
+            ``status == "ok"``.
+    """
+
+    status: str
+    replicates: tuple[ordinal_logit.OrdinalLogitModel, ...] = ()
+
+
+def _canonical_json_sha256(path: Path) -> str:
+    """Return the SHA-256 over a JSON file's canonical serialization.
+
+    Reads the JSON document, re-serializes it with
+    ``json.dumps(obj, sort_keys=True, separators=(",", ":"))`` and
+    hashes the UTF-8 bytes. Whitespace and line endings do not affect
+    the digest.
+
+    Args:
+        path: The JSON file to hash.
+
+    Returns:
+        The lowercase hex SHA-256 digest.
+
+    Raises:
+        FileNotFoundError: If the file does not exist.
+        ValueError: If the file is not valid JSON.
+        OSError: On another read failure.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+    canonical = json.dumps(
+        document, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def model_form_base_fingerprint(model_dir: Path) -> dict[str, str]:
+    """Hash the three base model files a model-form version is served from.
+
+    Args:
+        model_dir: The version directory holding
+            ``ordinal_logit_model.json``,
+            ``temperature_scaling_model.json`` and ``model_form.json``.
+
+    Returns:
+        A dict mapping each file name to its canonical-JSON SHA-256
+            hex digest.
+
+    Raises:
+        FileNotFoundError: If any of the three files is missing.
+        ValueError: If any file is not valid JSON.
+        OSError: On another read failure.
+    """
+    model_dir = Path(model_dir)
+    names = (
+        "ordinal_logit_model.json",
+        "temperature_scaling_model.json",
+        MODEL_FORM_FILENAME,
+    )
+    return {
+        name: _canonical_json_sha256(model_dir / name) for name in names
+    }
+
+
+def load_model_form_replicates(
+    output_dir: Path, version: str
+) -> ModelFormReplicatesLoad:
+    """Load a model-form replicates artifact, classifying its status.
+
+    Returns ``status="absent"`` when
+    ``<output_dir>/<version>/model_form_bootstrap_replicates.json`` does
+    not exist. Otherwise validates the top-level schema-1 shape; when
+    the stored ``base_fingerprint`` differs from the fingerprint of the
+    three base files on disk it returns ``status="stale"`` without
+    decoding the replicate models (soft suppression). When the
+    fingerprint matches, every replicate is decoded and its feature
+    names must equal the sidecar's ``feature_names``; success returns
+    ``status="ok"`` with the replicate models.
+
+    Args:
+        output_dir: The parent directory the version subdirectory
+            lives under (e.g. ``Path("data")``).
+        version: The dataset version subdirectory name (e.g.
+            ``"world"``).
+
+    Returns:
+        A :class:`ModelFormReplicatesLoad` with ``status`` in
+            ``{"absent", "stale", "ok"}`` and the decoded replicates
+            when ``"ok"``.
+
+    Raises:
+        ValueError: If the file exists but is malformed (bad JSON,
+            wrong ``artifact``/``schema``, missing required keys, the
+            sidecar is absent, or a replicate's feature names differ
+            from the sidecar's).
+        FileNotFoundError: If the file exists with a matching
+            fingerprint but a base model file or the sidecar is missing.
+        OSError: On another read failure.
+    """
+    path = (
+        Path(output_dir) / version / MODEL_FORM_REPLICATES_FILENAME
+    )
+    if not path.exists():
+        return ModelFormReplicatesLoad(status="absent")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+    if not isinstance(document, dict):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            f"{path} must contain a JSON object, got "
+            f"{type(document).__name__}"
+        )
+    if document.get("artifact") != "model_form_bootstrap_replicates":
+        raise ValueError(
+            f"{path}: 'artifact' must be "
+            f"'model_form_bootstrap_replicates', got "
+            f"{document.get('artifact')!r}"
+        )
+    schema = document.get("schema")
+    if isinstance(schema, bool) or schema != 1:
+        raise ValueError(
+            f"{path}: 'schema' must be 1, got {schema!r}"
+        )
+    required = (
+        "model_form",
+        "config",
+        "base_fingerprint",
+        "base_trained_at",
+        "n_train",
+        "n_train_matches",
+        "n_converged",
+        "replicates",
+    )
+    missing = [key for key in required if key not in document]
+    if missing:
+        raise ValueError(
+            f"{path}: missing required key(s) {missing}"
+        )
+    config = document["config"]
+    if not isinstance(config, dict):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            f"{path}: 'config' must be a JSON object"
+        )
+    for key in (
+        "n_bootstrap_map",
+        "bootstrap_seed",
+        "resample_unit",
+        "temperature",
+    ):
+        if key not in config:
+            raise ValueError(
+                f"{path}: config is missing required key {key!r}"
+            )
+    if config["resample_unit"] != "match":
+        raise ValueError(
+            f"{path}: config.resample_unit must be 'match', got "
+            f"{config['resample_unit']!r}"
+        )
+    if config["temperature"] != "shared_base":
+        raise ValueError(
+            f"{path}: config.temperature must be 'shared_base', got "
+            f"{config['temperature']!r}"
+        )
+    fingerprint = document["base_fingerprint"]
+    fingerprint_keys = (
+        "ordinal_logit_model.json",
+        "temperature_scaling_model.json",
+        MODEL_FORM_FILENAME,
+    )
+    if not isinstance(fingerprint, dict) or set(fingerprint) != set(
+        fingerprint_keys
+    ):
+        raise ValueError(
+            f"{path}: base_fingerprint must carry exactly "
+            f"{list(fingerprint_keys)}"
+        )
+    if not all(
+        isinstance(fingerprint[key], str)
+        for key in fingerprint_keys
+    ):
+        raise ValueError(
+            f"{path}: base_fingerprint values must be strings"
+        )
+    if not isinstance(document["model_form"], str):
+        raise ValueError(
+            f"{path}: 'model_form' must be a string"
+        )
+    if not isinstance(document["replicates"], list):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            f"{path}: 'replicates' must be a JSON array"
+        )
+    sidecar = load_model_form_artifact(output_dir, version)
+    if sidecar is None:
+        raise ValueError(
+            f"{path}: model_form.json sidecar is missing for "
+            f"{output_dir}/{version}"
+        )
+    if document["model_form"] != sidecar["model_form"]["name"]:
+        raise ValueError(
+            f"{path}: model_form {document['model_form']!r} does not "
+            f"match the sidecar's "
+            f"{sidecar['model_form']['name']!r}"
+        )
+    current = model_form_base_fingerprint(path.parent)
+    if current != fingerprint:
+        return ModelFormReplicatesLoad(status="stale")
+    expected_features = list(sidecar["feature_names"])
+    if len(document["replicates"]) == 0:
+        raise ValueError(
+            f"{path}: 'replicates' must be non-empty"
+        )
+    models = []
+    for index, entry in enumerate(document["replicates"]):
+        if not isinstance(entry, dict):
+            raise ValueError(  # noqa: TRY004 — ValueError contract
+                f"{path}: replicate {index} must be a JSON object"
+            )
+        try:
+            model = ordinal_logit.from_dict(entry)
+        except KeyError as exc:
+            raise ValueError(
+                f"{path}: replicate {index} is missing required key "
+                f"{exc}"
+            ) from exc
+        if list(model.feature_names) != expected_features:
+            raise ValueError(
+                f"{path}: replicate {index} feature_names do not match "
+                "the model_form.json sidecar"
+            )
+        models.append(model)
+    return ModelFormReplicatesLoad(
+        status="ok", replicates=tuple(models)
+    )
+
+
+def model_form_replicate_rows_fn(
+    replicate_models: Sequence[ordinal_logit.OrdinalLogitModel],
+    temp_model: temperature_scaling.TemperatureScaledModel,
+    player_map_stats_df: pd.DataFrame,
+    form_artifact: dict,
+) -> Callable[..., list[tuple[float, float, float, float]]]:
+    """Build the batched per-replicate probability rows callable.
+
+    Validates every replicate's ``feature_names`` against the sidecar's
+    stored region spec and feature names (the same rules
+    :func:`_model_form_model_fn` applies). The returned callable
+    computes the extended region feature vector once per call, checks
+    the cross-region mask once when the temperature artifact carries a
+    cross temperature, selects the shared temperature once, then per
+    replicate standardizes the vector, computes ``eta`` and calls
+    :func:`models.temperature_scaling.predict_proba_with_temperature`
+    with that replicate's thresholds. Each row equals the per-replicate
+    :func:`_model_form_model_fn` output exactly.
+
+    Args:
+        replicate_models: The fitted replicate models to score; must be
+            non-empty.
+        temp_model: The base temperature artifact supplying the shared
+            ``temperature`` (and optional ``cross_temperature``).
+        player_map_stats_df: The loaded ``player_map_stats`` table the
+            extended feature builder needs.
+        form_artifact: The validated ``model_form.json`` dict.
+
+    Returns:
+        A 6-argument callable ``(team1_id, team2_id, map_name, date,
+        matches_df, maps_df) -> list[tuple[float, float, float, float]]``
+        with one probability 4-tuple per replicate in input order.
+
+    Raises:
+        ValueError: If ``replicate_models`` is empty, if the sidecar's
+            feature names do not match its region spec, or if any
+            replicate's feature names differ from the sidecar's.
+        KeyError: If ``form_artifact`` lacks ``region_spec`` or
+            ``feature_names``.
+    """
+    models = tuple(replicate_models)
+    if not models:
+        raise ValueError(
+            "model_form_replicate_rows_fn requires at least one "
+            "replicate model"
+        )
+    region = _shared.region_spec_from_dict(form_artifact["region_spec"])
+    names = tuple(form_artifact["feature_names"])
+    expected = tuple(_shared.region_feature_names(region))
+    if names != expected:
+        raise ValueError(
+            "model_form.json feature_names do not match the region spec "
+            f"or the base ordinal model: artifact={names!r}, "
+            f"spec={expected!r}"
+        )
+    for index, model in enumerate(models):
+        if tuple(model.feature_names) != names:
+            raise ValueError(
+                f"replicate model {index} feature_names do not match "
+                f"model_form.json: replicate="
+                f"{tuple(model.feature_names)!r}, artifact={names!r}"
+            )
+
+    def replicate_rows_fn(
+        team1_id: str,
+        team2_id: str,
+        map_name: str,
+        date: str,
+        matches_df: pd.DataFrame,
+        maps_df: pd.DataFrame,
+    ) -> list[tuple[float, float, float, float]]:
+        """Predict one four-way vector per replicate model.
+
+        Computes the extended region feature vector once, checks the
+        cross-region mask once when a cross temperature exists, selects
+        the shared temperature once, then loops the replicates.
+
+        Args:
+            team1_id: The queried team1's stable id.
+            team2_id: The queried team2's stable id.
+            map_name: The map to predict for.
+            date: The as-of cutoff.
+            matches_df: The full materialised ``matches`` table.
+            maps_df: The full materialised ``maps`` table.
+
+        Returns:
+            A list of per-replicate four-way probability tuples in
+            ``OUTCOME_LABELS`` order.
+
+        Raises:
+            ValueError: If a feature computation or probability call
+                fails (propagated from
+                :func:`models._shared.build_region_feature_vector` /
+                :func:`models.temperature_scaling
+                .predict_proba_with_temperature`).
+            KeyError: If a table lacks a required column (propagated).
+        """
+        x = _shared.build_region_feature_vector(
+            team1_id,
+            team2_id,
+            map_name,
+            date,
+            matches_df,
+            maps_df,
+            player_map_stats_df,
+            region,
+        )
+        is_cross = False
+        if temp_model.cross_temperature is not None:
+            pair_row = pd.DataFrame(
+                {"team1_id": [team1_id], "team2_id": [team2_id]}
+            )
+            is_cross = bool(
+                elo.cross_region_pair_mask(pair_row, matches_df)[0]
+            )
+        selected = temperature_scaling.select_temperature(
+            is_cross,
+            temp_model.temperature,
+            temp_model.cross_temperature,
+        )
+        rows: list[tuple[float, float, float, float]] = []
+        for model in models:
+            xs = ordinal_logit.apply_standardizer(
+                x.reshape(1, -1),
+                model.standardizer_means,
+                model.standardizer_stds,
+            )[0]
+            eta = float(np.dot(xs, model.coefficients))
+            rows.append(
+                temperature_scaling.predict_proba_with_temperature(
+                    eta, model.thresholds, selected
+                )
+            )
+        return rows
+
+    return replicate_rows_fn
 
 
 def _four_way_baseline_factory(output_dir: Path, version: str) -> harness.ModelFn:
