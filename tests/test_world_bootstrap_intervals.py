@@ -72,7 +72,7 @@ def test_real_world_kickoff_fixture_intervals_and_fingerprint():
         cfg.era_as_of(datetime.fromisoformat(scheduled_at)).map_pool
     )
     predictor = Predictor(
-        REPO_ROOT / "data", "world", n_samples=2, top_n=1
+        REPO_ROOT / "data", "world", n_samples=2
     )
     result = predictor.predict(
         "18299",
