@@ -395,6 +395,18 @@ M39.3 persisted-bootstrap-replicates auto-load.**
   the one-shot and ``--stream`` modes pick up the auto-load for
   free.
 
+  **M52 model-form extension.** On a version carrying a
+  ``model_form.json`` sidecar the auto-load reads
+  ``model_form_bootstrap_replicates.json`` instead and ignores
+  ``ordinal_bootstrap_replicates.json``. The binding is the artifact's
+  ``base_fingerprint`` over the three base files: absent logs INFO and
+  gives no intervals, a mismatching fingerprint logs a WARNING naming
+  ``train_bootstrap_replicates.py`` and suppresses intervals without
+  raising, and a malformed file raises ``ValueError``. Explicit
+  non-empty ``bootstrap_models`` sequences are accepted on a model-form
+  version through the same model-form replicate path (feature-name
+  mismatches raise ``ValueError``).
+
   The auto-load is :func:`make_predictor`-only. :func:`make_top_vetos_fn`
   (the M39.2 F3 factory — same parameter name, annotation and ``None``
   default, documented back-to-back with :func:`make_predictor`) is
