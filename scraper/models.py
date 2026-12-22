@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 
 class IllegalScoreError(ValueError):
@@ -42,7 +42,7 @@ class Team:
     """
 
     name: str
-    team_id: Optional[str] = None
+    team_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this team to a JSON-compatible dict.
@@ -55,7 +55,7 @@ class Team:
         return {"name": self.name, "team_id": self.team_id}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Team":
+    def from_dict(cls, data: dict[str, Any]) -> Team:
         """Reconstruct a ``Team`` from :meth:`to_dict` output.
 
         Args:
@@ -119,16 +119,16 @@ class PlayerStats:
 
     player_name: str
     team_name: str
-    rating: Optional[float] = None
-    acs: Optional[float] = None
-    kills: Optional[int] = None
-    deaths: Optional[int] = None
-    assists: Optional[int] = None
-    adr: Optional[float] = None
-    kast: Optional[float] = None
-    hs_pct: Optional[float] = None
-    first_kills: Optional[int] = None
-    first_deaths: Optional[int] = None
+    rating: float | None = None
+    acs: float | None = None
+    kills: int | None = None
+    deaths: int | None = None
+    assists: int | None = None
+    adr: float | None = None
+    kast: float | None = None
+    hs_pct: float | None = None
+    first_kills: int | None = None
+    first_deaths: int | None = None
     agents: list[str] = field(default_factory=list)
     player_id: str | None = None
 
@@ -161,7 +161,7 @@ class PlayerStats:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "PlayerStats":
+    def from_dict(cls, data: dict[str, Any]) -> PlayerStats:
         """Reconstruct a ``PlayerStats`` from :meth:`to_dict` output.
 
         Args:
@@ -279,20 +279,21 @@ class MapResult:
     """
 
     map_name: str
-    team1_score: Optional[int]
-    team2_score: Optional[int]
-    winner: Optional[str]  # name of the winning team (None if unknown)
-    duration: Optional[str] = None  # e.g. "59:20" as displayed on vlr.gg
-    agent_picks: Optional[dict[str, list[str]]] = None  # team name -> per-player agent list
+    team1_score: int | None
+    team2_score: int | None
+    winner: str | None  # name of the winning team (None if unknown)
+    duration: str | None = None  # e.g. "59:20" as displayed on vlr.gg
+    # team name -> per-player agent list
+    agent_picks: dict[str, list[str]] | None = None
     player_stats: list[PlayerStats] = field(default_factory=list)
-    team1_first_half_rounds: Optional[int] = None  # regulation first half
-    team1_second_half_rounds: Optional[int] = None  # regulation second half
-    team1_atk_rounds: Optional[int] = None  # regulation rounds attacking
-    team1_def_rounds: Optional[int] = None  # regulation rounds defending
-    team2_first_half_rounds: Optional[int] = None  # regulation first half
-    team2_second_half_rounds: Optional[int] = None  # regulation second half
-    team2_atk_rounds: Optional[int] = None  # regulation rounds attacking
-    team2_def_rounds: Optional[int] = None  # regulation rounds defending
+    team1_first_half_rounds: int | None = None  # regulation first half
+    team1_second_half_rounds: int | None = None  # regulation second half
+    team1_atk_rounds: int | None = None  # regulation rounds attacking
+    team1_def_rounds: int | None = None  # regulation rounds defending
+    team2_first_half_rounds: int | None = None  # regulation first half
+    team2_second_half_rounds: int | None = None  # regulation second half
+    team2_atk_rounds: int | None = None  # regulation rounds attacking
+    team2_def_rounds: int | None = None  # regulation rounds defending
 
     def __post_init__(self) -> None:
         """Validate a finished map's score and half-split data after construction.
@@ -595,7 +596,7 @@ class MapResult:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "MapResult":
+    def from_dict(cls, data: dict[str, Any]) -> MapResult:
         """Reconstruct a ``MapResult`` from :meth:`to_dict` output.
 
         Args:
@@ -645,8 +646,10 @@ class MapResult:
 class VetoAction:
     """One step of a match's veto/bans-and-picks sequence.
 
-    Parsed from the free-text ``.match-header-note`` element on a
-    vlr.gg match page (see :func:`scraper.vlr._parse_veto_note`). The
+    Parsed from the veto-log ``.match-header-note`` element on a vlr.gg
+    match page (a page may carry extra non-veto admin notes, which are
+    ignored; see :func:`scraper.vlr._select_veto_actions` and
+    :func:`scraper.vlr._parse_veto_note`). The
     action sequence is ordered: two bans, two picks, two bans and a
     decider in a standard Bo3 (``ban, ban, pick, pick, ban, ban,
     decider``), with different shapes for Bo1/Bo5 formats.
@@ -666,7 +669,7 @@ class VetoAction:
     """
 
     step_index: int
-    team: Optional[str]
+    team: str | None
     action: str
     map_name: str
 
@@ -687,7 +690,7 @@ class VetoAction:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "VetoAction":
+    def from_dict(cls, data: dict[str, Any]) -> VetoAction:
         """Reconstruct a ``VetoAction`` from :meth:`to_dict` output.
 
         Args:
@@ -734,10 +737,12 @@ class Match:
         maps: Per-map results in the order they were played. Defaults
             to an empty list.
         veto_actions: The ordered ban/pick/decider sequence parsed
-            from the page's ``.match-header-note`` element (see
-            :class:`VetoAction`). Defaults to an empty list — the
+            from the veto-log ``.match-header-note`` element (a page
+            may carry extra non-veto admin notes, which are ignored;
+            see :class:`VetoAction`). Defaults to an empty list — the
             value for matches whose page renders no note (e.g.
-            upcoming matches).
+            upcoming matches), an unrecognized veto-like note, or more
+            than one veto note.
         status: One of ``"completed"``, ``"live"``, ``"upcoming"``.
             Defaults to ``"upcoming"``.
         series_stage: The whitespace-normalised vlr match-header series
@@ -754,12 +759,12 @@ class Match:
     match_id: str
     url: str
     event_name: str
-    date: Optional[datetime]
+    date: datetime | None
     team1: Team
     team2: Team
-    team1_score: Optional[int]
-    team2_score: Optional[int]
-    best_of: Optional[str]  # e.g. "Bo3", "Bo5"
+    team1_score: int | None
+    team2_score: int | None
+    best_of: str | None  # e.g. "Bo3", "Bo5"
     maps: list[MapResult] = field(default_factory=list)
     veto_actions: list[VetoAction] = field(default_factory=list)
     status: str = "upcoming"
@@ -802,7 +807,7 @@ class Match:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Match":
+    def from_dict(cls, data: dict[str, Any]) -> Match:
         """Reconstruct a ``Match`` from :meth:`to_dict` output.
 
         Args:

@@ -77,6 +77,11 @@ _EVENT_ID_RE = re.compile(r"^/event/(\d+)/")
 _VETO_BAN_PICK_RE = re.compile(r"^(?P<team>.+?) (?P<action>ban|pick) (?P<map>.+)$")
 # A veto-note segment naming the decider map, e.g. "Sunset remains".
 _VETO_DECIDER_RE = re.compile(r"^(?P<map>.+) remains$")
+# Safety net for classifying a header note that _parse_veto_note cannot
+# parse (M54/D10): if the text looks veto-like (a ban/pick/remains
+# keyword) it is an unrecognized veto note and must WARN, never be
+# silently filed as an admin note.
+_VETO_LIKE_RE = re.compile(r"\b(ban|pick|remains)\b", re.IGNORECASE)
 
 
 class VlrError(Exception):
@@ -696,6 +701,106 @@ def _parse_veto_note(note_text: str) -> list[VetoAction]:
     return actions
 
 
+def _select_veto_actions(
+    note_texts: list[str], match_id: str, url: str
+) -> list[VetoAction]:
+    """Select the single veto note among a match header's notes (M54).
+
+    A vlr.gg match header may carry several ``.match-header-note`` divs:
+    admin notes such as "Map 3 stats are incomplete due to lobby remake."
+    can appear before the veto note. Each stripped text is classified as:
+
+    - empty or whitespace, or parsing to ``[]`` -> ignored silently;
+    - :func:`_parse_veto_note` succeeds with >= 1 action -> veto, unless
+      an action's map name still contains a veto keyword (e.g. a
+      comma-separated note like ``"NAVI ban Haven, FUT ban Breeze"``
+      whose tail the regex absorbed into the map), which is classified
+      as unrecognized rather than accepted as a veto;
+    - :func:`_parse_veto_note` raises and the text is veto-like (it
+      contains ``;`` or matches :data:`_VETO_LIKE_RE`) -> unrecognized;
+    - :func:`_parse_veto_note` raises and the text is not veto-like ->
+      non-veto (admin / forfeit / technical note).
+
+    Outcome rules (D11): exactly one veto note and zero unrecognized
+    returns its actions and logs each non-veto note at INFO. Zero veto
+    and zero unrecognized yields ``[]`` with the same INFO line(s). Any
+    unrecognized note yields ``[]`` and a WARNING containing
+    ``"unrecognized veto note phrasing; veto_actions left empty"`` plus
+    the :class:`VlrParseError` text, even when another note parsed
+    (ambiguous means never guess). Two or more veto notes yield ``[]``
+    and a WARNING. No notes yields ``[]`` with no log.
+
+    Args:
+        note_texts: The stripped texts of every ``.match-header-note``
+            element in DOM order.
+        match_id: The match id used in log messages.
+        url: The match page URL used in log messages.
+
+    Returns:
+        The veto :class:`scraper.models.VetoAction` list of the single
+        veto note, or ``[]`` when there is no veto note, an
+        unrecognized veto-like note, or more than one veto note.
+
+    Raises:
+        Nothing (:class:`VlrParseError` from :func:`_parse_veto_note` is
+        caught and classified).
+    """
+    veto_lists: list[list[VetoAction]] = []
+    unrecognized: list[VlrParseError] = []
+    for text in note_texts:
+        if not text:
+            continue
+        try:
+            actions = _parse_veto_note(text)
+        except VlrParseError as exc:
+            if ";" in text or _VETO_LIKE_RE.search(text):
+                unrecognized.append(exc)
+            else:
+                logger.info(
+                    "match %s (%s): ignoring non-veto header note %r",
+                    match_id,
+                    url,
+                    text,
+                )
+            continue
+        if actions:
+            absorbed = any(
+                _VETO_LIKE_RE.search(action.map_name)
+                for action in actions
+            )
+            if absorbed:
+                unrecognized.append(
+                    VlrParseError(
+                        "unrecognized veto note phrasing: "
+                        f"{text!r}"
+                    )
+                )
+            else:
+                veto_lists.append(actions)
+    if unrecognized:
+        details = "; ".join(str(exc) for exc in unrecognized)
+        logger.warning(
+            "match %s (%s): unrecognized veto note phrasing; "
+            "veto_actions left empty: %s",
+            match_id,
+            url,
+            details,
+        )
+        return []
+    if len(veto_lists) >= 2:
+        logger.warning(
+            "match %s (%s): %d veto notes found; "
+            "veto_actions left empty",
+            match_id,
+            url,
+            len(veto_lists),
+        )
+        return []
+    if veto_lists:
+        return veto_lists[0]
+    return []
+
+
 # --------------------------------------------------------------------------
 # Fetching
 # --------------------------------------------------------------------------
@@ -1255,7 +1360,8 @@ def parse_match(html: str, url: str) -> Match:
     ``MapResult.team{1,2}_{atk,def}_rounds``) parsed from the
     header's per-team ``mod-t``/``mod-ct``/``mod-ot`` spans — the
     ordered ban/pick/decider veto sequence parsed
-    from the page's ``.match-header-note`` element (see
+    from the page's veto ``.match-header-note`` element among any extra
+    header notes (see :func:`_select_veto_actions` and
     :func:`_parse_veto_note`), and the normalised series-stage label
     from the ``.match-header-event-series`` element (see
     :func:`_parse_series_stage`; ``None`` when absent), and the numeric
@@ -1270,9 +1376,10 @@ def parse_match(html: str, url: str) -> Match:
 
     Returns:
         The parsed :class:`scraper.models.Match`, including a
-        ``veto_actions`` list (empty when the page has no
-        ``.match-header-note`` element, e.g. upcoming matches, or
-        when the note's phrasing is unrecognized — see Raises) and a
+        ``veto_actions`` list (empty when the page has no veto note,
+        e.g. upcoming matches, when the veto-like note's phrasing is
+        unrecognized, or when more than one veto note is present; admin
+        notes are skipped — see Raises) and a
         ``series_stage`` label (``None`` when the
         ``.match-header-event-series`` element is absent or empty) and
         an ``event_id`` (``None`` when the event link href is absent
@@ -1286,10 +1393,12 @@ def parse_match(html: str, url: str) -> Match:
             ``.match-header-link`` team elements, or a per-map block
             with no map name. Unrecognized veto-note phrasing does
             *not* raise here: :func:`_parse_veto_note` still fails
-            loudly on it at the unit level, but ``parse_match``
-            catches that error, logs a warning, and leaves
-            ``veto_actions`` empty — the same state as a match with
-            no note — so one match's note can never abort the whole
+            loudly on it at the unit level, but
+            :func:`_select_veto_actions` catches that error, logs a
+            warning, and leaves ``veto_actions`` empty — the same
+            state as a match with no note (as does finding more than
+            one veto note; non-veto admin notes are skipped with an
+            INFO log) — so one match's note can never abort the whole
             event fetch via :func:`get_matches_from_event`.
     """
     soup = BeautifulSoup(html, "lxml")
@@ -1366,32 +1475,26 @@ def parse_match(html: str, url: str) -> Match:
             continue
         maps.append(map_result)
 
-    # Veto log: free text in a single .match-header-note element, a
-    # direct child of div.match-header. Most completed matches render
-    # it; upcoming matches (and a few completed ones, e.g.
-    # match_page_single_ot.html) have no such element at all. An
-    # absent or empty note yields an empty list, matching the existing
-    # convention for maps/scores that aren't available yet.
+    # Veto log: free text in a .match-header-note element, a direct
+    # child of div.match-header. Most completed matches render it;
+    # upcoming matches (and a few completed ones, e.g.
+    # match_page_single_ot.html) have no such element at all. Per M54,
+    # pages may also carry admin notes such as "Map 3 stats are
+    # incomplete due to lobby remake." before (or after) the veto note,
+    # so every header note is collected and _select_veto_actions picks
+    # the single veto note, skipping admin notes with an INFO log.
     # _parse_veto_note raises VlrParseError on unrecognized phrasing
     # rather than silently dropping an action; that error is caught
-    # here (not propagated) so one match's unrecognized note can never
+    # there (not propagated) so one match's unrecognized note can never
     # discard every other match already parsed from the same event
     # fetch via get_matches_from_event. The veto data is left empty —
-    # the same state as a match with no note element — and the
-    # failure is logged loudly rather than being silent.
-    note_el = header.select_one(".match-header-note")
-    veto_actions: list[VetoAction] = []
-    if note_el is not None:
-        try:
-            veto_actions = _parse_veto_note(note_el.get_text(strip=True))
-        except VlrParseError as exc:
-            logger.warning(
-                "match %s (%s): unrecognized veto note phrasing; "
-                "veto_actions left empty: %s",
-                match_id,
-                url,
-                exc,
-            )
+    # the same state as a match with no note element — and the failure
+    # is logged loudly rather than being silent.
+    note_texts = [
+        el.get_text(strip=True)
+        for el in header.select(".match-header-note")
+    ]
+    veto_actions = _select_veto_actions(note_texts, match_id, url)
 
     return Match(
         match_id=match_id,

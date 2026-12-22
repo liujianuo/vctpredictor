@@ -1,6 +1,7 @@
 """Tests for scraper.vlr against saved HTML fixtures (no live network)."""
 
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from urllib.robotparser import RobotFileParser
@@ -411,6 +412,262 @@ def test_parse_match_unrecognized_veto_note_logs_warning_and_keeps_match(caplog)
     # segment text.
     assert "unrecognized veto note" in caplog.text
     assert "NAVI swaps Haven" in caplog.text
+
+
+# --------------------------------------------------------------------------
+# M54: multiple header notes (admin note plus veto note)
+# --------------------------------------------------------------------------
+
+# The four real veto notes that were previously hidden behind a leading
+# admin .match-header-note (matches 642927, 698906, 712828, 724620).
+REAL_VETO_NOTES = {
+    "642927": (
+        "TYL ban Lotus; FPX ban Breeze; TYL pick Bind; FPX pick Pearl; "
+        "TYL ban Fracture; FPX ban Haven; Split remains"
+    ),
+    "698906": (
+        "T1 ban Split; DFM ban Breeze; T1 pick Sunset; DFM pick Haven; "
+        "T1 ban Lotus; DFM ban Summit; Ascent remains"
+    ),
+    "712828": (
+        "BBL ban Haven; M8 ban Breeze; BBL pick Lotus; M8 pick Ascent; "
+        "BBL ban Summit; M8 ban Split; Sunset remains"
+    ),
+    "724620": (
+        "KBG ban Split; TEC ban Lotus; KBG pick Sunset; TEC pick Summit; "
+        "KBG ban Haven; TEC ban Breeze; Ascent remains"
+    ),
+}
+
+# The four real admin notes above, plus the two 2025 pages' admin notes.
+REAL_ADMIN_NOTES = [
+    "Due to server glitches, Map 2 stats are incomplete.",
+    "Map 3 stats are incomplete due to lobby remake.",
+    "Map 3 stats are partially unavailable due to external issues.",
+    "Map 1 stats are unavailable due to lobby remake.",
+    "Map 1 stats unavailable due to lobby remake.",
+]
+
+NAVI_FUT_ACTIONS = [
+    ("NAVI", "ban", "Haven"),
+    ("FUT", "ban", "Breeze"),
+    ("NAVI", "pick", "Split"),
+    ("FUT", "pick", "Ascent"),
+    ("NAVI", "ban", "Lotus"),
+    ("FUT", "ban", "Summit"),
+    (None, "decider", "Sunset"),
+]
+
+
+def _insert_header_note(html, note_text, after=False):
+    """Insert an extra .match-header-note div into match-page HTML.
+
+    Builds the div with the real vlr.gg markup (tabs and newlines) so
+    the parser sees the same DOM shape as a page carrying an admin note
+    plus a veto note (M54).
+
+    Args:
+        html: The match-page HTML string to modify.
+        note_text: The stripped note text to place in the new div.
+        after: When ``True``, insert the new div after the existing
+            veto note's closing ``</div>``; otherwise insert it before
+            the existing ``<div class="match-header-note">``.
+
+    Returns:
+        The modified HTML string.
+
+    Raises:
+        ValueError: If ``html`` does not contain exactly one existing
+            note div opener (or, for ``after=True``, exactly one
+            expected veto-note closing marker).
+    """
+    note_div = (
+        '<div class="match-header-note">\n\t\t\t'
+        + note_text
+        + "\t\t</div>\n\t\n\t\t\t"
+    )
+    opener = '<div class="match-header-note">'
+    if html.count(opener) != 1:
+        raise ValueError("expected exactly one existing header note")
+    if after:
+        close = "Sunset remains\t\t</div>"
+        if html.count(close) != 1:
+            raise ValueError("expected exactly one veto note close")
+        return html.replace(close, close + note_div, 1)
+    return html.replace(opener, note_div + opener, 1)
+
+
+def _vlr_records(caplog):
+    """Return only the log records emitted by the scraper.vlr logger.
+
+    Args:
+        caplog: The pytest caplog fixture.
+
+    Returns:
+        A list of ``logging.LogRecord`` objects whose ``name`` is
+        ``"scraper.vlr"``.
+
+    Raises:
+        Nothing.
+    """
+    return [r for r in caplog.records if r.name == "scraper.vlr"]
+
+
+@pytest.mark.parametrize("match_id", sorted(REAL_VETO_NOTES))
+def test_parse_veto_note_real_multi_note_match_strings(match_id):
+    # M54 12a: each of the four real veto strings that used to sit behind
+    # an admin note parses into the standard 7-action Bo3 pattern.
+    note = REAL_VETO_NOTES[match_id]
+    actions = vlr._parse_veto_note(note)
+    assert len(actions) == 7
+    assert [a.action for a in actions] == [
+        "ban",
+        "ban",
+        "pick",
+        "pick",
+        "ban",
+        "ban",
+        "decider",
+    ]
+    assert [a.step_index for a in actions] == list(range(7))
+
+
+def test_parse_veto_note_real_strings_exact_tuples():
+    # M54 12a: exact (team, action, map) tuples for 642927 and 724620.
+    actions = vlr._parse_veto_note(REAL_VETO_NOTES["642927"])
+    assert [(a.team, a.action, a.map_name) for a in actions] == [
+        ("TYL", "ban", "Lotus"),
+        ("FPX", "ban", "Breeze"),
+        ("TYL", "pick", "Bind"),
+        ("FPX", "pick", "Pearl"),
+        ("TYL", "ban", "Fracture"),
+        ("FPX", "ban", "Haven"),
+        (None, "decider", "Split"),
+    ]
+    actions = vlr._parse_veto_note(REAL_VETO_NOTES["724620"])
+    assert [(a.team, a.action, a.map_name) for a in actions] == [
+        ("KBG", "ban", "Split"),
+        ("TEC", "ban", "Lotus"),
+        ("KBG", "pick", "Sunset"),
+        ("TEC", "pick", "Summit"),
+        ("KBG", "ban", "Haven"),
+        ("TEC", "ban", "Breeze"),
+        (None, "decider", "Ascent"),
+    ]
+
+
+@pytest.mark.parametrize("admin_note", REAL_ADMIN_NOTES)
+def test_parse_match_skips_leading_admin_note(caplog, admin_note):
+    # M54 12b: an admin note before the veto note is skipped with an INFO
+    # log; the seven NAVI/FUT veto actions are still parsed and nothing
+    # is logged at WARNING.
+    caplog.set_level(logging.INFO, logger="scraper.vlr")
+    html = _insert_header_note(MATCH_HTML, admin_note)
+    m = vlr.parse_match(html, MATCH_URL)
+    assert len(m.veto_actions) == 7
+    assert [
+        (a.team, a.action, a.map_name) for a in m.veto_actions
+    ] == NAVI_FUT_ACTIONS
+    records = _vlr_records(caplog)
+    assert not [r for r in records if r.levelno >= logging.WARNING]
+    infos = [
+        r.getMessage() for r in records if r.levelno == logging.INFO
+    ]
+    assert any(
+        "non-veto header note" in msg and admin_note in msg
+        for msg in infos
+    )
+
+
+def test_parse_match_ignores_trailing_admin_note(caplog):
+    # M54 12c: note order does not matter; an admin note after the veto
+    # note still yields the seven veto actions with only an INFO log.
+    caplog.set_level(logging.INFO, logger="scraper.vlr")
+    admin_note = "Map 3 stats are incomplete due to lobby remake."
+    html = _insert_header_note(MATCH_HTML, admin_note, after=True)
+    m = vlr.parse_match(html, MATCH_URL)
+    assert [
+        (a.team, a.action, a.map_name) for a in m.veto_actions
+    ] == NAVI_FUT_ACTIONS
+    records = _vlr_records(caplog)
+    assert not [r for r in records if r.levelno >= logging.WARNING]
+    assert any(
+        "non-veto header note" in r.getMessage()
+        and admin_note in r.getMessage()
+        for r in records
+    )
+
+
+def test_parse_match_admin_note_only_yields_empty_actions(caplog):
+    # M54 12d: a page whose only header note is an admin note yields no
+    # veto actions, logs the note at INFO, and never warns.
+    caplog.set_level(logging.INFO, logger="scraper.vlr")
+    admin_note = "Map 3 stats are incomplete due to lobby remake."
+    html = MATCH_HTML.replace(VETO_NOTE, admin_note)
+    m = vlr.parse_match(html, MATCH_URL)
+    assert m.veto_actions == []
+    records = _vlr_records(caplog)
+    assert not [r for r in records if r.levelno >= logging.WARNING]
+    assert any(
+        "non-veto header note" in r.getMessage()
+        and admin_note in r.getMessage()
+        for r in records
+    )
+
+
+def test_parse_match_two_veto_notes_warns_and_clears(caplog):
+    # M54 12e: two parseable veto notes are ambiguous: empty actions and
+    # a WARNING naming the multiple veto notes.
+    caplog.set_level(logging.INFO, logger="scraper.vlr")
+    html = _insert_header_note(MATCH_HTML, VETO_NOTE)
+    m = vlr.parse_match(html, MATCH_URL)
+    assert m.veto_actions == []
+    assert any(
+        r.levelno >= logging.WARNING
+        and "veto notes found" in r.getMessage()
+        for r in _vlr_records(caplog)
+    )
+
+
+def test_parse_match_admin_plus_unrecognized_veto_note_warns(caplog):
+    # M54 12f: an admin note plus an unrecognized veto-like note yields
+    # empty actions and the unrecognized-phrasing WARNING.
+    caplog.set_level(logging.INFO, logger="scraper.vlr")
+    admin_note = "Map 3 stats are incomplete due to lobby remake."
+    bad = MATCH_HTML.replace("Sunset remains", "NAVI swaps Haven")
+    html = _insert_header_note(bad, admin_note)
+    m = vlr.parse_match(html, MATCH_URL)
+    assert m.veto_actions == []
+    assert any(
+        r.levelno >= logging.WARNING
+        and "unrecognized veto note phrasing" in r.getMessage()
+        for r in _vlr_records(caplog)
+    )
+
+
+def test_parse_match_comma_separated_veto_note_warns(caplog):
+    # M54 12g: the veto-like safety net classifies a comma-separated
+    # note (no ";") as unrecognized instead of accepting a bad parse.
+    caplog.set_level(logging.INFO, logger="scraper.vlr")
+    html = MATCH_HTML.replace(
+        VETO_NOTE, "NAVI ban Haven, FUT ban Breeze"
+    )
+    m = vlr.parse_match(html, MATCH_URL)
+    assert m.veto_actions == []
+    assert any(
+        r.levelno >= logging.WARNING
+        and "unrecognized veto note phrasing" in r.getMessage()
+        for r in _vlr_records(caplog)
+    )
+
+
+def test_select_veto_actions_empty_inputs_log_nothing(caplog):
+    # M54 12h: no notes, an empty string, and a whitespace-only note all
+    # yield [] and emit no scraper.vlr log records.
+    caplog.set_level(logging.DEBUG, logger="scraper.vlr")
+    for texts in ([], [""], ["   "]):
+        assert vlr._select_veto_actions(texts, "712803", MATCH_URL) == []
+    assert _vlr_records(caplog) == []
 
 
 # --------------------------------------------------------------------------
