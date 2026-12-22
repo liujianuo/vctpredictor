@@ -43,9 +43,9 @@
 #            metric-only rejection), re-stamps, then runs the refresh
 #            tail; otherwise it runs the refresh tail only
 #            (retrained=no). With --all-region (P37) daily runs the
-#            shadow all-region chain instead: 16 steps ending at
-#            model_provenance (after the optional
-#            train_bootstrap_replicates --only-if-present step) with no
+#            shadow all-region chain instead: 16 steps ending with the
+#            optional train_bootstrap_replicates --only-if-present
+#            step after model_provenance, with no
 #            refresh tail (8 steps when up to date, 14 on a rejection).
 #            With --all-region
 #            --site-version S (P38) it appends the four-step live tail

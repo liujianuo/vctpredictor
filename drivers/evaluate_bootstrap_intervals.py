@@ -1044,9 +1044,10 @@ def _run_model_form_coverage(
     )
     point_mean = real_summary["point_in_band_0_90"]["mean"]
     c2_passed = point_mean >= 0.70
-    c3_passed = _models_finite(sim_models_list) and _models_finite(
+    c3_all_finite = _models_finite(sim_models_list) and _models_finite(
         real_models
     )
+    c3_passed = c3_all_finite
     gates = {
         "C1": {
             "passed": bool(c1_passed),
@@ -1062,7 +1063,7 @@ def _run_model_form_coverage(
         },
         "C3": {
             "passed": bool(c3_passed),
-            "all_replicates_finite": bool(c3_passed),
+            "all_replicates_finite": bool(c3_all_finite),
         },
     }
     passed = bool(c1_passed and c2_passed and c3_passed)
@@ -1106,7 +1107,7 @@ def _run_model_form_coverage(
         c1_passed,
         point_mean,
         c2_passed,
-        c3_passed,
+        c3_all_finite,
         c3_passed,
         passed,
     )
