@@ -255,11 +255,25 @@ describe("MapLeveragePanel — marker shape key", () => {
 });
 
 describe("MapLeveragePanel — semantics and copy constraints", () => {
-  it("uses one caption, five column headers and a row header per map", () => {
+  it("uses one caption paragraph outside the region, five column " +
+    "headers and a row header per map", () => {
     const container = renderPanel(LOW_FIXTURE);
-    expect(container.querySelectorAll("caption").length).toBe(1);
-    expect(container.querySelector('caption')?.textContent).toBe(
-      TABLE_CAPTION,
+    // P47: no <caption> (it is as wide as the table and was clipped at
+    // 390px); one visible paragraph above the scroll region names the
+    // table through aria-labelledby.
+    expect(container.querySelectorAll("caption").length).toBe(0);
+    const captionParagraphs = Array.from(
+      container.querySelectorAll("*"),
+    ).filter((element) => element.textContent === TABLE_CAPTION);
+    expect(captionParagraphs).toHaveLength(1);
+    const captionParagraph = captionParagraphs[0];
+    const region = container.querySelector('[role="region"]');
+    expect(region).not.toBeNull();
+    expect(region?.contains(captionParagraph)).toBe(false);
+    expect(captionParagraph.id).not.toBe("");
+    const table = container.querySelector("table");
+    expect(table?.getAttribute("aria-labelledby")).toBe(
+      captionParagraph.id,
     );
     expect(container.querySelectorAll('th[scope="col"]').length).toBe(5);
     expect(container.querySelectorAll('th[scope="row"]').length).toBe(6);

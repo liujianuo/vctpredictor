@@ -57,14 +57,17 @@
  *
  * ## Layout (decision 11)
  *
- * A semantic `<table>` with a visible `<caption>` (the ranking explained in
- * words), `<th scope="col">` headers, and one `<tr>` per map with the map
- * name as `<th scope="row">`. No rank numbers or numbered markers (§9:
- * ranking ≠ sequence). Mobile-first: the table sits in a horizontally
- * scrollable wrapper (`role="region"`, `aria-label`, `tabIndex={0}`) so a
- * narrow viewport scrolls the table instead of overflowing the page; the
- * scroll container is keyboard-reachable, which is what makes that
- * acceptable rather than a hidden-overflow failure. No cards, no uppercase
+ * A semantic `<table>` whose ranking is explained in words by a visible
+ * paragraph directly above the scroll region (P47: a `<caption>` is as wide
+ * as its table, so at 390px its text ran off the right edge; the paragraph
+ * owns the `id` and the table names itself through `aria-labelledby`),
+ * `<th scope="col">` headers, and one `<tr>` per map with the map name as
+ * `<th scope="row">`. No rank numbers or numbered markers (§9: ranking ≠
+ * sequence). Mobile-first: the table sits in a horizontally scrollable
+ * wrapper (`role="region"`, `aria-label`, `tabIndex={0}`) so a narrow
+ * viewport scrolls the table instead of overflowing the page; the scroll
+ * container is keyboard-reachable, which is what makes that acceptable
+ * rather than a hidden-overflow failure. No cards, no uppercase
  * eyebrow label, no entrance animation. The section label is a plain `<p>`
  * by default and an `<h2>` when the page opts in via `labelAs="h2"`
  * (decision 1 — the match-detail page owns the heading hierarchy; this
@@ -82,6 +85,7 @@
  * once real artifacts carry a spread of swings.
  */
 
+import { useId } from "react";
 import type { JSX } from "react";
 
 import { SideSwatch } from "@/components/team";
@@ -127,9 +131,12 @@ export interface MapLeveragePanelProps {
 export const SECTION_LABEL = "Map leverage";
 
 /**
- * The table's visible `<caption>`: it explains the ranking in words so the
- * row order is not an unexplained sort, and it names the quantity being
- * ranked without claiming causation (decision 12).
+ * The table's visible intro paragraph: it sits above the scroll region
+ * (not a `<caption>`, which would be as wide as the table and clipped at
+ * phone widths) and explains the ranking in words so the row order is not
+ * an unexplained sort. It names the quantity being ranked without claiming
+ * causation (decision 12); the table points at it through
+ * `aria-labelledby`.
  */
 export const TABLE_CAPTION =
   "Maps ranked by how much they move the result and how often they are " +
@@ -305,8 +312,10 @@ function playedSentence(row: MapLeverage, topVetoCount: number): string {
  *   `coverageSentence` paragraph (which states the absence when there are no
  *   vetos), and then exactly one of (i) `NO_LEVERAGE_NOTE` when
  *   `map_leverage` is empty, or (ii) the optional `LITTLE_EFFECT_NOTE`, the
- *   single `MapLeverageShapeKey` legend, and the leverage table. The table
- *   has one `<tr>` per `map_leverage` entry in wire order (keyed by
+ *   `MapLeverageShapeKey` legend, the `TABLE_CAPTION` paragraph, and the
+ *   scroll region holding the leverage table. The table names itself with
+ *   `aria-labelledby` pointing at the caption paragraph, has no `<caption>`,
+ *   and has one `<tr>` per `map_leverage` entry in wire order (keyed by
  *   `map_name`), each carrying a `MapLeverageGlyph` plus the "if played ·
  *   if not" percentages.
  * @throws Nothing — every helper it calls is total over the wire types.
@@ -318,6 +327,9 @@ export function MapLeveragePanel({
 }: MapLeveragePanelProps): JSX.Element {
   const rows = fixture.map_leverage;
   const topVetoCount = fixture.top_vetos.length;
+  // P47: the intro line is a paragraph above the scroll region so it wraps
+  // at phone widths; the table names itself through aria-labelledby.
+  const captionId = useId();
   const teamAName = fixture.team_a.name;
   const teamBName = fixture.team_b.name;
 
@@ -349,16 +361,21 @@ export function MapLeveragePanel({
               are named in words once, adjacent to the table (review 073
               finding 1), not repeated under every row. */}
           <MapLeverageShapeKey />
+          {/* Visible intro paragraph outside the scroll region (P47): a
+              <caption> is as wide as the table and was clipped on phones. */}
+          <p id={captionId} className="max-w-prose text-sm text-muted">
+            {TABLE_CAPTION}
+          </p>
           <div
             role="region"
             aria-label="Map leverage table"
             tabIndex={0}
             className="overflow-x-auto"
           >
-            <table className="w-full min-w-[34rem] border-collapse text-sm">
-              <caption className="max-w-prose pb-2 text-left text-muted">
-                {TABLE_CAPTION}
-              </caption>
+            <table
+              aria-labelledby={captionId}
+              className="w-full min-w-[34rem] border-collapse text-sm"
+            >
               <thead>
                 <tr className="border-b border-border text-left">
                   <th scope="col" className="py-1 pr-3 font-medium">
