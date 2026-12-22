@@ -1,10 +1,10 @@
 /*
- * app/events/page.tsx — the Events index route (P41b, design decision D5).
+ * app/events/page.tsx — the Events index route (P41b/P45, D5/B-D2).
  *
- * Lists current events, then upcoming events, each as an event section with
- * its metadata and fixtures. A heading is omitted when its group is empty;
- * when neither group has an event the page shows the empty paragraph and a
- * link to Past events.
+ * Lists current events, then upcoming events as compact event rows (name
+ * link plus metadata). A heading is omitted when its group is empty; when
+ * neither group has an event the page shows the empty paragraph and a link
+ * to Past events.
  *
  * `getArtifact()` is called uncaught (Q3: a bad artifact fails `next build`)
  * and `assertEventIndex` verifies every fixture/result event key resolves so
@@ -15,7 +15,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { JSX } from "react";
 
-import { EventSection } from "@/components/events";
+import { EventList } from "@/components/events";
 import { PageShell } from "@/components/site";
 import { getArtifact } from "@/data/loadArtifact";
 import type { Artifact, EventStatus, EventSummary } from "@/data/loadArtifact";
@@ -28,35 +28,30 @@ export const metadata: Metadata = {
 };
 
 /**
- * Renders one status group (heading plus its event sections).
+ * Renders one status group (heading plus its compact event list).
  *
  * @param props.heading - The group `<h2>` text ("Current" or "Upcoming").
  * @param props.headingId - The fixed heading id used by the section's
  *   `aria-labelledby`.
  * @param props.events - The group's events in artifact order.
- * @param props.artifact - The validated artifact supplying fixtures.
- * @returns A `<section>` with the `<h2>` and one `EventSection` per event.
+ * @returns A `<section>` with the `<h2>` and an `EventList` at `h3`.
  * @throws Nothing — helpers and child components are pure presentation.
  */
 function EventGroup({
   heading,
   headingId,
   events,
-  artifact,
 }: {
   heading: string;
   headingId: string;
   events: EventSummary[];
-  artifact: Artifact;
 }): JSX.Element {
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-4">
       <h2 id={headingId} className="text-lg font-semibold">
         {heading}
       </h2>
-      {events.map((event) => (
-        <EventSection key={event.key} artifact={artifact} event={event} />
-      ))}
+      <EventList events={events} headingLevel="h3" />
     </section>
   );
 }
@@ -72,8 +67,9 @@ export interface EventsPageBodyProps {
  *
  * @param props.artifact - The validated artifact.
  * @returns A `PageShell` with the Events tab current, the `<h1>`, the
- *   non-empty status groups in Current → Upcoming order, or the muted
- *   empty paragraph plus a Past events link when both groups are empty.
+ *   intro line when there are events, the non-empty status groups in
+ *   Current → Upcoming order, or the muted empty paragraph plus a Past
+ *   events link when both groups are empty.
  * @throws Error — propagated from `assertEventIndex` when the artifact's
  *   event index is inconsistent (duplicate/dangling keys).
  */
@@ -96,17 +92,21 @@ export function EventsPageBody({
     <PageShell active="events" generatedAt={artifact.generated_at}>
       <h1 className="text-2xl font-semibold">Events</h1>
       {hasEvents ? (
-        groups
-          .filter((group) => group.events.length > 0)
-          .map((group) => (
-            <EventGroup
-              key={group.status}
-              heading={group.label}
-              headingId={`events-${group.status}`}
-              events={group.events}
-              artifact={artifact}
-            />
-          ))
+        <>
+          <p className="text-sm text-muted">
+            Open an event to see the forecast for each of its matches.
+          </p>
+          {groups
+            .filter((group) => group.events.length > 0)
+            .map((group) => (
+              <EventGroup
+                key={group.status}
+                heading={group.label}
+                headingId={`events-${group.status}`}
+                events={group.events}
+              />
+            ))}
+        </>
       ) : (
         <>
           <p className="text-sm text-muted">No current or upcoming events.</p>

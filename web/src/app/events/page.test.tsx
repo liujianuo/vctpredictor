@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// page.test.tsx — P41b Events index tests.
+// page.test.tsx — P41b/P45 Events index tests.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,6 +50,7 @@ function normalizeHref(
 }
 
 const DEV = readArtifact("dev_artifact.json");
+const INTRO = "Open an event to see the forecast for each of its matches.";
 
 beforeEach(() => {
   process.env.PRESENTATION_DATA_SOURCE = "bundled";
@@ -63,11 +64,12 @@ afterEach(() => {
 });
 
 describe("Events page — dev artifact", () => {
-  it("renders Current then Upcoming with event links and fixture counts", async () => {
+  it("renders Current then Upcoming with event links and row meta", async () => {
     process.env.PRESENTATION_ARTIFACT_PATH =
       "../tests/fixtures/presentation/dev_artifact.json";
     const { container } = render(await EventsPage());
     expect(container.querySelector("h1")?.textContent).toBe("Events");
+    expect(container.textContent ?? "").toContain(INTRO);
     const headings = Array.from(container.querySelectorAll("h2")).map(
       (h) => h.textContent,
     );
@@ -83,14 +85,11 @@ describe("Events page — dev artifact", () => {
       normalizeHref(eventHref("9301")),
       normalizeHref(eventHref("n-valorant-masters-example-2026-b7c60a43")),
     ]);
-    const section9301 = container.querySelector(
-      "#event-heading-9301",
-    )?.closest("section");
-    expect(section9301?.querySelectorAll("ul li")).toHaveLength(3);
-    const mastersSection = container
-      .querySelector("#event-heading-n-valorant-masters-example-2026-b7c60a43")
-      ?.closest("section");
-    expect(mastersSection?.querySelectorAll("ul li")).toHaveLength(1);
+    const rows = Array.from(container.querySelectorAll("main li"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent ?? "").toContain("3 fixtures");
+    expect(rows[0].textContent ?? "").toContain("1 result");
+    expect(rows[1].textContent ?? "").toContain("1 fixture");
     expect(container.querySelectorAll("h3").length).toBe(2);
     expect(container.textContent ?? "").not.toContain(
       "VCT 2026 EMEA — Stage 2",
@@ -99,17 +98,21 @@ describe("Events page — dev artifact", () => {
       normalizeHref(a.getAttribute("href")),
     );
     expect(hrefs).not.toContain(normalizeHref(eventHref("9300")));
+    expect(
+      hrefs.filter((href) => (href ?? "").startsWith("/match/")),
+    ).toEqual([]);
   });
 });
 
 describe("Events page — off-season artifact", () => {
-  it("shows the empty paragraph and a Past events link", async () => {
+  it("shows the empty paragraph, a Past events link, no intro line", async () => {
     process.env.PRESENTATION_ARTIFACT_PATH =
       "../tests/fixtures/presentation/edge_off_season.json";
     const { container } = render(await EventsPage());
     expect(container.textContent ?? "").toContain(
       "No current or upcoming events.",
     );
+    expect(container.textContent ?? "").not.toContain(INTRO);
     const main = container.querySelector("main");
     const hrefs = Array.from(main?.querySelectorAll("a") ?? []).map((a) =>
       normalizeHref(a.getAttribute("href")),
@@ -139,6 +142,7 @@ describe("Events page — only upcoming events", () => {
         (h) => h.textContent,
       );
       expect(headings).toEqual(["Upcoming"]);
+      expect(container.textContent ?? "").toContain(INTRO);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
