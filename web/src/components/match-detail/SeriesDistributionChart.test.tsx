@@ -111,6 +111,9 @@ describe("SeriesDistributionChart — real dev_artifact values (fixture 9101)", 
     expect(text).toContain("don't combine");
     expect(text).not.toContain("range in brackets");
     expect(text).not.toContain("retrained");
+    // P47: "range" is reserved for model uncertainty (P46); veto copy says
+    // "band" or "spread".
+    expect(text).not.toMatch(/\brange/i);
   });
 });
 

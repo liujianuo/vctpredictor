@@ -23,7 +23,7 @@
  *
  * The bands are the marginal per-scoreline veto spread across the sampled
  * veto sequences. Each band covers one scoreline on its own; the bands do
- * not combine into one range for the whole series, and reading them together
+ * not combine into one spread for the whole series, and reading them together
  * would claim uncertainty the sampler never estimated. §7.2 requires the UI
  * not to imply otherwise, so the caption is rendered unconditionally beside
  * the chart (visible text, never hidden behind a title) and its wording is
@@ -89,10 +89,10 @@ export interface SeriesDistributionChartProps {
  * The static anti-overclaim caption §7.2 requires ("the UI must not imply
  * otherwise"), rewritten in plain language for P46: each shaded band is the
  * veto-driven shift of one scoreline on its own, and the bands do not
- * combine into a single range for the whole series.
+ * combine into one spread for the whole series.
  */
 export const MARGINAL_BANDS_CAPTION =
-  "The shaded band on each scoreline shows how much its chance shifts across the likely map vetoes. Each band covers one scoreline on its own; the bands don't combine into a single range for the whole series.";
+  "The shaded band on each scoreline shows how much its chance shifts across the likely map vetoes. Each band covers one scoreline on its own; the bands don't combine into one spread for the whole series.";
 
 /**
  * Renders the scoreline distribution with its veto-band overlay, the
