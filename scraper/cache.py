@@ -131,6 +131,39 @@ def get_cached_page(
     return row[0] if row else None
 
 
+def get_cached_page_with_time(
+    url: str, db_path: _DB_PATH_T = None
+) -> tuple[str, str] | None:
+    """Look up a cached page's HTML and fetch timestamp (M55a D8).
+
+    Opens its own connection via :func:`get_connection` and closes it
+    before returning. The timestamp is the ``fetched_at`` string stored
+    by :func:`set_cached_page`, suitable for :func:`is_stale`.
+
+    Args:
+        url: The page URL to look up, exactly as cached (no
+            normalisation).
+        db_path: Path to the SQLite database file, forwarded to
+            :func:`get_connection`. ``None`` uses the default path.
+
+    Returns:
+        A ``(html, fetched_at)`` tuple for a cache hit, or ``None`` on a
+        cache miss.
+
+    Raises:
+        sqlite3.OperationalError: If the database cannot be opened or
+            queried.
+    """
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute(
+            "SELECT html, fetched_at FROM pages WHERE url = ?", (url,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return (row[0], row[1]) if row else None
+
+
 def set_cached_page(url: str, html: str, db_path: _DB_PATH_T = None) -> None:
     """Store raw HTML for a URL, overwriting any previous entry.
 

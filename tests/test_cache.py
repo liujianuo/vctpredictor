@@ -399,3 +399,27 @@ def test_upcoming_state_does_not_leak_into_match_cache(tmp_path):
         db_path=db,
     )
     assert cache.get_cached_match("1", db_path=db) is None
+
+
+def test_get_cached_page_with_time_round_trip(tmp_path):
+    # The accessor returns the cached HTML plus the stored fetched_at.
+    db = tmp_path / "c.sqlite3"
+    cache.set_cached_page("https://www.vlr.gg/team/1/", "<b>x</b>", db_path=db)
+    got = cache.get_cached_page_with_time(
+        "https://www.vlr.gg/team/1/", db_path=db
+    )
+    assert got is not None
+    html, fetched_at = got
+    assert html == "<b>x</b>"
+    assert isinstance(fetched_at, str) and fetched_at
+
+
+def test_get_cached_page_with_time_miss_returns_none(tmp_path):
+    # A missing URL returns None.
+    db = tmp_path / "c.sqlite3"
+    assert (
+        cache.get_cached_page_with_time(
+            "https://www.vlr.gg/team/none/", db_path=db
+        )
+        is None
+    )
