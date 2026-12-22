@@ -4413,6 +4413,120 @@ def test_model_form_autoload_stale_warns_and_suppresses(
     _assert_all_intervals(result, False)
 
 
+# M52 review finding 1: a retrain to a different model form changes
+# model_form.json, so the stored replicate file is stale by fingerprint;
+# the autoload must log the WARNING and suppress intervals, not raise on
+# the stored model_form name.
+def test_model_form_autoload_stale_after_form_change_warns_and_suppresses(
+    tmp_path, stub_predictor_wiring, monkeypatch, caplog
+):
+    from drivers import train_model_form
+
+    _stub_region_vector(monkeypatch)
+    version_dir = _write_model_form_version(tmp_path)
+    (version_dir / "model_form.json").write_text(
+        json.dumps(
+            train_model_form.model_form_artifact("m48c_lam03"),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with caplog.at_level(logging.WARNING):
+        predictor = pred.make_predictor(
+            tmp_path, "mtest", n_samples=3
+        )
+    warnings = [
+        r.message for r in caplog.records
+        if r.levelname == "WARNING"
+    ]
+    assert any("train_bootstrap_replicates.py" in m for m in warnings)
+    result = predictor(
+        "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=2
+    )
+    _assert_all_intervals(result, False)
+
+
+# M52 review finding 2: on a model-form version make_predictor builds
+# the point model and the replicate rows callable from one shared
+# player_map_stats table object so models._shared's table-identity
+# feature-vector cache is shared between them.
+def test_model_form_make_predictor_shares_player_map_stats_table(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    _stub_region_vector(monkeypatch)
+    _write_model_form_version(tmp_path)
+    seen = {}
+
+    def fake_model_form_fn(model_dir, player_map_stats_df):
+        """Record the point model's table and return a stub model fn.
+
+        Args:
+            model_dir: The version directory passed by the predictor.
+            player_map_stats_df: The table object the point model
+                would close over.
+
+        Returns:
+            The hand-known stub map model function.
+
+        Raises:
+            Nothing.
+        """
+        seen["point"] = player_map_stats_df
+        return _stub_map_model_fn
+
+    def fake_rows_fn(
+        replicate_models, temp_model, player_map_stats_df, form_artifact
+    ):
+        """Record the replicate closure's table and return a rows fn.
+
+        Args:
+            replicate_models: The resolved replicate models.
+            temp_model: The loaded temperature artifact.
+            player_map_stats_df: The table object the replicate rows
+                callable would close over.
+            form_artifact: The validated ``model_form.json`` dict.
+
+        Returns:
+            A placeholder 6-argument rows callable.
+
+        Raises:
+            Nothing.
+        """
+        seen["replicates"] = player_map_stats_df
+
+        def rows_fn(*args, **kwargs):
+            """Return no replicate rows (never invoked here).
+
+            Args:
+                *args: Unused positional arguments.
+                **kwargs: Unused keyword arguments.
+
+            Returns:
+                An empty list.
+
+            Raises:
+                Nothing.
+            """
+            return []
+
+        return rows_fn
+
+    monkeypatch.setattr(
+        pred.evaluate,
+        "model_form_model_fn_from_dir",
+        fake_model_form_fn,
+    )
+    monkeypatch.setattr(
+        pred.evaluate,
+        "model_form_replicate_rows_fn",
+        fake_rows_fn,
+    )
+    pred.make_predictor(tmp_path, "mtest", n_samples=3)
+    assert seen["point"] is seen["replicates"]
+
+
 # absent replicate file: null intervals, no raise.
 def test_model_form_autoload_absent_gives_no_intervals(
     tmp_path, stub_predictor_wiring, monkeypatch

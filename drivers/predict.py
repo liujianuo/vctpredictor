@@ -258,7 +258,11 @@ the M39.2 exact top-veto enumeration.**
   touched. The factory loads its own copy of the three materialised
   tables, the M24 temperature-scaled ``map_model_fn`` (via
   :data:`drivers.evaluate.MODEL_REGISTRY`'s
-  ``"ordinal_logit_temperature"`` key) and the ban/pick models (via
+  ``"ordinal_logit_temperature"`` key on a v1 version, or
+  :func:`drivers.evaluate.model_form_model_fn_from_dir` on a
+  model-form version so that closure shares one
+  ``player_map_stats`` table object with the replicate rows
+  callable) and the ban/pick models (via
   the existing private :func:`_load_veto_models` helper, called
   directly) — i.e. the same small loading sequence
   :func:`make_predictor` already has, duplicated rather than shared,
@@ -384,12 +388,11 @@ M39.3 persisted-bootstrap-replicates auto-load.**
   the comparison, ``make_predictor`` performs a small, deliberate,
   redundant-but-necessary **third** direct load of
   ``ordinal_logit_model.json`` (the registry factory's internally-
-  loaded base model is not exposed to this function's scope — the
-  same pattern where ``make_predictor`` and the registry factory each
-  load ``player_map_stats_df`` independently already). Because the
-  registry factory above already loaded that artifact successfully,
-  this third load cannot fail with a missing-file error on a path
-  that reached it. :class:`Predictor` and the CLI need no code
+  loaded base model is not exposed to this function's scope).
+  Because the registry factory above already loaded that artifact
+  successfully, this third load cannot fail with a missing-file
+  error on a path that reached it. :class:`Predictor` and the CLI
+  need no code
   change: ``Predictor.__init__`` forwards its own ``None`` default
   unchanged and the CLI never passes ``bootstrap_models``, so both
   the one-shot and ``--stream`` modes pick up the auto-load for
@@ -1432,7 +1435,13 @@ def make_predictor(
     :data:`drivers.evaluate.MODEL_REGISTRY`'s
     ``"ordinal_logit_temperature"`` key (D3 — includes the
     temperature/base-model staleness guard; a mismatched pair raises
-    ``ValueError`` at factory time), the Stage-1 ban/pick models come
+    ``ValueError`` at factory time); on a version carrying
+    ``model_form.json`` the same closure is built by
+    :func:`drivers.evaluate.model_form_model_fn_from_dir` from the
+    single ``player_map_stats`` table also used by the replicate
+    rows callable, so ``models._shared``'s table-identity feature
+    cache is shared between point and replicate scoring. The
+    Stage-1 ban/pick models come
     from :func:`_load_veto_models`, and the
     ``predictor_fn_by_action`` dict is wired from them via each
     module's ``make_veto_step_predictor_fn``. The ``n_samples`` /
@@ -1508,7 +1517,8 @@ def make_predictor(
         ValueError: If ``ci_level`` is not in ``(0, 1)``; if the
             temperature-scaling artifact was calibrated against a
             different base ordinal artifact (the staleness guard in
-            the registry factory); if a model-form replicates artifact
+            the registry factory / model-form loader); if a
+            model-form replicates artifact
             is malformed (bad JSON/schema/keys or feature-name
             mismatch, propagated from
             :func:`drivers.evaluate.load_model_form_replicates`); if an
@@ -1547,17 +1557,27 @@ def make_predictor(
         raw_matches_df, identities_df
     )
 
-    # The production calibrated Stage-2 map model (D3): the registry
-    # factory loads the base ordinal + temperature artifacts, enforces
-    # the staleness guard, and returns the 6-arg ModelFn this closure
-    # uses both for the per-map point probabilities and as the M31
-    # map_model_fn. The player_map_stats table it closes over is the
-    # same one loaded above (the registry factory loads its own copy
-    # for the closure; the one we load is additionally needed for the
-    # D4 interval replicates).
-    map_model_fn = evaluate.MODEL_REGISTRY[_TEMPERATURE_MAP_MODEL_KEY](
+    # The production calibrated Stage-2 map model (D3): the base
+    # ordinal + temperature artifacts (staleness guard included) build
+    # the 6-arg ModelFn this closure uses both for the per-map point
+    # probabilities and as the M31 map_model_fn. On a version carrying
+    # model_form.json the model-form loader is handed the SAME
+    # player_map_stats table object the D4 replicate rows callable
+    # below closes over: models._shared's feature-vector cache keys on
+    # table identity, so a second copy would recompute every map's
+    # base feature vector (M52 finding 2). Non-model-form versions keep
+    # the registry factory unchanged (v1 behaviour is untouched).
+    form_artifact = evaluate.load_model_form_artifact(
         output_dir, version
     )
+    if form_artifact is not None:
+        map_model_fn = evaluate.model_form_model_fn_from_dir(
+            output_dir / version, player_map_stats_df
+        )
+    else:
+        map_model_fn = evaluate.MODEL_REGISTRY[
+            _TEMPERATURE_MAP_MODEL_KEY
+        ](output_dir, version)
 
     # The fixed Stage-1 predictors (D2): the greedy simulator is
     # deterministic and needs no predictors, but the M31 sampler does.
@@ -1566,10 +1586,6 @@ def make_predictor(
         "ban": conditional_logit_ban.make_veto_step_predictor_fn(ban_model),
         "pick": conditional_logit_pick.make_veto_step_predictor_fn(pick_model),
     }
-
-    form_artifact = evaluate.load_model_form_artifact(
-        output_dir, version
-    )
     # M39.3 (D10) and M52: the auto-load default. bootstrap_models=None
     # means "attempt to load the persisted replicate artifact"; an
     # explicit empty sequence () remains the documented "no interval"
@@ -2357,8 +2373,12 @@ def make_top_vetos_fn(
     The F3 factory: loads the three materialised tables
     (``matches``/``maps``/``player_map_stats``), the M24
     temperature-scaled ``map_model_fn`` (via
-    ``drivers.evaluate.MODEL_REGISTRY[_TEMPERATURE_MAP_MODEL_KEY]``,
-    staleness guard included), and the fitted M27/M28 ban/pick models
+    ``drivers.evaluate.MODEL_REGISTRY[_TEMPERATURE_MAP_MODEL_KEY]``
+    on a v1 version, or
+    :func:`drivers.evaluate.model_form_model_fn_from_dir` on a
+    model-form version from the same ``player_map_stats`` table
+    object the replicate rows callable closes over; staleness guard
+    included), and the fitted M27/M28 ban/pick models
     (via this module's own :func:`_load_veto_models` helper — called
     directly, following that helper's documented per-driver-duplication
     precedent) exactly once, and returns a closure with the documented
@@ -2445,14 +2465,22 @@ def make_top_vetos_fn(
     )
 
     # The production calibrated Stage-2 map model (D3): same registry
-    # factory ``make_predictor`` uses, closed over for the per-map
-    # point probabilities of every enumerated veto's played maps.
-    map_model_fn = evaluate.MODEL_REGISTRY[_TEMPERATURE_MAP_MODEL_KEY](
-        output_dir, version
-    )
+    # factory ``make_predictor`` uses on a v1 version, closed over for
+    # the per-map point probabilities of every enumerated veto's played
+    # maps. A model-form version uses model_form_model_fn_from_dir
+    # with the same player_map_stats table object the replicate rows
+    # callable closes over, so the feature-vector cache is shared.
     form_artifact = evaluate.load_model_form_artifact(
         output_dir, version
     )
+    if form_artifact is not None:
+        map_model_fn = evaluate.model_form_model_fn_from_dir(
+            output_dir / version, player_map_stats_df
+        )
+    else:
+        map_model_fn = evaluate.MODEL_REGISTRY[
+            _TEMPERATURE_MAP_MODEL_KEY
+        ](output_dir, version)
     replicate_rows_fn = _replicate_rows_fn_for_models(
         output_dir,
         version,
