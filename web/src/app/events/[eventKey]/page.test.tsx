@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // page.test.tsx — P41b per-event route tests.
 
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { cleanup, render } from "@testing-library/react";
@@ -147,6 +148,41 @@ describe("EventPage — event sections", () => {
       (h) => h.textContent,
     );
     expect(headings).toEqual(["Fixtures"]);
+  });
+
+  it("shows the no-fixtures line for a current event with none", async () => {
+    const events = DEV.events.map((event) =>
+      event.key === "9301" ? { ...event, n_fixtures: 0 } : event,
+    );
+    const artifact: Artifact = {
+      ...DEV,
+      events,
+      fixtures: DEV.fixtures.filter(
+        (fixture) => fixture.event_key !== "9301",
+      ),
+    };
+    const dir = mkdtempSync(path.join(tmpdir(), "event-page-"));
+    const tempPath = path.join(dir, "artifact.json");
+    writeFileSync(tempPath, JSON.stringify(artifact));
+    try {
+      process.env.PRESENTATION_ARTIFACT_PATH = tempPath;
+      const { container } = render(
+        await EventPage({ params: Promise.resolve({ eventKey: "9301" }) }),
+      );
+      const headings = Array.from(container.querySelectorAll("h2")).map(
+        (h) => h.textContent,
+      );
+      expect(headings).toEqual(["Fixtures", "Results"]);
+      expect(container.textContent ?? "").toContain(
+        "No fixtures listed yet.",
+      );
+      const fixturesSection = container.querySelector(
+        'section[aria-labelledby="event-fixtures"]',
+      );
+      expect(fixturesSection?.querySelector("ul")).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("marks Events for 9301 and Past events for 9300 with aria-current=true", async () => {

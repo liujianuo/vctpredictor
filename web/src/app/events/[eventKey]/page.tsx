@@ -108,7 +108,8 @@ export interface EventPageBodyProps {
 
 /**
  * The synchronous body of one event page: shell, `<h1>`, metadata line with
- * status, and the Fixtures / Results sections that have records.
+ * status, and the Fixtures / Results sections that have records or, for a
+ * current event, a no-fixtures line.
  *
  * @param props.artifact - The validated artifact.
  * @param props.event - The matched event summary.
@@ -116,9 +117,10 @@ export interface EventPageBodyProps {
  * @returns A `PageShell` whose active tab is Events or Past events
  *   according to `navSectionForEvent(event)` (with `currentIs="section"`),
  *   the event name `<h1>`, `EventMeta` with the status word, a "Fixtures"
- *   section with `FixtureList showEvent={false}` when `n_fixtures > 0`,
- *   and a "Results" section with the past-forecasts link and full
- *   `ResultRowList` when `n_results > 0`.
+ *   section with `FixtureList showEvent={false}` when `n_fixtures > 0` (or
+ *   the muted "No fixtures listed yet." line when the event is `current`
+ *   with zero fixtures), and a "Results" section with the past-forecasts
+ *   link and full `ResultRowList` when `n_results > 0`.
  * @throws Error — propagated from `assertEventIndex` when the artifact's
  *   event index is inconsistent.
  */
@@ -137,15 +139,19 @@ export function EventPageBody({
     >
       <h1 className="text-2xl font-semibold">{event.name}</h1>
       <EventMeta event={event} showStatus />
-      {event.n_fixtures > 0 ? (
+      {event.n_fixtures > 0 || event.status === "current" ? (
         <section aria-labelledby="event-fixtures" className="flex flex-col gap-3">
           <h2 id="event-fixtures" className="text-lg font-semibold">
             Fixtures
           </h2>
-          <FixtureList
-            fixtures={fixturesForEvent(artifact, event.key)}
-            showEvent={false}
-          />
+          {event.n_fixtures > 0 ? (
+            <FixtureList
+              fixtures={fixturesForEvent(artifact, event.key)}
+              showEvent={false}
+            />
+          ) : (
+            <p className="text-sm text-muted">No fixtures listed yet.</p>
+          )}
         </section>
       ) : null}
       {event.n_results > 0 ? (
