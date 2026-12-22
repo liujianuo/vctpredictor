@@ -344,8 +344,8 @@ describe("FourWayDistributionBar — real dev_artifact values (Lotus)", () => {
     expect(caps.length).toBe(8);
   });
 
-  // Whisker titles are the §9 numeric fallback ("interval 0.38–0.63").
-  it("exposes whisker interval values via title fallbacks", () => {
+  // Whisker titles are the §9 numeric fallback ("range 37–63%").
+  it("exposes whisker range values via title fallbacks", () => {
     const { container } = render(
       <FourWayDistributionBar
         probabilities={asFour(lotus.probabilities)}
@@ -362,9 +362,9 @@ describe("FourWayDistributionBar — real dev_artifact values (Lotus)", () => {
         "A overtime 13%",
         "B overtime 13%",
         "B regulation 25%",
-        "interval 0.38–0.63",
-        "interval 0.00–0.25",
-        "interval 0.13–0.38",
+        "range 37–63%",
+        "range 0–25%",
+        "range 12–38%",
       ]),
     );
   });
@@ -466,9 +466,9 @@ describe("FourWayDistributionBar — edge cases", () => {
     const firstRect = container.querySelector("g rect");
     expect(firstRect?.getAttribute("x")).toBe("0");
     expect(firstRect?.getAttribute("width")).toBe("16");
-    // Locate segment 0's whisker group by its <title> interval text.
+    // Locate segment 0's whisker group by its <title> range text.
     const seg0WhiskerTitle = [...container.querySelectorAll("title")].find(
-      (t) => t.textContent === "interval 0.05–0.95",
+      (t) => t.textContent === "range 5–95%",
     );
     expect(seg0WhiskerTitle).toBeDefined();
     const whiskerGroup = seg0WhiskerTitle?.closest("g");
@@ -496,7 +496,7 @@ describe("FourWayDistributionBar — edge cases", () => {
       />,
     );
     const seg3WhiskerTitle = [...container.querySelectorAll("title")].find(
-      (t) => t.textContent === "interval 0.05–0.95",
+      (t) => t.textContent === "range 5–95%",
     );
     expect(seg3WhiskerTitle).toBeDefined();
     const whiskerGroup = seg3WhiskerTitle?.closest("g");

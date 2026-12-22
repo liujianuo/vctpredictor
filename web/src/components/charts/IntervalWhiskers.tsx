@@ -62,7 +62,7 @@ import {
   OVERLAY_INK,
   OVERLAY_STROKE_WIDTH,
   WHISKER_CAP_LENGTH,
-  fmt2,
+  formatPercentRange,
   roundSvg,
 } from "./svgSupport";
 
@@ -84,10 +84,9 @@ import {
  *   one probability point spans (e.g. the bar's viewBox width).
  * @param props.y - Vertical centre line of the whisker in viewBox units.
  * @returns A `<g>` with the stable `data-interval-whiskers` attribute and an
- *   SVG `<title>` ("interval 0.38–0.63" style, the
- *   §9 numeric fallback) plus the main line and two perpendicular cap
- *   lines, or null when either endpoint is null. Must be rendered within
- *   an `<svg>` context.
+ *   SVG `<title>` ("range 37–63%" style, whole percents rounded outward) plus
+ *   the main line and two perpendicular cap lines, or null when either
+ *   endpoint is null. Must be rendered within an `<svg>` context.
  * @throws Nothing (pure layout over the given values).
  */
 export function IntervalWhiskers({
@@ -108,7 +107,7 @@ export function IntervalWhiskers({
   const capHalf = WHISKER_CAP_LENGTH / 2;
   return (
     <g data-interval-whiskers>
-      <title>{`interval ${fmt2(low)}–${fmt2(high)}`}</title>
+      <title>{`range ${formatPercentRange(low, high)}`}</title>
       <line
         x1={x1}
         y1={roundSvg(y)}

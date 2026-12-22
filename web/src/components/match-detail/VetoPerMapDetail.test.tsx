@@ -97,11 +97,11 @@ describe("VetoPerMapDetail — populated per_map with null intervals", () => {
 
     expect(container.textContent).toContain("Lotus — 6 prior maps");
     expect(container.querySelectorAll("svg").length).toBe(1);
-    // No interval whiskers: no "interval lo–hi" <title> and no whisker line
+    // No interval whiskers: no "range lo–hi%" <title> and no whisker line
     // (the only other <line> elements are OT hatch stripes, which carry
     // `stroke-opacity`).
     expect(
-      titles(container).filter((title) => title.startsWith("interval ")),
+      titles(container).filter((title) => title.startsWith("range ")),
     ).toEqual([]);
     const whiskerLines = Array.from(container.querySelectorAll("line")).filter(
       (line) =>
@@ -131,10 +131,10 @@ describe("VetoPerMapDetail — synthetic non-null intervals (decision 10)", () =
     );
 
     const intervalTitles = titles(container).filter((title) =>
-      title.startsWith("interval "),
+      title.startsWith("range "),
     );
     expect(intervalTitles.length).toBe(4);
-    expect(intervalTitles).toContain("interval 0.10–0.60");
+    expect(intervalTitles).toContain("range 10–60%");
     // 4 whiskers x 3 line elements (main span + 2 caps).
     const whiskerLines = Array.from(container.querySelectorAll("line")).filter(
       (line) =>

@@ -3,10 +3,13 @@
  * (roadmap P10; presentation_layer.md §6 wire shapes, §7.2 display
  * requirements, §9 design brief).
  *
- * NOT re-exported from the charts barrel (`index.ts`): this module exists
- * for the sibling components under `src/components/charts/` to import
- * directly. Consumers P11–P14 import the four public components and their
- * prop types from `@/components/charts`.
+ * Mostly internal to the sibling components under `src/components/charts/`,
+ * which import the geometry constants and helpers directly. The
+ * display-formatting helpers (`pct`, `percentRangeBounds`,
+ * `formatPercentRange`, `formatPercentWithRange`) are also re-exported from
+ * the charts barrel so match-detail components share one rounding rule.
+ * Consumers P11–P14 import the four public components and their prop types
+ * from `@/components/charts`.
  *
  * ## Why an SVG-native hatch instead of reusing .vct-segment-overtime
  *
@@ -263,6 +266,75 @@ export function fmt2(probability: number): string {
  */
 export function pct(probability: number): string {
   return `${Math.round(probability * 100)}%`;
+}
+
+/**
+ * Rounds a probability interval outward to whole percentage points and
+ * normalises the input order, returning inclusive integer bounds `[lo, hi]`.
+ *
+ * The lower bound is floored and the upper bound is ceiled so the rounded
+ * range never looks narrower than the raw interval; the tiny `1e-9` guard
+ * keeps exact decimal values (for example 0.07 × 100 = 7.000000000000001)
+ * from stepping an extra point outward. When `low > high` the pair is
+ * swapped first, matching `IntervalWhiskers`'s normalisation.
+ *
+ * @param low - One interval endpoint as a probability (0..1).
+ * @param high - The other interval endpoint as a probability (0..1).
+ * @returns A tuple `[lo, hi]` of whole percentage points with `lo <= hi`.
+ * @throws Nothing (pure arithmetic over the given values).
+ */
+export function percentRangeBounds(
+  low: number,
+  high: number,
+): [number, number] {
+  const min = Math.min(low, high);
+  const max = Math.max(low, high);
+  return [
+    Math.floor(min * 100 + 1e-9),
+    Math.ceil(max * 100 - 1e-9),
+  ];
+}
+
+/**
+ * Formats a probability interval as a whole-percent range string with an EN
+ * DASH (U+2013) between the bounds and one `%` after the upper bound, for
+ * example 0.38..0.44 → "38–44%". Bounds are rounded outward via
+ * `percentRangeBounds`.
+ *
+ * @param low - One interval endpoint as a probability (0..1).
+ * @param high - The other interval endpoint as a probability (0..1).
+ * @returns `"«lo»–«hi»%"` with outward-rounded whole percents.
+ * @throws Nothing (pure arithmetic and string formatting).
+ */
+export function formatPercentRange(low: number, high: number): string {
+  const [lo, hi] = percentRangeBounds(low, high);
+  return `${lo}–${hi}%`;
+}
+
+/**
+ * Formats a probability together with an optional interval as the visible
+ * per-map outcome text, for example "41% (38–44%)". The point uses the
+ * existing `pct` rounding rule; the interval is rendered only when both
+ * bounds are non-null, otherwise the point alone is returned.
+ *
+ * @param p - The point probability (0..1) to format.
+ * @param low - The lower interval endpoint (0..1), or null when no interval
+ *   was computed.
+ * @param high - The upper interval endpoint (0..1), or null when no interval
+ *   was computed.
+ * @returns `"«point»% («lo»–«hi»%)"` when both bounds are non-null, otherwise
+ *   just `"«point»%"`.
+ * @throws Nothing (pure arithmetic and string formatting).
+ */
+export function formatPercentWithRange(
+  p: number,
+  low: number | null,
+  high: number | null,
+): string {
+  if (low === null || high === null) {
+    return pct(p);
+  }
+  return `${pct(p)} (${formatPercentRange(low, high)})`;
 }
 
 /**

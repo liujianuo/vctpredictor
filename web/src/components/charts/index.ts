@@ -3,9 +3,9 @@
  *
  * P11–P14 import the four public components and their prop types from
  * `@/components/charts` (single import site), never from the individual
- * files. `svgSupport.tsx` is deliberately NOT re-exported here: it is
- * shared internal support (hatch pattern def, geometry constants, numeric
- * helpers) with no standalone consumer-facing contract of its own.
+ * files. `svgSupport.tsx`'s internal geometry/hatch support stays private;
+ * only its display-formatting helpers are re-exported here so match-detail
+ * components share one percentage-rounding rule.
  */
 
 export {
@@ -21,3 +21,9 @@ export {
   IntervalWhiskers,
   type IntervalWhiskersProps,
 } from "./IntervalWhiskers";
+export {
+  formatPercentRange,
+  formatPercentWithRange,
+  pct,
+  percentRangeBounds,
+} from "./svgSupport";

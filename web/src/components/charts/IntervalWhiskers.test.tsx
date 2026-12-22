@@ -114,8 +114,8 @@ describe("IntervalWhiskers — synthetic values", () => {
     }
   });
 
-  // The <title> is the §9 numeric fallback ("interval 0.30–0.50").
-  it("exposes the interval values via an interval title fallback", () => {
+  // The <title> is the §9 numeric fallback ("range 30–50%").
+  it("exposes the interval values via a range title fallback", () => {
     const { container } = render(
       <svg>
         <IntervalWhiskers
@@ -128,7 +128,7 @@ describe("IntervalWhiskers — synthetic values", () => {
       </svg>,
     );
     expect(container.querySelector("title")?.textContent).toBe(
-      "interval 0.30–0.50",
+      "range 30–50%",
     );
   });
 
@@ -181,9 +181,9 @@ describe("IntervalWhiskers — real dev_artifact values (Lotus, fixture 9101)", 
     );
     expect(main?.getAttribute("x1")).toBe("40");
     expect(main?.getAttribute("x2")).toBe("120");
-    // fmt2 fallback: 0.375 → "0.38", 0.625 → "0.63".
+    // Outward-rounded whole percents: 0.375 → 37, 0.625 → 63.
     expect(container.querySelector("title")?.textContent).toBe(
-      "interval 0.38–0.63",
+      "range 37–63%",
     );
   });
 });
@@ -249,7 +249,7 @@ describe("IntervalWhiskers — null contract", () => {
     expect(main?.getAttribute("x1")).toBe("68");
     expect(main?.getAttribute("x2")).toBe("132");
     expect(container.querySelector("title")?.textContent).toBe(
-      "interval 0.30–0.50",
+      "range 30–50%",
     );
   });
 });

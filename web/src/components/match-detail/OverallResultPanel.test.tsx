@@ -71,11 +71,11 @@ describe("OverallResultPanel — dev_artifact fixture 9101", () => {
     expect(text).toContain("2-0");
     expect(text).toContain("Mean veto band width: 0.20");
     expect(text).toContain("Veto impact: high");
-    expect(text).toContain("Marginal, not joint");
+    expect(text).toContain("likely map vetoes");
     expect(titles(container)).toContain("spread 0.30–0.50");
 
     // Per-map epistemic section: names + always-visible backing counts.
-    expect(text).toContain("Epistemic uncertainty by map");
+    expect(text).toContain("How sure the model is, by map");
     expect(text).toContain("Lotus");
     expect(text).toContain("14 prior maps");
     expect(text).toContain("Sunset");
@@ -89,10 +89,10 @@ describe("OverallResultPanel — dev_artifact fixture 9101", () => {
     // hides its <title> from the accessibility tree.
     expect(container.querySelectorAll("svg").length).toBe(4);
     expect(
-      titles(container).filter((title) => title.startsWith("interval "))
+      titles(container).filter((title) => title.startsWith("range "))
         .length,
     ).toBe(8);
-    expect(text).not.toContain("Interval estimates are not available");
+    expect(text).not.toContain("Uncertainty ranges are not available");
   });
 });
 
@@ -107,9 +107,9 @@ describe("OverallResultPanel — intervals absent export", () => {
     );
     const text = container.textContent ?? "";
     expect(artifact.intervals_present).toBe(false);
-    expect(text).toContain("Interval estimates are not available");
+    expect(text).toContain("Uncertainty ranges are not available");
     expect(
-      titles(container).filter((title) => title.startsWith("interval ")),
+      titles(container).filter((title) => title.startsWith("range ")),
     ).toEqual([]);
     // Backing counts are still the fallback evidence.
     expect(text).toContain("11 prior maps");

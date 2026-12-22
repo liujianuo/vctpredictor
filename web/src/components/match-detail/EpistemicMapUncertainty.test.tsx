@@ -7,7 +7,7 @@
 // structural/textual. Fixture values are read from the committed P7b corpus.
 //
 // What each case pins:
-//   (a) dev_artifact — whisker "interval lo–hi" <title>s render for the maps
+//   (a) dev_artifact — whisker "range lo–hi%" <title>s render for the maps
 //       that have intervals, and every map's backing count is shown;
 //   (b) edge_intervals_absent — no interval <title> and no <line> (whisker)
 //       element renders, yet every backing count still renders and the
@@ -23,7 +23,10 @@ import { render } from "@testing-library/react";
 
 import type { Artifact, Fixture } from "@/data/loadArtifact";
 
-import { EpistemicMapUncertainty } from "./EpistemicMapUncertainty";
+import {
+  EpistemicMapUncertainty,
+  INTERVALS_ABSENT_NOTE,
+} from "./EpistemicMapUncertainty";
 
 /**
  * Reads one committed presentation fixture from the repo-root corpus,
@@ -90,10 +93,10 @@ describe("EpistemicMapUncertainty — dev_artifact (intervals present)", () => {
 
     // 2 maps x 4 categories of interval whiskers; Sunset contributes none.
     const intervalTitles = titles(container).filter((title) =>
-      title.startsWith("interval "),
+      title.startsWith("range "),
     );
     expect(intervalTitles.length).toBe(8);
-    expect(intervalTitles).toContain("interval 0.38–0.63");
+    expect(intervalTitles).toContain("range 37–63%");
     // Each whisker is 3 line elements (main span + 2 caps); the OT hatch
     // stripes are the `<line>`s carrying `stroke-opacity`.
     const whiskerLines = Array.from(container.querySelectorAll("line")).filter(
@@ -121,7 +124,7 @@ describe("EpistemicMapUncertainty — dev_artifact (intervals present)", () => {
     ).toBe(3);
 
     // intervalsPresent is true, so no absence note.
-    expect(text).not.toContain("Interval estimates are not available");
+    expect(text).not.toContain(INTERVALS_ABSENT_NOTE);
   });
 });
 
@@ -139,7 +142,7 @@ describe("EpistemicMapUncertainty — edge_intervals_absent", () => {
     );
     expect(whiskerLines.length).toBe(0);
     expect(
-      titles(container).filter((title) => title.startsWith("interval ")),
+      titles(container).filter((title) => title.startsWith("range ")),
     ).toEqual([]);
 
     // The backing counts (11, 7, 4) are still visible, so the view shows
@@ -150,7 +153,7 @@ describe("EpistemicMapUncertainty — edge_intervals_absent", () => {
     expect(text).toContain("4 prior maps");
 
     // ... and the absence of intervals is stated explicitly, not implied.
-    expect(text).toContain("Interval estimates are not available");
+    expect(text).toContain(INTERVALS_ABSENT_NOTE);
 
     // The bars themselves still render (3 maps x 1 svg).
     expect(container.querySelectorAll("svg").length).toBe(3);
@@ -191,7 +194,7 @@ describe("EpistemicMapUncertainty — edge_zero_backing", () => {
 
     // Zero backing means no intervals were computed here either.
     expect(
-      titles(container).filter((title) => title.startsWith("interval ")),
+      titles(container).filter((title) => title.startsWith("range ")),
     ).toEqual([]);
   });
 });
