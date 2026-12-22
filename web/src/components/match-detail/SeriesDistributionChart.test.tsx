@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // SeriesDistributionChart.test.tsx — P12 DOM tests for the scoreline
 // distribution, the veto-band overlay, the `mean_band_width` scalar and the
-// marginal-not-joint caption (plan item 3).
+// veto-band caption (plan item 3).
 //
 // Environment note: happy-dom per vitest.config.ts (see the same note in
 // every P10/P11 DOM test file). Assertions are structural/textual. Fixture
@@ -20,7 +20,10 @@ import { render } from "@testing-library/react";
 
 import type { Artifact } from "@/data/loadArtifact";
 
-import { SeriesDistributionChart } from "./SeriesDistributionChart";
+import {
+  MARGINAL_BANDS_CAPTION,
+  SeriesDistributionChart,
+} from "./SeriesDistributionChart";
 
 /**
  * Reads one committed presentation fixture from the repo-root corpus,
@@ -100,10 +103,14 @@ describe("SeriesDistributionChart — real dev_artifact values (fixture 9101)", 
       textBefore.indexOf("Mean veto band width"),
     );
 
-    // §7.2's anti-overclaim caption, rendered unconditionally.
+    // §7.2's anti-overclaim caption, rendered unconditionally, in plain
+    // veto-spread language (it must not borrow the per-map refit wording).
     const text = container.textContent ?? "";
-    expect(text).toContain("Marginal, not joint");
-    expect(text).toContain("not a joint credible region");
+    expect(text).toContain(MARGINAL_BANDS_CAPTION);
+    expect(text).toContain("likely map vetoes");
+    expect(text).toContain("don't combine");
+    expect(text).not.toContain("range in brackets");
+    expect(text).not.toContain("retrained");
   });
 });
 

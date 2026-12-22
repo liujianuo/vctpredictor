@@ -33,9 +33,9 @@ export interface SpecificsProps {
  * @param props.nSamples - `artifact.knobs.n_samples`.
  * @param props.topN - `artifact.knobs.top_n`.
  * @param props.intervalsPresent - `artifact.intervals_present`; the
- *   uncertainty-bands item renders only when this is true.
+ *   uncertainty-ranges item renders only when this is true.
  * @param props.ciLevel - `artifact.knobs.ci_level`; rendered as the
- *   integer percentage in the uncertainty-bands copy.
+ *   integer percentage in the uncertainty-ranges copy.
  * @param props.showDiscrepancy - whether the discrepancy item applies
  *   (a v1-shaped metrics summary is present); the item renders only
  *   when this is true.
@@ -69,16 +69,20 @@ export function Specifics({
 
       {intervalsPresent ? (
         <div data-specific="asymmetry">
-          <h3 className="text-base font-medium">Uncertainty bands</h3>
+          <h3 className="text-base font-medium">Uncertainty ranges</h3>
           <p className="text-sm text-muted">
-            Each map&apos;s band spans the middle{" "}
-            {Math.round(ciLevel * 100)}% of the map model&apos;s bootstrap
-            refits: the model refitted on training matches resampled with
-            replacement, each refit using the same temperature as the headline
-            probability. The headline comes from the model fitted on all
-            training matches, so a band can sit slightly off-centre from its
-            point. Bands describe uncertainty in the fitted model only, not
-            in the veto.
+            On a match page, each map result&apos;s percentage comes with a
+            range in brackets, for example 41% (38–44%). The range spans the
+            middle {Math.round(ciLevel * 100)}% of the map model&apos;s
+            bootstrap refits: the model refitted on training matches resampled
+            with replacement, each refit using the same temperature as the
+            headline probability. The headline comes from the model fitted on
+            all training matches, so a range can sit slightly off-centre from
+            its percentage. Ranges are rounded outward to whole percentages.
+            Each range covers one result on its own, so ranges should not be
+            added together. They describe uncertainty in the fitted model
+            only, not in the veto; the veto&apos;s effect is shown separately
+            as the shaded bands on the series scoreline chart.
           </p>
         </div>
       ) : null}

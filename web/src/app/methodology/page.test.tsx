@@ -193,29 +193,30 @@ describe("MethodologyBody — model-form summary", () => {
 });
 
 describe("MethodologyBody — conditional specifics", () => {
-  it("hides the uncertainty-bands item when intervals_present is false", () => {
+  it("hides the uncertainty-ranges item when intervals_present is false", () => {
     const artifact = readArtifact("edge_intervals_absent.json");
     const { container } = render(<MethodologyBody artifact={artifact} />);
     expect(container.querySelector('[data-specific="asymmetry"]')).toBeNull();
     expect(container.textContent).not.toContain("This build ships no bands.");
-    expect(container.textContent).not.toContain("Uncertainty bands");
+    expect(container.textContent).not.toContain("Uncertainty ranges");
   });
 
-  it("shows the uncertainty-bands item with the ci_level percent", () => {
+  it("shows the uncertainty-ranges item with the ci_level percent", () => {
     const base = readArtifact("dev_artifact.json");
     const { container } = render(<MethodologyBody artifact={base} />);
     const block = container.querySelector('[data-specific="asymmetry"]');
     expect(block).not.toBeNull();
     const ci = Math.round(base.knobs.ci_level * 100);
     const text = block?.textContent ?? "";
-    expect(text).toContain("Uncertainty bands");
+    expect(text).toContain("Uncertainty ranges");
     expect(text).toContain(`spans the middle ${ci}%`);
     expect(text).toContain("training matches resampled with replacement");
     expect(text).toContain(
       "each refit using the same temperature as the headline probability",
     );
+    expect(text).toContain("rounded outward to whole percentages");
     expect(text).toContain(
-      "Bands describe uncertainty in the fitted model only, not in the veto.",
+      "They describe uncertainty in the fitted model only, not in the veto;",
     );
     expect(text).not.toContain("uncalibrated");
   });

@@ -21,14 +21,14 @@
  *
  * ## The anti-overclaim caption (plan item 3's recorded decision)
  *
- * The bands are the marginal per-scoreline spread across the sampled veto
- * sequences. They are NOT a joint credible region over the scoreline
- * distribution: reading the four bands together as a region would claim
- * uncertainty the sampler never estimated. §7.2 requires the UI not to imply
- * otherwise, so the caption is rendered unconditionally beside the chart
- * (visible text, never hidden behind a title) and its wording is fixed here
- * as a module-level constant so the exact sentence is greppable from tests
- * and from the P12 status.md record.
+ * The bands are the marginal per-scoreline veto spread across the sampled
+ * veto sequences. Each band covers one scoreline on its own; the bands do
+ * not combine into one range for the whole series, and reading them together
+ * would claim uncertainty the sampler never estimated. §7.2 requires the UI
+ * not to imply otherwise, so the caption is rendered unconditionally beside
+ * the chart (visible text, never hidden behind a title) and its wording is
+ * fixed here as a module-level constant so the exact sentence is greppable
+ * from tests and from the P12 status.md record.
  *
  * ## Import path note (deviation from the plan's literal `@/` suggestion)
  *
@@ -87,11 +87,12 @@ export interface SeriesDistributionChartProps {
 
 /**
  * The static anti-overclaim caption §7.2 requires ("the UI must not imply
- * otherwise"): it states plainly that the bands are marginal per scoreline
- * category and not a joint credible region.
+ * otherwise"), rewritten in plain language for P46: each shaded band is the
+ * veto-driven shift of one scoreline on its own, and the bands do not
+ * combine into a single range for the whole series.
  */
 export const MARGINAL_BANDS_CAPTION =
-  "Marginal, not joint: each band is the veto-driven spread for that scoreline category on its own. The bands are not a joint credible region over the distribution, so they must not be read together as one.";
+  "The shaded band on each scoreline shows how much its chance shifts across the likely map vetoes. Each band covers one scoreline on its own; the bands don't combine into a single range for the whole series.";
 
 /**
  * Renders the scoreline distribution with its veto-band overlay, the
@@ -110,8 +111,8 @@ export const MARGINAL_BANDS_CAPTION =
  *   level, rendered as the full `VetoImpactIndicator` above the scalar.
  * @returns A `<figure>` whose chart is a `ScorelineDistributionBar` (each bar
  *   carrying a soft band region and a "spread lo–hi" `<title>`), and whose
- *   `<figcaption>` carries the chart label, the scalar, and the marginal-
- *   not-joint caption as visible text.
+ *   `<figcaption>` carries the chart label, the scalar, and the plain
+ *   veto-band caption (`MARGINAL_BANDS_CAPTION`) as visible text.
  * @throws Error — propagated from `ScorelineDistributionBar`, which fails
  *   loudly when `probabilities` is empty or when the label/band arrays are
  *   not parallel to it (a misaligned overlay must never render silently
