@@ -5,8 +5,9 @@
  * Exports ONLY the page-level containers and their prop types —
  * `OverallResultPanel` (P12 Tier A), `RankedVetoList` (P13a Tier C),
  * `MapLeveragePanel` (P14 Tier B), `RankedVetoPanel` (P15 Tier C section),
- * `MatchDetailView` (P15's composed match view) and `Bo5Caveat` (P19's
- * experimental-format caveat, rendered inside `MatchDetailView`) — which
+ * `MatchDetailView` (P15's composed match view), `Bo5Caveat` (P19's
+ * experimental-format caveat, rendered inside `MatchDetailView`) and
+ * `MapOutcomeList` (P46's visible per-map outcome percentages/ranges) — which
  * are what a future match-detail page consumes, mirroring the P11
  * `components/fixtures/index.ts` "only the page-level component is public"
  * convention and the P10 `charts/index.ts` single-import-site pattern.
@@ -51,3 +52,7 @@ export {
   Bo5Caveat,
   type Bo5CaveatProps,
 } from "./Bo5Caveat";
+export {
+  MapOutcomeList,
+  type MapOutcomeListProps,
+} from "./MapOutcomeList";

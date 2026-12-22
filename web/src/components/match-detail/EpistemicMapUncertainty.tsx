@@ -10,7 +10,8 @@
  * Each `overall.per_map` entry renders as one row: a visible caption naming
  * the map and its `n_games_backing` count, above the P10 four-way
  * `FourWayDistributionBar` fed that map's `probabilities` (and its
- * `interval_low` / `interval_high` when populated). The row renders
+ * `interval_low` / `interval_high` when populated), followed by the visible
+ * `MapOutcomeList` giving each outcome's percentage and range. The row renders
  * UNCONDITIONALLY — the caption and bar are always present, and only the
  * whisker layer inside the bar disappears when an interval is null. That is
  * what makes §7.2's fallback true: with `intervals_present: false` the view
@@ -45,6 +46,7 @@ import type { JSX } from "react";
 import type { PerMap } from "@/data/loadArtifact";
 
 import { FourWayDistributionBar } from "../charts";
+import { MapOutcomeList } from "./MapOutcomeList";
 
 /** Props of the per-map epistemic-uncertainty section (see component doc). */
 export interface EpistemicMapUncertaintyProps {
@@ -67,11 +69,20 @@ export interface EpistemicMapUncertaintyProps {
 }
 
 /**
+ * The visible per-map caption rendered when `intervalsPresent` is true
+ * (P46, D5). Plain-language explanation of the percentages and the refit
+ * range drawn under each bar; "range" is the model-uncertainty word, kept
+ * distinct from the veto "spread" wording on the series chart.
+ */
+export const MAP_RANGES_CAPTION =
+  "Each percentage is the model's chance of that result on that map. The range in brackets, also drawn as a thin line under the bar, shows how much that chance moved when the model was retrained many times on different samples of past matches. A wider range means the model is less sure. Each range covers one result on its own, so don't add ranges together or read them as a set.";
+
+/**
  * The exact absence note rendered when `intervalsPresent` is false: it names
  * the missing quantity and the fallback the reader is looking at.
  */
 export const INTERVALS_ABSENT_NOTE =
-  "Interval estimates are not available for this export, so these per-map distributions are shown without epistemic whiskers; the backing counts below are the only uncertainty evidence for this run.";
+  "Uncertainty ranges are not available for these forecasts, so each map's percentages are shown without them. The prior-map count beside each map shows how much past data backs it.";
 
 /**
  * Narrows a wire probability / interval vector to the length-4 tuple
@@ -158,11 +169,14 @@ export function priorMapsLabel(nGamesBacking: number): string {
  * @param props.intervalsPresent - Whether the artifact carries epistemic
  *   intervals; when `false` one visible absence note is rendered above the
  *   rows. Does not gate the bars or the whiskers.
- * @returns A `<div>` containing the section label, the optional absence note,
- *   and a `<ul>` with one `<li>` per map (caption + `FourWayDistributionBar`,
- *   whose `<title>` carries the full per-segment percentage breakdown and
- *   whose `IntervalWhiskers` carry "interval lo–hi" `<title>`s when that
- *   map's intervals are populated).
+ * @returns A `<div>` containing the section label ("How sure the model is,
+ *   by map"), the per-map caption (`MAP_RANGES_CAPTION`) when
+ *   `intervalsPresent` is true or the absence note (`INTERVALS_ABSENT_NOTE`)
+ *   when false, and a `<ul>` with one `<li>` per map (caption +
+ *   `FourWayDistributionBar` + `MapOutcomeList` showing the four visible
+ *   outcome percentages with their ranges). The bar's `<title>` carries the
+ *   full per-segment percentage breakdown and its `IntervalWhiskers` carry
+ *   "range lo–hi%" `<title>`s when that map's intervals are populated.
  * @throws Error — propagated from `toFourWayTuple` when a map's
  *   `probabilities`/interval vector is not 4 entries long.
  */
@@ -178,27 +192,43 @@ export function EpistemicMapUncertainty({
           the match-detail page's heading hierarchy (assumption 1 — no route
           is wired here), so committing to a heading level now would risk
           colliding with whichever milestone hosts this panel. */}
-      <p className="text-base font-medium">Epistemic uncertainty by map</p>
-      {intervalsPresent ? null : (
+      <p className="text-base font-medium">How sure the model is, by map</p>
+      {intervalsPresent ? (
+        <p className="max-w-prose text-sm text-muted">
+          {MAP_RANGES_CAPTION}
+        </p>
+      ) : (
         <p className="max-w-prose text-sm text-muted">
           {INTERVALS_ABSENT_NOTE}
         </p>
       )}
       <ul className="flex flex-col gap-4">
-        {perMap.map((map) => (
-          <li key={map.map_name} className="flex flex-col gap-1">
-            <p className="text-sm">
-              {map.map_name} — {priorMapsLabel(map.n_games_backing)}
-            </p>
-            <FourWayDistributionBar
-              probabilities={toFourWayTuple(map.probabilities)}
-              intervalLow={toFourWayTupleOrNull(map.interval_low)}
-              intervalHigh={toFourWayTupleOrNull(map.interval_high)}
-              teamALabel={teamAName}
-              teamBLabel={teamBName}
-            />
-          </li>
-        ))}
+        {perMap.map((map) => {
+          const probabilities = toFourWayTuple(map.probabilities);
+          const intervalLow = toFourWayTupleOrNull(map.interval_low);
+          const intervalHigh = toFourWayTupleOrNull(map.interval_high);
+          return (
+            <li key={map.map_name} className="flex flex-col gap-1">
+              <p className="text-sm">
+                {map.map_name} — {priorMapsLabel(map.n_games_backing)}
+              </p>
+              <FourWayDistributionBar
+                probabilities={probabilities}
+                intervalLow={intervalLow}
+                intervalHigh={intervalHigh}
+                teamALabel={teamAName}
+                teamBLabel={teamBName}
+              />
+              <MapOutcomeList
+                probabilities={probabilities}
+                intervalLow={intervalLow}
+                intervalHigh={intervalHigh}
+                teamAName={teamAName}
+                teamBName={teamBName}
+              />
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

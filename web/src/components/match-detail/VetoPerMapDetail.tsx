@@ -11,7 +11,8 @@
  * map and its `n_games_backing` count (via `priorMapsLabel`, exported from
  * `EpistemicMapUncertainty` — decision 2/5 reject a second phrasing), above
  * the P10 `FourWayDistributionBar` fed that map's `probabilities` (and its
- * `interval_low`/`interval_high` when populated). The bar itself is reused
+ * `interval_low`/`interval_high` when populated), followed by `MapOutcomeList`
+ * with the visible outcome percentages and ranges. The bar itself is reused
  * unchanged, so P10's A/B-colour + regulation/overtime-texture encoding and
  * its "four distinguishable states" guarantee carry over with no new work
  * (decision 4).
@@ -40,6 +41,7 @@ import type { JSX } from "react";
 import type { PerMap } from "@/data/loadArtifact";
 
 import { FourWayDistributionBar } from "../charts";
+import { MapOutcomeList } from "./MapOutcomeList";
 import {
   priorMapsLabel,
   toFourWayTuple,
@@ -79,7 +81,8 @@ export const EMPTY_PER_MAP_NOTE =
  *   segment label.
  * @returns A `<ul>` with one `<li>` per map (visible caption +
  *   `FourWayDistributionBar` with whiskers exactly when that map's
- *   `interval_low`/`interval_high` are non-null), or the single visible
+ *   `interval_low`/`interval_high` are non-null + `MapOutcomeList` showing
+ *   the four visible outcome percentages and ranges), or the single visible
  *   `EMPTY_PER_MAP_NOTE` sentence when `perMap` is empty.
  * @throws Error — propagated from `toFourWayTuple` when a map's
  *   `probabilities` or a non-null interval vector is not 4 entries long (the
@@ -97,20 +100,32 @@ export function VetoPerMapDetail({
 
   return (
     <ul className="flex flex-col gap-4">
-      {perMap.map((map) => (
-        <li key={map.map_name} className="flex flex-col gap-1">
-          <p className="text-sm">
-            {map.map_name} — {priorMapsLabel(map.n_games_backing)}
-          </p>
-          <FourWayDistributionBar
-            probabilities={toFourWayTuple(map.probabilities)}
-            intervalLow={toFourWayTupleOrNull(map.interval_low)}
-            intervalHigh={toFourWayTupleOrNull(map.interval_high)}
-            teamALabel={teamAName}
-            teamBLabel={teamBName}
-          />
-        </li>
-      ))}
+      {perMap.map((map) => {
+        const probabilities = toFourWayTuple(map.probabilities);
+        const intervalLow = toFourWayTupleOrNull(map.interval_low);
+        const intervalHigh = toFourWayTupleOrNull(map.interval_high);
+        return (
+          <li key={map.map_name} className="flex flex-col gap-1">
+            <p className="text-sm">
+              {map.map_name} — {priorMapsLabel(map.n_games_backing)}
+            </p>
+            <FourWayDistributionBar
+              probabilities={probabilities}
+              intervalLow={intervalLow}
+              intervalHigh={intervalHigh}
+              teamALabel={teamAName}
+              teamBLabel={teamBName}
+            />
+            <MapOutcomeList
+              probabilities={probabilities}
+              intervalLow={intervalLow}
+              intervalHigh={intervalHigh}
+              teamAName={teamAName}
+              teamBName={teamBName}
+            />
+          </li>
+        );
+      })}
     </ul>
   );
 }
