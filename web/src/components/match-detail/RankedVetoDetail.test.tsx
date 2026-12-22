@@ -63,11 +63,15 @@ describe("RankedVetoDetail — populated veto (edge_low_coverage)", () => {
       />,
     );
 
-    // One real <ol> for the sequence, one <ul>/<li> per-mapped map, one
-    // <figure> for the scoreline chart.
+    // One real <ol> for the sequence, one per-map row <li> plus its four
+    // [data-map-outcome] lines, one <figure> for the scoreline chart.
     expect(container.querySelectorAll("ol").length).toBe(1);
     expect(container.querySelectorAll("ol li").length).toBe(7);
-    expect(container.querySelectorAll("ul li").length).toBe(1);
+    const mapRows = Array.from(container.querySelectorAll("ul li")).filter(
+      (li) => !li.hasAttribute("data-map-outcome"),
+    );
+    expect(mapRows.length).toBe(1);
+    expect(container.querySelectorAll("[data-map-outcome]").length).toBe(4);
     expect(container.querySelectorAll("figure").length).toBe(1);
 
     const text = container.textContent ?? "";
