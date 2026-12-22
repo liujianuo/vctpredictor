@@ -435,6 +435,7 @@ BEST_OF_MAP_COUNT = {"Bo1": 1, "Bo3": 3, "Bo5": 5}
 
 # D16: the exported artifact's filename under <output-dir>/<version>/.
 ARTIFACT_FILENAME = "predictions.json"
+PRE_DEBUT_IDENTITIES_FILENAME = "pre_debut_identities.json"
 
 # D38: repo-root defaults for the hand-edited overrides file and the
 # site public root that holds logos/.
@@ -1706,7 +1707,12 @@ def export_fixtures(
 
 
 def make_team_history(
-    output_dir: Path, dataset_version: str
+    output_dir: Path,
+    dataset_version: str,
+    *,
+    pre_debut_entries: (
+        Mapping[str, identity_keys.PreDebutEntry] | None
+    ) = None,
 ) -> levels.TeamHistory | None:
     """Build the fail-soft data-backing history lookup for an export.
 
@@ -1715,7 +1721,8 @@ def make_team_history(
     reads), builds the page-key lookup, and returns a memoised
     ``(team_id, cutoff) -> (matches, maps)`` closure that maps each
     queried page id through
-    :func:`drivers.identity_keys.feature_key_for_page` and then counts
+    :func:`drivers.identity_keys.feature_key_for_page` (with the D6
+    filtered M55a pre-debut overrides when given) and then counts
     the team's completed matches and finished maps strictly before the
     cutoff with :func:`utils.asof.matches_as_of` and
     :func:`utils.asof.maps_as_of`.
@@ -1733,6 +1740,13 @@ def make_team_history(
             lives under (e.g. ``Path("data")``).
         dataset_version: The dataset version subdirectory name (e.g.
             ``"world"``).
+        pre_debut_entries: Optional M55a pre-debut identity artifact
+            entries keyed by page id (keyword-only). ``None`` (the
+            default) keeps the pre-M55a page-id mapping; a mapping is
+            filtered through
+            :func:`drivers.identity_keys.applicable_pre_debut_keys`
+            against this dataset's lookup and feature keys and passed
+            as ``pre_debut=`` to every page-key mapping.
 
     Returns:
         A memoised :data:`presentation.levels.TeamHistory` closure, or
@@ -1775,6 +1789,7 @@ def make_team_history(
         )
         matches_df = raw_matches
         lookup = None
+        pre_debut_keys = None
     except (OSError, KeyError, ValueError) as exc:
         logger.warning(
             "data backing disabled: could not load identities for "
@@ -1792,6 +1807,17 @@ def make_team_history(
             lookup = identity_keys.build_page_key_lookup(
                 raw_matches, identities_df
             )
+            if pre_debut_entries is None:
+                pre_debut_keys = None
+            else:
+                known_keys = set(
+                    identity_keys.identity_feature_keys(
+                        identities_df
+                    ).values()
+                )
+                pre_debut_keys = identity_keys.applicable_pre_debut_keys(
+                    pre_debut_entries, lookup, known_keys
+                )
         except (FileNotFoundError, OSError, KeyError, ValueError) as exc:
             logger.warning(
                 "data backing disabled: could not build the identity "
@@ -1826,7 +1852,8 @@ def make_team_history(
             key = str(team_id)
         else:
             key = identity_keys.feature_key_for_page(
-                str(team_id), cutoff, lookup
+                str(team_id), cutoff, lookup,
+                pre_debut=pre_debut_keys,
             )
         matches_count = len(
             asof.matches_as_of(key, cutoff, matches_df)
@@ -2013,6 +2040,144 @@ def write_artifact(artifact: dict, path) -> None:
                 pass
 
 
+def load_pre_debut_entries_soft(
+    path: Path,
+) -> dict[str, identity_keys.PreDebutEntry] | None:
+    """Load a pre-debut identity artifact fail-soft (M55a D11).
+
+    A missing file logs INFO and returns ``None``; a malformed file
+    (``ValueError`` / ``KeyError`` / ``OSError`` / JSON errors) logs a
+    WARNING and returns ``None``. It is never fatal: the export then
+    runs without overrides exactly as before M55a.
+
+    Args:
+        path: The pre-debut identities artifact path.
+
+    Returns:
+        The loaded entry mapping, or ``None`` when the file is missing
+        or malformed.
+
+    Raises:
+        Nothing; all expected load failures are caught and logged.
+    """
+    try:
+        return identity_keys.load_pre_debut_entries(path)
+    except FileNotFoundError:
+        logger.info(
+            "pre-debut identities artifact %s not found; running "
+            "without overrides",
+            path,
+        )
+        return None
+    except (OSError, ValueError, KeyError) as exc:
+        logger.warning(
+            "pre-debut identities artifact %s is malformed (%s); "
+            "running without overrides",
+            path,
+            exc,
+        )
+        return None
+
+
+def _load_pre_debut_retained(path: Path) -> dict[str, int | None]:
+    """Read each artifact entry's ``retained`` count fail-soft.
+
+    Used only for the per-override INFO log line; a read/parse failure
+    returns an empty mapping rather than affecting the export.
+
+    Args:
+        path: The already-validated pre-debut identities artifact path.
+
+    Returns:
+        A ``page_id -> retained`` mapping (empty on any read/parse
+        failure).
+
+    Raises:
+        Nothing.
+    """
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        entries = raw.get("entries", [])
+        out: dict[str, int | None] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            page_id = entry.get("page_id")
+            retained = entry.get("retained")
+            if isinstance(page_id, str):
+                out[page_id] = (
+                    retained if isinstance(retained, int) else None
+                )
+        return out
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _applicable_pre_debut_entries(
+    entries: Mapping[str, identity_keys.PreDebutEntry] | None,
+    matches_df,
+    output_dir: Path,
+    version: str,
+) -> dict[str, identity_keys.PreDebutEntry]:
+    """Apply the D6 filter to entries for export-side logging/counting.
+
+    Loads the identities table fail-soft (a failure logs a WARNING and
+    returns an empty mapping) and filters ``entries`` through
+    :func:`drivers.identity_keys.applicable_pre_debut_keys` against
+    this export's page-key lookup and feature keys.
+
+    Args:
+        entries: The loaded pre-debut entries, or ``None``.
+        matches_df: The raw matches table already loaded by the export.
+        output_dir: The export ``--output-dir``.
+        version: The export ``--version`` dataset subdirectory.
+
+    Returns:
+        A ``page_id -> PreDebutEntry`` mapping of the entries that
+        apply to this export (empty when ``entries`` is falsy or the
+        identities table cannot be loaded).
+
+    Raises:
+        Nothing; identities-table failures are logged and treated as no
+        overrides.
+    """
+    if not entries:
+        return {}
+    try:
+        identities_df = evaluate.load_identities_table(
+            output_dir, version
+        )
+    except (FileNotFoundError, OSError, KeyError, ValueError) as exc:
+        logger.warning(
+            "pre-debut overrides disabled for this export: could not "
+            "load identities (%s)",
+            exc,
+        )
+        return {}
+    try:
+        lookup = identity_keys.build_page_key_lookup(
+            matches_df, identities_df
+        )
+        known_keys = set(
+            identity_keys.identity_feature_keys(identities_df).values()
+        )
+    except (KeyError, ValueError) as exc:
+        logger.warning(
+            "pre-debut overrides disabled for this export: could not "
+            "build the identity lookup (%s)",
+            exc,
+        )
+        return {}
+    applicable = identity_keys.applicable_pre_debut_keys(
+        entries, lookup, known_keys
+    )
+    return {
+        page: entries[page]
+        for page in applicable
+        if page in entries
+    }
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse the export_predictions.py command line.
 
@@ -2023,7 +2188,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with fourteen attributes, in
+        An ``argparse.Namespace`` with fifteen attributes, in
         declaration order: ``version`` (``str``, default ``"v1"``),
         ``output_dir`` (``str``, default ``"data"``),
         ``site_version`` (``str | None``;
@@ -2045,7 +2210,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         :data:`UNKNOWN_TEAM_POLICIES`, default ``"cold_start"``; task
         124 D3), ``branding_overrides`` (``str``, default
         :data:`DEFAULT_BRANDING_OVERRIDES`) and ``logo_root``
-        (``str``, default :data:`DEFAULT_LOGO_ROOT`; D38/P39b). The
+        (``str``, default :data:`DEFAULT_LOGO_ROOT`; D38/P39b),
+        ``pre_debut_identities`` (``str | None``, default ``None``,
+        meaning ``<output-dir>/<version>/pre_debut_identities.json``;
+        M55a D11) and ``tracked_events`` (``str``). The
         four knob flags'
         values land in the artifact's ``knobs`` block (D11), and their
         defaults are read from ``drivers.predict``'s constants — never
@@ -2185,6 +2353,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--pre-debut-identities",
+        default=None,
+        help=(
+            "M55a pre-debut identity artifact path (default: "
+            "<output-dir>/<version>/pre_debut_identities.json; "
+            "missing/malformed is non-fatal)"
+        ),
+    )
+    parser.add_argument(
         "--tracked-events",
         default=str(DEFAULT_TRACKED_EVENTS),
         help=(
@@ -2263,9 +2440,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     home_mode=%s home_fixtures=%d`` appended at the end, and task 132's
     ``backing_solid=%d backing_limited=%d backing_no_history=%d
     backing_null=%d veto_low=%d veto_moderate=%d veto_high=%d``
-    appended last of all. The team-history lookup for data backing is
-    built fail-soft via :func:`make_team_history` after the event
-    catalog.
+    appended last of all, then M55a's
+    ``pre_debut_continue=%d pre_debut_new=%d`` (fixture-side counts)
+    appended after the existing fields. The team-history lookup for
+    data backing is built fail-soft via :func:`make_team_history`
+    after the event catalog.
 
     **Fixture map pools (task 134 D2).** ``config.json`` is loaded
     once before the fixture loop; :func:`export_fixtures` resolves
@@ -2376,6 +2555,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     site_version = (
         args.site_version if args.site_version is not None else args.version
     )
+    if args.pre_debut_identities is None:
+        pre_debut_path = (
+            output_dir / args.version / PRE_DEBUT_IDENTITIES_FILENAME
+        )
+    else:
+        pre_debut_path = Path(args.pre_debut_identities)
+    pre_debut_entries = load_pre_debut_entries_soft(pre_debut_path)
+    pre_debut_retained = (
+        _load_pre_debut_retained(pre_debut_path)
+        if pre_debut_entries
+        else {}
+    )
     if args.fixtures is None:
         fixtures_path = default_fixtures_path(output_dir, args.version)
     else:
@@ -2397,6 +2588,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     matches_df = evaluate.load_matches_table(output_dir, args.version)
     team_names = reshape.build_team_name_map(matches_df)
+    pre_debut_applicable = _applicable_pre_debut_entries(
+        pre_debut_entries, matches_df, output_dir, args.version
+    )
 
     result_records, result_counts = export_results(
         matches_df,
@@ -2431,12 +2625,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     predictor_started = time.perf_counter()
+    predictor_kwargs: dict = {
+        "n_samples": args.n_samples,
+        "seed": args.seed,
+        "ci_level": args.ci_level,
+    }
+    if pre_debut_entries is not None:
+        predictor_kwargs["pre_debut_entries"] = pre_debut_entries
     predictor = predict.Predictor(
         output_dir,
         args.version,
-        n_samples=args.n_samples,
-        seed=args.seed,
-        ci_level=args.ci_level,
+        **predictor_kwargs,
     )
     logger.info(
         "predictor constructed in %.2fs (version=%s)",
@@ -2517,6 +2716,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         counts=counts,
         era_config=era_config,
     )
+
+    pre_debut_counts = {"continue": 0, "new": 0}
+    if pre_debut_applicable:
+        for fixture in fixtures:
+            for side_key in ("team_a", "team_b"):
+                page = str(fixture[side_key]["id"])
+                entry = pre_debut_applicable.get(page)
+                if entry is None:
+                    continue
+                if entry.decision not in ("continue", "new"):
+                    continue
+                logger.info(
+                    "fixture %s pre-debut override: page=%s "
+                    "decision=%s key=%s retained=%s",
+                    fixture["match_id"],
+                    page,
+                    entry.decision,
+                    entry.key,
+                    pre_debut_retained.get(page),
+                )
+                pre_debut_counts[entry.decision] += 1
 
     null_maps = 0
     total_maps = 0
@@ -2603,7 +2823,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         fixtures, result_records, identities
     )
     event_catalog = load_event_catalog(args.tracked_events, args.version)
-    team_history = make_team_history(output_dir, args.version)
+    team_history = make_team_history(
+        output_dir, args.version,
+        pre_debut_entries=pre_debut_entries,
+    )
 
     knobs = {
         "n_samples": args.n_samples,
@@ -2642,7 +2865,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "events_completed=%d events_unresolved=%d home_mode=%s "
         "home_fixtures=%d backing_solid=%d backing_limited=%d "
         "backing_no_history=%d backing_null=%d veto_low=%d "
-        "veto_moderate=%d veto_high=%d",
+        "veto_moderate=%d veto_high=%d "
+        "pre_debut_continue=%d pre_debut_new=%d",
         len(fixtures),
         artifact_path,
         output_dir,
@@ -2678,6 +2902,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         level_stats["veto_low"],
         level_stats["veto_moderate"],
         level_stats["veto_high"],
+        pre_debut_counts["continue"],
+        pre_debut_counts["new"],
     )
     return 0
 

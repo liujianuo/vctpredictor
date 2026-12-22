@@ -38,7 +38,7 @@ import pytest
 from jsonschema.exceptions import ValidationError
 
 from drivers import export_predictions as ep
-from drivers import model_provenance, predict
+from drivers import identity_keys, model_provenance, predict
 from models.greedy_veto_simulator import SimulatedVetoAction
 from presentation import (
     contract,
@@ -4209,3 +4209,238 @@ def test_main_matching_model_form_embeds_summary_verbatim(
     )
     assert artifact["metrics"] == summary
     assert "map_model_form" not in caplog.text
+
+
+def test_make_team_history_pre_debut_overrides_follow_key(tmp_path):
+    # A continue override maps page 200 to identA's history; a new
+    # override maps page 101 to a fresh key with zero history.
+    version_dir = tmp_path / "v1"
+    _write_team_tables(version_dir, with_identities=True)
+    entries = {
+        "200": identity_keys.PreDebutEntry(
+            page_id="200", decision="continue", key="identA",
+            page_last_side=None,
+        ),
+        "101": identity_keys.PreDebutEntry(
+            page_id="101", decision="new", key="101@predebut",
+            page_last_side=pd.Timestamp("2026-01-10"),
+        ),
+    }
+    history = ep.make_team_history(
+        tmp_path, "v1", pre_debut_entries=entries
+    )
+    assert history is not None
+    cutoff = "2026-02-05T00:00:00"
+    assert history("200", cutoff) == (2, 3)
+    assert history("101", cutoff) == (0, 0)
+
+
+def _write_pre_debut_export_tables(version_dir):
+    """Write tiny export tables for pre-debut override tests.
+
+    Args:
+        version_dir: The dataset-version directory to write under.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        OSError: If a parquet file cannot be written.
+    """
+    version_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        [
+            {
+                "match_id": "m1",
+                "event_name": "Other Event",
+                "date": "2026-01-01",
+                "status": "completed",
+                "team1_id": "100",
+                "team1_name": "Team 100",
+                "team2_id": "400",
+                "team2_name": "Team 400",
+                "team1_score": 2,
+                "team2_score": 1,
+                "best_of": "Bo3",
+            }
+        ]
+    ).to_parquet(version_dir / "matches.parquet", index=False)
+    pd.DataFrame(
+        [
+            {
+                "match_id": "m1",
+                "map_index": 0,
+                "map_name": "Ascent",
+                "winner": "100",
+                "team1_score": 13,
+                "team2_score": 11,
+            }
+        ]
+    ).to_parquet(version_dir / "maps.parquet", index=False)
+    pd.DataFrame(
+        [
+            {"match_id": "m1", "side": 1, "team_id": "100",
+             "team_name": "Team 100", "team_identity_id": "identA"},
+            {"match_id": "m1", "side": 2, "team_id": "400",
+             "team_name": "Team 400", "team_identity_id": "ident400"},
+        ]
+    ).to_parquet(version_dir / "team_identities.parquet", index=False)
+
+
+def _pre_debut_result():
+    """Build a stub result whose veto actions name pages 200 and 999.
+
+    Returns:
+        A synthetic :class:`drivers.predict.PredictionResult`.
+
+    Raises:
+        Nothing.
+    """
+    mapping = {"A": "200", "B": "999"}
+    actions = tuple(
+        SimulatedVetoAction(
+            action.step_index,
+            None if action.team is None else mapping[action.team],
+            action.action,
+            action.map_name,
+        )
+        for action in _make_actions()
+    )
+    return _make_result(predicted_veto=actions)
+
+
+def _pre_debut_export_record():
+    """Return one future fixture record for the override export test.
+
+    Returns:
+        A fixture record dict with page 200 against unknown page 999.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "match_id": "9001",
+        "event": "VCT 2027: EMEA Kickoff",
+        "scheduled_at": "2026-12-20T12:00:00",
+        "best_of": "Bo3",
+        "team_a_id": "200",
+        "team_b_id": "999",
+        "team_a_name": "New 200",
+        "team_b_name": "New 999",
+    }
+
+
+def _pre_debut_export_argv(tmp_path, fixtures_path, artifact_path):
+    """Build the export CLI argv for the override tests.
+
+    Args:
+        tmp_path: The pytest tmp dir.
+        fixtures_path: The fixtures file path.
+        artifact_path: The pre-debut artifact path.
+
+    Returns:
+        The argv list (without the program name).
+
+    Raises:
+        Nothing.
+    """
+    return [
+        "--output-dir", str(tmp_path),
+        "--version", "v1",
+        "--fixtures", str(fixtures_path),
+        "--as-of-date", "2026-12-01T00:00:00",
+        "--tracked-events", str(tmp_path / "no_events.json"),
+        "--branding-overrides", str(tmp_path / "no_branding.json"),
+        "--logo-root", str(tmp_path / "no_logo_root"),
+        "--pre-debut-identities", str(artifact_path),
+    ]
+
+
+def test_main_pre_debut_override_summary_and_backing(
+    tmp_path, monkeypatch, caplog
+):
+    # A present artifact loads, reaches the Predictor constructor and
+    # make_team_history, logs one override line, adds the fixture-side
+    # counts to the summary, and changes the data-backing counts.
+    _write_pre_debut_export_tables(tmp_path / "v1")
+    fixtures = tmp_path / "fixtures.json"
+    _write_json(
+        fixtures, {"fixtures": [_pre_debut_export_record()]}
+    )
+    pre_artifact = tmp_path / "pre.json"
+    pre_artifact.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "dataset_version": "v1",
+                "entries": [
+                    {
+                        "page_id": "200",
+                        "decision": "continue",
+                        "key": "100",
+                        "page_last_side": None,
+                        "retained": 3,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    stub = _StubPredictor(results=[_pre_debut_result()])
+    monkeypatch.setattr(ep.predict, "Predictor", stub)
+    caplog.set_level(logging.INFO)
+    ep.main(
+        _pre_debut_export_argv(tmp_path, fixtures, pre_artifact)
+    )
+    assert len(stub.construction_kwargs) == 1
+    sent = stub.construction_kwargs[0]["pre_debut_entries"]
+    assert sent["200"].decision == "continue"
+    assert sent["200"].key == "100"
+    assert (
+        "fixture 9001 pre-debut override: page=200 decision=continue "
+        "key=100 retained=3" in caplog.text
+    )
+    assert "pre_debut_continue=1 pre_debut_new=0" in caplog.text
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    backing = artifact["fixtures"][0]["data_backing"]
+    assert backing["team_a"] == {
+        "matches": 1, "maps": 1, "cold_start": False,
+    }
+
+
+def test_main_missing_or_malformed_pre_debut_artifact_is_nonfatal(
+    tmp_path, monkeypatch, caplog
+):
+    # A missing or malformed artifact logs INFO/WARNING, runs without
+    # overrides, and still writes a valid artifact.
+    _write_pre_debut_export_tables(tmp_path / "v1")
+    fixtures = tmp_path / "fixtures.json"
+    _write_json(
+        fixtures, {"fixtures": [_pre_debut_export_record()]}
+    )
+    missing = tmp_path / "missing_pre.json"
+    stub = _StubPredictor(results=[_pre_debut_result()])
+    monkeypatch.setattr(ep.predict, "Predictor", stub)
+    caplog.set_level(logging.INFO)
+    ep.main(_pre_debut_export_argv(tmp_path, fixtures, missing))
+    assert "not found" in caplog.text
+    assert "pre_debut_entries" not in stub.construction_kwargs[0]
+    assert "pre_debut_continue=0 pre_debut_new=0" in caplog.text
+    bad = tmp_path / "bad_pre.json"
+    bad.write_text("{not json", encoding="utf-8")
+    stub2 = _StubPredictor(results=[_pre_debut_result()])
+    monkeypatch.setattr(ep.predict, "Predictor", stub2)
+    caplog.clear()
+    ep.main(_pre_debut_export_argv(tmp_path, fixtures, bad))
+    assert "malformed" in caplog.text
+    assert "pre_debut_entries" not in stub2.construction_kwargs[0]
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    contract.validate_artifact(artifact)

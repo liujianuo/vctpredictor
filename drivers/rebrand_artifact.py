@@ -171,7 +171,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     re-derives the v7 ``data_backing`` / ``veto_impact`` levels via
     :func:`presentation.levels.apply_display_levels` from the tables
     under ``--tables-dir/<dataset_version>`` (fail-soft: missing tables
-    yield null data backing), sets ``display_levels`` to
+    yield null data backing; the dataset version's
+    ``pre_debut_identities.json`` is loaded fail-soft and passed to
+    :func:`drivers.export_predictions.make_team_history` when present),
+    sets ``display_levels`` to
     :func:`presentation.levels.display_levels` and ``contract_version``
     to :data:`presentation.contract.CONTRACT_VERSION`, and writes the
     artifact atomically via
@@ -281,8 +284,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             catalog=catalog,
         )
     )
+    pre_debut_path = (
+        Path(args.tables_dir)
+        / artifact["dataset_version"]
+        / ep.PRE_DEBUT_IDENTITIES_FILENAME
+    )
+    pre_debut_entries = ep.load_pre_debut_entries_soft(pre_debut_path)
     team_history = ep.make_team_history(
-        Path(args.tables_dir), artifact["dataset_version"]
+        Path(args.tables_dir),
+        artifact["dataset_version"],
+        pre_debut_entries=pre_debut_entries,
     )
     leveled_fixtures, leveled_results, level_stats = (
         levels.apply_display_levels(

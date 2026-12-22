@@ -557,7 +557,7 @@ import argparse
 import json
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1419,6 +1419,9 @@ def make_predictor(
     seed: int = DEFAULT_SEED,
     ci_level: float = DEFAULT_CI_LEVEL,
     bootstrap_models: Sequence[OrdinalLogitModel] | None = None,
+    pre_debut_entries: (
+        Mapping[str, identity_keys.PreDebutEntry] | None
+    ) = None,
 ):
     """Build the documented ``predict`` closure for one dataset version.
 
@@ -1491,6 +1494,13 @@ def make_predictor(
             each model goes through the model-form replicate path
             (feature-name mismatches raise ``ValueError``). Replicate
             models are consumed, never fitted or persisted here.
+        pre_debut_entries: Optional M55a pre-debut identity artifact
+            entries keyed by page id. ``None`` (the default) is
+            byte-identical to the pre-M55a behaviour; when given, the
+            D6 filter is applied once at factory time against this
+            version's page-key lookup and the per-page override is
+            passed as ``pre_debut=`` to :func:`feature_key_for_page`
+            for every query.
 
     Returns:
         The ``predict(team_a, team_b, best_of, map_pool, as_of_date,
@@ -1556,6 +1566,15 @@ def make_predictor(
     page_key_lookup = identity_keys.build_page_key_lookup(
         raw_matches_df, identities_df
     )
+    if pre_debut_entries is None:
+        pre_debut_keys = None
+    else:
+        known_keys = set(
+            identity_keys.identity_feature_keys(identities_df).values()
+        )
+        pre_debut_keys = identity_keys.applicable_pre_debut_keys(
+            pre_debut_entries, page_key_lookup, known_keys
+        )
 
     # The production calibrated Stage-2 map model (D3): the base
     # ordinal + temperature artifacts (staleness guard included) build
@@ -1751,10 +1770,12 @@ def make_predictor(
         # any stage-1/stage-2 use; the mapped keys flow everywhere the
         # page ids flowed, including the pending-row helper.
         team_a = identity_keys.feature_key_for_page(
-            team_a, as_of_date, page_key_lookup
+            team_a, as_of_date, page_key_lookup,
+            pre_debut=pre_debut_keys,
         )
         team_b = identity_keys.feature_key_for_page(
-            team_b, as_of_date, page_key_lookup
+            team_b, as_of_date, page_key_lookup,
+            pre_debut=pre_debut_keys,
         )
 
         if event_name is None:
@@ -2367,6 +2388,9 @@ def make_top_vetos_fn(
     *,
     ci_level: float = DEFAULT_CI_LEVEL,
     bootstrap_models: Sequence[OrdinalLogitModel] | None = None,
+    pre_debut_entries: (
+        Mapping[str, identity_keys.PreDebutEntry] | None
+    ) = None,
 ):
     """Build the M39.2 exact top-veto listing closure for one version.
 
@@ -2422,6 +2446,11 @@ def make_top_vetos_fn(
             artifact auto-load — ``bootstrap_models=None`` here still
             means "no interval" and never reads the replicates
             artifact (the auto-load is :func:`make_predictor`-only).
+        pre_debut_entries: Optional M55a pre-debut identity artifact
+            entries keyed by page id; ``None`` (the default) is
+            byte-identical to the pre-M55a behaviour and a non-``None``
+            mapping applies the D6 filter once at factory time, exactly
+            as in :func:`make_predictor`.
 
     Returns:
         The 6-argument ``top_vetos(team_a, team_b, best_of, map_pool,
@@ -2463,6 +2492,15 @@ def make_top_vetos_fn(
     page_key_lookup = identity_keys.build_page_key_lookup(
         raw_matches_df, identities_df
     )
+    if pre_debut_entries is None:
+        top_pre_debut_keys = None
+    else:
+        known_keys = set(
+            identity_keys.identity_feature_keys(identities_df).values()
+        )
+        top_pre_debut_keys = identity_keys.applicable_pre_debut_keys(
+            pre_debut_entries, page_key_lookup, known_keys
+        )
 
     # The production calibrated Stage-2 map model (D3): same registry
     # factory ``make_predictor`` uses on a v1 version, closed over for
@@ -2557,10 +2595,12 @@ def make_top_vetos_fn(
 
         # D5: map page ids to identity feature keys before enumeration.
         team_a = identity_keys.feature_key_for_page(
-            team_a, as_of_date, page_key_lookup
+            team_a, as_of_date, page_key_lookup,
+            pre_debut=top_pre_debut_keys,
         )
         team_b = identity_keys.feature_key_for_page(
-            team_b, as_of_date, page_key_lookup
+            team_b, as_of_date, page_key_lookup,
+            pre_debut=top_pre_debut_keys,
         )
 
         # F2's memoised exact enumeration: all 5,040 raw sequences
@@ -2785,6 +2825,9 @@ class Predictor:
         seed: int = DEFAULT_SEED,
         ci_level: float = DEFAULT_CI_LEVEL,
         bootstrap_models: Sequence[OrdinalLogitModel] | None = None,
+        pre_debut_entries: (
+            Mapping[str, identity_keys.PreDebutEntry] | None
+        ) = None,
     ) -> None:
         """Construct one Predictor by loading tables/artifacts exactly once.
 
@@ -2837,6 +2880,10 @@ class Predictor:
                 overrides — the auto-load runs only when
                 ``bootstrap_models is None``. Replicate models are
                 consumed, never fitted or persisted here.
+            pre_debut_entries: Optional M55a pre-debut identity artifact
+                entries keyed by page id; forwarded unchanged to
+                :func:`make_predictor` (``None`` keeps the pre-M55a
+                behaviour).
 
         Returns:
             Nothing (the loaded state is held on the instance).
@@ -2855,13 +2902,18 @@ class Predictor:
                 :func:`make_predictor` for malformed artifacts or
                 invalid input types.
         """
+        factory_kwargs: dict = {
+            "n_samples": n_samples,
+            "seed": seed,
+            "ci_level": ci_level,
+            "bootstrap_models": bootstrap_models,
+        }
+        if pre_debut_entries is not None:
+            factory_kwargs["pre_debut_entries"] = pre_debut_entries
         self._predict_fn = make_predictor(
             output_dir,
             version,
-            n_samples=n_samples,
-            seed=seed,
-            ci_level=ci_level,
-            bootstrap_models=bootstrap_models,
+            **factory_kwargs,
         )
 
     def predict(

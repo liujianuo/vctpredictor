@@ -823,3 +823,92 @@ def test_rebrand_metrics_flag_form_mismatch_raises(tmp_path):
         rebrand_artifact.main(
             _golden_rebrand_argv(tmp_path, tables_dir, ["--metrics"])
         )
+
+
+def test_rebrand_pre_debut_artifact_changes_backing_counts(tmp_path):
+    # A present pre_debut_identities.json under tables-dir/<version>
+    # is loaded fail-soft and passed to make_team_history, so an
+    # overridden page's data backing counts the matched identity's
+    # history instead of reading zero.
+    version_dir = tmp_path / "v1"
+    artifact = _v6_shaped_artifact()
+    for fixture in artifact["fixtures"]:
+        fixture["team_a"]["id"] = "200"
+        fixture["team_b"]["id"] = "999"
+    _write_json(version_dir / "predictions.json", artifact)
+    _branding_path, overrides, logo_root = _golden_identity_inputs(
+        tmp_path
+    )
+    tables_dir = tmp_path / "tables"
+    tables_version = tables_dir / "v1"
+    tables_version.mkdir(parents=True)
+    import pandas as pd
+
+    pd.DataFrame(
+        [
+            {
+                "match_id": "hist-0",
+                "date": "2026-01-01",
+                "status": "completed",
+                "team1_id": "100",
+                "team1_name": "History Team",
+                "team2_id": "400",
+                "team2_name": "Opponent",
+            }
+        ]
+    ).to_parquet(tables_version / "matches.parquet", index=False)
+    pd.DataFrame(
+        [
+            {
+                "match_id": "hist-0",
+                "map_index": 0,
+                "map_name": "Ascent",
+                "winner": "100",
+                "team1_score": 13,
+                "team2_score": 11,
+            }
+        ]
+    ).to_parquet(tables_version / "maps.parquet", index=False)
+    pd.DataFrame(
+        [
+            {"match_id": "hist-0", "side": 1, "team_id": "100",
+             "team_name": "History Team",
+             "team_identity_id": "ident100"},
+            {"match_id": "hist-0", "side": 2, "team_id": "400",
+             "team_name": "Opponent", "team_identity_id": "ident400"},
+        ]
+    ).to_parquet(tables_version / "team_identities.parquet", index=False)
+    _write_json(
+        tables_version / "pre_debut_identities.json",
+        {
+            "schema_version": 1,
+            "entries": [
+                {
+                    "page_id": "200",
+                    "decision": "continue",
+                    "key": "100",
+                    "page_last_side": None,
+                    "retained": 3,
+                }
+            ],
+        },
+    )
+    registry = _write_golden_registry(tmp_path)
+    argv = [
+        "--output-dir", str(tmp_path),
+        "--site-version", "v1",
+        "--tables-dir", str(tables_dir),
+        "--branding-overrides", str(overrides),
+        "--logo-root", str(logo_root),
+        "--tracked-events", str(registry),
+    ]
+    assert rebrand_artifact.main(argv) == 0
+    new = json.loads(
+        (version_dir / "predictions.json").read_text(encoding="utf-8")
+    )
+    assert contract.validate_artifact(new) is None
+    for fixture in new["fixtures"]:
+        backing = fixture["data_backing"]
+        assert backing["team_a"] == {
+            "matches": 1, "maps": 1, "cold_start": False,
+        }
