@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-// EventComponents.test.tsx — P41b event metadata and section tests backed
-// by the committed dev artifact corpus.
+// EventComponents.test.tsx — P41b/P45 event metadata and compact event
+// list tests backed by the committed dev artifact corpus.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -11,9 +11,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Artifact, EventSummary } from "@/data/loadArtifact";
 import { eventHref } from "@/routes";
 
+import { EventList } from "./EventList";
 import { EventMeta } from "./EventMeta";
-import { EventSection } from "./EventSection";
-import { PastEventSection, PAST_EVENT_PREVIEW } from "./PastEventSection";
 
 /**
  * Reads one committed presentation fixture from the repo-root corpus.
@@ -105,70 +104,78 @@ describe("EventMeta", () => {
   });
 });
 
-describe("EventSection", () => {
-  it("renders the event link heading and fixture rows without event text", () => {
+describe("EventList", () => {
+  it("renders rows in the given order", () => {
     const { container } = render(
-      <EventSection artifact={DEV} event={EVENT_9301} />,
+      <EventList
+        events={[EVENT_9301, EVENT_MASTERS]}
+        headingLevel="h3"
+      />,
     );
-    const link = container.querySelector("h3 a");
-    expect(normalizeHref(link?.getAttribute("href"))).toBe(
-      normalizeHref(eventHref("9301")),
-    );
-    const list = container.querySelector("ul");
-    expect(list?.querySelectorAll("li")).toHaveLength(3);
-    expect(list?.textContent).not.toContain("VCT 2026 EMEA — Stage 3");
-    expect(list?.textContent).toContain("Bo3");
+    const rows = Array.from(container.querySelectorAll("li"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain(EVENT_9301.name);
+    expect(rows[1].textContent).toContain(EVENT_MASTERS.name);
   });
 
-  it("shows the no-fixtures line when n_fixtures is zero", () => {
-    const event: EventSummary = { ...EVENT_9301, n_fixtures: 0 };
-    const { container } = render(
-      <EventSection artifact={DEV} event={event} />,
+  it("uses the requested heading level with eventHref links", () => {
+    const h3 = render(
+      <EventList
+        events={[EVENT_9301, EVENT_MASTERS]}
+        headingLevel="h3"
+      />,
     );
-    expect(container.textContent).toContain("No fixtures listed yet.");
-    expect(container.querySelector("ul")).toBeNull();
-  });
-});
-
-describe("PastEventSection", () => {
-  it("caps the preview at five results and links All N results when more", () => {
-    const baseResult = DEV.results[1];
-    const results = Array.from({ length: 7 }, (_, i) => ({
-      ...structuredClone(baseResult),
-      match_id: `x${i + 1}`,
-      event_key: EVENT_9300.key,
-    }));
-    const event: EventSummary = { ...EVENT_9300, n_results: 7 };
-    const artifact: Artifact = { ...DEV, results };
-    const { container } = render(
-      <PastEventSection artifact={artifact} event={event} />,
+    const h3Links = Array.from(h3.container.querySelectorAll("h3 a"));
+    expect(h3Links).toHaveLength(2);
+    expect(
+      h3Links.map((a) => normalizeHref(a.getAttribute("href"))),
+    ).toEqual([
+      normalizeHref(eventHref(EVENT_9301.key)),
+      normalizeHref(eventHref(EVENT_MASTERS.key)),
+    ]);
+    cleanup();
+    const h2 = render(
+      <EventList events={[EVENT_9300]} headingLevel="h2" />,
     );
-    expect(container.querySelectorAll("ul li")).toHaveLength(
-      PAST_EVENT_PREVIEW,
-    );
-    const links = Array.from(container.querySelectorAll("a"));
-    const allLink = links.find((a) =>
-      (a.textContent ?? "").includes("All 7 results"),
-    );
-    expect(allLink).not.toBeNull();
-    expect(normalizeHref(allLink?.getAttribute("href"))).toBe(
-      normalizeHref(eventHref(event.key)),
+    const h2Links = Array.from(h2.container.querySelectorAll("h2 a"));
+    expect(h2Links).toHaveLength(1);
+    expect(normalizeHref(h2Links[0].getAttribute("href"))).toBe(
+      normalizeHref(eventHref(EVENT_9300.key)),
     );
   });
 
-  it("omits the All N results link at exactly five results", () => {
-    const baseResult = DEV.results[1];
-    const results = Array.from({ length: 5 }, (_, i) => ({
-      ...structuredClone(baseResult),
-      match_id: `y${i + 1}`,
-      event_key: EVENT_9300.key,
-    }));
-    const event: EventSummary = { ...EVENT_9300, n_results: 5 };
-    const artifact: Artifact = { ...DEV, results };
+  it("renders each row's EventMeta text", () => {
     const { container } = render(
-      <PastEventSection artifact={artifact} event={event} />,
+      <EventList
+        events={[EVENT_9301, EVENT_MASTERS]}
+        headingLevel="h3"
+      />,
     );
-    expect(container.querySelectorAll("ul li")).toHaveLength(5);
-    expect(container.textContent).not.toContain("All 5 results");
+    const rows = Array.from(container.querySelectorAll("li"));
+    expect(rows[0].textContent ?? "").toContain("EMEA");
+    expect(rows[0].textContent ?? "").toContain("3 fixtures");
+    expect(rows[0].textContent ?? "").toContain("1 result");
+    expect(rows[1].textContent ?? "").not.toContain("EMEA");
+    expect(rows[1].textContent ?? "").toContain("1 fixture");
+  });
+
+  it("renders nothing for an empty event array", () => {
+    const { container } = render(
+      <EventList events={[]} headingLevel="h2" />,
+    );
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("contains no match links", () => {
+    const { container } = render(
+      <EventList
+        events={[EVENT_9301, EVENT_MASTERS]}
+        headingLevel="h3"
+      />,
+    );
+    const matchLinks = Array.from(container.querySelectorAll("a"))
+      .map((a) => a.getAttribute("href") ?? "")
+      .filter((href) => href.startsWith("/match/"));
+    expect(matchLinks).toEqual([]);
   });
 });

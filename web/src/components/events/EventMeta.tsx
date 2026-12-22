@@ -22,7 +22,7 @@ export interface EventMetaProps {
   event: EventSummary;
   /**
    * When true, prepend the event's status word ("Current", "Upcoming" or
-   * "Completed") to the line. Default false (index sections already have a
+   * "Completed") to the line. Default false (index groups already have a
    * status heading above them).
    */
   showStatus?: boolean;
