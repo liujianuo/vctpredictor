@@ -8,8 +8,11 @@ work. No live GitHub run is performed.
 """
 
 import json
+import os
 import shutil
 import subprocess
+import tempfile
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -1092,3 +1095,436 @@ def test_model_form_replicates_not_gitignored():
         check=False,
     )
     assert result.returncode == 1
+
+
+# --------------------------------------------------------------------------
+# P45 external trigger
+# --------------------------------------------------------------------------
+
+
+def test_decide_tie_break_counts_only_earlier_runs():
+    # P45 A-D2: only runs with a smaller databaseId block a cadence gate,
+    # so simultaneous ticks never both skip.
+    text = _load()
+    decide = _step_block_by_id(text, "decide")
+    assert "select(.databaseId < $GITHUB_RUN_ID)" in decide
+    assert "select(.databaseId != $GITHUB_RUN_ID)" not in decide
+    assert (
+        "- **Decision:** skip (an earlier refresh run is active)"
+        in decide
+    )
+
+
+def test_refresh_job_checks_out_master_tip():
+    # P45 A-D3: the refresh job checks out the current master tip so a
+    # queued run never rebases over bot-owned files; the gate does not.
+    text = _load()
+    refresh = _job_block(text, "refresh")
+    assert refresh.count("ref: master") == 1
+    gate = _job_block(text, "gate")
+    assert "ref: master" not in gate
+
+
+def test_run_name_covers_all_triggers():
+    # P45 A-D4: a workflow-level run-name sits before `on:` and names all
+    # six trigger sources.
+    text = _load()
+    lines = text.splitlines()
+    run_name_idx = next(
+        i for i, line in enumerate(lines) if line.startswith("run-name:")
+    )
+    on_idx = next(
+        i for i, line in enumerate(lines) if line.rstrip() == "on:"
+    )
+    assert run_name_idx < on_idx
+    for name in (
+        "Refresh: daily-retrain dispatch",
+        "Refresh: cadence dispatch",
+        "Refresh: manual dispatch",
+        "Refresh: cadence schedule",
+        "Refresh: daily-retrain schedule",
+        "Refresh: weekly schedule",
+    ):
+        assert name in text
+
+
+def test_retrain_input_description_names_conditional_daily():
+    # P45 A-D6: the retrain input description says it retrains only when
+    # new completed matches exist, matching the 07:41 schedule.
+    text = _load()
+    lines = text.splitlines()
+    idx = next(i for i, line in enumerate(lines) if line.strip() == "retrain:")
+    following = "\n".join(lines[idx:idx + 5])
+    assert "retrains only when new completed matches exist" in following
+    assert "07:41 schedule" in following
+
+
+def _extract_script_body(step_id):
+    """Extract and dedent the first ``run:`` body of a workflow step.
+
+    Args:
+        step_id: The step's ``id:`` value in the refresh workflow.
+
+    Returns:
+        The dedented shell script text of that step's first ``run:`` block.
+
+    Raises:
+        StopIteration: If no step in the workflow carries that id.
+        IndexError: If the step has no ``run:`` block.
+    """
+    step = _step_block_by_id(_load(), step_id)
+    return textwrap.dedent(_run_blocks(step)[0])
+
+
+def _read_argv_log(path):
+    """Parse a stub argv log into one argument list per invocation.
+
+    Args:
+        path: Path to the log file written by a stub executable.
+
+    Returns:
+        A list of argument lists, one per invocation; empty when the log
+        file does not exist.
+
+    Raises:
+        OSError: If the log file exists but cannot be read.
+    """
+    if not path.exists():
+        return []
+    invocations = []
+    current = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line == "---":
+            invocations.append(current)
+            current = []
+        else:
+            current.append(line)
+    if current:
+        invocations.append(current)
+    return invocations
+
+
+def _write_executable(path, body):
+    """Write an executable bash stub script.
+
+    Args:
+        path: Destination path of the stub.
+        body: Script body (without shebang).
+
+    Returns:
+        Nothing.
+
+    Raises:
+        OSError: If the file cannot be written or chmodded.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _run_decide(tmp_path, event_name, schedule="", retrain="false",
+                force_promote="false", cadence="false",
+                fake_gh_count="0", run_id="1000"):
+    """Run the extracted gate decide script with stub gh and python.
+
+    Args:
+        tmp_path: Pytest temporary directory for stubs and outputs.
+        event_name: Value for ``GITHUB_EVENT_NAME``.
+        schedule: Value for ``EVENT_SCHEDULE``.
+        retrain: Value for ``RETRAIN_INPUT``.
+        force_promote: Value for ``FORCE_PROMOTE_INPUT``.
+        cadence: Value for ``CADENCE_INPUT``.
+        fake_gh_count: Value the stub ``gh`` prints as active-run count.
+        run_id: Value for ``GITHUB_RUN_ID``.
+
+    Returns:
+        A dict with ``output`` (GITHUB_OUTPUT text), ``summary`` (step
+        summary text), ``gh_argv`` (list of gh argv lists) and
+        ``python_argv`` (list of python argv lists).
+
+    Raises:
+        subprocess.CalledProcessError: If the decide script exits nonzero.
+    """
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash not available")
+    case_dir = Path(tempfile.mkdtemp(dir=str(tmp_path)))
+    bin_dir = case_dir / "bin"
+    logs = case_dir / "logs"
+    logs.mkdir()
+    _write_executable(
+        bin_dir / "gh",
+        (
+            'for a in "$@"; do printf \'%s\\n\' "$a" '
+            '>> "$STUB_LOG_DIR/gh.log"; done\n'
+            "printf -- '---\\n' >> \"$STUB_LOG_DIR/gh.log\"\n"
+            'printf \'%s\\n\' "${FAKE_GH_COUNT:-0}"\n'
+        ),
+    )
+    _write_executable(
+        bin_dir / "python",
+        (
+            'for a in "$@"; do printf \'%s\\n\' "$a" '
+            '>> "$STUB_LOG_DIR/python.log"; done\n'
+            "printf -- '---\\n' >> \"$STUB_LOG_DIR/python.log\"\n"
+            'prev=""\n'
+            'for a in "$@"; do\n'
+            '  if [[ "$prev" == "--github-output" ]]; then\n'
+            '    printf \'run=stub\\n\' >> "$a"\n'
+            "  fi\n"
+            '  prev="$a"\n'
+            "done\n"
+            "exit 0\n"
+        ),
+    )
+    script = case_dir / "decide.sh"
+    script.write_text(_extract_script_body("decide"), encoding="utf-8")
+    output = case_dir / "github_output.txt"
+    summary = case_dir / "summary.md"
+    output.write_text("", encoding="utf-8")
+    summary.write_text("", encoding="utf-8")
+    runner_temp = case_dir / "runner_temp"
+    runner_temp.mkdir()
+    env = dict(os.environ)
+    env.update(
+        {
+            "PATH": str(bin_dir) + os.pathsep + env.get("PATH", ""),
+            "GITHUB_EVENT_NAME": event_name,
+            "EVENT_SCHEDULE": schedule,
+            "RETRAIN_INPUT": retrain,
+            "FORCE_PROMOTE_INPUT": force_promote,
+            "CADENCE_INPUT": cadence,
+            "GITHUB_RUN_ID": run_id,
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "RUNNER_TEMP": str(runner_temp),
+            "SITE_VERSION": "v1",
+            "STUB_LOG_DIR": str(logs),
+            "FAKE_GH_COUNT": fake_gh_count,
+        }
+    )
+    subprocess.run(
+        [bash, str(script)],
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    return {
+        "output": output.read_text(encoding="utf-8"),
+        "summary": summary.read_text(encoding="utf-8"),
+        "gh_argv": _read_argv_log(logs / "gh.log"),
+        "python_argv": _read_argv_log(logs / "python.log"),
+        "case_dir": case_dir,
+    }
+
+
+def _normalize_paths(argv, case_dir):
+    """Replace a case directory prefix in argv with a placeholder.
+
+    Args:
+        argv: One argument list from a stub invocation.
+        case_dir: The case directory whose path is replaced.
+
+    Returns:
+        A new list with occurrences of ``case_dir`` replaced by ``<CASE>``.
+
+    Raises:
+        Nothing.
+    """
+    return [arg.replace(str(case_dir), "<CASE>") for arg in argv]
+
+
+def test_decide_treats_cadence_dispatch_like_schedule(tmp_path):
+    # P45 A-D1: dispatch cadence=true and the 13,43 schedule produce the
+    # same gate outputs, gh argv and driver argv, and both skip when an
+    # earlier run is active without invoking the driver.
+    dispatch = _run_decide(
+        tmp_path, "workflow_dispatch", cadence="true"
+    )
+    schedule = _run_decide(
+        tmp_path, "schedule", schedule="13,43 * * * *"
+    )
+    assert dispatch["output"] == "run=stub\ntrigger=event-window\n"
+    assert dispatch["output"] == schedule["output"]
+    assert dispatch["gh_argv"] == schedule["gh_argv"]
+    assert len(dispatch["gh_argv"]) == 1
+    assert "--jq" in dispatch["gh_argv"][0]
+    assert (
+        "[.[] | select(.databaseId < 1000)] | length"
+        in dispatch["gh_argv"][0]
+    )
+    dispatch_py = _normalize_paths(
+        dispatch["python_argv"][0], dispatch["case_dir"]
+    )
+    schedule_py = _normalize_paths(
+        schedule["python_argv"][0], schedule["case_dir"]
+    )
+    assert dispatch_py == schedule_py
+    assert dispatch_py[:2] == ["-m", "drivers.check_event_window"]
+    for flag, value in (
+        ("--artifact", "data/v1/predictions.json"),
+        ("--tbd-fixtures", "data/v1/tbd_fixtures.json"),
+        ("--forecast-log", "data/v1/forecast_log.jsonl"),
+        ("--stamp", ".refresh-stamp/last_attempt.json"),
+    ):
+        idx = dispatch_py.index(flag)
+        assert dispatch_py[idx + 1] == value
+
+    disp_busy = _run_decide(
+        tmp_path,
+        "workflow_dispatch",
+        cadence="true",
+        fake_gh_count="1",
+    )
+    sched_busy = _run_decide(
+        tmp_path,
+        "schedule",
+        schedule="13,43 * * * *",
+        fake_gh_count="1",
+    )
+    for busy in (disp_busy, sched_busy):
+        assert busy["output"] == "run=false\ntrigger=event-window\n"
+        assert busy["python_argv"] == []
+
+
+def test_decide_daily_retrain_dispatch_equals_schedule(tmp_path):
+    # P45 A-D1/D4: schedule 41 7 and retrain=true both run the daily
+    # chain unconditionally without gh or python; retrain wins over
+    # cadence, an input-free dispatch is manual, and the weekly schedule
+    # stays weekly.
+    schedule = _run_decide(
+        tmp_path, "schedule", schedule="41 7 * * *"
+    )
+    dispatch = _run_decide(
+        tmp_path, "workflow_dispatch", retrain="true"
+    )
+    for result in (schedule, dispatch):
+        assert result["output"] == "run=true\ntrigger=daily-retrain\n"
+        assert result["gh_argv"] == []
+        assert result["python_argv"] == []
+
+    both = _run_decide(
+        tmp_path,
+        "workflow_dispatch",
+        retrain="true",
+        cadence="true",
+    )
+    assert both["output"] == "run=true\ntrigger=daily-retrain\n"
+
+    manual = _run_decide(tmp_path, "workflow_dispatch")
+    assert manual["output"] == "run=true\ntrigger=manual\n"
+    assert manual["gh_argv"] == []
+    assert manual["python_argv"] == []
+
+    weekly = _run_decide(
+        tmp_path, "schedule", schedule="0 6 * * 1"
+    )
+    assert weekly["output"] == "run=true\ntrigger=weekly\n"
+
+
+def _run_pipeline_script(tmp_path, trigger, force_promote):
+    """Run the extracted pipeline step against a stub pipeline script.
+
+    Args:
+        tmp_path: Pytest temporary directory for the fake repo and output.
+        trigger: Value for ``TRIGGER``.
+        force_promote: Value for ``FORCE_PROMOTE``.
+
+    Returns:
+        A dict with ``argv`` (list of pipeline.sh arguments) and
+        ``output`` (GITHUB_OUTPUT text).
+
+    Raises:
+        subprocess.CalledProcessError: If the pipeline step exits nonzero.
+    """
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash not available")
+    case_dir = Path(tempfile.mkdtemp(dir=str(tmp_path)))
+    pipeline_log = case_dir / "pipeline_argv.log"
+    _write_executable(
+        case_dir / "scripts" / "pipeline.sh",
+        (
+            'for a in "$@"; do printf \'%s\\n\' "$a" '
+            '>> "$PIPELINE_LOG"; done\n'
+            "exit 0\n"
+        ),
+    )
+    script = case_dir / "pipeline_step.sh"
+    script.write_text(_extract_script_body("pipeline"), encoding="utf-8")
+    output = case_dir / "github_output.txt"
+    output.write_text("", encoding="utf-8")
+    env = dict(os.environ)
+    env.update(
+        {
+            "DATASET_VERSION": "world",
+            "SITE_VERSION": "v1",
+            "GITHUB_OUTPUT": str(output),
+            "TRIGGER": trigger,
+            "FORCE_PROMOTE": force_promote,
+            "PIPELINE_LOG": str(pipeline_log),
+        }
+    )
+    subprocess.run(
+        [bash, str(script)],
+        cwd=str(case_dir),
+        env=env,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    argv = []
+    if pipeline_log.exists():
+        argv = pipeline_log.read_text(encoding="utf-8").splitlines()
+    return {"argv": argv, "output": output.read_text(encoding="utf-8")}
+
+
+def test_pipeline_command_matches_each_trigger(tmp_path):
+    # P45 A-D1: the pipeline step maps all four triggers to the expected
+    # pipeline.sh command, and writes rc=0 to GITHUB_OUTPUT every time.
+    daily = _run_pipeline_script(tmp_path, "daily-retrain", "false")
+    assert daily["argv"] == [
+        "daily",
+        "--all-region",
+        "--version",
+        "world",
+        "--site-version",
+        "v1",
+    ]
+    assert daily["output"] == "rc=0\n"
+
+    promoted = _run_pipeline_script(tmp_path, "daily-retrain", "true")
+    assert promoted["argv"] == [
+        "daily",
+        "--all-region",
+        "--version",
+        "world",
+        "--site-version",
+        "v1",
+        "--force-promote",
+    ]
+    assert promoted["output"] == "rc=0\n"
+
+    event_window = _run_pipeline_script(tmp_path, "event-window", "false")
+    assert event_window["argv"] == [
+        "refresh",
+        "--all-region",
+        "--version",
+        "world",
+        "--site-version",
+        "v1",
+        "--incremental",
+    ]
+    assert event_window["output"] == "rc=0\n"
+
+    manual = _run_pipeline_script(tmp_path, "manual", "false")
+    assert manual["argv"] == [
+        "refresh",
+        "--all-region",
+        "--version",
+        "world",
+        "--site-version",
+        "v1",
+    ]
+    assert manual["output"] == "rc=0\n"
