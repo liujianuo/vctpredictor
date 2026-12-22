@@ -360,3 +360,72 @@ def test_fetch_bytes_streams_body_under_cap(monkeypatch):
     assert body == b"12345678"
     assert content_type == "image/png"
     assert response.close_calls == 1
+
+
+def test_parse_team_roster_gen_g_fixture():
+    # The trimmed Gen.G fixture carries 5 untagged starters, a Sub, two
+    # Inactive entries, a head coach and a coach, in page order.
+    html = (_FIXTURES / "team_page_roster.html").read_text(
+        encoding="utf-8"
+    )
+    entries = teams.parse_team_roster(html)
+    assert len(entries) == 10
+    assert teams.starter_ids(entries) == [
+        "60576", "34974", "9196", "31827", "4462",
+    ]
+    by_id = {entry.player_id: entry for entry in entries}
+    assert by_id["60576"].alias == "Ray"
+    assert by_id["60576"].role is None
+    assert by_id["62291"].role == "sub"
+    assert by_id["51099"].role == "inactive"
+    assert by_id["48925"].role == "inactive"
+    assert by_id["4562"].role == "head coach"
+    assert by_id["21792"].role == "coach"
+
+
+def test_parse_team_roster_empty_mibr_fixture():
+    # The trimmed MIBR fixture has no starters: Inactive + staff only.
+    html = (_FIXTURES / "team_page_roster_empty.html").read_text(
+        encoding="utf-8"
+    )
+    entries = teams.parse_team_roster(html)
+    assert [entry.player_id for entry in entries] == [
+        "7603", "61419", "255",
+    ]
+    assert [entry.role for entry in entries] == [
+        "inactive", "manager", "assistant coach",
+    ]
+    assert teams.starter_ids(entries) == []
+
+
+def test_parse_team_roster_dedupes_and_skips_missing_href():
+    # A duplicate player id keeps the first entry; an entry with no
+    # numeric /player/<id> link is skipped; an empty role tag is None.
+    html = (
+        "<div class='team-roster-item'>"
+        "<a href='/player/101/first'>"
+        "<div class='team-roster-item-name-alias'>First</div></a></div>"
+        "<div class='team-roster-item'>"
+        "<a href='/player/101/dup'>"
+        "<div class='team-roster-item-name-alias'>Dup</div></a></div>"
+        "<div class='team-roster-item'>"
+        "<a href='/player/notdigits'>"
+        "<div class='team-roster-item-name-alias'>Bad</div></a></div>"
+        "<div class='team-roster-item'>"
+        "<span>no link</span></div>"
+        "<div class='team-roster-item'>"
+        "<a href='/player/202/second'>"
+        "<div class='team-roster-item-name-alias'>Second</div>"
+        "<div class='team-roster-item-name-role'>  </div></a></div>"
+    )
+    entries = teams.parse_team_roster(html)
+    assert [(e.player_id, e.alias, e.role) for e in entries] == [
+        ("101", "First", None),
+        ("202", "Second", None),
+    ]
+
+
+def test_parse_team_roster_no_block_returns_empty():
+    # A page without any .team-roster-item returns an empty list.
+    html = (_FIXTURES / "team_page.html").read_text(encoding="utf-8")
+    assert teams.parse_team_roster(html) == []

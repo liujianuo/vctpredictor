@@ -22,6 +22,7 @@ from .vlr import VlrParseError
 
 BASE_URL = "https://www.vlr.gg"
 _DIGITS_RE = re.compile(r"^[0-9]+$")
+_PLAYER_LINK_RE = re.compile(r"/player/([0-9]+)(?:/|$)")
 # VLR renders a generic placeholder image for teams without a logo.
 _PLACEHOLDER_LOGO = "/img/vlr/tmp/"
 
@@ -43,6 +44,27 @@ class TeamPage:
     name: str
     tag: str | None
     logo_url: str | None
+
+
+@dataclass(frozen=True)
+class RosterEntry:
+    """One roster entry parsed from a vlr.gg team page (M55a D1).
+
+    Attributes:
+        player_id: The numeric vlr.gg player id from the
+            ``/player/<id>/`` link.
+        alias: The player's in-game alias (stripped text of
+            ``.team-roster-item-name-alias``), or an empty string when
+            the element is absent or empty.
+        role: The lower-cased, stripped role tag text (e.g. ``"sub"``,
+            ``"inactive"``, ``"head coach"``), or ``None`` when the
+            entry has no role tag or the tag is empty. Entries with
+            ``role is None`` are starters.
+    """
+
+    player_id: str
+    alias: str
+    role: str | None
 
 
 def team_page_url(team_id: str) -> str:
@@ -137,3 +159,76 @@ def parse_team_page(html: str) -> TeamPage:
     if logo_el is not None:
         logo_url = normalise_logo_url(logo_el.get("src", ""))
     return TeamPage(name=name, tag=tag, logo_url=logo_url)
+
+
+def parse_team_roster(html: str) -> list[RosterEntry]:
+    """Parse a vlr.gg team page's roster block (M55a D1).
+
+    Walks every ``.team-roster-item`` block in page order. Each entry's
+    player id comes from the first ``a[href]`` whose href contains a
+    numeric ``/player/<id>`` path (an entry with no such link is
+    skipped). The alias is the stripped text of
+    ``.team-roster-item-name-alias`` (empty when absent), and the role
+    is the stripped, lower-cased text of
+    ``.team-roster-item-name-role`` (``None`` when the element is absent
+    or its text is empty). Duplicate player ids are de-duplicated with
+    the first occurrence winning.
+
+    Args:
+        html: The full vlr.gg team page HTML as a string. A page with
+            no roster block yields an empty list.
+
+    Returns:
+        A list of :class:`RosterEntry` records in page order, one per
+        distinct numeric player id.
+
+    Raises:
+        Nothing; malformed or missing roster markup yields an empty or
+        partial list rather than raising.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    entries: list[RosterEntry] = []
+    seen: set[str] = set()
+    for item in soup.select(".team-roster-item"):
+        player_id = None
+        for link in item.select("a[href]"):
+            href = link.get("href") or ""
+            match = _PLAYER_LINK_RE.search(str(href))
+            if match is not None:
+                player_id = match.group(1)
+                break
+        if player_id is None or player_id in seen:
+            continue
+        seen.add(player_id)
+        alias_el = item.select_one(".team-roster-item-name-alias")
+        alias = alias_el.get_text(strip=True) if alias_el is not None else ""
+        role_el = item.select_one(".team-roster-item-name-role")
+        role: str | None = None
+        if role_el is not None:
+            role_text = role_el.get_text(strip=True)
+            role = role_text.lower() or None
+        entries.append(
+            RosterEntry(player_id=player_id, alias=alias, role=role)
+        )
+    return entries
+
+
+def starter_ids(entries: list[RosterEntry]) -> list[str]:
+    """Return the starter player ids from parsed roster entries.
+
+    Starters are the entries whose ``role`` is ``None`` (no role tag on
+    the vlr.gg team page); entries tagged ``Sub``, ``Inactive`` or any
+    staff role are excluded.
+
+    Args:
+        entries: The parsed :class:`RosterEntry` list from
+            :func:`parse_team_roster`.
+
+    Returns:
+        A list of starter player-id strings in the input order. Empty
+        when no entry is an untagged starter.
+
+    Raises:
+        Nothing.
+    """
+    return [entry.player_id for entry in entries if entry.role is None]
