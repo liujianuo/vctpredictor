@@ -324,6 +324,36 @@ contains `@`). The loader raises on a missing `team_identities.parquet`
 `match_id`, or a `team_id` mismatch — a stale table fails rather than
 mis-keying.
 
+### 3.6 Pre-debut identity continuity (M55a)
+
+The three-player identity rule also runs **before** a team plays its
+first match of the new season. `python -m
+drivers.resolve_pre_debut_identities` reads the upcoming fixtures' team
+ids, fetches each team's current vlr.gg page roster politely (robots
+check, at least one second between requests, a scope cache with a 48 h
+TTL, a fetch cap, and an immediate stop on a block), and compares the
+starters (roster entries without a role tag) with every identity's last
+complete roster. The driver runs as an optional step of the live tail
+in `scripts/pipeline.sh` right before the export, so a forecast made
+before a team's first Kickoff match uses the same identity the resolver
+will assign afterwards. Per-page decisions are `keep`, `continue`
+(carry-over from the matched identity), `new` (a rebuilt page starts a
+fresh `<page>@predebut` identity; `--no-split` disables this),
+`debut`, `inconclusive`, `ambiguous`, `no_evidence`, `conflict` (a
+duplicate effective key is demoted) and `override_unresolved`.
+
+The artifact is `data/<version>/pre_debut_identities.json` (gitignored,
+regenerated each run; the export and `rebrand_artifact` read it
+fail-soft and drop stale or dangling entries). Manual overrides live in
+the checked-in `pre_debut_identity_overrides.json`
+(`{"schema_version": 1, "overrides": []}`): each entry has a `page_id`,
+`action` (`continue` with `from_page_id`, `new` or `ignore`) and a
+`reason`; a structurally invalid file exits 2. The export summary line
+ends with `pre_debut_continue=<n> pre_debut_new=<n>` (fixture-side
+override counts). To run it without network access, pass `--offline`
+(uses cached pages regardless of TTL); a missing or empty fixtures file
+writes a zero-entry artifact and exits 0.
+
 ---
 
 ## 4. Evaluation protocol
