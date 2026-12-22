@@ -2571,8 +2571,12 @@ log. It has two jobs, both gated on `refs/heads/master`:
   daily-retrain run always proceeds; a cadence tick (the 30-minute
   schedule, or `workflow_dispatch` with `cadence=true`) proceeds only
   when the event-cadence gate decides to run (see **Event refresh
-  cadence** below). Its artifact check reads `data/v1/predictions.json`
-  (the site artifact).
+  cadence** below). The two cadence paths are equivalent: the same gate
+  runs the same in-progress check and driver with the same arguments. Its
+  artifact check reads `data/v1/predictions.json` (the site artifact). A
+  workflow-level `run-name:` labels each run (`Refresh: cadence dispatch`,
+  `Refresh: daily-retrain schedule`, and so on) so the Actions list shows
+  what fired.
 - **refresh** — the live all-region job: `scripts/pipeline.sh daily
   --all-region --version world --site-version v1` on the daily-retrain
   trigger (plus `--force-promote` when `force_promote` is set), otherwise
@@ -2584,7 +2588,9 @@ log. It has two jobs, both gated on `refs/heads/master`:
   boolean inputs (`retrain=true` or `force_promote=true` runs the daily
   chain and wins over `cadence`; `force_promote=true` also overrides a
   metric-only rejection; `cadence=true` goes through the event-cadence
-  gate for external schedulers).
+  gate for external schedulers). `retrain=true` is the conditional
+  daily, the same as the `41 7 * * *` schedule: `pipeline.sh daily`
+  retrains only when new completed matches exist.
 
 **Site directory versus dataset version (P38 D1).** The site artifacts
 stay under `data/v1/`, a historical directory name: it holds
@@ -2675,14 +2681,16 @@ contract field, so it did not require a v7 bump. A missing sidecar or
 forecast log is silent; malformed entries are skipped and add a short
 note to the gate reason (e.g. `(tbd sidecar ignored: not valid JSON)`).
 
-The gate also checks, fail-open, that no other `refresh.yml` run is
-active (`gh run list … --status queued,in_progress,…`, excluding this
-run) and skips with "another refresh run active" if one is; if `gh`
-errors, a `::warning::` is emitted and the check is skipped. A duplicate
-refresh only wastes minutes because the refresh job's `concurrency`
-group serialises it. The gate job runs with no `pip install`
-(`drivers/check_event_window.py` is stdlib-only). Two bunched ticks can
-see each other and both skip; the next tick recovers.
+The gate also checks, fail-open, that no earlier `refresh.yml` run is
+active (`gh run list … --status queued,in_progress,…` filtered to
+`databaseId < $GITHUB_RUN_ID`) and skips with "an earlier refresh run is
+active" if one is; if `gh` errors, a `::warning::` is emitted and the
+check is skipped. A duplicate refresh only wastes minutes because the
+refresh job's `concurrency` group serialises it. The gate job runs with
+no `pip install` (`drivers/check_event_window.py` is stdlib-only). Run
+IDs increase over time, so of two bunched ticks the older one proceeds
+and the newer one sees it active and skips; they never both skip. A long
+earlier refresh still blocks newer cadence ticks.
 
 **Refresh-attempt stamp (D7).** When a no-op commit is skipped,
 `generated_at` in git stays old, so the refresh job records every
@@ -2713,7 +2721,10 @@ The deploy hook runs only when `committed == 'true'`.
 master && git push origin HEAD:master` up to 3 times; a failed attempt
 runs `git rebase --abort`, sleeps `attempt * 10` seconds, and tries
 again; after 3 failures it logs `::error::push failed after 3 attempts`
-and exits 1 (notify-failure stage `commit`). A rebase conflict can only
+and exits 1 (notify-failure stage `commit`). The refresh job checks out
+the master tip at job start (`ref: master`), so a run that waited in the
+concurrency queue starts from the latest bot commit and serialised bot
+runs never rebase over each other's files. A rebase conflict can only
 happen when a human commit touched a bot-owned file, e.g. a task
 regenerating `predictions.json`: resolve by rebasing and taking the
 newer regenerated file, then `git add` it, `git rebase --continue`, and
@@ -2721,13 +2732,141 @@ push.
 
 **GitHub schedule delays.** Scheduled ticks can be heavily delayed or
 dropped (on 2026-12-21 the `41 7 * * *` daily ran at 17:12 UTC and a
-`17 */6` tick at 00:17 ran at 05:43). The gap-based gate degrades to "as
-often as ticks arrive"; there are no extra workflows or retries. If
-delays prove too large, point an external pinger at the
-`workflow_dispatch` API with `cadence=true`, e.g.
-`POST /repos/<owner>/<repo>/actions/workflows/refresh.yml/dispatches`
-with `{"ref":"master","inputs":{"cadence":"true"}}`; that needs a
-user-owned token with Actions write access and is **not set up** here.
+`17 */6` tick at 00:17 ran at 05:43; after the 17:12 UTC run that day no
+scheduled run fired through at least 23:44 UTC). The gap-based gate
+degrades to "as often as ticks arrive"; there are no extra workflows or
+retries. An external scheduler calling the `workflow_dispatch` API with
+`cadence=true` runs the same gate on time; see **External scheduler
+(P45)** below for the setup, the token and the user checklist.
+
+#### External scheduler (P45)
+
+**Why.** GitHub delays and drops scheduled runs (see **GitHub schedule
+delays**). An external scheduler (cron-job.org, free) calls the
+`workflow_dispatch` API on time, and the same gate decides run/skip
+exactly as it does for scheduled ticks. The weekly `0 6 * * 1` run stays
+GitHub-only: it is a repair/bootstrap full refresh and lateness does not
+matter.
+
+**Equivalence.** `cadence=true` dispatch and the `13,43 * * * *` schedule
+both map to `event-window` and run the same in-progress check, driver
+arguments, stamp restore and `--incremental` pipeline command.
+`retrain=true` dispatch and the `41 7 * * *` schedule both map to
+`daily-retrain` and run `pipeline.sh daily --all-region --version world
+--site-version v1` with no `--force-promote`; the retrain itself is
+conditional on new completed matches. The external jobs must **never**
+send `force_promote` or `baseline_reset`. **A dispatch with no inputs is
+`manual`: an unconditional full refresh (~110 vlr.gg requests), not a
+cadence tick.** The `run-name` makes the source visible in the Actions
+list, and the post-push verification below checks for it.
+
+**Double firing and the fallback.** All three GitHub crons stay as a
+fallback in case the external scheduler stops (expired token,
+cron-job.org outage, auto-disable after failures). Double firing is
+harmless: the in-progress check counts only earlier runs (`databaseId <`
+this run), so simultaneous gates resolve to one run (the older one
+proceeds and the newer one skips) instead of both skipping; and the
+refresh job checks out the master tip at job start (`ref: master`), so a
+queued run never rebases over bot-owned files. The cadence gate itself
+makes zero vlr.gg requests: a late GitHub tick finds the external run
+active or its stamp inside the rate-limit gap and skips, so the vlr.gg
+request rate stays bounded by the gate's gaps. At worst a late tick
+lands after a gap has expired and runs a legitimate incremental cadence
+refresh (about 11–16 requests). A duplicate daily is one extra full fetch
+(~110 requests, same as one weekly run) with no retrain when there are no
+new matches, which is well inside the ~600–900 requests/day cadence
+budget. Removing the `41 7 * * *` cron was rejected because it loses the
+fallback for a small saving; a "daily already ran today" gate was
+rejected as more code and state for one extra full fetch a day.
+
+**Token.** Create a fine-grained personal access token (PAT):
+
+- resource owner: the repository owner's account;
+- "Only select repositories" → this repository;
+- Repository permissions → **Actions: Read and write** (Metadata:
+  read-only is added automatically); nothing else.
+
+Actions read/write lets the token dispatch any input (including
+`force_promote` and `baseline_reset`), cancel and re-run runs, delete
+caches and runs, and enable or disable workflows. It cannot push code
+(no Contents permission). The token lives only in the external scheduler
+— never in this repository, issues, commits or chat. To revoke it, open
+GitHub Settings → Developer settings → Personal access tokens →
+Fine-grained tokens → the token → Revoke. To rotate it, regenerate (or
+create a new token) and paste it into **both** scheduler jobs.
+
+**Request** (identical for both jobs except the body):
+
+- URL:
+  `https://api.github.com/repos/liujianuo/vctpredictor/actions/workflows/refresh.yml/dispatches`
+- Method: `POST`
+- Headers:
+  - `Authorization: Bearer <YOUR_FINE_GRAINED_PAT>`
+  - `Accept: application/vnd.github+json`
+  - `X-GitHub-Api-Version: 2022-11-28`
+  - `Content-Type: application/json`
+- Body, cadence job: `{"ref":"master","inputs":{"cadence":"true"}}`
+- Body, daily job: `{"ref":"master","inputs":{"retrain":"true"}}`
+- Success: HTTP 204 with an empty body (or 200 with run details); any
+  2xx is OK.
+- Error meanings:
+  - 401: bad or expired token;
+  - 403: token lacks Actions write;
+  - 404: wrong URL, or the token has no access to this repository;
+  - 422: wrong `ref`, or an unknown input name/value.
+
+**Schedules (UTC).**
+
+- cadence: crontab `13,43 * * * *` (every hour at :13 and :43);
+- daily: crontab `41 7 * * *` (07:41 UTC).
+
+Set the job timezone to UTC (cron-job.org has a per-job timezone setting).
+
+**Failure notifications.**
+
+- In each cron-job.org job, enable notifications for a failed execution,
+  for success after a failure, and for the job being disabled
+  automatically after repeated failures (cron-job.org disables failing
+  jobs).
+- Enable saving responses in the job history.
+- GitHub-side failures still file `refresh-failure` issues as today.
+
+**Token expiry.** Pick an expiry (at most 1 year) and put a calendar
+reminder a week before; GitHub also emails before expiry. On expiry the
+dispatches return 401, cron-job.org notifies, and the site falls back to
+GitHub's late schedule. To rotate, regenerate the token in GitHub
+settings and paste it into **both** jobs.
+
+**Turning it off.** Disable both cron-job.org jobs (GitHub's crons keep
+running). Alternatively, set `event_window.enabled: false` in
+`automation.json` to stop cadence refreshes entirely.
+
+**Step-by-step checklist (user).**
+
+1. Create the PAT: GitHub Settings → Developer settings → Personal
+   access tokens → Fine-grained tokens → Generate new token. Name it e.g.
+   `vctpredictor-refresh-dispatch`, choose an expiry, grant access to
+   this repository only, set Repository permissions → Actions: Read and
+   write, and copy the token once.
+2. Create a cron-job.org account. Set the account or job timezone to UTC.
+3. Create the **cadence** job: title, the URL above, schedule
+   `13,43 * * * *`, method `POST`, the four headers, the cadence body,
+   notifications and saved responses.
+4. Press **Test run**. Expect 204, then tell the orchestrator so it can
+   verify the run (see the verification note below).
+5. Enable the cadence job.
+6. Create the **daily** job the same way, with the daily body and
+   schedule `41 7 * * *`. Do not test-run it unless an extra daily run is
+   acceptable (harmless: it is a full daily).
+7. Set the expiry reminder.
+
+**Verification note (orchestrator, after the user's test run).**
+`gh run list --workflow refresh.yml --event workflow_dispatch --limit 3
+--json databaseId,displayTitle,createdAt,conclusion` should show a run
+named `Refresh: cadence dispatch`. Its gate log should show the
+in-progress check and the `drivers.check_event_window` call. A skip with
+reason "no fixture in window" before 2027-01-10 is the expected result.
+The token never appears in that output; never paste it into a command.
 
 **Politeness and request volume.** Each refresh still obeys robots.txt,
 `POLITE_DELAY_SECONDS`, the 5xx block stop (exit 5) and the 6 h block
