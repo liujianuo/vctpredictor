@@ -7,6 +7,8 @@ driver work.
 """
 
 import json
+import logging
+import math
 import os
 from pathlib import Path
 
@@ -163,6 +165,70 @@ def test_changed_artifact_appends_prefix(tmp_path):
     after = log_path.read_bytes()
     assert len(after) > len(before)
     assert after[: len(before)] == before
+
+
+def _perturb_floats(value):
+    """Return a deep copy with every float moved one ulp toward zero.
+
+    Walks dicts and lists recursively; booleans and non-float scalars
+    are returned unchanged. Used to simulate floating-point export noise
+    between machines (M54).
+
+    Args:
+        value: Any JSON-like value (dict, list, float, int, bool, str,
+            None).
+
+    Returns:
+        A structurally identical copy where every float ``x`` is
+        ``math.nextafter(x, 0.0)``.
+
+    Raises:
+        Nothing.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        return math.nextafter(value, 0.0)
+    if isinstance(value, list):
+        return [_perturb_floats(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _perturb_floats(item) for key, item in value.items()}
+    return value
+
+
+def test_float_noise_rerun_is_noop_and_real_change_appends(tmp_path, caplog):
+    # M54 7: perturbing every float by one ulp toward 0 is noise-only,
+    # so the rerun leaves the log's bytes and mtime untouched and the
+    # INFO summary reports appended 0; a 1e-6 probability change then
+    # appends exactly one line. Every perturbed value still passes
+    # contract validation, so the whole artifact is perturbed.
+    caplog.set_level(logging.INFO, logger="drivers.append_forecast_log")
+    artifact = _golden("export_golden_artifact.json")
+    _write_predictions(tmp_path, artifact)
+    argv = ["--version", "v1", "--output-dir", str(tmp_path)]
+    assert main(argv) == 0
+    log_path = tmp_path / "v1" / "forecast_log.jsonl"
+    before = log_path.read_bytes()
+    before_mtime = os.stat(log_path).st_mtime_ns
+
+    noisy = _perturb_floats(artifact)
+    validate_artifact(noisy)
+    _write_predictions(tmp_path, noisy)
+    caplog.clear()
+    assert main(argv) == 0
+    assert log_path.read_bytes() == before
+    assert os.stat(log_path).st_mtime_ns == before_mtime
+    assert "appended 0" in caplog.text
+
+    changed = _perturb_floats(artifact)
+    changed["fixtures"][0]["overall"]["p_a_wins_series"] += 1e-6
+    validate_artifact(changed)
+    _write_predictions(tmp_path, changed)
+    assert main(argv) == 0
+    after = log_path.read_bytes()
+    assert after.startswith(before)
+    new_lines = after[len(before):].decode("utf-8").splitlines()
+    assert len(new_lines) == 1
 
 
 def test_corrupt_existing_log_raises_and_file_unchanged(tmp_path):
