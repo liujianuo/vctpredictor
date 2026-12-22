@@ -9,6 +9,7 @@ work. No live GitHub run is performed.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -1107,8 +1108,12 @@ def test_decide_tie_break_counts_only_earlier_runs():
     # so simultaneous ticks never both skip.
     text = _load()
     decide = _step_block_by_id(text, "decide")
-    assert "select(.databaseId < $GITHUB_RUN_ID)" in decide
+    assert (
+        'select(.status != \\"completed\\" and '
+        ".databaseId < $GITHUB_RUN_ID)" in decide
+    )
     assert "select(.databaseId != $GITHUB_RUN_ID)" not in decide
+    assert "queued,in_progress" not in decide
     assert (
         "- **Decision:** skip (an earlier refresh run is active)"
         in decide
@@ -1255,6 +1260,26 @@ def _run_decide(tmp_path, event_name, schedule="", retrain="false",
     _write_executable(
         bin_dir / "gh",
         (
+            "check_status() {\n"
+            '  case "$1" in\n'
+            "    queued|completed|in_progress|requested|waiting"
+            "|action_required|cancelled|failure|neutral|skipped"
+            "|stale|startup_failure|success|timed_out) ;;\n"
+            '    *) printf \'invalid argument "%s" for "-s,'
+            ' --status" flag\\n\' "$1" >&2; exit 1 ;;\n'
+            "  esac\n"
+            "}\n"
+            'prev=""\n'
+            'for a in "$@"; do\n'
+            '  if [[ "$prev" == "--status" || '
+            '"$prev" == "-s" ]]; then\n'
+            '    check_status "$a"\n'
+            "  fi\n"
+            '  case "$a" in\n'
+            '    --status=*) check_status "${a#--status=}" ;;\n'
+            "  esac\n"
+            '  prev="$a"\n'
+            "done\n"
             'for a in "$@"; do printf \'%s\\n\' "$a" '
             '>> "$STUB_LOG_DIR/gh.log"; done\n'
             "printf -- '---\\n' >> \"$STUB_LOG_DIR/gh.log\"\n"
@@ -1335,6 +1360,163 @@ def _normalize_paths(argv, case_dir):
     return [arg.replace(str(case_dir), "<CASE>") for arg in argv]
 
 
+def _parse_gate_filter(expr):
+    """Parse the gate's ``gh --jq`` filter into comparison clauses.
+
+    Args:
+        expr: The jq filter text, e.g.
+            ``[.[] | select(.status != "completed" and
+            .databaseId < 1000)] | length``.
+
+    Returns:
+        A list of ``(field, op, value)`` tuples, one per ``and``-joined
+        clause in the ``select(...)`` predicate. String values are
+        returned as ``str`` and integer values as ``int``.
+
+    Raises:
+        AssertionError: If the filter does not have the expected shape
+            or a clause uses an unsupported operator or literal.
+    """
+    match = re.fullmatch(
+        r"\[\.\[\] \| select\((.+)\)\] \| length", expr
+    )
+    assert match is not None, f"unexpected jq filter: {expr!r}"
+    clauses = []
+    for raw in match.group(1).split(" and "):
+        clause = re.fullmatch(
+            r'\.(\w+) (==|!=|<=|>=|<|>) (?:"([^"]*)"|(-?\d+))',
+            raw.strip(),
+        )
+        assert clause is not None, f"unexpected clause: {raw!r}"
+        field, op, string, number = clause.groups()
+        value = int(number) if number is not None else string
+        clauses.append((field, op, value))
+    assert clauses, "jq filter has no clauses"
+    return clauses
+
+
+def _evaluate_jq_count(expr, runs):
+    """Evaluate the gate jq filter over sample run records.
+
+    Uses the ``jq`` binary when it is on ``PATH``; otherwise evaluates
+    the parsed comparator clauses in Python.
+
+    Args:
+        expr: The jq filter text passed to ``gh --jq``.
+        runs: List of run dicts with ``databaseId`` and ``status``.
+
+    Returns:
+        The integer length the filter produces.
+
+    Raises:
+        subprocess.CalledProcessError: If ``jq`` exits nonzero.
+        ValueError: If ``jq`` does not print an integer.
+        AssertionError: If a Python fallback clause is unsupported.
+    """
+    jq = shutil.which("jq")
+    if jq is not None:
+        proc = subprocess.run(
+            [jq, "-c", expr],
+            input=json.dumps(runs),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        return int(proc.stdout.strip())
+    count = 0
+    for run in runs:
+        matched = True
+        for field, op, value in _parse_gate_filter(expr):
+            actual = run.get(field)
+            if op == "<":
+                matched = actual < value
+            elif op == "<=":
+                matched = actual <= value
+            elif op == ">":
+                matched = actual > value
+            elif op == ">=":
+                matched = actual >= value
+            elif op == "==":
+                matched = actual == value
+            elif op == "!=":
+                matched = actual != value
+            else:
+                raise AssertionError(f"unsupported operator: {op}")
+            if not matched:
+                break
+        if matched:
+            count += 1
+    return count
+
+
+def test_gh_stub_rejects_invalid_status_values(tmp_path):
+    # Finding 1: the gh stub rejects a comma list or any value outside
+    # gh's single-value --status enum, as the real gh CLI does.
+    result = _run_decide(
+        tmp_path, "workflow_dispatch", cadence="true"
+    )
+    gh = result["case_dir"] / "bin" / "gh"
+    env = dict(os.environ)
+    env["STUB_LOG_DIR"] = str(result["case_dir"] / "logs")
+    for argv in (
+        ["run", "list", "--status", "queued,in_progress"],
+        ["run", "list", "--status", "pending"],
+        ["run", "list", "--status=queued,in_progress"],
+    ):
+        proc = subprocess.run(
+            [str(gh)] + argv,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == 1
+        assert "invalid argument" in proc.stderr
+
+
+def test_gate_jq_filter_counts_only_earlier_active_runs(tmp_path):
+    # Finding 1: the gate passes no --status flag (gh accepts only one
+    # enum value) and its jq filter counts only earlier non-completed
+    # runs: an earlier active run blocks; the run's own ID, later IDs
+    # and completed runs do not.
+    result = _run_decide(
+        tmp_path, "workflow_dispatch", cadence="true", run_id="1000"
+    )
+    assert len(result["gh_argv"]) == 1
+    argv = result["gh_argv"][0]
+    assert "--status" not in argv
+    assert not any(arg.startswith("--status=") for arg in argv)
+    json_idx = argv.index("--json")
+    assert argv[json_idx + 1] == "databaseId,status"
+    jq_idx = argv.index("--jq")
+    expr = argv[jq_idx + 1]
+    assert expr == (
+        '[.[] | select(.status != "completed" and'
+        " .databaseId < 1000)] | length"
+    )
+    assert _evaluate_jq_count(
+        expr,
+        [
+            {"databaseId": 999, "status": "in_progress"},
+            {"databaseId": 1000, "status": "queued"},
+            {"databaseId": 1001, "status": "in_progress"},
+            {"databaseId": 998, "status": "completed"},
+        ],
+    ) == 1
+    assert _evaluate_jq_count(
+        expr, [{"databaseId": 999, "status": "queued"}]
+    ) == 1
+    assert _evaluate_jq_count(
+        expr, [{"databaseId": 1000, "status": "in_progress"}]
+    ) == 0
+    assert _evaluate_jq_count(
+        expr, [{"databaseId": 1001, "status": "in_progress"}]
+    ) == 0
+    assert _evaluate_jq_count(
+        expr, [{"databaseId": 999, "status": "completed"}]
+    ) == 0
+
+
 def test_decide_treats_cadence_dispatch_like_schedule(tmp_path):
     # P45 A-D1: dispatch cadence=true and the 13,43 schedule produce the
     # same gate outputs, gh argv and driver argv, and both skip when an
@@ -1351,7 +1533,8 @@ def test_decide_treats_cadence_dispatch_like_schedule(tmp_path):
     assert len(dispatch["gh_argv"]) == 1
     assert "--jq" in dispatch["gh_argv"][0]
     assert (
-        "[.[] | select(.databaseId < 1000)] | length"
+        '[.[] | select(.status != "completed" and'
+        " .databaseId < 1000)] | length"
         in dispatch["gh_argv"][0]
     )
     dispatch_py = _normalize_paths(

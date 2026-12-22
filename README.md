@@ -2682,7 +2682,8 @@ forecast log is silent; malformed entries are skipped and add a short
 note to the gate reason (e.g. `(tbd sidecar ignored: not valid JSON)`).
 
 The gate also checks, fail-open, that no earlier `refresh.yml` run is
-active (`gh run list … --status queued,in_progress,…` filtered to
+active (`gh run list --workflow refresh.yml --json databaseId,status
+--limit 100 --jq`, keeping runs with `status != "completed"` and
 `databaseId < $GITHUB_RUN_ID`) and skips with "an earlier refresh run is
 active" if one is; if `gh` errors, a `::warning::` is emitted and the
 check is skipped. A duplicate refresh only wastes minutes because the
@@ -2763,11 +2764,12 @@ list, and the post-push verification below checks for it.
 **Double firing and the fallback.** All three GitHub crons stay as a
 fallback in case the external scheduler stops (expired token,
 cron-job.org outage, auto-disable after failures). Double firing is
-harmless: the in-progress check counts only earlier runs (`databaseId <`
-this run), so simultaneous gates resolve to one run (the older one
-proceeds and the newer one skips) instead of both skipping; and the
-refresh job checks out the master tip at job start (`ref: master`), so a
-queued run never rebases over bot-owned files. The cadence gate itself
+harmless: the in-progress check counts only non-completed runs with an
+earlier ID (`status != "completed" and databaseId <` this run), so
+simultaneous gates resolve to one run (the older one proceeds and the
+newer one skips) instead of both skipping; and the refresh job checks
+out the master tip at job start (`ref: master`), so a queued run never
+rebases over bot-owned files. The cadence gate itself
 makes zero vlr.gg requests: a late GitHub tick finds the external run
 active or its stamp inside the rate-limit gap and skips, so the vlr.gg
 request rate stays bounded by the gate's gaps. At worst a late tick

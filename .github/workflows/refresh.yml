@@ -207,13 +207,14 @@ jobs:
           fi
 
           # (a) In-progress check, fail-open, only earlier runs block:
-          # run IDs increase over time, so the older of two simultaneous
-          # gates proceeds and the newer skips (no symmetric double skip).
+          # gh --status takes one enum value, so non-completed runs are
+          # filtered in jq. Run IDs increase over time, so the older of
+          # two simultaneous gates proceeds and the newer skips (no
+          # symmetric double skip).
           other=""
           if gh run list --workflow refresh.yml \
-              --status queued,in_progress,waiting,pending,requested \
-              --json databaseId --limit 100 \
-              --jq "[.[] | select(.databaseId < $GITHUB_RUN_ID)] | length" \
+              --json databaseId,status --limit 100 \
+              --jq "[.[] | select(.status != \"completed\" and .databaseId < $GITHUB_RUN_ID)] | length" \
               > "$RUNNER_TEMP/active.txt"; then
             other="$(cat "$RUNNER_TEMP/active.txt")"
           else
