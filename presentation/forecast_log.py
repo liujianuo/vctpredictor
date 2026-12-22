@@ -50,7 +50,11 @@ the fixture, model/dataset versions and those three extra keys, while
 ``logged_at`` remains excluded. Live entries stay schema 1, byte for
 byte, and are the only entries considered for deduplication
 (:func:`select_new_entries`) or live-forecast selection
-(:func:`live_forecast_for`). Result selection
+(:func:`live_forecast_for`). Live dedupe (M54) takes an exact-hash fast
+path and otherwise falls back to :func:`forecast_equivalent`: same
+``model_version``/``dataset_version`` and a fixture equal within
+:data:`FLOAT_TOLERANCE` per float with exact strings, ints, bools and
+structure. Result selection
 (:func:`result_forecast_for`) prefers a live pre-match entry, then the
 last-in-file retrospective entry whose cutoff precedes the match, and
 only then reports a no-forecast reason; the reason vocabulary is
@@ -61,6 +65,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
@@ -115,6 +120,14 @@ DISPLAY_ONLY_FIXTURE_KEYS = frozenset(
 # The exact schema-2 key set (14 keys).
 REQUIRED_KEYS_V2 = REQUIRED_KEYS | SCHEMA2_EXTRA_KEYS
 
+# Tolerance for treating two fixture floats as the same value (M54/D3).
+# Every frozen fixture float is a probability, mass or interval bound in
+# [0, 1]; observed cross-machine noise is <= 2.8e-16 and the smallest
+# real revision seen was >= 1.7e-3, so 1e-9 sits 7 orders of magnitude
+# above the noise and 6 below any real change (and far below the 1e-3
+# display precision). Real changes >= 1e-9 still append.
+FLOAT_TOLERANCE = 1e-9
+
 
 def content_hash(
     fixture: dict,
@@ -130,7 +143,9 @@ def content_hash(
     stable across Python dict key order and changes whenever any
     probability or provenance field changes. ``logged_at`` is deliberately
     *not* an input, so an unchanged forecast hashes the same on every
-    run and is deduplicated by :func:`select_new_entries`. With
+    run; :func:`select_new_entries` dedupes on this exact hash first and
+    otherwise falls back to the tolerant :func:`forecast_equivalent`
+    compare (M54). With
     ``extra=None`` the canonical JSON is exactly the schema-1 form, so
     schema-1 hashes are unchanged; with a mapping, its keys are merged
     into that dict (schema-2 retrospective entries hash their
@@ -566,21 +581,122 @@ def latest_entry_by_match(entries) -> dict[str, dict]:
     return latest
 
 
+def _values_equivalent(a, b) -> bool:
+    """Compare two parsed JSON values for forecast equivalence (M54/D2).
+
+    Recursive, pure comparison used by :func:`forecast_equivalent`. The
+    rules are:
+
+    - ``bool`` is checked before numbers (it is an ``int`` subclass):
+      equivalent only to a bool of equal value, so ``True`` vs ``1`` is
+      not equivalent;
+    - ``int`` vs ``int``: exact equality;
+    - any other number pair (float/float, int/float): NaN equals only
+      NaN, an infinity equals only the identical infinity, otherwise
+      ``abs(a - b) <= FLOAT_TOLERANCE * max(1.0, abs(a), abs(b))`` (an
+      absolute tolerance for ``|x| <= 1``, which covers every frozen
+      value today, and a relative one above 1 as a safety net);
+    - ``dict``: identical key sets and every value equivalent;
+    - ``list``: equal length and elementwise equivalent;
+    - anything else (str, None, ...): strict type equality and ``==``.
+
+    Any type mismatch (e.g. None vs a list, str vs a number) is not
+    equivalent.
+
+    Args:
+        a: The first parsed JSON value (from a logged fixture).
+        b: The second parsed JSON value (from a freshly built fixture).
+
+    Returns:
+        ``True`` when the two values are equivalent under the rules
+        above, otherwise ``False``.
+
+    Raises:
+        RecursionError: Only for pathologically nested inputs (the
+            recursion mirrors the JSON nesting depth).
+    """
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        if isinstance(a, int) and isinstance(b, int):
+            return a == b
+        a_float = float(a)
+        b_float = float(b)
+        if math.isnan(a_float) or math.isnan(b_float):
+            return math.isnan(a_float) and math.isnan(b_float)
+        if math.isinf(a_float) or math.isinf(b_float):
+            return a_float == b_float
+        scale = max(1.0, abs(a_float), abs(b_float))
+        return abs(a_float - b_float) <= FLOAT_TOLERANCE * scale
+    if isinstance(a, dict) and isinstance(b, dict):
+        if set(a) != set(b):
+            return False
+        return all(_values_equivalent(a[key], b[key]) for key in a)
+    if isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            return False
+        return all(_values_equivalent(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
+def forecast_equivalent(previous: dict, entry: dict) -> bool:
+    """Decide whether a live entry repeats its most recent logged one.
+
+    Public pure predicate for schema-1 **live** dedupe only (M54/D4); do
+    not use it for schema-2 retrospective entries. The fast path is an
+    equal ``content_hash`` (an exact match is always equivalent, so the
+    result is behaviour-neutral). Otherwise it requires exact string
+    equality of ``model_version`` and ``dataset_version`` (a provenance
+    change is always a real change) and a fixture equivalent under
+    :func:`_values_equivalent` (equal within :data:`FLOAT_TOLERANCE` per
+    float with exact strings, ints, bools and structure).
+
+    Anchor semantics (D5): the caller compares against the latest
+    *logged* entry for the match, never the latest *computed* one, so a
+    slow drift of sub-tolerance steps accumulates against the logged
+    anchor and appends once it exceeds the tolerance, and A -> B -> A
+    still logs three entries when A and B differ beyond the tolerance.
+
+    Args:
+        previous: The latest logged live entry dict for the match.
+        entry: The freshly built entry dict for the same match.
+
+    Returns:
+        ``True`` when ``entry`` is equivalent to ``previous`` (equal
+        hash, or same model/dataset version and a fixture equivalent
+        within :data:`FLOAT_TOLERANCE`), otherwise ``False``.
+
+    Raises:
+        KeyError: If either dict lacks ``content_hash``,
+            ``model_version``, ``dataset_version`` or ``fixture``.
+    """
+    if previous["content_hash"] == entry["content_hash"]:
+        return True
+    if previous["model_version"] != entry["model_version"]:
+        return False
+    if previous["dataset_version"] != entry["dataset_version"]:
+        return False
+    return _values_equivalent(previous["fixture"], entry["fixture"])
+
+
 def select_new_entries(
     artifact: dict, existing: list[dict]
 ) -> tuple[list[dict], dict]:
-    """Choose which fixtures to append to the log (D4/D5).
+    """Choose which fixtures to append to the log (D4/D5, M54).
 
     Iterates the artifact's fixtures in exported order and, for each:
     skips (counting ``skipped_started``) any fixture whose parsed
     ``scheduled_at <= generated_at``; then skips (counting ``unchanged``)
-    any fixture whose most recent existing entry has the same
-    ``content_hash``; otherwise builds and keeps the entry (counting
-    ``appended``). Dedupe is per-match against the *latest* entry only,
-    so a forecast sequence A -> B -> A logs three entries. Only live
-    entries take part in dedupe: retrospective (schema-2) entries are
-    filtered out of ``existing`` first, so they can never suppress or
-    alter a live append.
+    any fixture whose most recent existing entry is equivalent under
+    :func:`forecast_equivalent` — the same ``content_hash`` (exact-hash
+    fast path) or the same model/dataset versions with a fixture equal
+    within :data:`FLOAT_TOLERANCE` (tolerant fallback, M54); otherwise
+    builds and keeps the entry (counting ``appended``). Dedupe is
+    per-match against the latest live entry only, so a forecast sequence
+    A -> B -> A still logs three entries when A and B differ beyond the
+    tolerance. Only live entries take part in dedupe: retrospective
+    (schema-2) entries are filtered out of ``existing`` first, so they
+    can never suppress or alter a live append.
 
     Args:
         artifact: The validated presentation ``Artifact`` dict (must
@@ -623,7 +739,7 @@ def select_new_entries(
         previous = latest.get(fixture["match_id"])
         if (
             previous is not None
-            and previous["content_hash"] == entry["content_hash"]
+            and forecast_equivalent(previous, entry)
         ):
             counts["unchanged"] += 1
             continue

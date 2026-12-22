@@ -14,9 +14,11 @@ from presentation.forecast_log import (
     FORECAST_LOG_SCHEMA,
     REQUIRED_KEYS,
     REQUIRED_KEYS_V2,
+    _values_equivalent,
     build_entry,
     build_retrospective_entry,
     content_hash,
+    forecast_equivalent,
     forecast_provenance,
     freeze_fixture,
     latest_entry_by_match,
@@ -877,3 +879,156 @@ def test_build_retrospective_entry_v7_display_fields_match_bare_hash():
     decorated_entry = build_retrospective_entry(decorated, **kwargs)
     assert decorated_entry["content_hash"] == bare_entry["content_hash"]
     assert decorated_entry["fixture"] == bare_entry["fixture"]
+
+
+def _entry_for(
+    fixture,
+    model_version="test-model",
+    dataset_version="v1",
+    generated_at="2026-01-01T00:00:00",
+):
+    """Build a live forecast-log entry for one fixture dict.
+
+    Args:
+        fixture: The fixture dict to freeze into an entry.
+        model_version: The artifact model version string.
+        dataset_version: The artifact dataset version string.
+        generated_at: The artifact generated-at ISO-8601 string.
+
+    Returns:
+        The schema-1 entry dict produced by :func:`build_entry`.
+
+    Raises:
+        KeyError: If the fixture or artifact lacks a required key
+            (propagated from :func:`build_entry`).
+    """
+    artifact = _artifact([fixture], generated_at)
+    artifact["model_version"] = model_version
+    artifact["dataset_version"] = dataset_version
+    return build_entry(artifact, fixture)
+
+
+def test_select_new_entries_ignores_float_noise():
+    # M54 5a: float noise within 1e-9 in a top-level probability, a
+    # nested list value and a tiny value counts as unchanged.
+    old = _fixture("m1", "2026-01-02T00:00:00", 0.6)
+    old["interval"] = [0.6, 0.7]
+    old["tiny"] = 1e-20
+    existing = [_entry_for(old)]
+    new = _fixture("m1", "2026-01-02T00:00:00", 0.6 + 2e-16)
+    new["interval"] = [0.6 + 2e-16, 0.7 - 2e-16]
+    new["tiny"] = 9.2e-21
+    to_append, counts = select_new_entries(_artifact([new]), existing)
+    assert to_append == []
+    assert counts == {"appended": 0, "unchanged": 1, "skipped_started": 0}
+
+
+def test_select_new_entries_real_change_and_tolerance_boundary():
+    # M54 5b: a 1e-6 change appends; 2e-9 (above 1e-9) appends; 5e-10
+    # (within the 1e-9 tolerance) is unchanged.
+    base = _fixture("m1", "2026-01-02T00:00:00", 0.6)
+    existing = [_entry_for(base)]
+    for delta, expected in ((1e-6, 1), (2e-9, 1), (5e-10, 0)):
+        changed = _fixture("m1", "2026-01-02T00:00:00", 0.6 + delta)
+        to_append, counts = select_new_entries(
+            _artifact([changed]), existing
+        )
+        assert len(to_append) == expected, delta
+        assert counts["appended"] == expected, delta
+
+
+def test_select_new_entries_anchor_does_not_creep():
+    # M54 5c: a sub-tolerance change is unchanged so the log anchor stays
+    # at p; a 1.2e-9 change against that same anchor appends.
+    base = _fixture("m1", "2026-01-02T00:00:00", 0.6)
+    existing = [_entry_for(base)]
+    near = _fixture("m1", "2026-01-02T00:00:00", 0.6 + 6e-10)
+    to_append, counts = select_new_entries(_artifact([near]), existing)
+    assert to_append == []
+    assert counts["unchanged"] == 1
+    far = _fixture("m1", "2026-01-02T00:00:00", 0.6 + 1.2e-9)
+    to_append, counts = select_new_entries(_artifact([far]), existing)
+    assert len(to_append) == 1
+    assert counts["appended"] == 1
+
+
+def test_select_new_entries_structural_changes_append():
+    # M54 5d: null -> list, list length change, added key, changed
+    # string and changed int all append despite identical numbers.
+    cases = [
+        ({"interval": None}, {"interval": [0.4, 0.6]}),
+        ({"masses": [0.5, 0.5]}, {"masses": [0.5, 0.3, 0.2]}),
+        ({}, {"extra": 1}),
+        ({"narrative": "a"}, {"narrative": "b"}),
+        ({"n_games_backing": 3}, {"n_games_backing": 4}),
+    ]
+    for old_fields, new_fields in cases:
+        old = _fixture("m1", "2026-01-02T00:00:00", 0.6)
+        old.update(old_fields)
+        new = _fixture("m1", "2026-01-02T00:00:00", 0.6)
+        new.update(new_fields)
+        to_append, counts = select_new_entries(
+            _artifact([new]), [_entry_for(old)]
+        )
+        assert len(to_append) == 1, new_fields
+        assert counts["appended"] == 1
+
+
+def test_select_new_entries_version_change_appends_with_same_fixture():
+    # M54 5e: identical fixture numbers but a different model_version or
+    # dataset_version always append.
+    fixture = _fixture("m1", "2026-01-02T00:00:00", 0.6)
+    existing = [_entry_for(fixture)]
+    for field in ("model_version", "dataset_version"):
+        artifact = _artifact([fixture])
+        artifact[field] = "changed"
+        to_append, counts = select_new_entries(artifact, existing)
+        assert len(to_append) == 1, field
+        assert counts["appended"] == 1
+
+
+def test_values_equivalent_unit_cases():
+    # M54 5f: bool vs int, int vs float, NaN, inf, None, str and the
+    # relative-tolerance branch behave exactly as D2 specifies.
+    nan = float("nan")
+    assert _values_equivalent(True, 1) is False
+    assert _values_equivalent(1, 1.0) is True
+    assert _values_equivalent(nan, nan) is True
+    assert _values_equivalent(float("inf"), float("inf")) is True
+    assert _values_equivalent(float("inf"), float("-inf")) is False
+    assert _values_equivalent(None, 0.0) is False
+    assert _values_equivalent("a", "a") is True
+    assert _values_equivalent(1000.0, 1000.0 + 5e-7) is True
+    assert _values_equivalent(1000.0, 1000.01) is False
+
+
+def test_forecast_equivalent_unit_cases():
+    # M54 5f: the content_hash fast path and the model/dataset version
+    # checks short-circuit as D4 specifies; a tampered hash on an
+    # identical fixture still compares equivalent via the fallback.
+    fixture = _fixture("m1", "2026-01-02T00:00:00", 0.6)
+    entry = _entry_for(fixture)
+    assert forecast_equivalent(entry, _entry_for(fixture)) is True
+    tampered = dict(entry)
+    tampered["content_hash"] = "deadbeef"
+    assert forecast_equivalent(entry, tampered) is True
+    other_model = _entry_for(fixture, model_version="other-model")
+    assert forecast_equivalent(entry, other_model) is False
+    other_data = _entry_for(fixture, dataset_version="v2")
+    assert forecast_equivalent(entry, other_data) is False
+
+
+def test_append_preserves_full_float_precision_and_hash():
+    # M54 5g: an appended entry stores the exported float bit-for-bit
+    # and hashes the exact frozen fixture.
+    exact = 0.1 + 0.2
+    fixture = _fixture("m1", "2026-01-02T00:00:00", exact)
+    assert fixture["overall"]["p_a_wins_series"] == 0.30000000000000004
+    to_append, _ = select_new_entries(_artifact([fixture]), [])
+    assert len(to_append) == 1
+    entry = to_append[0]
+    stored = entry["fixture"]["overall"]["p_a_wins_series"]
+    assert stored == exact
+    assert entry["content_hash"] == content_hash(
+        freeze_fixture(fixture), "test-model", "v1"
+    )
