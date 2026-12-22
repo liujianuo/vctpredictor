@@ -48,9 +48,12 @@ export interface MetricsTablesProps {
 /**
  * Renders the three metrics tables and the provenance line.
  *
- * Each table sits in a horizontally scrollable, keyboard-reachable
- * `role="region"` wrapper (the MapLeveragePanel pattern) so a narrow
- * viewport scrolls the table rather than overflowing the page.
+ * The tables fit the column at phone widths: no minimum width is forced
+ * on them, so at 390px they shrink to the available width and their
+ * captions wrap. Each table still sits in a horizontally scrollable,
+ * keyboard-reachable `role="region"` wrapper (the MapLeveragePanel
+ * pattern), which only scrolls when the viewport is narrower than the
+ * table's min-content width (below 320px).
  *
  * @param props.summary - The narrowed summary.
  * @param props.artifactModelVersion - The artifact's model version.
@@ -82,45 +85,73 @@ export function MetricsTables({
       >
         <table
           data-metrics-table="per-map"
-          className="w-full min-w-[34rem] border-collapse text-sm"
+          className="w-full border-collapse text-sm"
         >
         <caption className="text-left text-xs text-muted">
           Per-map, four-way outcome — {summary.per_map.n_eval} held-out maps.
         </caption>
         <thead>
           <tr>
-            <th scope="col" className="text-left font-medium">
+            <th
+              scope="col"
+              className="pr-3 pb-1 text-left align-bottom font-medium"
+            >
               Metric
             </th>
-            <th scope="col" className="text-left font-medium">
+            <th
+              scope="col"
+              className="pr-3 pb-1 text-left align-bottom font-medium"
+            >
               Deployed model
             </th>
-            <th scope="col" className="text-left font-medium">
+            <th
+              scope="col"
+              className="pr-3 pb-1 text-left align-bottom font-medium"
+            >
               Four-way baseline
             </th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Ranked probability score (lower is better)
             </th>
-            <td>{fmtScore(summary.per_map.model.mean_rps)}</td>
-            <td>{fmtScore(summary.per_map.baseline.mean_rps)}</td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.per_map.model.mean_rps)}
+            </td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.per_map.baseline.mean_rps)}
+            </td>
           </tr>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Log loss (lower is better)
             </th>
-            <td>{fmtScore(summary.per_map.model.mean_log_loss)}</td>
-            <td>{fmtScore(summary.per_map.baseline.mean_log_loss)}</td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.per_map.model.mean_log_loss)}
+            </td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.per_map.baseline.mean_log_loss)}
+            </td>
           </tr>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Marginal accuracy (higher is better)
             </th>
-            <td>{fmtAccuracy(summary.per_map.model.marginal_binary_accuracy)}</td>
-            <td>
+            <td className="py-1 pr-3 align-top">
+              {fmtAccuracy(summary.per_map.model.marginal_binary_accuracy)}
+            </td>
+            <td className="py-1 pr-3 align-top">
               {fmtAccuracy(summary.per_map.baseline.marginal_binary_accuracy)}
             </td>
           </tr>
@@ -136,7 +167,7 @@ export function MetricsTables({
       >
         <table
           data-metrics-table="series"
-          className="w-full min-w-[34rem] border-collapse text-sm"
+          className="w-full border-collapse text-sm"
         >
         <caption className="text-left text-xs text-muted">
           Series (Bo3) — {summary.series.n_eval} held-out series,{" "}
@@ -145,41 +176,71 @@ export function MetricsTables({
         </caption>
         <thead>
           <tr>
-            <th scope="col" className="text-left font-medium">
+            <th
+              scope="col"
+              className="pr-3 pb-1 text-left align-bottom font-medium"
+            >
               Metric
             </th>
-            <th scope="col" className="text-left font-medium">
+            <th
+              scope="col"
+              className="pr-3 pb-1 text-left align-bottom font-medium"
+            >
               Two-stage pipeline
             </th>
-            <th scope="col" className="text-left font-medium">
+            <th
+              scope="col"
+              className="pr-3 pb-1 text-left align-bottom font-medium"
+            >
               Flat scoreline baseline
             </th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Ranked probability score (lower is better)
             </th>
-            <td>{fmtScore(summary.series.two_stage.mean_rps)}</td>
-            <td>{fmtScore(summary.series.flat_baseline.mean_rps)}</td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.series.two_stage.mean_rps)}
+            </td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.series.flat_baseline.mean_rps)}
+            </td>
           </tr>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Log loss (lower is better)
             </th>
-            <td>{fmtScore(summary.series.two_stage.mean_log_loss)}</td>
-            <td>{fmtScore(summary.series.flat_baseline.mean_log_loss)}</td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.series.two_stage.mean_log_loss)}
+            </td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.series.flat_baseline.mean_log_loss)}
+            </td>
           </tr>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Marginal accuracy (higher is better)
             </th>
-            <td>
+            <td className="py-1 pr-3 align-top">
               {fmtAccuracy(summary.series.two_stage.marginal_binary_accuracy)}
             </td>
-            <td>
-              {fmtAccuracy(summary.series.flat_baseline.marginal_binary_accuracy)}
+            <td className="py-1 pr-3 align-top">
+              {
+                fmtAccuracy(
+                  summary.series.flat_baseline.marginal_binary_accuracy,
+                )
+              }
             </td>
           </tr>
         </tbody>
@@ -194,7 +255,7 @@ export function MetricsTables({
       >
         <table
           data-metrics-table="veto"
-          className="w-full min-w-[34rem] border-collapse text-sm"
+          className="w-full border-collapse text-sm"
         >
         <caption className="text-left text-xs text-muted">
           Veto steps — ban {summary.veto.ban.n_steps} steps, pick{" "}
@@ -202,59 +263,110 @@ export function MetricsTables({
         </caption>
         <thead>
           <tr>
-            <th scope="col" className="text-left font-medium">
+            <th
+              scope="col"
+              className="pr-3 pb-1 text-left align-bottom font-medium"
+            >
               Metric
             </th>
-            <th scope="col" className="text-left font-medium">
+            <th
+              scope="col"
+              className="pr-3 pb-1 text-left align-bottom font-medium"
+            >
               Conditional logit
             </th>
-            <th scope="col" className="text-left font-medium">
+            <th
+              scope="col"
+              className="pr-3 pb-1 text-left align-bottom font-medium"
+            >
               Frequency baseline
             </th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Ban cross-entropy (lower is better)
             </th>
-            <td>{fmtScore(summary.veto.ban.model.mean_cross_entropy)}</td>
-            <td>{fmtScore(summary.veto.ban.baseline.mean_cross_entropy)}</td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.veto.ban.model.mean_cross_entropy)}
+            </td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.veto.ban.baseline.mean_cross_entropy)}
+            </td>
           </tr>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Ban top-1 accuracy (higher is better)
             </th>
-            <td>{fmtAccuracy(summary.veto.ban.model.top1_accuracy)}</td>
-            <td>{fmtAccuracy(summary.veto.ban.baseline.top1_accuracy)}</td>
+            <td className="py-1 pr-3 align-top">
+              {fmtAccuracy(summary.veto.ban.model.top1_accuracy)}
+            </td>
+            <td className="py-1 pr-3 align-top">
+              {fmtAccuracy(summary.veto.ban.baseline.top1_accuracy)}
+            </td>
           </tr>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Ban top-3 accuracy (higher is better)
             </th>
-            <td>{fmtAccuracy(summary.veto.ban.model.top3_accuracy)}</td>
-            <td>{fmtAccuracy(summary.veto.ban.baseline.top3_accuracy)}</td>
+            <td className="py-1 pr-3 align-top">
+              {fmtAccuracy(summary.veto.ban.model.top3_accuracy)}
+            </td>
+            <td className="py-1 pr-3 align-top">
+              {fmtAccuracy(summary.veto.ban.baseline.top3_accuracy)}
+            </td>
           </tr>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Pick cross-entropy (lower is better)
             </th>
-            <td>{fmtScore(summary.veto.pick.model.mean_cross_entropy)}</td>
-            <td>{fmtScore(summary.veto.pick.baseline.mean_cross_entropy)}</td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.veto.pick.model.mean_cross_entropy)}
+            </td>
+            <td className="py-1 pr-3 align-top">
+              {fmtScore(summary.veto.pick.baseline.mean_cross_entropy)}
+            </td>
           </tr>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Pick top-1 accuracy (higher is better)
             </th>
-            <td>{fmtAccuracy(summary.veto.pick.model.top1_accuracy)}</td>
-            <td>{fmtAccuracy(summary.veto.pick.baseline.top1_accuracy)}</td>
+            <td className="py-1 pr-3 align-top">
+              {fmtAccuracy(summary.veto.pick.model.top1_accuracy)}
+            </td>
+            <td className="py-1 pr-3 align-top">
+              {fmtAccuracy(summary.veto.pick.baseline.top1_accuracy)}
+            </td>
           </tr>
           <tr>
-            <th scope="row" className="text-left font-normal">
+            <th
+              scope="row"
+              className="py-1 pr-3 text-left align-top font-normal"
+            >
               Pick top-3 accuracy (higher is better)
             </th>
-            <td>{fmtAccuracy(summary.veto.pick.model.top3_accuracy)}</td>
-            <td>{fmtAccuracy(summary.veto.pick.baseline.top3_accuracy)}</td>
+            <td className="py-1 pr-3 align-top">
+              {fmtAccuracy(summary.veto.pick.model.top3_accuracy)}
+            </td>
+            <td className="py-1 pr-3 align-top">
+              {fmtAccuracy(summary.veto.pick.baseline.top3_accuracy)}
+            </td>
           </tr>
         </tbody>
         </table>
