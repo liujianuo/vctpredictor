@@ -97,6 +97,9 @@ describe("VetoPerMapDetail — populated per_map with null intervals", () => {
 
     expect(container.textContent).toContain("Lotus — 6 prior maps");
     expect(container.querySelectorAll("svg").length).toBe(1);
+    // The four visible outcome items still render, with no ranges.
+    expect(container.querySelectorAll("[data-map-outcome]").length).toBe(4);
+    expect(container.querySelectorAll("[data-outcome-range]").length).toBe(0);
     // No interval whiskers: no "range lo–hi%" <title> and no whisker line
     // (the only other <line> elements are OT hatch stripes, which carry
     // `stroke-opacity`).
@@ -135,6 +138,12 @@ describe("VetoPerMapDetail — synthetic non-null intervals (decision 10)", () =
     );
     expect(intervalTitles.length).toBe(4);
     expect(intervalTitles).toContain("range 10–60%");
+    // The visible outcome list carries the same four ranges.
+    const ranges = Array.from(
+      container.querySelectorAll("[data-outcome-range]"),
+    ).map((span) => span.textContent ?? "");
+    expect(ranges.length).toBe(4);
+    expect(ranges.some((text) => text.includes("10–60%"))).toBe(true);
     // 4 whiskers x 3 line elements (main span + 2 caps).
     const whiskerLines = Array.from(container.querySelectorAll("line")).filter(
       (line) =>

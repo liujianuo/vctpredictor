@@ -115,7 +115,7 @@ describe("IntervalWhiskers — synthetic values", () => {
   });
 
   // The <title> is the §9 numeric fallback ("range 30–50%").
-  it("exposes the interval values via a range title fallback", () => {
+  it("exposes the range values via a range title fallback", () => {
     const { container } = render(
       <svg>
         <IntervalWhiskers

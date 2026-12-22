@@ -4,8 +4,8 @@
  * (roadmap P12; presentation_layer.md §7.2 Tier A: "Veto-driven variance —
  * `mean_band_width` as the scalar, with per-scoreline bands
  * (`unweighted_band_low` / `high`) drawn as extent on the scoreline bars.
- * The bands are marginal per category, not a joint credible region — the
- * docstring says so and the UI must not imply otherwise.").
+ * The bands are marginal per category and not combinable — the docstring
+ * says so and the UI must not imply otherwise.").
  *
  * ## Two representations of the same quantity, on purpose
  *

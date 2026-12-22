@@ -349,6 +349,18 @@ describe("intervals_present switch across every screen", () => {
           expect(whiskerCount).toBe(0);
         }
 
+        const rangeCount = page.container.querySelectorAll(
+          "[data-outcome-range]",
+        ).length;
+        if (present) {
+          expect(rangeCount).toBeGreaterThanOrEqual(1);
+        } else {
+          expect(rangeCount).toBe(0);
+        }
+        expect(
+          page.container.querySelectorAll("[data-map-outcome]").length,
+        ).toBeGreaterThanOrEqual(1);
+
         const noteCount = countOccurrences(
           page.container.textContent ?? "",
           INTERVALS_ABSENT_NOTE,

@@ -11,11 +11,12 @@
  * the map and its `n_games_backing` count, above the P10 four-way
  * `FourWayDistributionBar` fed that map's `probabilities` (and its
  * `interval_low` / `interval_high` when populated), followed by the visible
- * `MapOutcomeList` giving each outcome's percentage and range. The row renders
- * UNCONDITIONALLY — the caption and bar are always present, and only the
- * whisker layer inside the bar disappears when an interval is null. That is
- * what makes §7.2's fallback true: with `intervals_present: false` the view
- * shows backing counts alone, not an empty slot.
+ * `MapOutcomeList` giving each outcome's percentage and range (P46). The row
+ * renders UNCONDITIONALLY — the caption, bar and outcome list are always
+ * present, and only the range text/whisker layer disappears when an interval
+ * is null. The section label is the plain-language "How sure the model is,
+ * by map"; a per-map caption explains the ranges when `intervalsPresent` is
+ * true and an absence note replaces it when false.
  *
  * ## `intervalsPresent` is NOT dead: it drives an explicit absence note
  *
@@ -24,8 +25,8 @@
  * "not computed", never zero), NOT by branching on this prop, and P12
  * assumption 3 forbids re-deriving `intervalsPresent` on the frontend. The
  * prop is still consumed: when it is `false` the section renders one
- * explicit visible sentence stating that interval estimates are not
- * available for this export and that the backing counts are shown without
+ * explicit visible sentence stating that uncertainty ranges are not
+ * available for these forecasts and that the backing counts are shown without
  * them. A reader (sighted or using assistive tech) therefore learns WHY the
  * whiskers are missing instead of seeing a silently reduced chart. The
  * sentence is real DOM text, per the "visible, not tooltipped" rule this

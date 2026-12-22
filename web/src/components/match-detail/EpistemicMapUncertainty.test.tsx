@@ -9,7 +9,7 @@
 // What each case pins:
 //   (a) dev_artifact — whisker "range lo–hi%" <title>s render for the maps
 //       that have intervals, and every map's backing count is shown;
-//   (b) edge_intervals_absent — no interval <title> and no <line> (whisker)
+//   (b) edge_intervals_absent — no range <title> and no <line> (whisker)
 //       element renders, yet every backing count still renders and the
 //       explicit absence note is shown (plan item 4's decision);
 //   (c) edge_zero_backing — the count 0 is stated explicitly and the
@@ -26,6 +26,7 @@ import type { Artifact, Fixture } from "@/data/loadArtifact";
 import {
   EpistemicMapUncertainty,
   INTERVALS_ABSENT_NOTE,
+  MAP_RANGES_CAPTION,
 } from "./EpistemicMapUncertainty";
 
 /**
@@ -196,5 +197,51 @@ describe("EpistemicMapUncertainty — edge_zero_backing", () => {
     expect(
       titles(container).filter((title) => title.startsWith("range ")),
     ).toEqual([]);
+  });
+});
+
+describe("EpistemicMapUncertainty — P46 visible ranges and plain copy", () => {
+  // The new plain-language label replaces the old jargon label.
+  it("shows the new label and not the old one", () => {
+    const container = renderSection(DEV_FIXTURE, true);
+    const text = container.textContent ?? "";
+    expect(text).toContain("How sure the model is, by map");
+    expect(text).not.toContain("Epistemic uncertainty by map");
+  });
+
+  // Caption and absence note are mutually exclusive switches.
+  it("swaps the caption for the absence note with intervalsPresent", () => {
+    const present = renderSection(DEV_FIXTURE, true);
+    const presentText = present.textContent ?? "";
+    expect(presentText).toContain(MAP_RANGES_CAPTION);
+    expect(presentText).not.toContain(INTERVALS_ABSENT_NOTE);
+
+    const absent = renderSection(ABSENT.fixtures[0], false);
+    const absentText = absent.textContent ?? "";
+    expect(absentText).not.toContain(MAP_RANGES_CAPTION);
+    expect(absentText).toContain(INTERVALS_ABSENT_NOTE);
+  });
+
+  // Dev fixture: Lotus + Split carry 4 ranges each (8), 3 maps x 4 items.
+  it("renders visible ranges for the maps that have intervals", () => {
+    const container = renderSection(DEV_FIXTURE, true);
+    expect(container.querySelectorAll("[data-outcome-range]").length).toBe(8);
+    expect(container.querySelectorAll("[data-map-outcome]").length).toBe(12);
+    const text = container.textContent ?? "";
+    expect(text).toContain("50% (37–63%)");
+    expect(text).toContain("38% (25–50%)");
+  });
+
+  // Absent fixture: no ranges, but the four outcome items still render.
+  it("renders zero ranges and all outcome items when intervals are absent", () => {
+    const container = renderSection(ABSENT.fixtures[0], false);
+    expect(container.querySelectorAll("[data-outcome-range]").length).toBe(0);
+    expect(container.querySelectorAll("[data-map-outcome]").length).toBe(12);
+  });
+
+  // D5 distinctness: per-map copy never uses the veto word "spread".
+  it("contains no 'spread' anywhere in the section text", () => {
+    const container = renderSection(DEV_FIXTURE, true);
+    expect(container.textContent ?? "").not.toContain("spread");
   });
 });
