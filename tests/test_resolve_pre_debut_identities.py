@@ -1087,16 +1087,19 @@ def test_artifact_shape_counts_sorted_entries_and_names(tmp_path):
 
 
 def test_missing_or_empty_fixtures_writes_zero_entries(tmp_path):
-    # A missing or empty fixtures file writes a zero-entry artifact and
-    # exits 0.
-    for name, write in (("missing", False), ("empty", True)):
+    # A missing, empty-list or blank fixtures file writes a zero-entry
+    # artifact and exits 0.
+    cases = (
+        ("missing", None),
+        ("empty", json.dumps({"fixtures": []})),
+        ("blank", ""),
+    )
+    for name, content in cases:
         run_dir = tmp_path / name
         run_dir.mkdir()
         fixtures = run_dir / "fixtures.json"
-        if write:
-            fixtures.write_text(
-                json.dumps({"fixtures": []}), encoding="utf-8"
-            )
+        if content is not None:
+            fixtures.write_text(content, encoding="utf-8")
         rc, fetch_calls, robot_calls, _sleeps = _run_driver(
             run_dir,
             None,

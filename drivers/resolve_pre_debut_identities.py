@@ -1197,8 +1197,24 @@ def _read_fixture_teams(
         )
         return [], {}
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        logger.warning(
+            "pre-debut fixtures file %s unreadable (%s); writing zero "
+            "entries",
+            path,
+            exc,
+        )
+        return [], {}
+    if not text.strip():
+        logger.info(
+            "pre-debut fixtures file %s is empty; writing zero entries",
+            path,
+        )
+        return [], {}
+    try:
+        raw = json.loads(text)
+    except ValueError as exc:
         logger.warning(
             "pre-debut fixtures file %s unreadable (%s); writing zero "
             "entries",
