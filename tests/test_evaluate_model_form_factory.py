@@ -722,3 +722,61 @@ def test_load_model_form_replicates_statuses_and_malformed(tmp_path):
     path.write_text(json.dumps(bad_features), encoding="utf-8")
     with pytest.raises(ValueError, match="feature_names"):
         evaluate.load_model_form_replicates(tmp_path, "world")
+
+
+# M52 review finding 1: a retrain to a different model form changes
+# model_form.json, so the fingerprint mismatches first and the loader
+# must report the old replicate file stale rather than raise on its
+# stored model_form name.
+def test_load_model_form_replicates_form_change_is_stale(tmp_path):
+    _write_model(tmp_path / "world", 14)
+    version_dir = tmp_path / "world"
+    base = ordinal_logit.from_dict(
+        json.loads(
+            (version_dir / "ordinal_logit_model.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    )
+    document = {
+        "artifact": "model_form_bootstrap_replicates",
+        "schema": 1,
+        "model_form": "m48_sep_wide",
+        "config": {
+            "n_bootstrap_map": 1,
+            "bootstrap_seed": 2026,
+            "resample_unit": "match",
+            "temperature": "shared_base",
+        },
+        "base_fingerprint": evaluate.model_form_base_fingerprint(
+            version_dir
+        ),
+        "base_trained_at": None,
+        "n_train": 10,
+        "n_train_matches": 5,
+        "n_converged": 1,
+        "replicates": [
+            {
+                key: value
+                for key, value in ordinal_logit.to_dict(base).items()
+                if key != "coefficient_report"
+            }
+        ],
+    }
+    path = version_dir / evaluate.MODEL_FORM_REPLICATES_FILENAME
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert evaluate.load_model_form_replicates(
+        tmp_path, "world"
+    ).status == "ok"
+    (version_dir / "model_form.json").write_text(
+        json.dumps(
+            train_model_form.model_form_artifact("m48c_lam03"),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert evaluate.load_model_form_replicates(
+        tmp_path, "world"
+    ).status == "stale"

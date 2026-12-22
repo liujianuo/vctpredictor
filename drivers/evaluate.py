@@ -172,10 +172,14 @@ def load_model_form_replicates(
     not exist. Otherwise validates the top-level schema-1 shape; when
     the stored ``base_fingerprint`` differs from the fingerprint of the
     three base files on disk it returns ``status="stale"`` without
-    decoding the replicate models (soft suppression). When the
-    fingerprint matches, every replicate is decoded and its feature
-    names must equal the sidecar's ``feature_names``; success returns
-    ``status="ok"`` with the replicate models.
+    decoding the replicate models (soft suppression). The fingerprint
+    check runs before the sidecar ``model_form`` name check, so a
+    retrain to a different form (which changes ``model_form.json`` and
+    therefore the fingerprint) is stale rather than an error. When the
+    fingerprint matches, the stored ``model_form`` name must equal the
+    sidecar's and every replicate is decoded with feature names equal
+    to the sidecar's ``feature_names``; success returns ``status="ok"``
+    with the replicate models.
 
     Args:
         output_dir: The parent directory the version subdirectory
@@ -191,8 +195,9 @@ def load_model_form_replicates(
     Raises:
         ValueError: If the file exists but is malformed (bad JSON,
             wrong ``artifact``/``schema``, missing required keys, the
-            sidecar is absent, or a replicate's feature names differ
-            from the sidecar's).
+            sidecar is absent), or if the fingerprint matches and the
+            stored ``model_form`` name differs from the sidecar's or a
+            replicate's feature names differ from the sidecar's.
         FileNotFoundError: If the file exists with a matching
             fingerprint but a base model file or the sidecar is missing.
         OSError: On another read failure.
@@ -297,15 +302,15 @@ def load_model_form_replicates(
             f"{path}: model_form.json sidecar is missing for "
             f"{output_dir}/{version}"
         )
+    current = model_form_base_fingerprint(path.parent)
+    if current != fingerprint:
+        return ModelFormReplicatesLoad(status="stale")
     if document["model_form"] != sidecar["model_form"]["name"]:
         raise ValueError(
             f"{path}: model_form {document['model_form']!r} does not "
             f"match the sidecar's "
             f"{sidecar['model_form']['name']!r}"
         )
-    current = model_form_base_fingerprint(path.parent)
-    if current != fingerprint:
-        return ModelFormReplicatesLoad(status="stale")
     expected_features = list(sidecar["feature_names"])
     if len(document["replicates"]) == 0:
         raise ValueError(
