@@ -91,6 +91,13 @@ class ModelFormReplicatesLoad:
             ``"ok"`` (loaded and fingerprint-matching).
         replicates: The loaded replicate models, non-empty only when
             ``status == "ok"``.
+
+    Returns:
+        Nothing (a frozen dataclass instance constructed by
+        :func:`load_model_form_replicates`).
+
+    Raises:
+        Nothing (a frozen dataclass with no validation).
     """
 
     status: str
@@ -277,7 +284,7 @@ def load_model_form_replicates(
             f"{path}: base_fingerprint values must be strings"
         )
     if not isinstance(document["model_form"], str):
-        raise ValueError(
+        raise ValueError(  # noqa: TRY004 — ValueError contract
             f"{path}: 'model_form' must be a string"
         )
     if not isinstance(document["replicates"], list):

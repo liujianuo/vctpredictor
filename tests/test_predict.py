@@ -4178,6 +4178,9 @@ def test_real_v1_grand_final_advantage_actor_order():
 def _model_form_region_names():
     """Return the 14 extended region feature names.
 
+    Args:
+        Nothing.
+
     Returns:
         The ordered feature-name tuple for ``m48_sep_wide``.
 

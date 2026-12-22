@@ -76,6 +76,13 @@ class ModelFormDesign:
             form has no cross temperature.
         cross_temperature_prior_sd: The form's cross temperature prior
             SD, or ``None``.
+
+    Returns:
+        Nothing (a frozen dataclass instance constructed by
+        :func:`build_model_form_design`).
+
+    Raises:
+        Nothing (a frozen dataclass with no validation).
     """
 
     form_name: str
