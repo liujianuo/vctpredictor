@@ -405,7 +405,9 @@ def wilson_interval(
             ``[0, n]``, or ``level`` is not strictly between 0 and 1.
     """
     if isinstance(n, bool) or isinstance(successes, bool):
-        raise ValueError("n and successes must be integers, not bools")
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            "n and successes must be integers, not bools"
+        )
     n_int = int(n)
     k_int = int(successes)
     if n_int != n or k_int != successes:
