@@ -2073,11 +2073,17 @@ Every export is followed by `python -m drivers.append_forecast_log`, which
 freezes each upcoming fixture's prediction into the append-only
 `data/<version>/forecast_log.jsonl` (one JSON object per line), committed by
 the refresh bot alongside `predictions.json`. Nothing is appended for a match
-whose `scheduled_at <= generated_at`, and a fixture is appended only when its
-most recent logged entry has a different `content_hash` (a SHA-256 over the
-frozen fixture plus `model_version`/`dataset_version`, excluding
-`logged_at`) — so a later retrain can never rewrite a past forecast, and an
-unchanged rerun does not rewrite the file at all. A match's live forecast is
+whose `scheduled_at <= generated_at`, and a fixture counts as unchanged when its
+most recent logged entry has the same `content_hash` (a SHA-256 over the frozen
+fixture plus `model_version`/`dataset_version`, excluding `logged_at`) or —
+the M54 tolerant fallback — the same `model_version` and `dataset_version` with
+a fixture equal within an absolute 1e-9 per float (strings, ints, bools and
+structure must match exactly); only a change beyond that appends. So a later
+retrain can never rewrite a past forecast, and an unchanged rerun does not
+rewrite the file at all. The stored `content_hash` and fixture values are
+unchanged by M54, so the first run after it appends nothing; the 12
+`2026-12-21T23:49:49` entries are historical noise duplicates kept by the
+append-only rule. A match's live forecast is
 its latest entry logged before `scheduled_at`; P33/P34 read this log to show
 "what we predicted" next to the real result. A retrain (the `daily` chain,
 §14.7) appends new entries for any upcoming fixture whose forecast changed,
