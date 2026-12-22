@@ -11,8 +11,9 @@
 #             check (fail-open), restore the last refresh-attempt stamp
 #             from the Actions cache, and call the event-window driver
 #             (drivers/check_event_window.py, D6) with the TBD sidecar
-#             and forecast log. A bunched tick skips while another
-#             refresh run is active.
+#             and forecast log. A bunched tick skips while an earlier
+#             refresh run is active; the earliest of simultaneous ticks
+#             proceeds.
 #   refresh   the live all-region job: `scripts/pipeline.sh daily
 #             --all-region --version world --site-version v1` on the
 #             daily-retrain trigger (with --force-promote when
@@ -85,6 +86,19 @@
 # dataset_version "v1". Log entries written by world stay (append-only
 # provenance). See README 14.8b.
 name: Refresh
+# P45: run name for log clarity (dispatch and schedule source per trigger).
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+  && ((inputs.retrain || inputs.force_promote)
+  && 'Refresh: daily-retrain dispatch'
+  || inputs.cadence && 'Refresh: cadence dispatch'
+  || 'Refresh: manual dispatch')
+  || (github.event_name == 'schedule'
+  && (github.event.schedule == '13,43 * * * *'
+  && 'Refresh: cadence schedule'
+  || github.event.schedule == '41 7 * * *'
+  && 'Refresh: daily-retrain schedule'
+  || 'Refresh: weekly schedule')) }}
 
 on:
   schedule:
@@ -99,7 +113,7 @@ on:
         default: false
         required: false
       retrain:
-        description: "Run the daily retrain chain regardless of schedule"
+        description: "Run the daily chain (retrains only when new completed matches exist), as the 07:41 schedule does"
         type: boolean
         default: false
         required: false
@@ -192,13 +206,14 @@ jobs:
             exit 0
           fi
 
-          # (a) In-progress check, fail-open: a duplicate refresh is only
-          # wasted minutes (the refresh job's concurrency serialises it).
+          # (a) In-progress check, fail-open, only earlier runs block:
+          # run IDs increase over time, so the older of two simultaneous
+          # gates proceeds and the newer skips (no symmetric double skip).
           other=""
           if gh run list --workflow refresh.yml \
               --status queued,in_progress,waiting,pending,requested \
               --json databaseId --limit 100 \
-              --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID)] | length" \
+              --jq "[.[] | select(.databaseId < $GITHUB_RUN_ID)] | length" \
               > "$RUNNER_TEMP/active.txt"; then
             other="$(cat "$RUNNER_TEMP/active.txt")"
           else
@@ -211,7 +226,7 @@ jobs:
               echo "## Event-window gate"
               echo ""
               echo "- **Trigger:** event-window"
-              echo "- **Decision:** skip (another refresh run active)"
+              echo "- **Decision:** skip (an earlier refresh run is active)"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -245,11 +260,16 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v5
         with:
+          # P45 A-D3: fetch the master tip at job start, so a run that
+          # waited in the concurrency queue never rebases over bot files.
+          ref: master
           fetch-depth: 2
 
       # D12: capture the previously committed artifact BEFORE the pipeline
-      # overwrites it. `git show` failure (e.g. the very first run) is
-      # tolerated; an empty file means "no previous" to the delta driver.
+      # overwrites it; since the checkout fetches the master tip at job
+      # start, this is the deployed artifact even after a queue wait.
+      # `git show` failure (e.g. the very first run) is tolerated; an
+      # empty file means "no previous" to the delta driver.
       - name: Capture previous committed artifact
         id: previous
         run: |
