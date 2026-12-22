@@ -532,3 +532,324 @@ def test_predict_maps_page_to_identity_key(tmp_path, monkeypatch):
     )
     assert recorded
     assert all(team_a == "p1@m1" for team_a, _team_b in recorded)
+
+
+def _pre_debut_artifact(tmp_path, entries):
+    """Write a minimal pre-debut artifact JSON and return its path.
+
+    Args:
+        tmp_path: The pytest tmp dir.
+        entries: The artifact entries list to write.
+
+    Returns:
+        The written file path.
+
+    Raises:
+        OSError: If the file cannot be written.
+    """
+    import json
+
+    path = tmp_path / "pre_debut_identities.json"
+    path.write_text(
+        json.dumps({"schema_version": 1, "entries": entries}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _lookup_fixture():
+    """Build a tiny page-key lookup for pre-debut feature tests.
+
+    Returns:
+        A lookup dict with p1 on 2026-01-01 -> p1 and p2 on
+        2026-02-01 -> p2 (1:1 identities collapse to page ids).
+
+    Raises:
+        Nothing.
+    """
+    matches = _matches(
+        [
+            {"match_id": "m1", "date": "2026-01-01", "team1_id": "p1",
+             "team1_name": "Alpha", "team2_id": "q", "team2_name": "B"},
+            {"match_id": "m2", "date": "2026-02-01", "team1_id": "p2",
+             "team1_name": "Beta", "team2_id": "q", "team2_name": "B"},
+        ]
+    )
+    identities = _identities(
+        [
+            {"match_id": "m1", "side": 1, "team_id": "p1",
+             "team_name": "Alpha", "team_identity_id": "i1"},
+            {"match_id": "m1", "side": 2, "team_id": "q",
+             "team_name": "B", "team_identity_id": "q@m1"},
+            {"match_id": "m2", "side": 1, "team_id": "p2",
+             "team_name": "Beta", "team_identity_id": "i2"},
+            {"match_id": "m2", "side": 2, "team_id": "q",
+             "team_name": "B", "team_identity_id": "q@m1"},
+        ]
+    )
+    return identity_keys.build_page_key_lookup(matches, identities)
+
+
+def test_feature_key_for_page_pre_debut_none_is_unchanged():
+    # pre_debut=None reproduces the pre-M55a mapping on every case.
+    lookup = _lookup_fixture()
+    assert identity_keys.feature_key_for_page(
+        "p1", "2026-01-01", lookup, pre_debut=None
+    ) == "p1"
+    assert identity_keys.feature_key_for_page(
+        "p1", "2026-01-15", lookup, pre_debut=None
+    ) == "p1"
+    assert identity_keys.feature_key_for_page(
+        "new", "2026-01-15", lookup, pre_debut=None
+    ) == "new"
+
+
+def test_feature_key_for_page_rule_1_beats_rule_1b():
+    # A same-date side still wins even when an override is present.
+    lookup = _lookup_fixture()
+    result = identity_keys.feature_key_for_page(
+        "p1", "2026-01-01", lookup,
+        pre_debut={"p1": "override-key"},
+    )
+    assert result == "p1"
+
+
+def test_feature_key_for_page_rule_1b_requires_all_sides_before_as_of():
+    # All page sides strictly before as_of -> override; a future side
+    # blocks the override and falls through to rule 2.
+    lookup = _lookup_fixture()
+    assert identity_keys.feature_key_for_page(
+        "p1", "2026-03-01", lookup,
+        pre_debut={"p1": "override-key"},
+    ) == "override-key"
+    assert identity_keys.feature_key_for_page(
+        "p1", "2026-01-15", lookup,
+        pre_debut={"p1": "override-key"},
+    ) == "override-key"
+    # p2's side is 2026-02-01 (> 2026-01-15), so no override.
+    assert identity_keys.feature_key_for_page(
+        "p2", "2026-01-15", lookup,
+        pre_debut={"p2": "override-key"},
+    ) == "p2"
+    # A no-history page applies the override (vacuously all before).
+    assert identity_keys.feature_key_for_page(
+        "pnew", "2026-01-15", lookup,
+        pre_debut={"pnew": "override-key"},
+    ) == "override-key"
+
+
+def test_applicable_pre_debut_keys_filters_stale_and_dangling(caplog):
+    # A stale page_last_side and a dangling continue key are dropped
+    # with WARNING; a new entry with matching page_last_side applies.
+    import logging
+
+    import pandas as pd
+
+    lookup = _lookup_fixture()
+    entries = {
+        "pnew": identity_keys.PreDebutEntry(
+            page_id="pnew", decision="new", key="pnew@predebut",
+            page_last_side=None,
+        ),
+        "pstale": identity_keys.PreDebutEntry(
+            page_id="pstale", decision="continue", key="i1",
+            page_last_side=pd.Timestamp("2020-01-01"),
+        ),
+        "pdangling": identity_keys.PreDebutEntry(
+            page_id="pdangling", decision="continue", key="missing",
+            page_last_side=None,
+        ),
+        "p1": identity_keys.PreDebutEntry(
+            page_id="p1", decision="continue", key="p2",
+            page_last_side=pd.Timestamp("2026-01-01"),
+        ),
+    }
+    caplog.set_level(logging.WARNING)
+    result = identity_keys.applicable_pre_debut_keys(
+        entries, lookup, {"p1", "p2"}
+    )
+    assert result == {
+        "pnew": "pnew@predebut",
+        "p1": "p2",
+    }
+    assert "pstale" in caplog.text
+    assert "pdangling" in caplog.text
+    assert (
+        identity_keys.applicable_pre_debut_keys(entries, lookup, {"p1"})
+        .get("p1")
+        is None
+    )
+
+
+def test_applicable_pre_debut_keys_none_and_non_override_entries():
+    # None and keep/debut entries yield an empty mapping with no log.
+    assert identity_keys.applicable_pre_debut_keys(
+        None, _lookup_fixture(), {"i1"}
+    ) == {}
+    entries = {
+        "p1": identity_keys.PreDebutEntry(
+            page_id="p1", decision="keep", key=None, page_last_side=None
+        )
+    }
+    assert identity_keys.applicable_pre_debut_keys(
+        entries, _lookup_fixture(), {"i1"}
+    ) == {}
+
+
+def test_load_pre_debut_entries_valid(tmp_path):
+    # A valid artifact loads the four PreDebutEntry fields.
+    path = _pre_debut_artifact(
+        tmp_path,
+        [
+            {"page_id": "9353", "decision": "continue", "key": "11001",
+             "page_last_side": None},
+            {"page_id": "1001", "decision": "new",
+             "key": "1001@predebut",
+             "page_last_side": "2026-06-01T12:00:00"},
+            {"page_id": "17", "decision": "keep", "key": None,
+             "page_last_side": "2026-05-01"},
+        ],
+    )
+    loaded = identity_keys.load_pre_debut_entries(path)
+    assert set(loaded) == {"9353", "1001", "17"}
+    assert loaded["9353"] == identity_keys.PreDebutEntry(
+        page_id="9353", decision="continue", key="11001",
+        page_last_side=None,
+    )
+    assert loaded["1001"].key == "1001@predebut"
+    assert str(loaded["1001"].page_last_side) == "2026-06-01 12:00:00"
+
+
+def test_load_pre_debut_entries_missing_file_raises(tmp_path):
+    # A missing file propagates FileNotFoundError.
+    with pytest.raises(FileNotFoundError):
+        identity_keys.load_pre_debut_entries(tmp_path / "nope.json")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"schema_version": 2, "entries": []},
+        {"schema_version": 1, "entries": {}},
+        {"schema_version": 1, "entries": [
+            {"page_id": "abc", "decision": "keep", "key": None}
+        ]},
+        {"schema_version": 1, "entries": [
+            {"page_id": "1", "decision": "keep", "key": None},
+            {"page_id": "1", "decision": "keep", "key": None},
+        ]},
+        {"schema_version": 1, "entries": [
+            {"page_id": "1", "decision": "continue", "key": None}
+        ]},
+        {"schema_version": 1, "entries": [
+            {"page_id": "1", "decision": "keep", "key": "i"}
+        ]},
+        {"schema_version": 1, "entries": [
+            {"page_id": "1", "decision": "keep", "key": None,
+             "page_last_side": "not-a-date"}
+        ]},
+    ],
+)
+def test_load_pre_debut_entries_rejections(tmp_path, payload):
+    # Every structural violation raises ValueError.
+    import json
+
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError):
+        identity_keys.load_pre_debut_entries(path)
+
+
+def test_predictor_and_top_vetos_apply_continue_entry(
+    tmp_path, monkeypatch
+):
+    # With a synthetic continue entry, predict(new_page, B) maps and
+    # scores identically to predict(source_page, B); top_vetos agrees.
+    _matches, _identities, pool = _write_rebrand_dataset(tmp_path)
+    recorded = []
+    _stub_predict_models(monkeypatch, recorded)
+    entry = identity_keys.PreDebutEntry(
+        page_id="pnew", decision="continue", key="p1@m1",
+        page_last_side=None,
+    )
+    entries = {"pnew": entry}
+    predictor = predict.make_predictor(
+        tmp_path, "v1", n_samples=2, bootstrap_models=(),
+        pre_debut_entries=entries,
+    )
+    result_new = predictor(
+        "pnew", "q", "Bo3", pool, "2026-01-08T00:00:00", top_n=2,
+        event_name="VCT 2026 EMEA Stage 3",
+    )
+    recorded_new = list(recorded)
+    recorded.clear()
+    result_src = predictor(
+        "p1", "q", "Bo3", pool, "2026-01-08T00:00:00", top_n=2,
+        event_name="VCT 2026 EMEA Stage 3",
+    )
+    recorded_src = list(recorded)
+    assert recorded_new == recorded_src
+    assert recorded_new
+    assert all(pair == ("p1@m1", "q") for pair in recorded_new)
+    assert result_new == result_src
+
+    recorded.clear()
+    top_vetos = predict.make_top_vetos_fn(
+        tmp_path, "v1", ci_level=0.9, bootstrap_models=(),
+        pre_debut_entries=entries,
+    )
+    top_vetos(
+        "pnew", "q", "Bo3", pool, "2026-01-08T00:00:00", n=2
+    )
+    recorded_tv_new = list(recorded)
+    recorded.clear()
+    top_vetos(
+        "p1", "q", "Bo3", pool, "2026-01-08T00:00:00", n=2
+    )
+    recorded_tv_src = list(recorded)
+    assert recorded_tv_new == recorded_tv_src
+    assert all(
+        pair == ("p1@m1", "q") for pair in recorded_tv_new
+    )
+
+
+def test_predictor_new_entry_equals_unknown_page(
+    tmp_path, monkeypatch
+):
+    # A new decision maps to the fresh <page>@predebut key and produces
+    # the same result as an unknown page (both cold start).
+    _matches, _identities, pool = _write_rebrand_dataset(tmp_path)
+    recorded = []
+    _stub_predict_models(monkeypatch, recorded)
+    entry = identity_keys.PreDebutEntry(
+        page_id="pnew", decision="new", key="pnew@predebut",
+        page_last_side=None,
+    )
+    predictor = predict.make_predictor(
+        tmp_path, "v1", n_samples=2, bootstrap_models=(),
+        pre_debut_entries={"pnew": entry},
+    )
+    result_new = predictor(
+        "pnew", "q", "Bo3", pool, "2026-01-08T00:00:00", top_n=2,
+        event_name="VCT 2026 EMEA Stage 3",
+    )
+    recorded.clear()
+    result_unknown = predictor(
+        "punknown", "q", "Bo3", pool, "2026-01-08T00:00:00",
+        top_n=2, event_name="VCT 2026 EMEA Stage 3",
+    )
+    assert result_new.per_map == result_unknown.per_map
+    assert result_new.series == result_unknown.series
+    assert recorded
+    assert all(
+        pair[0] == "punknown" for pair in recorded
+    )
+    # The overridden page reached the stage callables as its new key.
+    recorded.clear()
+    predictor(
+        "pnew", "q", "Bo3", pool, "2026-01-08T00:00:00", top_n=2,
+        event_name="VCT 2026 EMEA Stage 3",
+    )
+    assert all(
+        pair[0] == "pnew@predebut" for pair in recorded
+    )
