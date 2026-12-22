@@ -4287,8 +4287,12 @@ def _write_pre_debut_export_tables(version_dir):
     ).to_parquet(version_dir / "team_identities.parquet", index=False)
 
 
-def _pre_debut_result():
-    """Build a stub result whose veto actions name pages 200 and 999.
+def _pre_debut_result(team_a="200", team_b="999"):
+    """Build a stub result whose veto actions name the given teams.
+
+    Args:
+        team_a: The team id substituted for action team ``A``.
+        team_b: The team id substituted for action team ``B``.
 
     Returns:
         A synthetic :class:`drivers.predict.PredictionResult`.
@@ -4296,7 +4300,7 @@ def _pre_debut_result():
     Raises:
         Nothing.
     """
-    mapping = {"A": "200", "B": "999"}
+    mapping = {"A": team_a, "B": team_b}
     actions = tuple(
         SimulatedVetoAction(
             action.step_index,
@@ -4386,7 +4390,7 @@ def test_main_pre_debut_override_summary_and_backing(
         ),
         encoding="utf-8",
     )
-    stub = _StubPredictor(results=[_pre_debut_result()])
+    stub = _StubPredictor(results=[_pre_debut_result("100", "999")])
     monkeypatch.setattr(ep.predict, "Predictor", stub)
     caplog.set_level(logging.INFO)
     ep.main(
@@ -4410,6 +4414,9 @@ def test_main_pre_debut_override_summary_and_backing(
     assert backing["team_a"] == {
         "matches": 1, "maps": 1, "cold_start": False,
     }
+    action = artifact["fixtures"][0]["overall"]["greedy_veto"][0]
+    assert action["team"] == "100"
+    assert action["team_name"] == "New 200"
 
 
 def test_main_missing_or_malformed_pre_debut_artifact_is_nonfatal(

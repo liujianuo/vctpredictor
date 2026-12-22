@@ -2591,6 +2591,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     pre_debut_applicable = _applicable_pre_debut_entries(
         pre_debut_entries, matches_df, output_dir, args.version
     )
+    export_team_names: Mapping[str, str] = team_names
+    if pre_debut_applicable:
+        scraped_names: dict[str, str] = {}
+        for spec in specs:
+            if spec.team_a_name:
+                scraped_names.setdefault(
+                    spec.team_a_id, spec.team_a_name
+                )
+            if spec.team_b_name:
+                scraped_names.setdefault(
+                    spec.team_b_id, spec.team_b_name
+                )
+        override_names: dict[str, str] = {}
+        for page, entry in pre_debut_applicable.items():
+            if entry.decision not in ("continue", "new"):
+                continue
+            if not entry.key:
+                continue
+            display = team_names.get(page) or scraped_names.get(page)
+            if display is not None:
+                override_names[entry.key] = display
+        if override_names:
+            export_team_names = {**team_names, **override_names}
 
     result_records, result_counts = export_results(
         matches_df,
@@ -2707,7 +2730,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     fixtures, failures, intervals_present = export_fixtures(
         predictor,
         specs,
-        team_names,
+        export_team_names,
         as_of_iso=as_of_iso,
         top_n=args.top_n,
         timings=timings,
