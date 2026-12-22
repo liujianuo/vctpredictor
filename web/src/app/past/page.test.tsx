@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-// page.test.tsx — P41b Past events index tests.
+// page.test.tsx — P41b/P45 Past events index tests.
 
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { eventHref, matchHref } from "@/routes";
+import { eventHref } from "@/routes";
 
 import PastPage from "./page";
 
@@ -36,7 +36,7 @@ afterEach(() => {
 });
 
 describe("Past events page — dev artifact", () => {
-  it("lists only the completed event with its result and event link", async () => {
+  it("lists only the completed event as a row with its result", async () => {
     process.env.PRESENTATION_ARTIFACT_PATH =
       "../tests/fixtures/presentation/dev_artifact.json";
     const { container } = render(await PastPage());
@@ -48,12 +48,13 @@ describe("Past events page — dev artifact", () => {
     expect(normalizeHref(h2Links[0].getAttribute("href"))).toBe(
       normalizeHref(eventHref("9300")),
     );
+    const rows = Array.from(container.querySelectorAll("main li"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent ?? "").toContain("1 result");
     const matchLinks = Array.from(container.querySelectorAll("a"))
       .map((a) => normalizeHref(a.getAttribute("href")))
       .filter((href) => (href ?? "").startsWith("/match/"));
-    expect(matchLinks).toEqual([normalizeHref(matchHref("9202"))]);
-    const section = container.querySelector("h2")?.closest("section");
-    expect(section?.querySelectorAll("ul li")).toHaveLength(1);
+    expect(matchLinks).toEqual([]);
   });
 
   it("shows the intro copy and the past-forecasts link", async () => {
@@ -62,8 +63,8 @@ describe("Past events page — dev artifact", () => {
     const { container } = render(await PastPage());
     const text = container.textContent ?? "";
     expect(text).toContain(
-      "Finished matches, each shown with the forecast the model made " +
-        "before it was played.",
+      "Finished events. Open one to see each match with the forecast the " +
+        "model made before it was played.",
     );
     const links = Array.from(container.querySelectorAll("a"));
     const pastForecasts = links.find(

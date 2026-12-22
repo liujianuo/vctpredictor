@@ -1,10 +1,9 @@
 /*
- * app/past/page.tsx — the Past events index route (P41b, decision D6).
+ * app/past/page.tsx — the Past events index route (P41b/P45, D6/B-D3).
  *
- * Lists completed events in artifact order (newest first), each previewing
- * its newest five results and linking to its event page. Current-event
- * results are excluded here: they live on their event page and are counted
- * on the Events tab.
+ * Lists completed events in artifact order (newest first) as compact event
+ * rows linking to their event pages. Current-event results are excluded
+ * here: they live on their event page and are counted on the Events tab.
  *
  * `getArtifact()` is called uncaught (Q3) and `assertEventIndex` verifies
  * every fixture/result event key resolves.
@@ -14,7 +13,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { JSX } from "react";
 
-import { PastEventSection } from "@/components/events";
+import { EventList } from "@/components/events";
 import { PageShell } from "@/components/site";
 import { getArtifact } from "@/data/loadArtifact";
 import type { Artifact } from "@/data/loadArtifact";
@@ -37,9 +36,9 @@ export interface PastPageBodyProps {
  *
  * @param props.artifact - The validated artifact.
  * @returns A `PageShell` with the Past events tab current, the `<h1>`, the
- *   P34 intro copy and past-forecasts link, one `PastEventSection` per
- *   completed event in artifact order, or "No past events yet." when there
- *   are none.
+ *   P34 intro copy and past-forecasts link, a compact `EventList` at `h2`
+ *   for the completed events in artifact order, or "No past events yet."
+ *   when there are none.
  * @throws Error — propagated from `assertEventIndex` when the artifact's
  *   event index is inconsistent (duplicate/dangling keys).
  */
@@ -50,8 +49,8 @@ export function PastPageBody({ artifact }: PastPageBodyProps): JSX.Element {
     <PageShell active="past" generatedAt={artifact.generated_at}>
       <h1 className="text-2xl font-semibold">Past events</h1>
       <p className="text-sm text-muted">
-        Finished matches, each shown with the forecast the model made before
-        it was played.
+        Finished events. Open one to see each match with the forecast the
+        model made before it was played.
       </p>
       <p className="text-sm text-muted">
         <Link href={PAST_FORECASTS_HREF} className="hover:underline">
@@ -61,9 +60,7 @@ export function PastPageBody({ artifact }: PastPageBodyProps): JSX.Element {
       {completed.length === 0 ? (
         <p className="text-sm text-muted">No past events yet.</p>
       ) : (
-        completed.map((event) => (
-          <PastEventSection key={event.key} artifact={artifact} event={event} />
-        ))
+        <EventList events={completed} headingLevel="h2" />
       )}
     </PageShell>
   );
