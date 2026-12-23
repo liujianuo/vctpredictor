@@ -2104,15 +2104,22 @@ and materialised artifacts stay byte-identical.
 #### Multi-year world dataset (`world_multi`, M47a)
 
 `world_multi` is the local multi-year all-region dataset scope that
-feeds M43.5/M45/M46 (season boundaries): **45 verified events** from
-2024, 2025 and 2026 (four league regions x Kickoff/Stage 1/Stage 2 plus
-the year's Masters and Champions, and the 11 rolling `world` events),
-with **Kickoffs included** and **showmatches excluded** (the scope sets
-`exclude_showmatches: true`, so materialising drops completed matches
-whose `series_stage` starts with `showmatch` and counts them under
-`matches_skipped_showmatch` in `report.json`). Each match carries its
-event's region and the M44 `season` column. In total 1,554 matches and
-3,964 maps were materialised (8 showmatches dropped, 0 failed pages).
+feeds M43.5/M45/M46 (season boundaries): **55 verified events** from
+2023, 2024, 2025 and 2026 (the 10 events on vlr's VCT 2023 overview
+page, the four league regions x Kickoff/Stage 1/Stage 2 of 2024-2026
+plus each year's Masters and Champions, and the 11 rolling `world`
+events), with **Kickoffs included** and **showmatches excluded** (the
+scope sets `exclude_showmatches: true`, so materialising drops completed
+matches whose `series_stage` starts with `showmatch` and counts them
+under `matches_skipped_showmatch` in `report.json`). Each match carries
+its event's region and the M44 `season` column. The 2023 list includes
+the China Champions Qualifier (id 1664, region `china`): China was not
+partnered in 2023 and that event was its only path to Champions 2023,
+so M47c included it for 2023 warm-up symmetry across all four regions.
+In total 1,885 matches and 4,794 maps were materialised (10 showmatches
+dropped, 0 failed pages). The pre-M47c state is preserved in
+`data/world_multi_pre148/` and
+`cache/vlr_cache_world_multi.pre148.sqlite3` (both local/gitignored).
 
 It is **local and offline only**: its cache
 (`cache/vlr_cache_world_multi.sqlite3`) and output
@@ -2140,10 +2147,15 @@ python -m drivers.scrape_tier2 --scope world_multi \
 python -m drivers.scrape_tier2 --scope world_multi \
     --max-fetches 1370 --delay 1.5
 python -m drivers.materialize --version world_multi --output-dir data
+# M47c 2023 extension: first a listings-only pass (--max-fetches 40;
+# 10 new listing fetches, the 45 old listings cached), then the match
+# pass (--max-fetches 590; 333 match fetches, 0 failed, 0 disallowed)
+# against the existing world_multi cache.
 ```
 
-**M47b: eras, identities and audits.** `config.json` now holds the 15
-evidence-backed eras (see the era table near the M43c2 outcome above:
+**M47b: eras, identities and audits.** `config.json` held the 15
+evidence-backed eras (M47c added two 2023 eras; see the era table
+near the M43c2 outcome above:
 `2024-s1` starts 2024-02-16 and the new `2025-kickoff`, `2025-toronto`,
 `2025-champions` and `2025-offseason` eras plus the earlier
 `2026-s1-pre` start are derived from the `world_multi` + `tier2` veto
@@ -2152,7 +2164,9 @@ pools); `features.h2h_context.event_stage` accepts the 2024
 `1.5`. The scope's identity overrides live in
 `team_identity_overrides.world_multi.json` (the shared 712804 Liquid
 override plus a `continue` override for FURIA's 427994 stand-in match),
-and resolve into 109 identities. Rebuild and audit locally with:
+and resolved into 109 identities before M47c (138 on the extended
+2023-2026 corpus, with no new overrides needed). Rebuild and audit
+locally with:
 
 ```bash
 python -m drivers.resolve_identities --version world_multi --output-dir data \
@@ -2163,9 +2177,30 @@ python -m drivers.diagnose_rating_graph --version world_multi --output-dir data
 ```
 
 Known Bo5 actor-order exceptions (recorded for M45 to report or exclude;
-`utils/veto_format.py` is unchanged): the 2024 Kickoff Grand Finals
-297258, 298835, 303086, 303095 and the 2025 China Stage 1 Grand Final
-473244.
+`utils/veto_format.py` is unchanged): the 2023 LOCK//IN Grand Final
+167393, the 2023 China Qualifier Grand Final 235559, the 2024 Kickoff
+Grand Finals 297258, 298835, 303086, 303095 and the 2025 China Stage 1
+Grand Final 473244.
+
+**M47c: 2023 season extension.** The 10 VCT 2023 events added in
+`config.json` `event_scopes.world_multi` were crawled with the same
+polite, resumable driver (343 new HTTP fetches total: 10 listings + 333
+match pages; 0 failed, 0 disallowed), materialised, and audited. Two
+2023 map-pool eras were derived from the veto evidence and prepended to
+`config.json` `eras` (`2023-lockin` 2023-02-13..2023-04-29 with the
+Icebox pool, and `2023-league-bind` 2023-04-29..2024-02-16 with Bind
+instead of Icebox; the 15 existing eras are byte-identical).
+`features.h2h_context.event_stage` maps the 2023 names: LOCK//IN and
+the two international events to `1.5`, the three regional Leagues to
+`1`, and the three Last Chance Qualifiers plus the China qualifier to
+`2`. The extended corpus resolves into 138 identities with the same two
+`team_identity_overrides.world_multi.json` overrides; the 2026 side
+partition equals `data/world`'s and the 2024-2026 partition equals the
+pre-M47c snapshot's. Labels/splits were regenerated (1,602 train / 283
+test; the trailing-15% test now starts 2026-06-19, while M45 uses the
+whole 2026 season). `world_multi` remains local and offline: its cache
+and output are gitignored, it is not in CI, and the live `world` dataset,
+live model artifacts, export, site and caches are byte-identical.
 
 ### 14.2 Training
 
