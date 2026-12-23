@@ -74,7 +74,11 @@ def _run(args, tmp_path, **env):
         tmp_path: The pytest temporary directory used as the working
             directory (proving the script still finds ``drivers``).
         **env: Extra environment variables for the script process, e.g.
-            ``FAKE_FAIL_MODULE`` and ``FAKE_FAIL_CODE``.
+            ``FAKE_FAIL_MODULE`` and ``FAKE_FAIL_CODE``. An inherited
+            ``PRE_DEBUT_SPLIT`` is dropped from the parent environment
+            first so a developer's shell cannot flip the pinned
+            carry-over default; an explicit ``PRE_DEBUT_SPLIT`` passed
+            here still wins.
 
     Returns:
         A ``(CompletedProcess, list_of_logged_argv)`` tuple where the
@@ -86,6 +90,7 @@ def _run(args, tmp_path, **env):
     shim = _write_shim(tmp_path)
     log_path = tmp_path / "calls.log"
     full_env = dict(os.environ)
+    full_env.pop("PRE_DEBUT_SPLIT", None)
     full_env.update(
         {
             "PYTHON": str(shim),
@@ -781,6 +786,7 @@ def test_daily_promotion_reject_records_and_runs_tail(tmp_path):
     shim.chmod(0o755)
     log_path = tmp_path / "calls.log"
     full_env = dict(os.environ)
+    full_env.pop("PRE_DEBUT_SPLIT", None)
     full_env.update(
         {
             "PYTHON": str(shim),
@@ -877,6 +883,7 @@ def test_daily_trainer_failure_restores_snapshot(tmp_path):
     shim.chmod(0o755)
     log_path = tmp_path / "calls.log"
     full_env = dict(os.environ)
+    full_env.pop("PRE_DEBUT_SPLIT", None)
     full_env.update(
         {
             "PYTHON": str(shim),
@@ -1225,6 +1232,7 @@ def test_all_region_promotion_reject_restores_model_form(tmp_path):
     shim.chmod(0o755)
     log_path = tmp_path / "calls.log"
     full_env = dict(os.environ)
+    full_env.pop("PRE_DEBUT_SPLIT", None)
     full_env.update(
         {
             "PYTHON": str(shim),
@@ -1318,7 +1326,10 @@ def test_all_region_scrape_exit_5_stops_with_5(tmp_path):
 # --------------------------------------------------------------------------
 
 
-def _live_tail_expected(version, site_version, out, *, incremental=False):
+def _live_tail_expected(
+    version, site_version, out, *, incremental=False,
+    pre_debut_split=False,
+):
     """Build the expected live-tail argv rows.
 
     Args:
@@ -1327,6 +1338,10 @@ def _live_tail_expected(version, site_version, out, *, incremental=False):
         out: The output directory path.
         incremental: Whether the expected scrape_fixtures call carries
             ``--incremental``.
+        pre_debut_split: Whether the expected
+            ``resolve_pre_debut_identities`` call omits ``--no-split``
+            (i.e. ``PRE_DEBUT_SPLIT=1``); by default it appends
+            ``--no-split`` because the live default is carry-over-only.
 
     Returns:
         A list of five ``[module, ...args]`` lists in tail order.
@@ -1345,6 +1360,14 @@ def _live_tail_expected(version, site_version, out, *, incremental=False):
     ]
     if incremental:
         fixture_args.append("--incremental")
+    pre_debut_args = [
+        "drivers.resolve_pre_debut_identities",
+        "--version", version,
+        "--output-dir", str(out),
+        "--scope", version,
+    ]
+    if not pre_debut_split:
+        pre_debut_args.append("--no-split")
     return [
         fixture_args,
         [
@@ -1353,12 +1376,7 @@ def _live_tail_expected(version, site_version, out, *, incremental=False):
             "--site-version", site_version,
             "--output-dir", str(out),
         ],
-        [
-            "drivers.resolve_pre_debut_identities",
-            "--version", version,
-            "--output-dir", str(out),
-            "--scope", version,
-        ],
+        pre_debut_args,
         [
             "drivers.export_predictions",
             "--version", version,
@@ -1775,3 +1793,144 @@ def test_v1_chains_invoke_replicates_without_only_if_present(tmp_path):
             "--version", "v1",
             "--output-dir", str(out),
         ]]
+
+
+# --------------------------------------------------------------------------
+# M55 / task 141: PRE_DEBUT_SPLIT toggle (carry-over-only default)
+# --------------------------------------------------------------------------
+
+
+def _pre_debut_argv(log):
+    """Return the resolve_pre_debut_identities argv from a shim log.
+
+    Args:
+        log: The list of raw shim log lines from one pipeline run.
+
+    Returns:
+        The ``[module, ...args]`` list of the single
+        ``resolve_pre_debut_identities`` call.
+
+    Raises:
+        StopIteration: If the log holds no such call.
+    """
+    return next(
+        _driver_argv(line) for line in log
+        if _driver_argv(line)[0]
+        == "drivers.resolve_pre_debut_identities"
+    )
+
+
+def test_pre_debut_split_unset_defaults_to_carry_over(tmp_path):
+    # With PRE_DEBUT_SPLIT absent the live tail runs 12 steps and the
+    # pre-debut step receives --no-split, shown in the progress line.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert len(argvs) == 12
+    assert _pre_debut_argv(log)[-1] == "--no-split"
+    assert argvs[7:] == _live_tail_expected("world", "v1", out)
+    assert (
+        "resolve_pre_debut_identities" in proc.stderr
+        and "--no-split" in proc.stderr
+    )
+    assert "refresh ok (12 steps)" in proc.stderr
+
+
+@pytest.mark.parametrize("value", ["0", ""])
+def test_pre_debut_split_zero_or_empty_is_carry_over(tmp_path, value):
+    # PRE_DEBUT_SPLIT=0 and an empty value both give the same carry-over
+    # argv as an unset variable.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+        PRE_DEBUT_SPLIT=value,
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert len(argvs) == 12
+    assert argvs[7:] == _live_tail_expected("world", "v1", out)
+    assert _pre_debut_argv(log)[-1] == "--no-split"
+
+
+def test_pre_debut_split_one_enables_new_splits(tmp_path):
+    # PRE_DEBUT_SPLIT=1 omits --no-split anywhere in the log and keeps
+    # the 12-step count.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+        PRE_DEBUT_SPLIT="1",
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert len(argvs) == 12
+    assert argvs[7:] == _live_tail_expected(
+        "world", "v1", out, pre_debut_split=True
+    )
+    assert "--no-split" not in proc.stderr
+    assert all("--no-split" not in argv for argv in argvs)
+    assert "refresh ok (12 steps)" in proc.stderr
+
+
+def test_pre_debut_split_one_daily_up_to_date_no_no_split(tmp_path):
+    # PRE_DEBUT_SPLIT=1 on the daily up-to-date path (exit 10) keeps 13
+    # steps and omits --no-split from the live tail.
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "daily", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+        FAKE_FAIL_MODULE="check_training_set",
+        FAKE_FAIL_CODE="10",
+        PRE_DEBUT_SPLIT="1",
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert len(argvs) == 13
+    assert argvs[8:] == _live_tail_expected(
+        "world", "v1", out, pre_debut_split=True
+    )
+    assert "--no-split" not in proc.stderr
+    assert all("--no-split" not in argv for argv in argvs)
+    assert "daily ok (13 steps, retrained=no)" in proc.stderr
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "2", "01"])
+def test_pre_debut_split_invalid_value_exits_64(tmp_path, value):
+    # Any value other than 0 or 1 is a loud global usage error that runs
+    # no driver.
+    proc, log = _run(
+        [
+            "refresh", "--all-region", "--version", "world",
+            "--site-version", "v1",
+        ],
+        tmp_path,
+        PRE_DEBUT_SPLIT=value,
+    )
+    assert proc.returncode == 64
+    assert log == []
+    assert "PRE_DEBUT_SPLIT must be 0 or 1" in proc.stderr
+
+
+def test_help_documents_pre_debut_split(tmp_path):
+    # --help stdout documents the PRE_DEBUT_SPLIT environment variable.
+    proc, log = _run(["--help"], tmp_path)
+    assert proc.returncode == 0
+    assert log == []
+    assert "PRE_DEBUT_SPLIT" in proc.stdout

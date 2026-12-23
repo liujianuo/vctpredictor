@@ -752,12 +752,15 @@ def _job_block(text, job_name):
 
 
 def test_refresh_job_is_world_live_job():
-    # The refresh job's env names world as dataset and v1 as site; the
-    # gate checks the site artifact; world_force_promote and the
-    # world-retrain job are gone.
+    # The refresh job's env names world as dataset and v1 as site and
+    # pins PRE_DEBUT_SPLIT at 0 (carry-over only); the gate checks the
+    # site artifact; world_force_promote and the world-retrain job are
+    # gone.
     text = _load()
     assert "DATASET_VERSION: world" in text
     assert "SITE_VERSION: v1" in text
+    assert 'PRE_DEBUT_SPLIT: "0"' in text
+    assert 'PRE_DEBUT_SPLIT: "1"' not in text
     decide = _step_block_by_id(text, "decide")
     assert (
         '--artifact "data/${SITE_VERSION}/predictions.json"' in decide
