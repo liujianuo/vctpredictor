@@ -2085,6 +2085,47 @@ what CI builds), and `data/world2026/` is not committed. `v1` and `v2`
 are unaffected: their default cache, scrape URLs, identity overrides,
 and materialised artifacts stay byte-identical.
 
+#### Multi-year world dataset (`world_multi`, M47a)
+
+`world_multi` is the local multi-year all-region dataset scope that
+feeds M43.5/M45/M46 (season boundaries): **45 verified events** from
+2024, 2025 and 2026 (four league regions x Kickoff/Stage 1/Stage 2 plus
+the year's Masters and Champions, and the 11 rolling `world` events),
+with **Kickoffs included** and **showmatches excluded** (the scope sets
+`exclude_showmatches: true`, so materialising drops completed matches
+whose `series_stage` starts with `showmatch` and counts them under
+`matches_skipped_showmatch` in `report.json`). Each match carries its
+event's region and the M44 `season` column. In total 1,554 matches and
+3,964 maps were materialised (8 showmatches dropped, 0 failed pages).
+
+It is **local and offline only**: its cache
+(`cache/vlr_cache_world_multi.sqlite3`) and output
+(`data/world_multi/`) are gitignored, it is not in CI, and the live
+`world` model and site do not use it. Seed the cache read-only from the
+world cache, crawl with the polite, resumable `drivers.scrape_tier2`
+(see §3.7 for its flags and exit codes: `0` complete, `1` failed
+matches, `2` robots.txt failed, `3` disallowed URLs, `4` configuration
+error, `5` blocked by vlr.gg — stop, never retry, `6` fetch cap — re-run
+to resume), and materialise:
+
+```bash
+# seed from the world cache (read-only source; 673 pages / 658 matches)
+python - <<'EOF'
+import sqlite3
+src = sqlite3.connect(
+    "file:cache/vlr_cache_world.sqlite3?mode=ro", uri=True)
+dst = sqlite3.connect("cache/vlr_cache_world_multi.sqlite3")
+src.backup(dst)
+dst.close()
+src.close()
+EOF
+python -m drivers.scrape_tier2 --scope world_multi \
+    --listings-only --max-fetches 60 --delay 1.5
+python -m drivers.scrape_tier2 --scope world_multi \
+    --max-fetches 1370 --delay 1.5
+python -m drivers.materialize --version world_multi --output-dir data
+```
+
 ### 14.2 Training
 
 ```bash
