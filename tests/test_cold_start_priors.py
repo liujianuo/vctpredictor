@@ -468,3 +468,234 @@ def test_compute_priors_exploratory_switch_runs():
     assert set(with_strength) == set(anchor_only)
     for prior in with_strength.values():
         assert prior.anchor - 200.0 <= prior.prior <= prior.anchor + 200.0
+
+
+# --------------------------------------------------------------------------
+# M55c2 D5: shared in-corpus helpers, live region helpers, artifact I/O
+# --------------------------------------------------------------------------
+
+import json
+import logging
+
+
+def test_in_corpus_initial_ratings_returns_empty_without_loading():
+    # No D2 keys -> {} without calling the compact loader at all.
+    matches = pd.DataFrame(
+        [
+            {"match_id": "m1", "date": "2026-01-01T10:00:00",
+             "team1_id": "a", "team2_id": "b", "team1_name": "A",
+             "team2_name": "B", "status": "completed", "region": "emea"},
+        ],
+        columns=_MATCH_COLS,
+    )
+    maps = pd.DataFrame(
+        [
+            {"match_id": "m1", "map_index": 0, "team1_score": 13,
+             "team2_score": 8, "winner": "a"},
+        ],
+        columns=_MAP_COLS,
+    )
+    pms = pd.DataFrame(columns=_PMS_COLS)
+
+    def fail_loader():
+        """Raise if the loader is called (it must not be)."""
+        raise AssertionError("compact_loader must not be called")
+
+    assert dsp.in_corpus_initial_ratings(
+        matches, maps, pms, fail_loader
+    ) == {}
+
+
+def test_in_corpus_initial_ratings_soft_missing_tier2_and_loader_error(
+    tmp_path, caplog
+):
+    # Missing tier-2 dir with D2 keys -> WARNING and None; a loader
+    # exception is also caught with a WARNING naming the context.
+    matches_df, maps_df, pms_df, _compact = _synthetic_tables()
+    with caplog.at_level(logging.WARNING):
+        result = dsp.in_corpus_initial_ratings_soft(
+            matches_df, maps_df, pms_df, tmp_path / "missing",
+            context="train_model_form",
+        )
+    assert result is None
+    messages = [
+        r.message for r in caplog.records if r.levelname == "WARNING"
+    ]
+    assert any(
+        "train_model_form: cold-start priors unavailable" in m
+        and "using the flat default" in m
+        for m in messages
+    )
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        result_loader = dsp.in_corpus_initial_ratings_soft(
+            matches_df, maps_df, pms_df, tmp_path / "missing",
+            context="other_context",
+        )
+    assert result_loader is None
+    messages = [
+        r.message for r in caplog.records if r.levelname == "WARNING"
+    ]
+    assert any(
+        "other_context: cold-start priors unavailable" in m
+        for m in messages
+    )
+
+
+def test_starter_majority_region_majority_tie_and_none():
+    # Majority, alphabetical tie-break, and no-region -> None.
+    as_of = pd.Timestamp("2026-08-05T00:00:00")
+    appearances = pd.DataFrame(
+        [
+            {"match_id": "m1", "date": pd.Timestamp("2026-07-01"),
+             "player_id": "p1", "team_id": "t1", "team_name": "T1",
+             "source": "league", "region": "emea"},
+            {"match_id": "m1", "date": pd.Timestamp("2026-07-01"),
+             "player_id": "p2", "team_id": "t2", "team_name": "T2",
+             "source": "league", "region": "emea"},
+            {"match_id": "m1", "date": pd.Timestamp("2026-07-01"),
+             "player_id": "p3", "team_id": "t3", "team_name": "T3",
+             "source": "tier2", "region": "emea"},
+            {"match_id": "m1", "date": pd.Timestamp("2026-07-01"),
+             "player_id": "p4", "team_id": "t4", "team_name": "T4",
+             "source": "league", "region": "americas"},
+            {"match_id": "m1", "date": pd.Timestamp("2026-07-01"),
+             "player_id": "p5", "team_id": "t5", "team_name": "T5",
+             "source": "tier2", "region": "pacific"},
+        ]
+    )
+    league_regions = {
+        "t1": "emea", "t2": "emea", "t4": "americas",
+    }
+    tier2_regions = {"t3": "emea", "t5": "pacific"}
+    assert dsp.starter_majority_region(
+        ["p1", "p2", "p4"], appearances, league_regions,
+        tier2_regions, as_of,
+    ) == "emea"
+    assert dsp.starter_majority_region(
+        ["p1", "p4"], appearances, league_regions, tier2_regions,
+        as_of,
+    ) == "americas"
+    assert dsp.starter_majority_region(
+        ["unknown"], appearances, league_regions, tier2_regions, as_of
+    ) is None
+
+
+def test_fixture_event_regions_match_drop_international_and_missing(
+    tmp_path, caplog
+):
+    path = tmp_path / "tracked_events.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "events": [
+                    {"name": "VCT 2027: EMEA Kickoff", "region": "emea"},
+                    {"name": "  VCT 2027: Americas Kickoff ",
+                     "region": "americas"},
+                    {"name": "Valorant Masters Seoul 2027",
+                     "region": "international"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    got = dsp.fixture_event_regions(path)
+    assert got == {
+        "vct 2027: emea kickoff": "emea",
+        "vct 2027: americas kickoff": "americas",
+    }
+    with caplog.at_level(logging.WARNING):
+        missing = dsp.fixture_event_regions(tmp_path / "nope.json")
+    assert missing == {}
+    assert any(
+        r.levelname == "WARNING" for r in caplog.records
+    )
+
+
+def test_cold_start_priors_artifact_round_trip(tmp_path):
+    path = tmp_path / "cold_start_priors.json"
+    payload = {
+        "schema_version": 1,
+        "dataset_version": "world",
+        "dataset_max_date": "2026-12-20",
+        "entries": [
+            {"key": "b", "prior": 1510.5},
+            {"key": "a", "prior": 1499.0},
+        ],
+    }
+    dsp.write_cold_start_priors_artifact(path, payload)
+    loaded = dsp.load_cold_start_priors(path)
+    assert loaded.dataset_version == "world"
+    assert loaded.dataset_max_date == "2026-12-20"
+    assert loaded.mapping == {"b": 1510.5, "a": 1499.0}
+    assert tuple(loaded.entries) == tuple(payload["entries"])
+    text = path.read_text(encoding="utf-8")
+    assert text.endswith("\n")
+    assert "\n  \"entries\"" in text
+
+
+def test_load_cold_start_priors_rejections(tmp_path):
+    base = {
+        "schema_version": 1,
+        "dataset_version": "world",
+        "dataset_max_date": "2026-12-20",
+        "entries": [{"key": "a", "prior": 1500.0}],
+    }
+
+    def write(doc):
+        """Write one JSON document and return its path.
+
+        Args:
+            doc: The JSON-serializable document.
+
+        Returns:
+            The path written.
+
+        Raises:
+            Nothing.
+        """
+        path = tmp_path / "bad.json"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        return path
+
+    bad_docs = [
+        [1, 2, 3],
+        {**base, "schema_version": 2},
+        {**base, "entries": "nope"},
+        {**base, "entries": ["nope"]},
+        {**base, "entries": [{"key": "", "prior": 1500.0}]},
+        {**base, "entries": [{"key": 5, "prior": 1500.0}]},
+        {**base, "entries": [
+            {"key": "a", "prior": 1500.0},
+            {"key": "a", "prior": 1501.0},
+        ]},
+        {**base, "entries": [{"key": "a", "prior": True}]},
+        {**base, "entries": [{"key": "a", "prior": "x"}]},
+        {**base, "entries": [{"key": "a", "prior": float("nan")}]},
+        {k: v for k, v in base.items() if k != "dataset_version"},
+        {k: v for k, v in base.items() if k != "dataset_max_date"},
+    ]
+    for doc in bad_docs:
+        with pytest.raises(ValueError):
+            dsp.load_cold_start_priors(write(doc))
+    with pytest.raises(FileNotFoundError):
+        dsp.load_cold_start_priors(tmp_path / "missing.json")
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        dsp.load_cold_start_priors(broken)
+
+
+def test_in_corpus_initial_ratings_deterministic():
+    # Two calls give equal mappings.
+    matches_df, maps_df, pms_df, compact = _synthetic_tables()
+    first = dsp.in_corpus_initial_ratings(
+        matches_df, maps_df, pms_df, lambda: compact
+    )
+    second = dsp.in_corpus_initial_ratings(
+        matches_df, maps_df, pms_df, lambda: compact
+    )
+    assert first == second
+    assert set(first) >= {"n1", "k9@split"}
