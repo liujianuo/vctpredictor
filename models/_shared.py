@@ -621,6 +621,29 @@ def cached_feature_vector(
     return vector.copy()
 
 
+def _initial_ratings_cache_key(validated: Mapping[str, float]) -> tuple | None:
+    """Return the feature-vector cache key suffix for a rating mapping.
+
+    ``None`` for an empty or absent mapping (so today's cache keys are
+    unchanged); otherwise a sorted tuple of ``(key, value)`` pairs.
+
+    Args:
+        validated: The validated mapping returned by
+            ``features.elo._validate_initial_ratings`` (possibly
+            empty).
+
+    Returns:
+        ``None`` when the mapping is empty, else
+        ``tuple(sorted(validated.items()))``.
+
+    Raises:
+        Nothing.
+    """
+    if not validated:
+        return None
+    return tuple(sorted(validated.items()))
+
+
 def _compute_feature_vector(
     team1_id: str,
     team2_id: str,
@@ -631,6 +654,7 @@ def _compute_feature_vector(
     player_map_stats_df: pd.DataFrame,
     *,
     region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> np.ndarray:
     """Build the 13-feature vector for one map, in FEATURE_NAMES order.
 
@@ -689,6 +713,15 @@ def _compute_feature_vector(
             :data:`features.elo.REGION_OFFSET_PRIOR_SD`). ``0.0``
             disables the adjustment; a single-region table takes the
             fast path and leaves the Elo column untouched.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``). Validated with
+            ``features.elo._validate_initial_ratings`` and passed to
+            ``features.elo.elo_differential``. ``None`` or empty is
+            bit-identical to today; keys that never appear in the
+            tables are inert except for the cache-key fingerprint.
+            Must be empty/absent when ``region_offset_prior_sd`` is
+            non-zero.
 
     Returns:
         A 13-vector numpy array of ``float`` in :data:`FEATURE_NAMES`
@@ -707,7 +740,12 @@ def _compute_feature_vector(
             matches neither side of its match, if the two side names
             of a match collide, or if ``region_offset_prior_sd`` or a
             region-offset fit is invalid (all propagated from the
-            individual feature modules).
+            individual feature modules); or if a non-empty
+            ``initial_ratings`` mapping is combined with a non-zero
+            ``region_offset_prior_sd``.
+        TypeError: If ``initial_ratings`` is not a mapping or has a
+            non-string key (propagated from
+            ``features.elo._validate_initial_ratings``).
         KeyError: If any table lacks a required column (propagated from
             the individual feature modules / :func:`_match_id_for`).
         TypeError: If the query date is list-like (propagated from
@@ -717,6 +755,12 @@ def _compute_feature_vector(
             :func:`utils.config.normalize_map_name` via the feature
             modules).
     """
+    overrides = elo._validate_initial_ratings(initial_ratings)
+    if overrides and region_offset_prior_sd != 0.0:
+        raise ValueError(
+            "initial_ratings requires region_offset_prior_sd == 0 "
+            f"(got {region_offset_prior_sd!r})"
+        )
     # 1. map_win_rate_diff — shrunk per-map win rate, A minus B.
     map_win_a = map_win_rate.team_map_win_rate(
         team1_id, map_name, date, matches_df, maps_df, map_win_rate.DEFAULT_K
@@ -738,6 +782,7 @@ def _compute_feature_vector(
         maps_df,
         k=elo.DEFAULT_K,
         initial_rating=elo.INITIAL_RATING,
+        initial_ratings=overrides or None,
     ).differential
     region_adj = elo.region_offset_adjustment(
         team1_id,
@@ -966,6 +1011,7 @@ def build_feature_vector(
     player_map_stats_df: pd.DataFrame,
     *,
     region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> np.ndarray:
     """Build the 13-feature vector for one map, in FEATURE_NAMES order.
 
@@ -1029,6 +1075,16 @@ def build_feature_vector(
             :data:`features.elo.REGION_OFFSET_PRIOR_SD`). ``0.0``
             disables the adjustment; a single-region table takes the
             fast path and leaves the Elo column untouched.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``). Validated with
+            ``features.elo._validate_initial_ratings`` and passed to
+            ``features.elo.elo_differential``. ``None`` or empty is
+            bit-identical to today and leaves the memo cache key
+            unchanged; a non-empty mapping appends a sorted key/value
+            tuple to the cache key. Mapping keys that never appear in
+            the tables are inert. Must be empty/absent when
+            ``region_offset_prior_sd`` is non-zero.
 
     Returns:
         A 13-vector numpy array of ``float`` in :data:`FEATURE_NAMES`
@@ -1047,7 +1103,12 @@ def build_feature_vector(
             matches neither side of its match, if the two side names
             of a match collide, or if ``region_offset_prior_sd`` or a
             region-offset fit is invalid (all propagated from the
-            individual feature modules).
+            individual feature modules); or if a non-empty
+            ``initial_ratings`` mapping is combined with a non-zero
+            ``region_offset_prior_sd``.
+        TypeError: If ``initial_ratings`` is not a mapping or has a
+            non-string key (propagated from
+            ``features.elo._validate_initial_ratings``).
         KeyError: If any table lacks a required column (propagated from
             the individual feature modules / :func:`_match_id_for`).
         TypeError: If the query date is list-like (propagated from
@@ -1057,9 +1118,21 @@ def build_feature_vector(
             :func:`utils.config.normalize_map_name` via the feature
             modules).
     """
+    overrides = elo._validate_initial_ratings(initial_ratings)
+    if overrides and region_offset_prior_sd != 0.0:
+        raise ValueError(
+            "initial_ratings requires region_offset_prior_sd == 0 "
+            f"(got {region_offset_prior_sd!r})"
+        )
+    scalar_key: tuple = (
+        team1_id, team2_id, map_name, date, region_offset_prior_sd,
+    )
+    ratings_key = _initial_ratings_cache_key(overrides)
+    if ratings_key is not None:
+        scalar_key = scalar_key + (ratings_key,)
     return cached_feature_vector(
         "map",
-        (team1_id, team2_id, map_name, date, region_offset_prior_sd),
+        scalar_key,
         (matches_df, maps_df, player_map_stats_df),
         lambda: _compute_feature_vector(
             team1_id,
@@ -1070,6 +1143,7 @@ def build_feature_vector(
             maps_df,
             player_map_stats_df,
             region_offset_prior_sd=region_offset_prior_sd,
+            initial_ratings=overrides or None,
         ),
     )
 
@@ -1521,6 +1595,8 @@ def build_region_feature_vector(
     maps_df: pd.DataFrame,
     player_map_stats_df: pd.DataFrame,
     spec: RegionFeatureSpec,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> np.ndarray:
     """Build one extended region-strength feature vector for one map.
 
@@ -1554,6 +1630,16 @@ def build_region_feature_vector(
         player_map_stats_df: The materialised ``player_map_stats``
             table.
         spec: The :class:`RegionFeatureSpec` to build.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``). Validated once here and passed to both
+            :func:`build_feature_vector` and the one-row
+            ``features.elo.batched_region_strength_diff``. ``None`` or
+            empty is bit-identical to today and leaves both memo cache
+            keys unchanged; a non-empty mapping appends a sorted
+            key/value tuple to them. Mapping keys that never appear in
+            the tables are inert. Must be empty/absent when
+            ``spec.fold_prior_sd`` is non-zero.
 
     Returns:
         A float numpy array of length
@@ -1565,19 +1651,28 @@ def build_region_feature_vector(
         ValueError: If a base feature fails (see
             :func:`build_feature_vector`), if the region-strength fit or
             a tau is invalid (propagated from
-            ``features.elo.batched_region_strength_diff``), or if the
-            assembled length disagrees with
-            :func:`region_feature_names`.
+            ``features.elo.batched_region_strength_diff``), if a
+            non-empty ``initial_ratings`` mapping is combined with a
+            non-zero ``spec.fold_prior_sd``, or if the assembled
+            length disagrees with :func:`region_feature_names`.
         KeyError: If any table lacks a required column (propagated from
             :func:`build_feature_vector`,
             ``features.elo.batched_region_strength_diff`` or
             ``features.elo.cross_region_pair_mask``).
         TypeError: If the query date is list-like (propagated from
-            ``utils.asof``).
+            ``utils.asof``), or if ``initial_ratings`` is not a mapping
+            or has a non-string key (propagated from
+            ``features.elo._validate_initial_ratings``).
         ConfigError: If ``map_name`` is not a string (propagated from
             ``utils.config.normalize_map_name`` via the feature
             modules).
     """
+    overrides = elo._validate_initial_ratings(initial_ratings)
+    if overrides and spec.fold_prior_sd != 0.0:
+        raise ValueError(
+            "initial_ratings requires region_offset_prior_sd == 0 "
+            f"(got {spec.fold_prior_sd!r})"
+        )
     base = build_feature_vector(
         team1_id,
         team2_id,
@@ -1587,6 +1682,7 @@ def build_region_feature_vector(
         maps_df,
         player_map_stats_df,
         region_offset_prior_sd=spec.fold_prior_sd,
+        initial_ratings=overrides or None,
     )
     one_row = pd.DataFrame(
         {
@@ -1595,15 +1691,19 @@ def build_region_feature_vector(
             asof.DATE_COL: [date],
         }
     )
+    region_key: tuple = (
+        team1_id,
+        team2_id,
+        date,
+        float(spec.tau_all),
+        float(spec.tau_season),
+    )
+    ratings_key = _initial_ratings_cache_key(overrides)
+    if ratings_key is not None:
+        region_key = region_key + (ratings_key,)
     region = cached_feature_vector(
         "region",
-        (
-            team1_id,
-            team2_id,
-            date,
-            float(spec.tau_all),
-            float(spec.tau_season),
-        ),
+        region_key,
         (matches_df, maps_df),
         lambda: elo.batched_region_strength_diff(
             one_row,
@@ -1611,6 +1711,7 @@ def build_region_feature_vector(
             maps_df,
             tau_all=spec.tau_all,
             tau_season=spec.tau_season,
+            initial_ratings=overrides or None,
         ),
     )
     parts = [base, np.asarray(region, dtype=float).ravel()]

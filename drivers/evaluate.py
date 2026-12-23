@@ -46,7 +46,7 @@ import hashlib
 import json
 import logging
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -345,6 +345,8 @@ def model_form_replicate_rows_fn(
     temp_model: temperature_scaling.TemperatureScaledModel,
     player_map_stats_df: pd.DataFrame,
     form_artifact: dict,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> Callable[..., list[tuple[float, float, float, float]]]:
     """Build the batched per-replicate probability rows callable.
 
@@ -367,6 +369,14 @@ def model_form_replicate_rows_fn(
         player_map_stats_df: The loaded ``player_map_stats`` table the
             extended feature builder needs.
         form_artifact: The validated ``model_form.json`` dict.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``). Validated once at construction with
+            ``features.elo._validate_initial_ratings``; ``None`` or
+            empty is closed over as ``None`` and bit-identical to
+            today. A non-empty mapping is passed to
+            :func:`models._shared.build_region_feature_vector` and
+            keys absent from the tables are inert.
 
     Returns:
         A 6-argument callable ``(team1_id, team2_id, map_name, date,
@@ -375,8 +385,13 @@ def model_form_replicate_rows_fn(
 
     Raises:
         ValueError: If ``replicate_models`` is empty, if the sidecar's
-            feature names do not match its region spec, or if any
-            replicate's feature names differ from the sidecar's.
+            feature names do not match its region spec, if any
+            replicate's feature names differ from the sidecar's, or if
+            an ``initial_ratings`` value is invalid (propagated from
+            ``features.elo._validate_initial_ratings``).
+        TypeError: If ``initial_ratings`` is not a mapping or has a
+            non-string key (propagated from
+            ``features.elo._validate_initial_ratings``).
         KeyError: If ``form_artifact`` lacks ``region_spec`` or
             ``feature_names``.
     """
@@ -386,6 +401,7 @@ def model_form_replicate_rows_fn(
             "model_form_replicate_rows_fn requires at least one "
             "replicate model"
         )
+    overrides = elo._validate_initial_ratings(initial_ratings)
     region = _shared.region_spec_from_dict(form_artifact["region_spec"])
     names = tuple(form_artifact["feature_names"])
     expected = tuple(_shared.region_feature_names(region))
@@ -446,6 +462,7 @@ def model_form_replicate_rows_fn(
             maps_df,
             player_map_stats_df,
             region,
+            initial_ratings=overrides or None,
         )
         is_cross = False
         if temp_model.cross_temperature is not None:
@@ -660,6 +677,8 @@ def load_model_form_artifact(
 def model_form_model_fn_from_dir(
     model_dir: Path | str,
     player_map_stats_df: pd.DataFrame,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> harness.ModelFn | None:
     """Load a flat model directory and return its model-form model fn.
 
@@ -679,6 +698,14 @@ def model_form_model_fn_from_dir(
             (e.g. ``data/world``).
         player_map_stats_df: The loaded ``player_map_stats`` table the
             extended feature builder needs.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``). Validated once here with
+            ``features.elo._validate_initial_ratings`` and forwarded
+            to :func:`_model_form_model_fn` (the closure holds
+            ``None`` for empty or absent, else the validated dict).
+            ``None`` or empty is bit-identical to today; keys absent
+            from the tables are inert.
 
     Returns:
         A 6-argument model function for a directory carrying
@@ -692,13 +719,19 @@ def model_form_model_fn_from_dir(
             match the base model's thresholds (decision-E staleness
             guard), if either artifact dict is malformed (propagated
             from ``from_dict``), if ``model_form.json`` fails validation
-            (propagated from :func:`load_model_form_artifact`), or if
-            its feature names do not match the region spec or base
-            model (propagated from :func:`_model_form_model_fn`).
+            (propagated from :func:`load_model_form_artifact`), if its
+            feature names do not match the region spec or base model
+            (propagated from :func:`_model_form_model_fn`), or if an
+            ``initial_ratings`` value is invalid (propagated from
+            ``features.elo._validate_initial_ratings``).
+        TypeError: If ``initial_ratings`` is not a mapping or has a
+            non-string key (propagated from
+            ``features.elo._validate_initial_ratings``).
         KeyError: If either artifact dict lacks a required key
             (propagated from the ``from_dict`` functions).
     """
     model_dir = Path(model_dir)
+    overrides = elo._validate_initial_ratings(initial_ratings)
     form_artifact = load_model_form_artifact(
         model_dir.parent, model_dir.name
     )
@@ -717,7 +750,11 @@ def model_form_model_fn_from_dir(
             "train_temperature_scaling.py"
         )
     return _model_form_model_fn(
-        base_model, temp_model, player_map_stats_df, form_artifact
+        base_model,
+        temp_model,
+        player_map_stats_df,
+        form_artifact,
+        initial_ratings=overrides or None,
     )
 
 
@@ -798,6 +835,8 @@ def _model_form_model_fn(
     temp_model: temperature_scaling.TemperatureScaledModel,
     player_map_stats_df: pd.DataFrame,
     form_artifact: dict,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> harness.ModelFn:
     """Build the model function for an artifact carrying ``model_form.json``.
 
@@ -824,6 +863,15 @@ def _model_form_model_fn(
             extended feature builder needs.
         form_artifact: The validated ``model_form.json`` dict from
             :func:`load_model_form_artifact`.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``). Validated once at construction with
+            ``features.elo._validate_initial_ratings``; the closure
+            holds ``None`` for empty or absent, else the validated
+            dict, and passes it to
+            :func:`models._shared.build_region_feature_vector`.
+            ``None`` or empty is bit-identical to today; keys absent
+            from the tables are inert.
 
     Returns:
         A 6-argument model function predicting the four temperature-
@@ -833,13 +881,19 @@ def _model_form_model_fn(
     Raises:
         ValueError: If the artifact's stored ``feature_names`` do not
             match ``region_feature_names(region)`` or
-            ``base_model.feature_names``, or if
+            ``base_model.feature_names``, if
             :func:`models._shared.region_spec_from_dict` rejects the
-            region spec (propagated).
+            region spec (propagated), or if an ``initial_ratings``
+            value is invalid (propagated from
+            ``features.elo._validate_initial_ratings``).
+        TypeError: If ``initial_ratings`` is not a mapping or has a
+            non-string key (propagated from
+            ``features.elo._validate_initial_ratings``).
         KeyError: If ``form_artifact`` lacks ``region_spec`` or
             ``feature_names``, or if the region spec lacks a required
             key (propagated).
     """
+    overrides = elo._validate_initial_ratings(initial_ratings)
     region = _shared.region_spec_from_dict(form_artifact["region_spec"])
     names = tuple(form_artifact["feature_names"])
     expected = tuple(_shared.region_feature_names(region))
@@ -902,6 +956,7 @@ def _model_form_model_fn(
             maps_df,
             player_map_stats_df,
             region,
+            initial_ratings=overrides or None,
         )
         xs = ordinal_logit.apply_standardizer(
             x.reshape(1, -1),

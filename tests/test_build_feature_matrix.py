@@ -513,3 +513,166 @@ def test_initial_ratings_requires_zero_fold_prior_sd():
         initial_ratings={},
     )
     assert empty.shape == (len(rows_df), len(_shared.FEATURE_NAMES))
+
+
+def test_vector_path_initial_ratings_none_and_empty_unchanged():
+    # D3: None and {} give exactly equal vectors and cache keys on
+    # both the map and region vector paths.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    row = rows_df.iloc[2]
+    base_vec = _shared.build_feature_vector(
+        row.team1_id, row.team2_id, row.map_name, row.date,
+        matches_df, maps_df, pms_df, region_offset_prior_sd=0.0,
+    )
+    base_region = _shared.build_region_feature_vector(
+        row.team1_id, row.team2_id, row.map_name, row.date,
+        matches_df, maps_df, pms_df, spec,
+    )
+    for mapping in (None, {}):
+        vec = _shared.build_feature_vector(
+            row.team1_id, row.team2_id, row.map_name, row.date,
+            matches_df, maps_df, pms_df, region_offset_prior_sd=0.0,
+            initial_ratings=mapping,
+        )
+        region = _shared.build_region_feature_vector(
+            row.team1_id, row.team2_id, row.map_name, row.date,
+            matches_df, maps_df, pms_df, spec,
+            initial_ratings=mapping,
+        )
+        assert np.array_equal(vec, base_vec)
+        assert np.array_equal(region, base_region)
+    assert _shared._initial_ratings_cache_key(None) is None
+    assert _shared._initial_ratings_cache_key({}) is None
+    assert _shared._initial_ratings_cache_key({"b": 2.0, "a": 1.0}) == (
+        ("a", 1.0), ("b", 2.0)
+    )
+
+
+def test_vector_path_mapping_changes_only_elo_columns():
+    # D3: a non-empty mapping changes elo_differential on the map
+    # vector and both elo_differential and region_strength_diff on the
+    # region vector; other columns stay bit-identical.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    mapping = {"C": 1700.0}
+    row = rows_df.iloc[3]
+    flat = _shared.build_feature_vector(
+        row.team1_id, row.team2_id, row.map_name, row.date,
+        matches_df, maps_df, pms_df, region_offset_prior_sd=0.0,
+    )
+    prior = _shared.build_feature_vector(
+        row.team1_id, row.team2_id, row.map_name, row.date,
+        matches_df, maps_df, pms_df, region_offset_prior_sd=0.0,
+        initial_ratings=mapping,
+    )
+    elo_index = list(_shared.FEATURE_NAMES).index("elo_differential")
+    assert prior[elo_index] != flat[elo_index]
+    for index in range(len(flat)):
+        if index != elo_index:
+            assert prior[index] == flat[index]
+    later = rows_df.iloc[4]
+    names = list(_shared.region_feature_names(spec))
+    flat_region = _shared.build_region_feature_vector(
+        later.team1_id, later.team2_id, later.map_name, later.date,
+        matches_df, maps_df, pms_df, spec,
+    )
+    prior_region = _shared.build_region_feature_vector(
+        later.team1_id, later.team2_id, later.map_name, later.date,
+        matches_df, maps_df, pms_df, spec,
+        initial_ratings=mapping,
+    )
+    assert prior_region[names.index("elo_differential")] != (
+        flat_region[names.index("elo_differential")]
+    )
+    assert prior_region[names.index(_shared.REGION_STRENGTH_FEATURE)] != (
+        flat_region[names.index(_shared.REGION_STRENGTH_FEATURE)]
+    )
+    elo_pos = names.index("elo_differential")
+    rsd_pos = names.index(_shared.REGION_STRENGTH_FEATURE)
+    for index in range(len(flat_region)):
+        if index in (elo_pos, rsd_pos):
+            continue
+        assert prior_region[index] == flat_region[index]
+
+
+def test_vector_cache_distinguishes_mappings_within_scope():
+    # D3: inside one feature-vector cache scope, two different
+    # mappings are distinct cache entries, while None and {} share
+    # one.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    row = rows_df.iloc[2]
+    args = (
+        row.team1_id, row.team2_id, row.map_name, row.date,
+        matches_df, maps_df, pms_df,
+    )
+    with _shared.feature_vector_cache_scope():
+        first = _shared.build_feature_vector(
+            *args, initial_ratings={"C": 1700.0}
+        )
+        second = _shared.build_feature_vector(
+            *args, initial_ratings={"C": 1900.0}
+        )
+        none_vec = _shared.build_feature_vector(*args)
+        empty_vec = _shared.build_feature_vector(
+            *args, initial_ratings={}
+        )
+    assert not np.array_equal(first, second)
+    assert np.array_equal(none_vec, empty_vec)
+    assert not np.array_equal(first, none_vec)
+
+
+def test_vector_path_guard_raises_for_nonzero_fold_sd():
+    # D3: the non-empty-mapping guard mirrors build_feature_matrix on
+    # both the map and region vector paths.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    row = rows_df.iloc[2]
+    with pytest.raises(ValueError, match="initial_ratings requires"):
+        _shared.build_feature_vector(
+            row.team1_id, row.team2_id, row.map_name, row.date,
+            matches_df, maps_df, pms_df,
+            region_offset_prior_sd=50.0,
+            initial_ratings={"C": 1700.0},
+        )
+    spec = _shared.M48_FEATURE_SPECS["m48_both"]
+    with pytest.raises(ValueError, match="initial_ratings requires"):
+        _shared.build_region_feature_vector(
+            row.team1_id, row.team2_id, row.map_name, row.date,
+            matches_df, maps_df, pms_df, spec,
+            initial_ratings={"C": 1700.0},
+        )
+    empty = _shared.build_feature_vector(
+        row.team1_id, row.team2_id, row.map_name, row.date,
+        matches_df, maps_df, pms_df,
+        region_offset_prior_sd=50.0, initial_ratings={},
+    )
+    assert len(empty) == len(_shared.FEATURE_NAMES)
+
+
+def test_region_vector_equals_matrix_with_initial_ratings():
+    # D3: with a mapping, every row and every column of the batched
+    # region matrix equals the per-row region vector builder exactly.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    mapping = {"C": 1700.0}
+    got = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec,
+        initial_ratings=mapping,
+    )
+    expected = np.asarray(
+        [
+            _shared.build_region_feature_vector(
+                row.team1_id, row.team2_id, row.map_name, row.date,
+                matches_df, maps_df, pms_df, spec,
+                initial_ratings=mapping,
+            )
+            for row in rows_df.itertuples(index=False)
+        ],
+        dtype=float,
+    )
+    assert got.shape == expected.shape
+    names = list(_shared.region_feature_names(spec))
+    for column_index, name in enumerate(names):
+        assert np.array_equal(
+            got[:, column_index], expected[:, column_index]
+        ), f"column {name!r} differs"

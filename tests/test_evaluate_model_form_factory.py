@@ -780,3 +780,85 @@ def test_load_model_form_replicates_form_change_is_stale(tmp_path):
     assert evaluate.load_model_form_replicates(
         tmp_path, "world"
     ).status == "stale"
+
+
+# M55c2 D3: the model fn and replicate rows give equal results for
+# None and {}, and differ for a mapping on a cold key.
+def test_model_form_initial_ratings_threading_none_empty_and_mapping(
+    tmp_path, monkeypatch
+):
+    import pandas as pd
+
+    _write_model(tmp_path / "wtest", 14)
+    version_dir = tmp_path / "wtest"
+    base = ordinal_logit.from_dict(
+        json.loads(
+            (version_dir / "ordinal_logit_model.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    )
+    temp_model = temperature_scaling.from_dict(
+        json.loads(
+            (version_dir / "temperature_scaling_model.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    )
+    form_artifact = evaluate.load_model_form_artifact(tmp_path, "wtest")
+    seen = []
+
+    def fake_vector(*args, **kwargs):
+        """Record ``initial_ratings`` and return a prior-dependent X.
+
+        Args:
+            *args: Positional builder arguments (team1, team2, ...).
+            **kwargs: Keyword arguments; ``initial_ratings`` is read.
+
+        Returns:
+            A 14-vector whose Elo column depends on the mapping's
+            difference for the queried pair.
+
+        Raises:
+            Nothing.
+        """
+        mapping = kwargs.get("initial_ratings") or {}
+        team1, team2 = args[0], args[1]
+        seen.append(mapping)
+        vector = _X14.copy()
+        vector[1] = mapping.get(team1, 1500.0) - mapping.get(
+            team2, 1500.0
+        )
+        return vector
+
+    monkeypatch.setattr(
+        _shared, "build_region_feature_vector", fake_vector
+    )
+    pms = pd.DataFrame()
+    query = ("cold", "warm", "Ascent", "2026-09-24T00:00:00", None, None)
+
+    single_none = evaluate.model_form_model_fn_from_dir(
+        version_dir, pms
+    )(*query)
+    single_empty = evaluate.model_form_model_fn_from_dir(
+        version_dir, pms, initial_ratings={}
+    )(*query)
+    assert single_none == single_empty
+    assert seen[-1] == {}
+
+    mapping = {"cold": 1700.0}
+    single_prior = evaluate.model_form_model_fn_from_dir(
+        version_dir, pms, initial_ratings=mapping
+    )(*query)
+    assert single_prior != single_none
+    assert seen[-1] == {"cold": 1700.0}
+
+    rows_prior = evaluate.model_form_replicate_rows_fn(
+        [base], temp_model, pms, form_artifact,
+        initial_ratings=mapping,
+    )(*query)
+    assert rows_prior[0] == single_prior
+    rows_empty = evaluate.model_form_replicate_rows_fn(
+        [base], temp_model, pms, form_artifact, initial_ratings={}
+    )(*query)
+    assert rows_empty[0] == single_none
