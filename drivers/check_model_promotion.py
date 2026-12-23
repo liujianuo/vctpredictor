@@ -55,7 +55,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from drivers import evaluate
+from drivers import cold_start_priors, evaluate
 from evaluation import harness
 from models import ordinal_logit
 from utils.table_io import DEFAULT_OUTPUT_DIR
@@ -230,7 +230,7 @@ def score_ordinal(model_dict: dict, tables) -> dict:
     }
 
 
-def score_model_dir(model_dir, tables) -> dict:
+def score_model_dir(model_dir, tables, *, initial_ratings=None) -> dict:
     """Score one model directory's served model on the M10 test split.
 
     Dispatches on the presence of ``model_form.json`` in ``model_dir``.
@@ -244,6 +244,12 @@ def score_model_dir(model_dir, tables) -> dict:
         model_dir: The model directory holding the artifacts (path-like).
         tables: A 5-tuple ``(matches_df, maps_df, labels_df, splits_df,
             player_map_stats_df)`` loaded from the same version.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``), passed to
+            :func:`drivers.evaluate.model_form_model_fn_from_dir` on a
+            model-form directory when non-empty. ``None`` or empty is
+            bit-identical to today. The raw ordinal path ignores it.
 
     Returns:
         A dict with ``log_loss``, ``rps``, ``n_test_maps`` and
@@ -255,6 +261,9 @@ def score_model_dir(model_dir, tables) -> dict:
         ValueError / KeyError: Propagated from model loading,
             :func:`drivers.evaluate.model_form_model_fn_from_dir`,
             :func:`score_ordinal` or the held-out scoring helpers.
+        TypeError: If ``initial_ratings`` is not a mapping or has a
+            non-string key (propagated from
+            :func:`drivers.evaluate.model_form_model_fn_from_dir`).
     """
     model_dir = Path(model_dir)
     if (model_dir / MODEL_FORM_FILENAME).exists():
@@ -265,9 +274,16 @@ def score_model_dir(model_dir, tables) -> dict:
             splits_df,
             player_map_stats_df,
         ) = tables
-        model_fn = evaluate.model_form_model_fn_from_dir(
-            model_dir, player_map_stats_df
-        )
+        if initial_ratings:
+            model_fn = evaluate.model_form_model_fn_from_dir(
+                model_dir,
+                player_map_stats_df,
+                initial_ratings=initial_ratings,
+            )
+        else:
+            model_fn = evaluate.model_form_model_fn_from_dir(
+                model_dir, player_map_stats_df
+            )
         held_out = harness.build_held_out_maps(
             matches_df, maps_df, labels_df, splits_df, split="test"
         )
@@ -437,8 +453,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     Returns:
         An ``argparse.Namespace`` with ``version`` (default ``"v1"``),
         ``output_dir`` (default ``"data"``), ``baseline_dir`` (required —
-        the snapshot directory holding the previous models) and ``force``
-        (``bool``, default ``False`` — override a metric-only failure).
+        the snapshot directory holding the previous models), ``force``
+        (``bool``, default ``False`` — override a metric-only failure),
+        ``tier2_dir`` (``str | None``, default ``None`` meaning
+        ``<output_dir>/tier2``) and ``no_cold_start_prior`` (``bool``
+        flag).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behavior).
@@ -478,6 +497,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "reject); the report records forced=true"
         ),
     )
+    parser.add_argument(
+        "--tier2-dir",
+        default=None,
+        help=(
+            "directory holding the compact tier-2 artifact "
+            "(default: <output-dir>/tier2)"
+        ),
+    )
+    parser.add_argument(
+        "--no-cold-start-prior",
+        action="store_true",
+        help=(
+            "score flat (skip the M55c2 in-corpus cold-start priors)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -495,7 +529,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     loads the five current tables, scores the candidate (and the
     baseline when present) on the test split via :func:`score_model_dir`,
     applies the paired rule, writes ``promotion_report.json`` (with the
-    additive ``model_form`` name or null), logs one summary line, and
+    additive ``model_form`` name or null and the additive
+    ``cold_start_priors`` applied/count block), logs one summary line,
+    and
     returns 0 on pass (or a forced metric-only override) or 4 on fail.
 
     Args:
@@ -574,6 +610,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "paired": None,
             "forced": False,
             "model_form": model_form_name,
+            "cold_start_priors": {"applied": False, "n_keys": 0},
         }
         write_report_atomic(model_dir / "promotion_report.json", report)
         logger.info(
@@ -591,11 +628,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir, args.version
     )
     tables = (matches_df, maps_df, labels_df, splits_df, player_map_stats_df)
+    tier2_dir = (
+        Path(args.tier2_dir)
+        if args.tier2_dir is not None
+        else output_dir / "tier2"
+    )
+    if args.no_cold_start_prior:
+        initial_ratings = None
+    else:
+        initial_ratings = (
+            cold_start_priors.in_corpus_initial_ratings_soft(
+                matches_df,
+                maps_df,
+                player_map_stats_df,
+                tier2_dir,
+                context="check_model_promotion",
+            )
+        )
+    cold_start_block = {
+        "applied": bool(initial_ratings),
+        "n_keys": len(initial_ratings or {}),
+    }
 
     candidate_dict = json.loads(
         (model_dir / "ordinal_logit_model.json").read_text(encoding="utf-8")
     )
-    candidate_score = score_model_dir(model_dir, tables)
+    candidate_score = score_model_dir(
+        model_dir, tables, initial_ratings=initial_ratings
+    )
     candidate_block = {
         "log_loss": candidate_score["log_loss"],
         "rps": candidate_score["rps"],
@@ -610,7 +670,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         baseline_dict = json.loads(
             baseline_path.read_text(encoding="utf-8")
         )
-        baseline_score = score_model_dir(baseline_dir, tables)
+        baseline_score = score_model_dir(
+            baseline_dir, tables, initial_ratings=initial_ratings
+        )
         baseline_block = {
             "log_loss": baseline_score["log_loss"],
             "rps": baseline_score["rps"],
@@ -639,6 +701,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "paired": paired,
         "forced": forced,
         "model_form": model_form_name,
+        "cold_start_priors": cold_start_block,
     }
     write_report_atomic(model_dir / "promotion_report.json", report)
     logger.info(

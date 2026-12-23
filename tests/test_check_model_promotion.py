@@ -559,3 +559,179 @@ def test_score_model_dir_raw_dispatch(tmp_path, monkeypatch):
     )
     assert score_model_dir(raw, None) == sentinel
     assert len(calls) == 1
+
+
+# D8: the gate scores candidate and baseline with the same mapping and
+# reports cold_start_priors.
+def test_main_passes_same_priors_to_candidate_and_baseline(
+    tmp_path, monkeypatch
+):
+    from drivers import check_model_promotion, evaluate
+    from evaluation import harness
+
+    candidate_dir = _write_model_form_files(
+        tmp_path, True, subdir="world"
+    )
+    baseline_dir = tmp_path / "baseline"
+    baseline_dir.mkdir()
+    (baseline_dir / "ordinal_logit_model.json").write_text(
+        json.dumps({"converged": True, "n_train": 9}),
+        encoding="utf-8",
+    )
+    (baseline_dir / "model_form.json").write_text(
+        (candidate_dir / "model_form.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    seen = []
+
+    def fake_from_dir(
+        model_dir, player_map_stats_df, *, initial_ratings=None
+    ):
+        """Record the directory and mapping and return a stub fn.
+
+        Args:
+            model_dir: The flat model directory.
+            player_map_stats_df: Unused table.
+            initial_ratings: Forwarded cold-start prior mapping.
+
+        Returns:
+            A dummy model function.
+
+        Raises:
+            Nothing.
+        """
+        seen.append((Path(model_dir), initial_ratings))
+        return lambda *args, **kwargs: (0.25, 0.25, 0.25, 0.25)
+
+    monkeypatch.setattr(
+        evaluate, "model_form_model_fn_from_dir", fake_from_dir
+    )
+    monkeypatch.setattr(
+        harness, "build_held_out_maps", lambda *a, **k: pd.DataFrame()
+    )
+    monkeypatch.setattr(
+        harness,
+        "score_held_out_maps",
+        lambda *a, **k: _frame([("m1", 0, 0.5, 0.2)]),
+    )
+    empty = pd.DataFrame()
+    for name in (
+        "load_feature_matches_table", "load_maps_table",
+        "load_labels_table", "load_splits_table",
+        "load_player_map_stats_table",
+    ):
+        monkeypatch.setattr(evaluate, name, lambda *a, **k: empty)
+    priors = {"k1": 1700.0}
+    monkeypatch.setattr(
+        check_model_promotion.cold_start_priors,
+        "in_corpus_initial_ratings_soft",
+        lambda *a, **k: priors,
+    )
+    argv = [
+        "--version", "world", "--output-dir", str(tmp_path),
+        "--baseline-dir", str(baseline_dir),
+    ]
+    assert main(argv) == 0
+    dirs = {path for path, _mapping in seen}
+    assert dirs == {candidate_dir, baseline_dir}
+    assert all(mapping == priors for _path, mapping in seen)
+    report = json.loads(
+        (tmp_path / "world" / "promotion_report.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert report["cold_start_priors"] == {
+        "applied": True, "n_keys": 1,
+    }
+
+
+# D8: a missing tier-2 dir with D2 keys logs a WARNING and leaves the
+# gate decision unchanged (flat scoring, report applied=False).
+def test_main_missing_tier2_dir_with_d2_keys_warns_and_flat(
+    tmp_path, monkeypatch, caplog
+):
+    from drivers import evaluate
+    from evaluation import harness
+    from tests.test_cold_start_priors import _synthetic_tables
+
+    matches_df, maps_df, pms_df, _compact = _synthetic_tables()
+    candidate_dir = _write_model_form_files(
+        tmp_path, True, subdir="world"
+    )
+    baseline_dir = tmp_path / "baseline"
+    baseline_dir.mkdir()
+    (baseline_dir / "ordinal_logit_model.json").write_text(
+        json.dumps({"converged": True, "n_train": 9}),
+        encoding="utf-8",
+    )
+    (baseline_dir / "model_form.json").write_text(
+        (candidate_dir / "model_form.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    seen = []
+
+    def fake_from_dir(model_dir, player_map_stats_df, **kwargs):
+        """Record whether priors were forwarded and return a stub fn.
+
+        Args:
+            model_dir: The flat model directory.
+            player_map_stats_df: Unused table.
+            **kwargs: Extra keyword arguments (should be empty).
+
+        Returns:
+            A dummy model function.
+
+        Raises:
+            Nothing.
+        """
+        seen.append(kwargs)
+        return lambda *args, **kwargs: (0.25, 0.25, 0.25, 0.25)
+
+    monkeypatch.setattr(
+        evaluate, "model_form_model_fn_from_dir", fake_from_dir
+    )
+    monkeypatch.setattr(
+        harness, "build_held_out_maps", lambda *a, **k: pd.DataFrame()
+    )
+    monkeypatch.setattr(
+        harness,
+        "score_held_out_maps",
+        lambda *a, **k: _frame([("m1", 0, 0.5, 0.2)]),
+    )
+    empty = pd.DataFrame()
+    monkeypatch.setattr(
+        evaluate, "load_feature_matches_table", lambda *a, **k: matches_df
+    )
+    monkeypatch.setattr(
+        evaluate, "load_maps_table", lambda *a, **k: maps_df
+    )
+    monkeypatch.setattr(
+        evaluate, "load_labels_table", lambda *a, **k: empty
+    )
+    monkeypatch.setattr(
+        evaluate, "load_splits_table", lambda *a, **k: empty
+    )
+    monkeypatch.setattr(
+        evaluate, "load_player_map_stats_table",
+        lambda *a, **k: pms_df,
+    )
+    argv = [
+        "--version", "world", "--output-dir", str(tmp_path),
+        "--baseline-dir", str(baseline_dir),
+        "--tier2-dir", str(tmp_path / "missing_tier2"),
+    ]
+    with caplog.at_level("WARNING"):
+        assert main(argv) == 0
+    assert all(kwargs == {} for kwargs in seen)
+    assert "check_model_promotion: cold-start priors unavailable" in (
+        caplog.text
+    )
+    report = json.loads(
+        (tmp_path / "world" / "promotion_report.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert report["passed"] is True
+    assert report["cold_start_priors"] == {
+        "applied": False, "n_keys": 0,
+    }

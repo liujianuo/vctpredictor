@@ -912,3 +912,41 @@ def test_only_if_present_v1_no_op(tmp_path, caplog):
         tmp_path / "v1" / "ordinal_bootstrap_replicates.json"
     ).exists()
     assert "intervals not enabled for v1; skipping" in caplog.text
+
+
+# D8: a missing tier-2 dir with a D2 request logs WARNING and still
+# writes flat, exit 0 on the model-form path.
+def test_model_form_mode_missing_tier2_dir_with_d2_request_warns_flat(
+    tmp_path, monkeypatch, caplog
+):
+    from drivers import cold_start_priors as dsp
+
+    version_dir = _write_synthetic_world_dir(tmp_path)
+    request = dsp.PriorRequest(
+        key="new1",
+        team_name="New One",
+        as_of=pd.Timestamp("2026-08-01T00:00:00"),
+        region="emea",
+        starters=(),
+    )
+    monkeypatch.setattr(
+        tbr.cold_start_priors,
+        "debut_requests",
+        lambda *a, **k: [request],
+    )
+    args = [
+        "--version", "world",
+        "--output-dir", str(tmp_path),
+        "--n-bootstrap-map", "1",
+        "--bootstrap-seed", "2026",
+        "--tier2-dir", str(tmp_path / "missing_tier2"),
+    ]
+    with caplog.at_level("WARNING"):
+        assert tbr.main(args) == 0
+    assert "train_bootstrap_replicates: cold-start priors unavailable" in (
+        caplog.text
+    )
+    assert "using the flat default" in caplog.text
+    assert (
+        version_dir / "model_form_bootstrap_replicates.json"
+    ).exists()

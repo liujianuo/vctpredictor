@@ -46,7 +46,7 @@ from pathlib import Path
 
 import numpy as np
 
-from drivers import evaluate
+from drivers import cold_start_priors, evaluate
 from drivers.evaluate import MODEL_FORM_FILENAME
 from evaluation import bootstrap_intervals, harness, region_splits
 from features import elo
@@ -104,6 +104,8 @@ def build_model_form_design(
     labels_df,
     splits_df,
     player_map_stats_df,
+    *,
+    initial_ratings=None,
 ) -> ModelFormDesign:
     """Build the shared extended design matrix for one model form.
 
@@ -123,6 +125,11 @@ def build_model_form_design(
         splits_df: The materialised ``splits`` table.
         player_map_stats_df: The materialised ``player_map_stats``
             table.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``), forwarded to
+            :func:`models._shared.build_region_feature_matrix`.
+            ``None`` or empty is bit-identical to today.
 
     Returns:
         The :class:`ModelFormDesign` for the resolved form.
@@ -131,8 +138,14 @@ def build_model_form_design(
         ValueError: If ``name`` is unknown (propagated from
             :func:`resolve_model_form`), the train split is empty
             (propagated from :func:`evaluation.harness
-            .build_held_out_maps`), or a feature computation fails.
+            .build_held_out_maps`), a feature computation fails, or a
+            non-empty ``initial_ratings`` mapping is combined with a
+            non-zero fold prior SD (propagated from
+            :func:`models._shared.build_region_feature_matrix`).
         KeyError: If a table lacks a required column.
+        TypeError: If ``initial_ratings`` is not a mapping or has a
+            non-string key (propagated from
+            :func:`models._shared.build_region_feature_matrix`).
     """
     resolved = resolve_model_form(name)
     form = _shared.MODEL_FORM_SPECS[resolved]
@@ -142,9 +155,15 @@ def build_model_form_design(
     rows = harness.build_held_out_maps(
         matches_df, maps_df, labels_df, splits_df, split="train"
     )
-    X = _shared.build_region_feature_matrix(
-        rows, matches_df, maps_df, player_map_stats_df, region
-    )
+    if initial_ratings:
+        X = _shared.build_region_feature_matrix(
+            rows, matches_df, maps_df, player_map_stats_df, region,
+            initial_ratings=initial_ratings,
+        )
+    else:
+        X = _shared.build_region_feature_matrix(
+            rows, matches_df, maps_df, player_map_stats_df, region
+        )
     y = rows["outcome_ordinal"].to_numpy(dtype=int)
     train_ids = set(
         splits_df.loc[splits_df["split"] == "train", "match_id"]
@@ -315,6 +334,8 @@ def fit_model_form(
     labels_df,
     splits_df,
     player_map_stats_df,
+    *,
+    initial_ratings=None,
 ) -> region_splits.WindowFit:
     """Fit one model form's final model and OOF temperature.
 
@@ -335,6 +356,10 @@ def fit_model_form(
             rows select the training matches and the fold table).
         player_map_stats_df: The materialised ``player_map_stats``
             table.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``), forwarded to :func:`build_model_form_design`.
+            ``None`` or empty is bit-identical to today.
 
     Returns:
         The :class:`evaluation.region_splits.WindowFit` holding the
@@ -359,6 +384,7 @@ def fit_model_form(
         labels_df,
         splits_df,
         player_map_stats_df,
+        initial_ratings=initial_ratings,
     )
     return region_splits.fit_window(
         design.X,
@@ -384,8 +410,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     Returns:
         An ``argparse.Namespace`` with ``version`` (required ``str``),
         ``output_dir`` (``str``, default
-        ``utils.table_io.DEFAULT_OUTPUT_DIR``) and ``model_form``
-        (``str``, default ``"adopted"``).
+        ``utils.table_io.DEFAULT_OUTPUT_DIR``), ``model_form``
+        (``str``, default ``"adopted"``), ``tier2_dir`` (``str | None``,
+        default ``None`` meaning ``<output_dir>/tier2``) and
+        ``no_cold_start_prior`` (``bool`` flag).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard
@@ -417,6 +445,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help=(
             "model form name (key of MODEL_FORM_SPECS) or 'adopted' "
             "for ADOPTED_MODEL_FORM (default: adopted)"
+        ),
+    )
+    parser.add_argument(
+        "--tier2-dir",
+        default=None,
+        help=(
+            "directory holding the compact tier-2 artifact "
+            "(default: <output-dir>/tier2)"
+        ),
+    )
+    parser.add_argument(
+        "--no-cold-start-prior",
+        action="store_true",
+        help=(
+            "train flat (skip the M55c2 in-corpus cold-start priors)"
         ),
     )
     return parser.parse_args(argv)
@@ -491,6 +534,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir, args.version
     )
     name = resolve_model_form(args.model_form)
+    tier2_dir = (
+        Path(args.tier2_dir)
+        if args.tier2_dir is not None
+        else output_dir / "tier2"
+    )
+    if args.no_cold_start_prior:
+        initial_ratings = None
+    else:
+        initial_ratings = (
+            cold_start_priors.in_corpus_initial_ratings_soft(
+                matches_df,
+                maps_df,
+                player_map_stats_df,
+                tier2_dir,
+                context="train_model_form",
+            )
+        )
     fit = fit_model_form(
         name,
         matches_df,
@@ -498,6 +558,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         labels_df,
         splits_df,
         player_map_stats_df,
+        initial_ratings=initial_ratings,
     )
     version_dir = output_dir / args.version
     _write_json(
@@ -524,12 +585,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         model_form_artifact(name),
     )
     logger.info(
-        "trained model form %s on %d maps: converged=%s T=%.6f T_c=%s",
+        "trained model form %s on %d maps: converged=%s T=%.6f T_c=%s "
+        "cold_start_priors=%d",
         name,
         fit.model.n_train,
         fit.model.converged,
         fit.temperature,
         fit.cross_temperature,
+        len(initial_ratings or {}),
     )
     return 0
 

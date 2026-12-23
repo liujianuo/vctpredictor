@@ -123,7 +123,12 @@ from pathlib import Path
 
 import numpy as np
 
-from drivers import evaluate, train_model_form, training_data
+from drivers import (
+    cold_start_priors,
+    evaluate,
+    train_model_form,
+    training_data,
+)
 from models import ordinal_logit
 from models.ordinal_logit import OrdinalLogitModel
 from utils.table_io import DEFAULT_OUTPUT_DIR
@@ -155,7 +160,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with five attributes: ``version``
+        An ``argparse.Namespace`` with seven attributes: ``version``
         (``str``, the input/output subdirectory name, default
         ``"v1"``), ``output_dir`` (``str``, the parent directory the
         version subdirectory lives under, default ``"data"``),
@@ -163,9 +168,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default :data:`DEFAULT_N_BOOTSTRAP_MAP`), ``bootstrap_seed``
         (``int``, the seed for the single
         ``numpy.random.default_rng`` driving the match-resampling
-        draws, default :data:`DEFAULT_BOOTSTRAP_SEED`) and
+        draws, default :data:`DEFAULT_BOOTSTRAP_SEED`),
         ``only_if_present`` (``bool``, default ``False`` — skip when
-        the target replicate artifact is absent). Together they
+        the target replicate artifact is absent), ``tier2_dir``
+        (``str | None``, default ``None`` meaning
+        ``<output_dir>/tier2``) and ``no_cold_start_prior``
+        (``bool`` flag). Together they
         locate the five input tables, the base
         ``ordinal_logit_model.json`` artifact and the output artifact
         ``<output_dir>/<version>/ordinal_bootstrap_replicates.json``.
@@ -234,6 +242,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "skip without writing when the replicate artifact does not "
             "already exist (M52 opt-in switch for CI: the tracked "
             "file's existence enables interval refreshes)"
+        ),
+    )
+    parser.add_argument(
+        "--tier2-dir",
+        default=None,
+        help=(
+            "directory holding the compact tier-2 artifact "
+            "(default: <output-dir>/tier2)"
+        ),
+    )
+    parser.add_argument(
+        "--no-cold-start-prior",
+        action="store_true",
+        default=False,
+        help=(
+            "skip the M55c2 in-corpus cold-start priors on the "
+            "model-form path"
         ),
     )
     return parser.parse_args(argv)
@@ -335,6 +360,23 @@ def _run_model_form(
     temp_path = version_dir / "temperature_scaling_model.json"
     with open(temp_path, encoding="utf-8") as handle:
         json.load(handle)
+    tier2_dir = (
+        Path(args.tier2_dir)
+        if getattr(args, "tier2_dir", None) is not None
+        else output_dir / "tier2"
+    )
+    if getattr(args, "no_cold_start_prior", False):
+        initial_ratings = None
+    else:
+        initial_ratings = (
+            cold_start_priors.in_corpus_initial_ratings_soft(
+                matches_df,
+                maps_df,
+                player_map_stats_df,
+                tier2_dir,
+                context="train_bootstrap_replicates",
+            )
+        )
     design = train_model_form.build_model_form_design(
         form_artifact["model_form"]["name"],
         matches_df,
@@ -342,6 +384,7 @@ def _run_model_form(
         labels_df,
         splits_df,
         player_map_stats_df,
+        initial_ratings=initial_ratings,
     )
     if len(design.rows) != base_model.n_train:
         raise ValueError(

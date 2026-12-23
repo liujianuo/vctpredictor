@@ -627,3 +627,250 @@ def test_fit_model_form_replicates_deterministic_and_width(monkeypatch):
         train_model_form.fit_model_form_replicates(
             design, 0, np.random.default_rng(2026)
         )
+
+
+# D8: build_model_form_design(initial_ratings=None) equals today and
+# forwards a non-empty mapping.
+def test_build_model_form_design_initial_ratings_threading(monkeypatch):
+    from evaluation import harness
+
+    rows = pd.DataFrame(
+        {
+            "match_id": ["m1"], "map_index": [0],
+            "date": ["2026-01-01"], "team1_id": ["a"],
+            "team2_id": ["b"], "map_name": ["Ascent"],
+            "outcome_ordinal": [0],
+        }
+    )
+    matches_df = pd.DataFrame(
+        {
+            "match_id": ["m1"], "date": ["2026-01-01"],
+            "team1_id": ["a"], "team2_id": ["b"],
+        }
+    )
+    splits_df = pd.DataFrame(
+        {"match_id": ["m1"], "split": ["train"]}
+    )
+    seen = []
+
+    def fake_held_out(*args, **kwargs):
+        """Return the one-row training table.
+
+        Args:
+            *args: Unused positional arguments.
+            **kwargs: Unused keyword arguments.
+
+        Returns:
+            The one-row frame.
+
+        Raises:
+            Nothing.
+        """
+        return rows
+
+    def fake_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec, **kwargs
+    ):
+        """Record the forwarded initial_ratings and return a matrix.
+
+        Args:
+            rows_df: The row table.
+            matches_df: Unused matches table.
+            maps_df: Unused maps table.
+            pms_df: Unused player-map-stats table.
+            spec: The requested region spec.
+            **kwargs: Builder keyword arguments.
+
+        Returns:
+            A one-row zero matrix.
+
+        Raises:
+            Nothing.
+        """
+        seen.append(kwargs.get("initial_ratings"))
+        return np.zeros((len(rows_df), 14), dtype=float)
+
+    monkeypatch.setattr(harness, "build_held_out_maps", fake_held_out)
+    monkeypatch.setattr(
+        _shared, "build_region_feature_matrix", fake_matrix
+    )
+    base = train_model_form.build_model_form_design(
+        "m48_sep_wide", matches_df, pd.DataFrame(), pd.DataFrame(),
+        splits_df, pd.DataFrame(),
+    )
+    with_none = train_model_form.build_model_form_design(
+        "m48_sep_wide", matches_df, pd.DataFrame(), pd.DataFrame(),
+        splits_df, pd.DataFrame(), initial_ratings=None,
+    )
+    with_empty = train_model_form.build_model_form_design(
+        "m48_sep_wide", matches_df, pd.DataFrame(), pd.DataFrame(),
+        splits_df, pd.DataFrame(), initial_ratings={},
+    )
+    with_mapping = train_model_form.build_model_form_design(
+        "m48_sep_wide", matches_df, pd.DataFrame(), pd.DataFrame(),
+        splits_df, pd.DataFrame(), initial_ratings={"a": 1700.0},
+    )
+    assert np.array_equal(base.X, with_none.X)
+    assert np.array_equal(base.X, with_empty.X)
+    assert np.array_equal(base.X, with_mapping.X)
+    assert seen[:3] == [None, None, None]
+    assert seen[3] == {"a": 1700.0}
+
+
+# D8: a missing tier-2 dir with D2 keys logs WARNING and trains flat,
+# exit 0.
+def test_main_missing_tier2_dir_with_d2_keys_warns_and_flat(
+    tmp_path, monkeypatch, caplog
+):
+    from evaluation import region_splits
+    from tests.test_cold_start_priors import _synthetic_tables
+
+    matches_df, maps_df, pms_df, _compact = _synthetic_tables()
+    recorded = {}
+
+    def fake_fit(*args, **kwargs):
+        """Record initial_ratings and return a stub WindowFit.
+
+        Args:
+            *args: Unused positional arguments.
+            **kwargs: Forwarded keyword arguments.
+
+        Returns:
+            A stub :class:`WindowFit`.
+
+        Raises:
+            Nothing.
+        """
+        recorded["initial_ratings"] = kwargs.get("initial_ratings")
+        return region_splits.WindowFit(
+            model=_tiny_model(14),
+            temperature=0.5,
+            calibration_nll_at_t1=10.0,
+            calibration_nll_at_t_star=9.0,
+            oof_coverage={"covered_matches": 2},
+            cross_temperature=None,
+            n_calibration=2,
+            t_grid_min=0.05,
+            t_grid_max=20.0,
+        )
+
+    empty = pd.DataFrame()
+    monkeypatch.setattr(
+        train_model_form.evaluate, "load_feature_matches_table",
+        lambda *a, **k: matches_df,
+    )
+    monkeypatch.setattr(
+        train_model_form.evaluate, "load_maps_table",
+        lambda *a, **k: maps_df,
+    )
+    monkeypatch.setattr(
+        train_model_form.evaluate, "load_labels_table",
+        lambda *a, **k: empty,
+    )
+    monkeypatch.setattr(
+        train_model_form.evaluate, "load_splits_table",
+        lambda *a, **k: empty,
+    )
+    monkeypatch.setattr(
+        train_model_form.evaluate, "load_player_map_stats_table",
+        lambda *a, **k: pms_df,
+    )
+    monkeypatch.setattr(train_model_form, "fit_model_form", fake_fit)
+    out = tmp_path / "out"
+    with caplog.at_level("WARNING"):
+        rc = train_model_form.main(
+            [
+                "--version", "world", "--output-dir", str(out),
+                "--tier2-dir", str(tmp_path / "missing_tier2"),
+            ]
+        )
+    assert rc == 0
+    assert recorded["initial_ratings"] is None
+    assert "train_model_form: cold-start priors unavailable" in (
+        caplog.text
+    )
+    assert "using the flat default" in caplog.text
+
+
+# D8: --no-cold-start-prior equals the default on a corpus with no D2
+# keys (both flat, identical artifacts).
+def test_main_no_cold_start_prior_equals_default_no_d2_keys(
+    tmp_path, monkeypatch
+):
+    from evaluation import region_splits
+
+    recorded = []
+
+    def fake_fit(*args, **kwargs):
+        """Record initial_ratings and return a stub WindowFit.
+
+        Args:
+            *args: Unused positional arguments.
+            **kwargs: Forwarded keyword arguments.
+
+        Returns:
+            A stub :class:`WindowFit`.
+
+        Raises:
+            Nothing.
+        """
+        recorded.append(kwargs.get("initial_ratings"))
+        return region_splits.WindowFit(
+            model=_tiny_model(14),
+            temperature=0.5,
+            calibration_nll_at_t1=10.0,
+            calibration_nll_at_t_star=9.0,
+            oof_coverage={"covered_matches": 2},
+            cross_temperature=None,
+            n_calibration=2,
+            t_grid_min=0.05,
+            t_grid_max=20.0,
+        )
+
+    def fake_load(*args, **kwargs):
+        """Return an empty placeholder table.
+
+        Args:
+            *args: Unused positional arguments.
+            **kwargs: Unused keyword arguments.
+
+        Returns:
+            An empty frame.
+
+        Raises:
+            Nothing.
+        """
+        return pd.DataFrame()
+
+    for name in (
+        "load_feature_matches_table", "load_maps_table",
+        "load_labels_table", "load_splits_table",
+        "load_player_map_stats_table",
+    ):
+        monkeypatch.setattr(
+            train_model_form.evaluate, name, fake_load
+        )
+    monkeypatch.setattr(train_model_form, "fit_model_form", fake_fit)
+    out_default = tmp_path / "default"
+    out_flat = tmp_path / "flat"
+    assert train_model_form.main(
+        ["--version", "world", "--output-dir", str(out_default)]
+    ) == 0
+    assert train_model_form.main(
+        [
+            "--version", "world", "--output-dir", str(out_flat),
+            "--no-cold-start-prior",
+        ]
+    ) == 0
+    assert recorded[0] in (None, {})
+    assert recorded[1] is None
+    for name in (
+        "ordinal_logit_model.json",
+        "temperature_scaling_model.json",
+        "model_form.json",
+    ):
+        assert (
+            out_default / "world" / name
+        ).read_text(encoding="utf-8") == (
+            out_flat / "world" / name
+        ).read_text(encoding="utf-8")
