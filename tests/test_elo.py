@@ -647,3 +647,253 @@ def test_batched_elo_differential_same_results_on_shuffled_maps_rows():
     shuffled = maps_df.sample(frac=1.0, random_state=7)
     got_shuffled = elo.batched_elo_differential(rows_df, matches_df, shuffled)
     assert np.array_equal(got, got_shuffled)
+
+
+# --------------------------------------------------------------------------
+# cold-start initial ratings (task 143 / M55c1)
+# --------------------------------------------------------------------------
+
+
+def _cross_region_tables():
+    """Build a small two-region tables fixture for prior threading.
+
+    Two EMEA teams (``A``, ``B``) and one Americas team (``C``) play
+    same-region and cross-region completed matches so the region-strength
+    estimator has cross-region maps to fit.
+
+    Returns:
+        A ``(matches_df, maps_df)`` tuple with a ``region`` column on
+        the matches table.
+
+    Raises:
+        Nothing.
+    """
+    matches_rows = [
+        {"match_id": "m1", "date": "2026-01-01T10:00:00", "team1_id": "A",
+         "team2_id": "B", "status": "completed", "region": "emea"},
+        {"match_id": "m2", "date": "2026-01-03T10:00:00", "team1_id": "C",
+         "team2_id": "A", "status": "completed",
+         "region": "international"},
+        {"match_id": "m3", "date": "2026-01-05T10:00:00", "team1_id": "B",
+         "team2_id": "C", "status": "completed",
+         "region": "international"},
+    ]
+    maps_rows = [
+        {"match_id": "m1", "map_index": 0, "map_name": "Haven",
+         "team1_score": 13, "team2_score": 8, "winner": "A"},
+        {"match_id": "m2", "map_index": 0, "map_name": "Haven",
+         "team1_score": 13, "team2_score": 8, "winner": "C"},
+        {"match_id": "m3", "map_index": 0, "map_name": "Haven",
+         "team1_score": 13, "team2_score": 8, "winner": "B"},
+    ]
+    columns = _MATCHES_COLS + ["region"]
+    return (
+        pd.DataFrame(matches_rows, columns=columns),
+        _maps_df(maps_rows),
+    )
+
+
+def test_initial_ratings_none_and_empty_are_identical():
+    # None and {} must reproduce the default path exactly, for every
+    # threaded public entry point (single, batched and region strength).
+    matches_df, maps_df, rows_df = _parity_row_tables()
+    cross_matches, cross_maps = _cross_region_tables()
+    for mapping in (None, {}):
+        assert elo.elo_rating(
+            "A", "2026-01-04T00:00:00", matches_df, maps_df,
+            initial_ratings=mapping,
+        ) == elo.elo_rating("A", "2026-01-04T00:00:00", matches_df, maps_df)
+        base_diff = elo.elo_differential(
+            "A", "B", "2026-01-04T00:00:00", matches_df, maps_df
+        )
+        with_map = elo.elo_differential(
+            "A", "B", "2026-01-04T00:00:00", matches_df, maps_df,
+            initial_ratings=mapping,
+        )
+        assert with_map == base_diff
+        base_batched = elo.batched_elo_differential(
+            rows_df, matches_df, maps_df
+        )
+        assert np.array_equal(
+            base_batched,
+            elo.batched_elo_differential(
+                rows_df, matches_df, maps_df, initial_ratings=mapping
+            ),
+        )
+        region_df = pd.DataFrame(
+            [
+                {"team1_id": "C", "team2_id": "A",
+                 "date": "2026-01-06T00:00:00"},
+                {"team1_id": "A", "team2_id": "B",
+                 "date": "2026-01-06T00:00:00"},
+            ]
+        )
+        base_region = elo.batched_region_strength_diff(
+            region_df, cross_matches, cross_maps
+        )
+        assert np.array_equal(
+            base_region,
+            elo.batched_region_strength_diff(
+                region_df, cross_matches, cross_maps,
+                initial_ratings=mapping,
+            ),
+        )
+
+
+def test_prior_key_first_map_update_uses_prior():
+    # A prior key's first map starts from its prior: A starts at 1600
+    # against B's 1500 and beats B, so A's rating is 1600 + 32*(1 - E)
+    # with E = 1 / (1 + 10 ** ((1500 - 1600) / 400)).
+    matches_df, maps_df = _core_timeline()
+    cutoff = "2026-01-02T00:00:00"
+    expected_a = 1.0 / (1.0 + 10.0 ** ((1500.0 - 1600.0) / 400.0))
+    expected_rating = 1600.0 + 32.0 * (1.0 - expected_a)
+    got = elo.elo_rating(
+        "A", cutoff, matches_df, maps_df,
+        initial_ratings={"A": 1600.0},
+    )
+    assert got == pytest.approx(expected_rating)
+    assert got != pytest.approx(1516.0)
+    # B (not in the mapping) still starts at 1500 and loses accordingly.
+    expected_b = 1500.0 + 32.0 * (0.0 - (1.0 - expected_a))
+    assert elo.elo_rating(
+        "B", cutoff, matches_df, maps_df,
+        initial_ratings={"A": 1600.0},
+    ) == pytest.approx(expected_b)
+
+
+def test_unseen_prior_key_returns_prior_single_and_batched():
+    # A key with a prior and no as-of history returns the prior from
+    # both the single-row (elo_rating/elo_differential) and batched
+    # entry points.
+    matches_df, maps_df, rows_df = _parity_row_tables()
+    mapping = {"Z": 1425.0}
+    assert elo.elo_rating(
+        "Z", "2026-01-07T10:00:00", matches_df, maps_df,
+        initial_ratings=mapping,
+    ) == 1425.0
+    single = elo.elo_differential(
+        "Z", "Y", "2026-01-07T10:00:00", matches_df, maps_df,
+        initial_ratings=mapping,
+    )
+    assert single.rating_a == 1425.0
+    assert single.rating_b == 1500.0
+    assert single.differential == -75.0
+    batched = elo.batched_elo_differential(
+        rows_df, matches_df, maps_df, initial_ratings=mapping
+    )
+    # The last row is team1 Z vs team2 A at d4: 1425 - A's rating.
+    assert batched[-1] == pytest.approx(
+        1425.0 - elo.elo_rating(
+            "A", "2026-01-07T10:00:00", matches_df, maps_df
+        )
+    )
+
+
+def test_batched_matches_single_row_with_mapping():
+    # Every row of the batched Elo differential and the batched region
+    # strength difference must equal the single-row value bit-for-bit
+    # when a mapping is supplied (including unseen prior keys).
+    matches_df, maps_df, rows_df = _parity_row_tables()
+    mapping = {"A": 1650.0, "Z": 1400.0}
+    expected = np.zeros(len(rows_df))
+    for i, row in enumerate(rows_df.itertuples(index=False)):
+        d = elo.elo_differential(
+            row.team1_id, row.team2_id, row.date, matches_df, maps_df,
+            initial_ratings=mapping,
+        )
+        expected[i] = d.differential
+    got = elo.batched_elo_differential(
+        rows_df, matches_df, maps_df, initial_ratings=mapping
+    )
+    assert np.array_equal(got, expected)
+    cross_matches, cross_maps = _cross_region_tables()
+    region_df = pd.DataFrame(
+        [
+            {"team1_id": "C", "team2_id": "A",
+             "date": "2026-01-06T00:00:00"},
+            {"team1_id": "B", "team2_id": "C",
+             "date": "2026-01-06T00:00:00"},
+            {"team1_id": "A", "team2_id": "B",
+             "date": "2026-01-06T00:00:00"},
+        ]
+    )
+    region_mapping = {"A": 1620.0}
+    regions = elo.team_league_regions(cross_matches)
+    expected_region = np.zeros(len(region_df))
+    for i, row in enumerate(region_df.itertuples(index=False)):
+        r1 = regions.get(row.team1_id)
+        r2 = regions.get(row.team2_id)
+        if r1 is None or r2 is None or r1 == r2:
+            continue
+        offsets = elo.region_strength_as_of(
+            row.date, cross_matches, cross_maps,
+            initial_ratings=region_mapping,
+        ).offsets
+        expected_region[i] = offsets[r1] - offsets[r2]
+    got_region = elo.batched_region_strength_diff(
+        region_df, cross_matches, cross_maps,
+        initial_ratings=region_mapping,
+    )
+    assert np.array_equal(got_region, expected_region)
+
+
+def test_ratings_as_of_equals_replay_and_strict_before():
+    # ratings_as_of is the validated public replay wrapper: it equals
+    # the internal replay, excludes the map dated exactly at the cutoff
+    # (strict <), and honours a prior mapping.
+    matches_df, maps_df = _core_timeline()
+    assert elo.ratings_as_of(D1, matches_df, maps_df) == {}
+    assert elo.ratings_as_of("2026-01-02T00:00:00", matches_df, maps_df) == (
+        elo._replay_ratings_as_of("2026-01-02T00:00:00", matches_df, maps_df)
+    )
+    assert elo.ratings_as_of(D1, matches_df, maps_df) == {}
+    after = elo.ratings_as_of(
+        "2026-01-04T00:00:00", matches_df, maps_df,
+        initial_ratings={"A": 1600.0},
+    )
+    assert after == elo._replay_ratings_as_of(
+        "2026-01-04T00:00:00", matches_df, maps_df,
+        initial_ratings={"A": 1600.0},
+    )
+    assert after["A"] != pytest.approx(WIN_THEN_LOSS_A)
+
+
+def test_validate_initial_ratings_accepts_none_and_empty():
+    # None and empty mappings mean no override and normalise to {}.
+    assert elo._validate_initial_ratings(None) == {}
+    assert elo._validate_initial_ratings({}) == {}
+    assert elo._validate_initial_ratings({"A": 1600}) == {"A": 1600.0}
+    assert isinstance(elo._validate_initial_ratings({"A": 1600})["A"], float)
+
+
+def test_validate_initial_ratings_type_and_value_errors():
+    # Non-mapping and non-str keys raise TypeError; bool, non-real,
+    # NaN and infinite values raise ValueError.
+    matches_df, maps_df = _core_timeline()
+    with pytest.raises(TypeError):
+        elo._validate_initial_ratings([("A", 1600.0)])
+    with pytest.raises(TypeError):
+        elo._validate_initial_ratings({1: 1600.0})
+    for bad in (True, False, "1600", None, float("nan"),
+                float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            elo._validate_initial_ratings({"A": bad})
+    with pytest.raises(TypeError):
+        elo.elo_rating(
+            "A", D1, matches_df, maps_df, initial_ratings=[("A", 1600.0)]
+        )
+    with pytest.raises(ValueError):
+        elo.elo_differential(
+            "A", "B", D1, matches_df, maps_df,
+            initial_ratings={"A": float("nan")},
+        )
+    with pytest.raises(ValueError):
+        elo.batched_elo_differential(
+            pd.DataFrame({"team1_id": [], "team2_id": [], "date": []}),
+            matches_df,
+            maps_df,
+            initial_ratings={"A": True},
+        )
+    with pytest.raises(TypeError):
+        elo.ratings_as_of(D1, matches_df, maps_df, initial_ratings={1: 1.0})

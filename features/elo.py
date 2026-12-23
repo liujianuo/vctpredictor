@@ -203,11 +203,22 @@ are:
   may not import sibling feature modules, M48b must either put its
   residual builders in this module or compose them in
   ``models._shared``.
+
+**Cold-start initial ratings (M55c1).** Every replay entry point accepts
+an additive keyword-only ``initial_ratings`` mapping (feature key ->
+starting Elo) that replaces ``initial_rating`` for those keys only, at
+their first appearance in the fold and as the value for a side with no
+history. ``None`` or an empty mapping is bit-identical to today. Only
+the Elo path is threaded: the region-offset helpers
+(``region_offsets_as_of`` and its siblings) are not, because the live
+``m48_sep_wide`` form uses ``fold_prior_sd = 0.0``.
 """
 
 from __future__ import annotations
 
 import math
+import numbers
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -501,6 +512,59 @@ def _validate_initial_rating(initial_rating) -> float:
     return value
 
 
+def _validate_initial_ratings(initial_ratings) -> dict[str, float]:
+    """Validate a cold-start ``initial_ratings`` mapping.
+
+    ``None`` and an empty mapping both mean "no override" and return an
+    empty dict. Every key must be a ``str`` (a feature key) and every
+    value a finite real number (bool, non-real and non-finite values are
+    rejected rather than silently coerced).
+
+    Args:
+        initial_ratings: ``None``, or a mapping from feature key
+            (``str``) to starting Elo (finite real).
+
+    Returns:
+        A plain ``dict`` mapping each key to its ``float`` starting
+        rating (empty when no override).
+
+    Raises:
+        TypeError: If ``initial_ratings`` is neither ``None`` nor a
+            mapping, or if any key is not a ``str``.
+        ValueError: If any value is a bool, not a real number, or is
+            NaN/infinite.
+    """
+    if initial_ratings is None:
+        return {}
+    if not isinstance(initial_ratings, Mapping):
+        raise TypeError(
+            "initial_ratings must be a mapping or None, got "
+            f"{type(initial_ratings).__name__}"
+        )
+    validated: dict[str, float] = {}
+    for key, value in initial_ratings.items():
+        if not isinstance(key, str):
+            raise TypeError(
+                "initial_ratings keys must be strings, got "
+                f"{key!r}"
+            )
+        if isinstance(value, bool) or not isinstance(
+            value, numbers.Real
+        ):
+            raise ValueError(  # noqa: TRY004 — D6: ValueError contract
+                "initial_ratings values must be finite real numbers, "
+                f"got {value!r} for key {key!r}"
+            )
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(
+                "initial_ratings values must be finite real numbers, "
+                f"got {value!r} for key {key!r}"
+            )
+        validated[key] = number
+    return validated
+
+
 def _expected_score(rating_a: float, rating_b: float) -> float:
     """Return team A's expected score against team B (standard Elo logistic).
 
@@ -704,6 +768,8 @@ def _fold_map_sequence(
     k_value: float,
     initial: float,
     record_ledger: bool,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> tuple[dict[str, float], list[tuple] | None]:
     """Fold a maps frame through the Elo update rule in chronological order.
 
@@ -729,6 +795,12 @@ def _fold_map_sequence(
         k_value: The K-factor (already validated positive finite real).
         initial: The starting rating (already validated finite real).
         record_ledger: Whether to collect per-team ledger rows.
+        initial_ratings: Optional validated mapping from team id to a
+            per-team starting rating (M55c1). A key present in the
+            mapping starts at its mapped value instead of ``initial``
+            on its first appearance; every other key starts at
+            ``initial``. ``None`` or empty leaves the fold
+            bit-identical.
 
     Returns:
         A ``(ratings, ledger)`` tuple: ``ratings`` maps each team_id
@@ -756,13 +828,14 @@ def _fold_map_sequence(
         ["date", "match_id", "map_index"], kind="stable"
     ).index.to_numpy()
 
+    overrides = initial_ratings or {}
     ratings: dict[str, float] = {}
     ledger: list[tuple] = [] if record_ledger else None
     for position in order:
         team1_id = maps[asof.TEAM1_ID_COL].iloc[position]
         team2_id = maps[asof.TEAM2_ID_COL].iloc[position]
-        rating_a = ratings.get(team1_id, initial)
-        rating_b = ratings.get(team2_id, initial)
+        rating_a = ratings.get(team1_id, overrides.get(team1_id, initial))
+        rating_b = ratings.get(team2_id, overrides.get(team2_id, initial))
 
         team1_score = maps[TEAM1_SCORE_COL].iloc[position]
         team2_score = maps[TEAM2_SCORE_COL].iloc[position]
@@ -799,6 +872,8 @@ def _replay_ratings_as_of(
     maps_df: pd.DataFrame,
     k: float = DEFAULT_K,
     initial_rating: float = INITIAL_RATING,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> dict[str, float]:
     """Replay the league's as-of maps and return the post-replay ratings.
 
@@ -822,6 +897,11 @@ def _replay_ratings_as_of(
             :func:`_validate_k`).
         initial_rating: The starting rating; must be a finite real (see
             :func:`_validate_initial_rating`).
+        initial_ratings: Optional per-team starting-rating mapping
+            (validated by :func:`_validate_initial_ratings`); a key in
+            the mapping starts at its mapped value instead of
+            ``initial_rating``. ``None`` or empty is bit-identical to
+            no override.
 
     Returns:
         A ``dict`` mapping each ``team_id`` that appears in at least one
@@ -844,12 +924,74 @@ def _replay_ratings_as_of(
     """
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
+    overrides = _validate_initial_ratings(initial_ratings)
 
     maps = _league_maps_as_of(date, matches_df, maps_df)
     ratings, _ledger = _fold_map_sequence(
-        maps, k_value, initial, record_ledger=False
+        maps,
+        k_value,
+        initial,
+        record_ledger=False,
+        initial_ratings=overrides,
     )
     return ratings
+
+
+def ratings_as_of(
+    date: str,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    k: float = DEFAULT_K,
+    initial_rating: float = INITIAL_RATING,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
+) -> dict[str, float]:
+    """Return every as-of team rating from a full league replay.
+
+    The public, validated wrapper of :func:`_replay_ratings_as_of` used
+    by the cold-start prior assembly (M55c1): it replays every finished
+    map of every completed match dated strictly before ``date`` in
+    ``(date, match_id, map_index)`` order and returns each team's rating
+    after the fold. A team with no as-of map is absent from the result.
+
+    Args:
+        date: The as-of cutoff; maps dated equal to or after this are
+            excluded (strict ``<``).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        k: The K-factor; must be a positive finite real (see
+            :func:`_validate_k`).
+        initial_rating: The starting rating; must be a finite real (see
+            :func:`_validate_initial_rating`).
+        initial_ratings: Optional per-team starting-rating mapping
+            (feature key -> finite real); a key in the mapping starts
+            at its mapped value instead of ``initial_rating``.
+            ``None`` or empty is bit-identical to no override.
+
+    Returns:
+        A ``dict`` mapping each ``team_id`` that appears in at least one
+        as-of map to its rating after the full replay (a ``float``).
+
+    Raises:
+        KeyError: If either table lacks a required column (propagated
+            from :func:`_replay_ratings_as_of`).
+        ValueError: If ``k``, ``initial_rating`` or any value in
+            ``initial_ratings`` is invalid; if an as-of map has a
+            null/NaN or tied score; or if the query date or a row date
+            is null/unparseable/timezone-aware (propagated from
+            :func:`_replay_ratings_as_of`).
+        TypeError: If the query date is list-like, or
+            ``initial_ratings`` is not a mapping or has a non-str key
+            (propagated from :func:`_validate_initial_ratings`).
+    """
+    return _replay_ratings_as_of(
+        date,
+        matches_df,
+        maps_df,
+        k,
+        initial_rating,
+        initial_ratings=initial_ratings,
+    )
 
 
 def _replay_full_ledger(
@@ -857,6 +999,8 @@ def _replay_full_ledger(
     maps_df: pd.DataFrame,
     k: float = DEFAULT_K,
     initial_rating: float = INITIAL_RATING,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> pd.DataFrame:
     """Replay the entire league history once and return the full rating ledger.
 
@@ -892,6 +1036,11 @@ def _replay_full_ledger(
         k: The K-factor (see :func:`_validate_k`).
         initial_rating: The starting rating (see
             :func:`_validate_initial_rating`).
+        initial_ratings: Optional per-team starting-rating mapping
+            (validated by :func:`_validate_initial_ratings`); a key in
+            the mapping starts at its mapped value instead of
+            ``initial_rating``. ``None`` or empty is bit-identical to
+            no override.
 
     Returns:
         A ``pandas.DataFrame`` with columns ``team_id``, ``date``,
@@ -910,6 +1059,7 @@ def _replay_full_ledger(
     """
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
+    overrides = _validate_initial_ratings(initial_ratings)
 
     asof.require_columns(matches_df, _MATCHES_REQUIRED, "matches_df")
     is_completed = matches_df[asof.STATUS_COL] == asof.COMPLETED_STATUS
@@ -917,7 +1067,11 @@ def _replay_full_ledger(
     maps = _league_maps_subset(completed, maps_df)
 
     _ratings, ledger = _fold_map_sequence(
-        maps, k_value, initial, record_ledger=True
+        maps,
+        k_value,
+        initial,
+        record_ledger=True,
+        initial_ratings=overrides,
     )
     return pd.DataFrame(
         ledger,
@@ -937,6 +1091,8 @@ def batched_elo_differential(
     maps_df: pd.DataFrame,
     k: float = DEFAULT_K,
     initial_rating: float = INITIAL_RATING,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> np.ndarray:
     """Return per-row ``rating_a - rating_b`` for every row of a row table.
 
@@ -964,10 +1120,17 @@ def batched_elo_differential(
         k: The K-factor (see :func:`_validate_k`).
         initial_rating: The starting rating (see
             :func:`_validate_initial_rating`).
+        initial_ratings: Optional per-team starting-rating mapping
+            (validated by :func:`_validate_initial_ratings`); a key in
+            the mapping starts at its mapped value instead of
+            ``initial_rating``, including as the value for a side with
+            no as-of history. ``None`` or empty is bit-identical to no
+            override.
 
     Returns:
         A ``(n,)`` numpy array of ``float``: ``rating_a - rating_b``
-        per row, where an unseen side is ``initial_rating``.
+        per row, where an unseen side is ``initial_rating`` (or its
+        mapped prior when the side's key is in ``initial_ratings``).
 
     Raises:
         KeyError: If a table lacks a required column (propagated from
@@ -981,8 +1144,15 @@ def batched_elo_differential(
     """
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
+    overrides = _validate_initial_ratings(initial_ratings)
 
-    ledger = _replay_full_ledger(matches_df, maps_df, k_value, initial)
+    ledger = _replay_full_ledger(
+        matches_df,
+        maps_df,
+        k_value,
+        initial,
+        initial_ratings=overrides,
+    )
     queries_a = rows_df[[asof.TEAM1_ID_COL, asof.DATE_COL]].reset_index(drop=True)
     queries_b = rows_df[[asof.TEAM2_ID_COL, asof.DATE_COL]].reset_index(drop=True)
     looked_a = asof.merge_asof_lookup(
@@ -1003,14 +1173,32 @@ def batched_elo_differential(
         (asof.TEAM2_ID_COL,),
         asof.DATE_COL,
     )
+    if overrides:
+        default_a = np.array(
+            [
+                overrides.get(team_id, initial)
+                for team_id in rows_df[asof.TEAM1_ID_COL].tolist()
+            ],
+            dtype=float,
+        )
+        default_b = np.array(
+            [
+                overrides.get(team_id, initial)
+                for team_id in rows_df[asof.TEAM2_ID_COL].tolist()
+            ],
+            dtype=float,
+        )
+    else:
+        default_a = initial
+        default_b = initial
     rating_a = np.where(
         np.isnan(looked_a["rating"].to_numpy(dtype=float)),
-        initial,
+        default_a,
         looked_a["rating"].to_numpy(dtype=float),
     )
     rating_b = np.where(
         np.isnan(looked_b["rating"].to_numpy(dtype=float)),
-        initial,
+        default_b,
         looked_b["rating"].to_numpy(dtype=float),
     )
     return (rating_a - rating_b).astype(dtype=float, copy=False)
@@ -1024,6 +1212,8 @@ def elo_rating(
     maps_df: pd.DataFrame,
     k: float = DEFAULT_K,
     initial_rating: float = INITIAL_RATING,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> float:
     """Return one team's Elo rating as of a cutoff date.
 
@@ -1045,11 +1235,18 @@ def elo_rating(
         initial_rating: The starting rating (see
             :func:`_validate_initial_rating`); also the exact value
             returned for a team with no as-of maps.
+        initial_ratings: Optional per-team starting-rating mapping
+            (validated by :func:`_validate_initial_ratings`); a key in
+            the mapping starts at its mapped value instead of
+            ``initial_rating`` and is the value returned for a team
+            with no as-of maps. ``None`` or empty is bit-identical to
+            no override.
 
     Returns:
         The team's rating as a ``float`` after replaying every as-of
         map; ``initial_rating`` (coerced to ``float``) if the team has
-        no as-of maps.
+        no as-of maps, or its mapped prior when the team is in
+        ``initial_ratings``.
 
     Raises:
         KeyError: If either table lacks a required column (propagated
@@ -1062,8 +1259,16 @@ def elo_rating(
             :func:`_replay_ratings_as_of`).
     """
     initial = _validate_initial_rating(initial_rating)
-    ratings = _replay_ratings_as_of(date, matches_df, maps_df, k, initial)
-    return ratings.get(team_id, initial)
+    overrides = _validate_initial_ratings(initial_ratings)
+    ratings = _replay_ratings_as_of(
+        date,
+        matches_df,
+        maps_df,
+        k,
+        initial,
+        initial_ratings=overrides,
+    )
+    return ratings.get(team_id, overrides.get(team_id, initial))
 
 
 def elo_differential(
@@ -1074,6 +1279,8 @@ def elo_differential(
     maps_df: pd.DataFrame,
     k: float = DEFAULT_K,
     initial_rating: float = INITIAL_RATING,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> EloDifferential:
     """Return the signed and absolute Elo differential between two teams.
 
@@ -1095,6 +1302,12 @@ def elo_differential(
         initial_rating: The starting rating (see
             :func:`_validate_initial_rating`); also the default for a
             side with no as-of maps.
+        initial_ratings: Optional per-team starting-rating mapping
+            (validated by :func:`_validate_initial_ratings`); a key in
+            the mapping starts at its mapped value instead of
+            ``initial_rating`` and is the default for a side with no
+            as-of maps. ``None`` or empty is bit-identical to no
+            override.
 
     Returns:
         An :class:`EloDifferential` holding both ratings, the signed
@@ -1113,10 +1326,18 @@ def elo_differential(
             :func:`_replay_ratings_as_of`).
     """
     initial = _validate_initial_rating(initial_rating)
-    ratings = _replay_ratings_as_of(date, matches_df, maps_df, k, initial)
+    overrides = _validate_initial_ratings(initial_ratings)
+    ratings = _replay_ratings_as_of(
+        date,
+        matches_df,
+        maps_df,
+        k,
+        initial,
+        initial_ratings=overrides,
+    )
 
-    rating_a = ratings.get(team_a_id, initial)
-    rating_b = ratings.get(team_b_id, initial)
+    rating_a = ratings.get(team_a_id, overrides.get(team_a_id, initial))
+    rating_b = ratings.get(team_b_id, overrides.get(team_b_id, initial))
     differential = rating_a - rating_b
 
     return EloDifferential(
@@ -1342,6 +1563,8 @@ def _cross_region_maps(
     regions: dict[str, str],
     k: float,
     initial_rating: float,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> pd.DataFrame:
     """Build the all-dates cross-region map table for the offset fit.
 
@@ -1359,6 +1582,9 @@ def _cross_region_maps(
             :func:`team_league_regions`.
         k: The K-factor (already validated).
         initial_rating: The starting rating (already validated).
+        initial_ratings: Optional per-team starting-rating mapping
+            (validated by :func:`_validate_initial_ratings`) passed
+            through to :func:`batched_elo_differential`.
 
     Returns:
         A ``pandas.DataFrame`` with columns ``match_id``, ``map_index``,
@@ -1421,7 +1647,12 @@ def _cross_region_maps(
     sub["r1"] = r1[mask].to_numpy()
     sub["r2"] = r2[mask].to_numpy()
     sub["d"] = batched_elo_differential(
-        sub, matches_df, maps_df, k=k, initial_rating=initial_rating
+        sub,
+        matches_df,
+        maps_df,
+        k=k,
+        initial_rating=initial_rating,
+        initial_ratings=initial_ratings,
     )
     sub["y"] = (
         sub[TEAM1_SCORE_COL] > sub[TEAM2_SCORE_COL]
@@ -2286,6 +2517,7 @@ def region_strength_as_of(
     tau_season: float = REGION_STRENGTH_TAU_SEASON,
     k: float = DEFAULT_K,
     initial_rating: float = INITIAL_RATING,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> RegionStrength:
     """Return the as-of hierarchical region strength for one cutoff.
 
@@ -2307,6 +2539,9 @@ def region_strength_as_of(
             (validated).
         k: The K-factor for the as-of Elo differentials (validated).
         initial_rating: The starting rating (validated).
+        initial_ratings: Optional per-team starting-rating mapping
+            (validated by :func:`_validate_initial_ratings`) passed to
+            the cross-region map table's Elo differentials.
 
     Returns:
         A :class:`RegionStrength` for the cutoff.
@@ -2358,7 +2593,12 @@ def region_strength_as_of(
     if len(region_list) < 2:
         return empty
     cross = _cross_region_maps(
-        matches_df, maps_df, regions, k_value, initial
+        matches_df,
+        maps_df,
+        regions,
+        k_value,
+        initial,
+        initial_ratings=initial_ratings,
     )
     cross_dates = (
         None
@@ -2385,6 +2625,7 @@ def batched_region_strength_diff(
     tau_season: float = REGION_STRENGTH_TAU_SEASON,
     k: float = DEFAULT_K,
     initial_rating: float = INITIAL_RATING,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> np.ndarray:
     """Return per-row hierarchical region-strength differences.
 
@@ -2407,6 +2648,9 @@ def batched_region_strength_diff(
             (validated).
         k: The K-factor for the as-of Elo differentials (validated).
         initial_rating: The starting rating (validated).
+        initial_ratings: Optional per-team starting-rating mapping
+            (validated by :func:`_validate_initial_ratings`) passed to
+            the cross-region map table's Elo differentials.
 
     Returns:
         A ``(n,)`` numpy array of ``float`` differences in Elo points.
@@ -2441,7 +2685,12 @@ def batched_region_strength_diff(
     if len(region_list) < 2:
         return out
     cross = _cross_region_maps(
-        matches_df, maps_df, regions, k_value, initial
+        matches_df,
+        maps_df,
+        regions,
+        k_value,
+        initial,
+        initial_ratings=initial_ratings,
     )
     cross_dates = (
         None
