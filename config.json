@@ -772,6 +772,282 @@
           "url": "https://www.vlr.gg/event/matches/2648/vct-2025-china-ascension/?series_id=all"
         }
       ]
+    },
+    "world_multi": {
+      "cache_db": "cache/vlr_cache_world_multi.sqlite3",
+      "exclude_showmatches": true,
+      "events": [
+        {
+          "id": 1925,
+          "name": "Champions Tour 2024: EMEA Kickoff",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/1925/champions-tour-2024-emea-kickoff/?group=completed"
+        },
+        {
+          "id": 1923,
+          "name": "Champions Tour 2024: Americas Kickoff",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/1923/champions-tour-2024-americas-kickoff/?group=completed"
+        },
+        {
+          "id": 1924,
+          "name": "Champions Tour 2024: Pacific Kickoff",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/1924/champions-tour-2024-pacific-kickoff/?group=completed"
+        },
+        {
+          "id": 1926,
+          "name": "Champions Tour 2024: China Kickoff",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/1926/champions-tour-2024-china-kickoff/?group=completed"
+        },
+        {
+          "id": 1921,
+          "name": "Champions Tour 2024: Masters Madrid",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/1921/champions-tour-2024-masters-madrid/?group=completed"
+        },
+        {
+          "id": 1998,
+          "name": "Champions Tour 2024: EMEA Stage 1",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/1998/champions-tour-2024-emea-stage-1/?group=completed"
+        },
+        {
+          "id": 2004,
+          "name": "Champions Tour 2024: Americas Stage 1",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2004/champions-tour-2024-americas-stage-1/?group=completed"
+        },
+        {
+          "id": 2002,
+          "name": "Champions Tour 2024: Pacific Stage 1",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2002/champions-tour-2024-pacific-stage-1/?group=completed"
+        },
+        {
+          "id": 2006,
+          "name": "Champions Tour 2024: China Stage 1",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2006/champions-tour-2024-china-stage-1/?group=completed"
+        },
+        {
+          "id": 1999,
+          "name": "Champions Tour 2024: Masters Shanghai",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/1999/champions-tour-2024-masters-shanghai/?group=completed"
+        },
+        {
+          "id": 2094,
+          "name": "Champions Tour 2024: EMEA Stage 2",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2094/champions-tour-2024-emea-stage-2/?group=completed"
+        },
+        {
+          "id": 2095,
+          "name": "Champions Tour 2024: Americas Stage 2",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2095/champions-tour-2024-americas-stage-2/?group=completed"
+        },
+        {
+          "id": 2005,
+          "name": "Champions Tour 2024: Pacific Stage 2",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2005/champions-tour-2024-pacific-stage-2/?group=completed"
+        },
+        {
+          "id": 2096,
+          "name": "Champions Tour 2024: China Stage 2",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2096/champions-tour-2024-china-stage-2/?group=completed"
+        },
+        {
+          "id": 2097,
+          "name": "Valorant Champions 2024",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2097/valorant-champions-2024/?group=completed"
+        },
+        {
+          "id": 2276,
+          "name": "VCT 2025: EMEA Kickoff",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2276/vct-2025-emea-kickoff/?group=completed"
+        },
+        {
+          "id": 2274,
+          "name": "VCT 2025: Americas Kickoff",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2274/vct-2025-americas-kickoff/?group=completed"
+        },
+        {
+          "id": 2277,
+          "name": "VCT 2025: Pacific Kickoff",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2277/vct-2025-pacific-kickoff/?group=completed"
+        },
+        {
+          "id": 2275,
+          "name": "VCT 2025: China Kickoff",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2275/vct-2025-china-kickoff/?group=completed"
+        },
+        {
+          "id": 2281,
+          "name": "Valorant Masters Bangkok 2025",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2281/valorant-masters-bangkok-2025/?group=completed"
+        },
+        {
+          "id": 2380,
+          "name": "VCT 2025: EMEA Stage 1",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2380/vct-2025-emea-stage-1/?group=completed"
+        },
+        {
+          "id": 2347,
+          "name": "VCT 2025: Americas Stage 1",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2347/vct-2025-americas-stage-1/?group=completed"
+        },
+        {
+          "id": 2379,
+          "name": "VCT 2025: Pacific Stage 1",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2379/vct-2025-pacific-stage-1/?group=completed"
+        },
+        {
+          "id": 2359,
+          "name": "VCT 2025: China Stage 1",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2359/vct-2025-china-stage-1/?group=completed"
+        },
+        {
+          "id": 2282,
+          "name": "Valorant Masters Toronto 2025",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2282/valorant-masters-toronto-2025/?group=completed"
+        },
+        {
+          "id": 2498,
+          "name": "VCT 2025: EMEA Stage 2",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2498/vct-2025-emea-stage-2/?group=completed"
+        },
+        {
+          "id": 2501,
+          "name": "VCT 2025: Americas Stage 2",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2501/vct-2025-americas-stage-2/?group=completed"
+        },
+        {
+          "id": 2500,
+          "name": "VCT 2025: Pacific Stage 2",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2500/vct-2025-pacific-stage-2/?group=completed"
+        },
+        {
+          "id": 2499,
+          "name": "VCT 2025: China Stage 2",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2499/vct-2025-china-stage-2/?group=completed"
+        },
+        {
+          "id": 2283,
+          "name": "Valorant Champions 2025",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2283/valorant-champions-2025/?group=completed"
+        },
+        {
+          "id": 2684,
+          "name": "VCT 2026: EMEA Kickoff",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2684/vct-2026-emea-kickoff/?group=completed"
+        },
+        {
+          "id": 2682,
+          "name": "VCT 2026: Americas Kickoff",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2682/vct-2026-americas-kickoff/?group=completed"
+        },
+        {
+          "id": 2683,
+          "name": "VCT 2026: Pacific Kickoff",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2683/vct-2026-pacific-kickoff/?group=completed"
+        },
+        {
+          "id": 2685,
+          "name": "VCT 2026: China Kickoff",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2685/vct-2026-china-kickoff/?group=completed"
+        },
+        {
+          "id": 2863,
+          "name": "VCT 2026: EMEA Stage 1",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2863/vct-2026-emea-stage-1/?group=completed"
+        },
+        {
+          "id": 2976,
+          "name": "VCT 2026: EMEA Stage 2",
+          "region": "emea",
+          "url": "https://www.vlr.gg/event/matches/2976/vct-2026-emea-stage-2/?group=completed"
+        },
+        {
+          "id": 2860,
+          "name": "VCT 2026: Americas Stage 1",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2860/vct-2026-americas-stage-1/?group=completed"
+        },
+        {
+          "id": 2977,
+          "name": "VCT 2026: Americas Stage 2",
+          "region": "americas",
+          "url": "https://www.vlr.gg/event/matches/2977/vct-2026-americas-stage-2/?group=completed"
+        },
+        {
+          "id": 2775,
+          "name": "VCT 2026: Pacific Stage 1",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2775/vct-2026-pacific-stage-1/?group=completed"
+        },
+        {
+          "id": 2776,
+          "name": "VCT 2026: Pacific Stage 2",
+          "region": "pacific",
+          "url": "https://www.vlr.gg/event/matches/2776/vct-2026-pacific-stage-2/?group=completed"
+        },
+        {
+          "id": 2864,
+          "name": "VCT 2026: China Stage 1",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2864/vct-2026-china-stage-1/?group=completed"
+        },
+        {
+          "id": 2978,
+          "name": "VCT 2026: China Stage 2",
+          "region": "china",
+          "url": "https://www.vlr.gg/event/matches/2978/vct-2026-china-stage-2/?group=completed"
+        },
+        {
+          "id": 2760,
+          "name": "Valorant Masters Santiago 2026",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2760/valorant-masters-santiago-2026/?group=completed"
+        },
+        {
+          "id": 2765,
+          "name": "Valorant Masters London 2026",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2765/valorant-masters-london-2026/?group=completed"
+        },
+        {
+          "id": 2766,
+          "name": "Valorant Champions 2026",
+          "region": "international",
+          "url": "https://www.vlr.gg/event/matches/2766/valorant-champions-2026/?group=completed"
+        }
+      ]
     }
   }
 }
