@@ -570,7 +570,7 @@ from evaluation import (
     veto_conditional_variance,
     veto_marginalized_series,
 )
-from features import map_win_rate
+from features import elo, map_win_rate
 from models import (
     _shared,
     ancestral_veto_sampler,
@@ -1313,6 +1313,8 @@ def _replicate_rows_fn_for_models(
     form_artifact: dict | None,
     bootstrap_models: Sequence[OrdinalLogitModel] | None,
     player_map_stats_df: pd.DataFrame,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ):
     """Build the closed-over per-map replicate rows callable.
 
@@ -1335,6 +1337,12 @@ def _replicate_rows_fn_for_models(
         bootstrap_models: The resolved replicate models, or ``None``/
             empty for no intervals.
         player_map_stats_df: The loaded ``player_map_stats`` table.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``), forwarded as ``initial_ratings=`` to
+            :func:`drivers.evaluate.model_form_replicate_rows_fn` on
+            the model-form path. The raw v1 branch ignores it. ``None``
+            or empty is bit-identical to today.
 
     Returns:
         ``None`` or a 6-argument callable
@@ -1344,13 +1352,19 @@ def _replicate_rows_fn_for_models(
     Raises:
         ValueError: If a model-form replicate's feature names do not
             match the sidecar (propagated from
-            :func:`drivers.evaluate.model_form_replicate_rows_fn`).
+            :func:`drivers.evaluate.model_form_replicate_rows_fn`), or
+            if an ``initial_ratings`` value is invalid (propagated
+            from ``features.elo._validate_initial_ratings``).
+        TypeError: If ``initial_ratings`` is not a mapping or has a
+            non-string key (propagated from
+            ``features.elo._validate_initial_ratings``).
         FileNotFoundError: If the model-form temperature artifact is
             missing.
         KeyError / ValueError: If the temperature artifact is malformed
             (propagated from :func:`models.temperature_scaling
             .from_dict`).
     """
+    overrides = elo._validate_initial_ratings(initial_ratings)
     if bootstrap_models is None:
         models: tuple[OrdinalLogitModel, ...] = ()
     else:
@@ -1363,6 +1377,14 @@ def _replicate_rows_fn_for_models(
         )
         with open(temp_path, encoding="utf-8") as handle:
             temp_model = temperature_scaling.from_dict(json.load(handle))
+        if overrides:
+            return evaluate.model_form_replicate_rows_fn(
+                models,
+                temp_model,
+                player_map_stats_df,
+                form_artifact,
+                initial_ratings=overrides,
+            )
         return evaluate.model_form_replicate_rows_fn(
             models, temp_model, player_map_stats_df, form_artifact
         )
@@ -1422,6 +1444,7 @@ def make_predictor(
     pre_debut_entries: (
         Mapping[str, identity_keys.PreDebutEntry] | None
     ) = None,
+    cold_start_priors: Mapping[str, float] | None = None,
 ):
     """Build the documented ``predict`` closure for one dataset version.
 
@@ -1501,6 +1524,17 @@ def make_predictor(
             version's page-key lookup and the per-page override is
             passed as ``pre_debut=`` to :func:`feature_key_for_page`
             for every query.
+        cold_start_priors: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``). Validated at factory time with
+            ``features.elo._validate_initial_ratings`` and passed as
+            ``initial_ratings=`` to every model-form model-fn call and
+            through the model-form replicate rows callable. ``None``
+            and ``{}`` are byte-identical to today. A non-empty mapping
+            on a version without ``model_form.json`` raises
+            ``ValueError``. Mapping keys that never appear in the
+            tables are inert (they change nothing except the feature
+            cache-key fingerprint).
 
     Returns:
         The ``predict(team_a, team_b, best_of, map_pool, as_of_date,
@@ -1534,13 +1568,16 @@ def make_predictor(
             :func:`drivers.evaluate.load_model_form_replicates`); if an
             explicit model-form replicate sequence carries mismatched
             feature names (propagated from
-            :func:`drivers.evaluate.model_form_replicate_rows_fn`); or
-            if any artifact dict is malformed (propagated from the
-            ``from_dict`` calls).
+            :func:`drivers.evaluate.model_form_replicate_rows_fn`); if
+            a non-empty ``cold_start_priors`` mapping is given on a
+            version without ``model_form.json``; if a
+            ``cold_start_priors`` value is invalid; or if any artifact
+            dict is malformed (propagated from the ``from_dict``
+            calls).
         KeyError: If any artifact dict lacks a required key (propagated
             from the ``from_dict`` calls).
         TypeError: If an input type is invalid (propagated from the
-            loaders).
+            loaders or ``cold_start_priors`` validation).
     """
     if n_samples < 1:
         raise ValueError(
@@ -1550,6 +1587,7 @@ def make_predictor(
         raise ValueError(
             f"ci_level must be strictly between 0 and 1, got {ci_level}"
         )
+    overrides = elo._validate_initial_ratings(cold_start_priors)
 
     output_dir = Path(output_dir)
     matches_df = evaluate.load_feature_matches_table(output_dir, version)
@@ -1589,10 +1627,21 @@ def make_predictor(
     form_artifact = evaluate.load_model_form_artifact(
         output_dir, version
     )
-    if form_artifact is not None:
-        map_model_fn = evaluate.model_form_model_fn_from_dir(
-            output_dir / version, player_map_stats_df
+    if overrides and form_artifact is None:
+        raise ValueError(
+            "cold_start_priors requires a model-form version"
         )
+    if form_artifact is not None:
+        if overrides:
+            map_model_fn = evaluate.model_form_model_fn_from_dir(
+                output_dir / version,
+                player_map_stats_df,
+                initial_ratings=overrides,
+            )
+        else:
+            map_model_fn = evaluate.model_form_model_fn_from_dir(
+                output_dir / version, player_map_stats_df
+            )
     else:
         map_model_fn = evaluate.MODEL_REGISTRY[
             _TEMPERATURE_MAP_MODEL_KEY
@@ -1688,6 +1737,7 @@ def make_predictor(
         form_artifact,
         bootstrap_models,
         player_map_stats_df,
+        initial_ratings=overrides or None,
     )
 
     def _predict_impl(
@@ -2391,6 +2441,7 @@ def make_top_vetos_fn(
     pre_debut_entries: (
         Mapping[str, identity_keys.PreDebutEntry] | None
     ) = None,
+    cold_start_priors: Mapping[str, float] | None = None,
 ):
     """Build the M39.2 exact top-veto listing closure for one version.
 
@@ -2451,6 +2502,15 @@ def make_top_vetos_fn(
             byte-identical to the pre-M55a behaviour and a non-``None``
             mapping applies the D6 filter once at factory time, exactly
             as in :func:`make_predictor`.
+        cold_start_priors: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``). Validated at factory time with
+            ``features.elo._validate_initial_ratings`` and passed as
+            ``initial_ratings=`` to the model-form model-fn and
+            replicate-rows calls. ``None`` and ``{}`` are
+            byte-identical to today; a non-empty mapping on a version
+            without ``model_form.json`` raises ``ValueError``; keys
+            absent from the tables are inert.
 
     Returns:
         The 6-argument ``top_vetos(team_a, team_b, best_of, map_pool,
@@ -2467,17 +2527,21 @@ def make_top_vetos_fn(
         ValueError: If ``ci_level`` is not in ``(0, 1)``; if the
             temperature-scaling artifact was calibrated against a
             different base ordinal artifact (the staleness guard in
-            the registry factory); or if any artifact dict is malformed
-            (propagated from the ``from_dict`` calls).
+            the registry factory); if a non-empty ``cold_start_priors``
+            mapping is given on a version without ``model_form.json``;
+            if a ``cold_start_priors`` value is invalid; or if any
+            artifact dict is malformed (propagated from the
+            ``from_dict`` calls).
         KeyError: If any artifact dict lacks a required key (propagated
             from the ``from_dict`` calls).
         TypeError: If an input type is invalid (propagated from the
-            loaders).
+            loaders or ``cold_start_priors`` validation).
     """
     if not (0.0 < ci_level < 1.0):
         raise ValueError(
             f"ci_level must be strictly between 0 and 1, got {ci_level}"
         )
+    overrides = elo._validate_initial_ratings(cold_start_priors)
 
     output_dir = Path(output_dir)
     matches_df = evaluate.load_feature_matches_table(output_dir, version)
@@ -2511,10 +2575,21 @@ def make_top_vetos_fn(
     form_artifact = evaluate.load_model_form_artifact(
         output_dir, version
     )
-    if form_artifact is not None:
-        map_model_fn = evaluate.model_form_model_fn_from_dir(
-            output_dir / version, player_map_stats_df
+    if overrides and form_artifact is None:
+        raise ValueError(
+            "cold_start_priors requires a model-form version"
         )
+    if form_artifact is not None:
+        if overrides:
+            map_model_fn = evaluate.model_form_model_fn_from_dir(
+                output_dir / version,
+                player_map_stats_df,
+                initial_ratings=overrides,
+            )
+        else:
+            map_model_fn = evaluate.model_form_model_fn_from_dir(
+                output_dir / version, player_map_stats_df
+            )
     else:
         map_model_fn = evaluate.MODEL_REGISTRY[
             _TEMPERATURE_MAP_MODEL_KEY
@@ -2525,6 +2600,7 @@ def make_top_vetos_fn(
         form_artifact,
         bootstrap_models,
         player_map_stats_df,
+        initial_ratings=overrides or None,
     )
 
     # The fitted Stage-1 predictors the exact enumeration consumes per
@@ -2828,6 +2904,7 @@ class Predictor:
         pre_debut_entries: (
             Mapping[str, identity_keys.PreDebutEntry] | None
         ) = None,
+        cold_start_priors: Mapping[str, float] | None = None,
     ) -> None:
         """Construct one Predictor by loading tables/artifacts exactly once.
 
@@ -2884,6 +2961,11 @@ class Predictor:
                 entries keyed by page id; forwarded unchanged to
                 :func:`make_predictor` (``None`` keeps the pre-M55a
                 behaviour).
+            cold_start_priors: Optional mapping from feature key to a
+                cold-start starting Elo (M55c2); forwarded to
+                :func:`make_predictor` only when it is not ``None``
+                (the ``pre_debut_entries`` pattern). ``None`` and
+                ``{}`` are byte-identical to today.
 
         Returns:
             Nothing (the loaded state is held on the instance).
@@ -2910,6 +2992,8 @@ class Predictor:
         }
         if pre_debut_entries is not None:
             factory_kwargs["pre_debut_entries"] = pre_debut_entries
+        if cold_start_priors is not None:
+            factory_kwargs["cold_start_priors"] = cold_start_priors
         self._predict_fn = make_predictor(
             output_dir,
             version,

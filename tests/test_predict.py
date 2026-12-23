@@ -4627,3 +4627,203 @@ def test_model_form_ignores_v1_ordinal_replicates(
         "A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=1
     )
     _assert_all_intervals(result, False)
+
+
+# --------------------------------------------------------------------------
+# plan#4 / M55c2: cold_start_priors keyword on the Predictor surface
+# --------------------------------------------------------------------------
+
+
+def _prior_dependent_region_vector(monkeypatch):
+    """Stub the region vector so Elo reflects the prior difference.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        A list that records every ``initial_ratings`` mapping seen.
+
+    Raises:
+        Nothing.
+    """
+    seen = []
+
+    def fake(*args, **kwargs):
+        """Return a 14-vector with an ``initial_ratings``-driven Elo.
+
+        Args:
+            *args: The builder positional arguments; ``args[0]`` and
+                ``args[1]`` are team1 and team2.
+            **kwargs: The builder keyword arguments; ``initial_ratings``
+                is read.
+
+        Returns:
+            A float 14-vector with index 1 equal to the prior
+            difference divided by 100 and all other entries zero.
+
+        Raises:
+            Nothing.
+        """
+        mapping = kwargs.get("initial_ratings") or {}
+        team1, team2 = args[0], args[1]
+        seen.append(dict(mapping))
+        vector = np.zeros(14, dtype=float)
+        vector[1] = (
+            mapping.get(team1, 1500.0)
+            - mapping.get(team2, 1500.0)
+        ) / 100.0
+        return vector
+
+    monkeypatch.setattr(
+        _shared, "build_region_feature_vector", fake
+    )
+    return seen
+
+
+# cold_start_priors=None and {} give an equal repr on the model-form
+# synthetic fixture.
+def test_cold_start_priors_none_and_empty_identical(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    _stub_region_vector(monkeypatch)
+    _write_model_form_version(tmp_path)
+    query = ("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00")
+    none_pred = pred.make_predictor(
+        tmp_path, "mtest", n_samples=3, bootstrap_models=()
+    )
+    empty_pred = pred.make_predictor(
+        tmp_path, "mtest", n_samples=3, bootstrap_models=(),
+        cold_start_priors={},
+    )
+    assert repr(none_pred(*query, top_n=2)) == repr(
+        empty_pred(*query, top_n=2)
+    )
+
+
+# A higher prior for a side raises that side's map win probability.
+def test_cold_start_priors_mapping_shifts_map_probabilities(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    seen = _prior_dependent_region_vector(monkeypatch)
+    version_dir = _write_model_form_version(
+        tmp_path, write_replicates=False
+    )
+    # Make the Elo coefficient positive so a higher prior strictly
+    # raises that side's win probability under the ordinal model.
+    model_path = version_dir / "ordinal_logit_model.json"
+    model_doc = json.loads(model_path.read_text(encoding="utf-8"))
+    model_doc["coefficients"] = [0.0] * 14
+    model_doc["coefficients"][1] = 0.5
+    model_doc["standardizer_means"] = [0.0] * 14
+    model_doc["standardizer_stds"] = [1.0] * 14
+    model_path.write_text(
+        json.dumps(model_doc, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    low = pred.make_predictor(
+        tmp_path, "mtest", n_samples=3, bootstrap_models=(),
+        cold_start_priors={"A": 1300.0},
+    )("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=1)
+    high = pred.make_predictor(
+        tmp_path, "mtest", n_samples=3, bootstrap_models=(),
+        cold_start_priors={"A": 1700.0},
+    )("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00", top_n=1)
+    assert {"A": 1300.0} in seen
+    assert {"A": 1700.0} in seen
+    low_a_win = low.per_map[0].probabilities[0] + (
+        low.per_map[0].probabilities[1]
+    )
+    high_a_win = high.per_map[0].probabilities[0] + (
+        high.per_map[0].probabilities[1]
+    )
+    assert high_a_win > low_a_win
+
+
+# make_top_vetos_fn agrees with predict on the top vetoes with priors.
+def test_cold_start_priors_top_vetos_agrees_with_predict(
+    tmp_path, stub_predictor_wiring, monkeypatch
+):
+    _prior_dependent_region_vector(monkeypatch)
+    _write_model_form_version(tmp_path)
+    priors = {"A": 1650.0}
+    predictor = pred.make_predictor(
+        tmp_path, "mtest", n_samples=3, bootstrap_models=(),
+        cold_start_priors=priors,
+    )
+    top_vetos = pred.make_top_vetos_fn(
+        tmp_path,
+        "mtest",
+        bootstrap_models=(),
+        cold_start_priors=priors,
+    )
+    query = ("A", "B", "Bo3", _STUB_POOL, "2026-01-01T00:00:00")
+    result = predictor(*query, top_n=2)
+    entries = top_vetos(*query, n=2)
+    assert repr(result.top_vetos) == repr(entries)
+
+
+# A non-empty mapping on a non-model-form version raises ValueError.
+def test_cold_start_priors_requires_model_form_version(tmp_path, monkeypatch):
+    _install_table_stubs(monkeypatch)
+    monkeypatch.setattr(
+        pred, "_load_veto_models", lambda output_dir, version: (None, None)
+    )
+    with pytest.raises(
+        ValueError, match="cold_start_priors requires a model-form version"
+    ):
+        pred.make_predictor(
+            tmp_path, "v1", n_samples=3,
+            cold_start_priors={"A": 1700.0},
+        )
+    with pytest.raises(
+        ValueError, match="cold_start_priors requires a model-form version"
+    ):
+        pred.make_top_vetos_fn(
+            tmp_path, "v1", cold_start_priors={"A": 1700.0}
+        )
+
+
+# Validation errors propagate from the factory.
+def test_cold_start_priors_validation_errors_propagate(tmp_path):
+    with pytest.raises(TypeError):
+        pred.make_predictor(
+            tmp_path, "v1", cold_start_priors=[("A", 1700.0)]
+        )
+    with pytest.raises(ValueError):
+        pred.make_predictor(
+            tmp_path, "v1", cold_start_priors={"A": float("nan")}
+        )
+    with pytest.raises(ValueError):
+        pred.make_top_vetos_fn(
+            tmp_path, "v1", cold_start_priors={"A": True}
+        )
+
+
+# Predictor forwards cold_start_priors only when it is not None.
+def test_predictor_forwards_cold_start_priors_only_when_given(monkeypatch):
+    calls = []
+
+    def stub_make_predictor(output_dir, version, **kwargs):
+        """Record the factory kwargs and return a dummy closure.
+
+        Args:
+            output_dir: Forwarded output directory.
+            version: Forwarded version.
+            **kwargs: Forwarded keyword arguments.
+
+        Returns:
+            A dummy callable.
+
+        Raises:
+            Nothing.
+        """
+        calls.append(dict(kwargs))
+        return lambda *args, **call_kwargs: None
+
+    monkeypatch.setattr(pred, "make_predictor", stub_make_predictor)
+    pred.Predictor("data", "v1")
+    pred.Predictor("data", "v1", cold_start_priors={})
+    pred.Predictor("data", "v1", cold_start_priors={"A": 1700.0})
+    assert "cold_start_priors" not in calls[0]
+    assert calls[1]["cold_start_priors"] == {}
+    assert calls[2]["cold_start_priors"] == {"A": 1700.0}
