@@ -18,8 +18,9 @@ pre-registered estimator of task 143 (plan D4) and nothing else:
 
 Every input is a plain dict or sequence (ratings keyed by team id,
 parsed dates keyed by team id); the module imports only the standard
-library, numpy/pandas and (for nothing else) no sibling feature module,
-so it sits as a leaf under ``features/``.
+library and pandas (for the :class:`pandas.Timedelta` window
+arithmetic) and no sibling feature module, so it sits as a leaf under
+``features/``.
 
 **As-of contract.** The functions never filter by ``as_of`` against
 absolute dates except through the two rolling windows the formula
@@ -29,14 +30,18 @@ already strictly before ``as_of`` by the caller
 (``drivers.cold_start_priors``). ``as_of`` is used only as the
 right-hand edge of those two windows.
 
-**Pre-registration.** :data:`DEFAULT_PARAMS` holds the pre-registered
-constants. Exploratory arms (E1–E6) are alternative
+**Pre-registration.** :data:`DEFAULT_PARAMS` holds the shipped
+pre-registered constants (M55c2 amends the activity anchor to
+``"region_last_map"``, review A1 option (i)).
+:data:`D4_PARAMS` is the task-143 pre-registered parameter set (the
+``"as_of"`` anchor). Exploratory arms (E1–E6) are alternative
 :class:`PriorParams` values and must never feed back into the
 defaults after the first real backtest run.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -79,6 +84,12 @@ class PriorParams:
             anchor gains the region-strength offset ``θ_R(t)``.
         fallback_region_mean: The region mean used when no league key
             of that region is active (``1500``).
+        activity_anchor: The right-hand edge rule of the league-mean
+            activity window (M55c2 amendment, review A1).
+            ``"region_last_map"`` anchors each region's 120-day window
+            at that region's last league map date on or before
+            ``as_of`` (the shipped default); ``"as_of"`` anchors it at
+            ``as_of`` (the task-143 D4 rule, :data:`D4_PARAMS`).
     """
 
     active_days: int = 120
@@ -94,9 +105,14 @@ class PriorParams:
     anchor_only: bool = False
     add_region_strength: bool = False
     fallback_region_mean: float = FALLBACK_REGION_MEAN
+    activity_anchor: str = "region_last_map"
 
 
 DEFAULT_PARAMS = PriorParams()
+# The task-143 pre-registered parameters (the D4 ``as_of`` anchor).
+D4_PARAMS = dataclasses.replace(
+    DEFAULT_PARAMS, activity_anchor="as_of"
+)
 
 
 @dataclass(frozen=True)
@@ -163,14 +179,33 @@ def region_league_means(
     as_of,
     params: PriorParams = DEFAULT_PARAMS,
 ) -> dict[str, float]:
-    """Compute the as-of mean league Elo per region.
+    """Compute the active-key mean league Elo per region.
 
     For each region ``R`` appearing in ``regions``, averages the as-of
     Elo ``ratings[key]`` over the *active* keys of ``R``: keys with
-    ``regions[key] == R`` and at least one league map dated in
-    ``[as_of - active_days, as_of)`` (from ``map_dates[key]``). A key
+    ``regions[key] == R`` (and a rating in ``ratings``) that have at
+    least one league map date in the 120-day activity window. A key
     absent from ``ratings`` is skipped (it has no as-of map). A region
     with no active key gets ``params.fallback_region_mean``.
+
+    Two window-anchor modes are supported through
+    ``params.activity_anchor`` (every date in ``map_dates`` is
+    expected to be strictly before ``as_of`` by the caller's as-of
+    contract):
+
+    - ``"region_last_map"`` (the shipped M55c2 amendment, review A1
+      option (i)): each region's window is anchored at that region's
+      last league map date ``end_R`` (the maximum date over the
+      region's rated keys' ``map_dates``), so a key is active iff it
+      has a date ``d`` with ``end_R - active_days <= d <= end_R``
+      (inclusive on both sides because ``end_R`` is itself a map
+      date). A region whose rated keys have no dates falls back to
+      ``params.fallback_region_mean``. This removes the off-season
+      inflation of the as-of anchor.
+    - ``"as_of"`` (the task-143 D4 rule, :data:`D4_PARAMS`): a key is
+      active iff it has a date ``d`` with
+      ``as_of - active_days <= d < as_of``. Kept bit-identical to the
+      task-143 implementation.
 
     Args:
         ratings: As-of league Elo per feature key (a key absent from
@@ -178,8 +213,9 @@ def region_league_means(
         regions: Static feature key -> league region mapping.
         map_dates: Feature key -> sequence of parsed dates of that
             key's completed league maps strictly before ``as_of``.
-        as_of: The as-of cutoff (parsed timestamp) defining the window
-            right edge and the activity start.
+        as_of: The as-of cutoff (parsed timestamp) used as the window
+            right edge in ``"as_of"`` mode and as the as-of contract
+            label in ``"region_last_map"`` mode.
         params: The pre-registered estimator constants.
 
     Returns:
@@ -187,35 +223,86 @@ def region_league_means(
         active-key mean Elo (float).
 
     Raises:
+        ValueError: If ``params.activity_anchor`` is neither
+            ``"as_of"`` nor ``"region_last_map"``.
         TypeError: If a date in ``map_dates`` cannot be subtracted
-            from ``as_of`` by :class:`pandas.Timedelta` (propagated
-            from pandas arithmetic on a malformed input).
+            from ``as_of`` (or from ``end_R``) by
+            :class:`pandas.Timedelta` (propagated from pandas
+            arithmetic on a malformed input).
     """
-    window_start = as_of - pd.Timedelta(days=int(params.active_days))
-    sums: dict[str, float] = {}
-    counts: dict[str, int] = {}
+    anchor_mode = params.activity_anchor
+    if anchor_mode not in ("as_of", "region_last_map"):
+        raise ValueError(
+            "activity_anchor must be 'as_of' or 'region_last_map', "
+            f"got {anchor_mode!r}"
+        )
+    if anchor_mode == "as_of":
+        window_start = as_of - pd.Timedelta(
+            days=int(params.active_days)
+        )
+        sums: dict[str, float] = {}
+        counts: dict[str, int] = {}
+        for region in regions.values():
+            sums.setdefault(region, 0.0)
+            counts.setdefault(region, 0)
+        for key, region in regions.items():
+            if key not in ratings:
+                continue
+            dates = map_dates.get(key)
+            if dates is None or len(dates) == 0:
+                continue
+            active = any(
+                date >= window_start and date < as_of for date in dates
+            )
+            if not active:
+                continue
+            sums[region] += float(ratings[key])
+            counts[region] += 1
+        means: dict[str, float] = {}
+        for region, total in sums.items():
+            if counts[region] == 0:
+                means[region] = float(params.fallback_region_mean)
+            else:
+                means[region] = total / counts[region]
+        return means
+    region_keys: dict[str, list[str]] = {}
     for region in regions.values():
-        sums.setdefault(region, 0.0)
-        counts.setdefault(region, 0)
+        region_keys.setdefault(region, [])
     for key, region in regions.items():
         if key not in ratings:
             continue
-        dates = map_dates.get(key)
-        if dates is None or len(dates) == 0:
+        region_keys[region].append(key)
+    means = {}
+    for region, keys in region_keys.items():
+        dates_by_key: dict[str, Sequence] = {}
+        end_r = None
+        for key in keys:
+            dates = map_dates.get(key)
+            if dates is None or len(dates) == 0:
+                continue
+            dates_by_key[key] = dates
+            key_max = max(dates)
+            if end_r is None or key_max > end_r:
+                end_r = key_max
+        if end_r is None:
+            means[region] = float(params.fallback_region_mean)
             continue
-        active = any(
-            date >= window_start and date < as_of for date in dates
+        window_start = end_r - pd.Timedelta(
+            days=int(params.active_days)
         )
-        if not active:
-            continue
-        sums[region] += float(ratings[key])
-        counts[region] += 1
-    means: dict[str, float] = {}
-    for region, total in sums.items():
-        if counts[region] == 0:
+        active_ratings = [
+            float(ratings[key])
+            for key in keys
+            if key in dates_by_key
+            and any(
+                date >= window_start and date <= end_r
+                for date in dates_by_key[key]
+            )
+        ]
+        if not active_ratings:
             means[region] = float(params.fallback_region_mean)
         else:
-            means[region] = total / counts[region]
+            means[region] = sum(active_ratings) / len(active_ratings)
     return means
 
 

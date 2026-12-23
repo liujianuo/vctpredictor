@@ -9,6 +9,8 @@ min-maps and 365-day filters, and an undefined ``M_r``; and the two
 exploratory switches (``anchor_only``, ``add_region_strength``).
 """
 
+import dataclasses
+
 import pytest
 
 from features import cold_start_prior as csp
@@ -47,7 +49,7 @@ def test_region_league_means_active_window_filter():
         "p1": [_ts("2025-01-01T00:00:00")],  # stale
     }
     means = csp.region_league_means(
-        ratings, regions, map_dates, as_of
+        ratings, regions, map_dates, as_of, csp.D4_PARAMS
     )
     assert means["emea"] == pytest.approx((1600.0 + 1400.0) / 2.0)
     assert means["pacific"] == pytest.approx(1500.0)
@@ -68,6 +70,152 @@ def test_region_league_means_default_params_constant():
     assert p.max_offset == 200.0
     assert p.anchor_only is False
     assert p.add_region_strength is False
+    assert p.activity_anchor == "region_last_map"
+    assert csp.D4_PARAMS == dataclasses.replace(
+        csp.DEFAULT_PARAMS, activity_anchor="as_of"
+    )
+
+
+def test_region_league_means_as_of_mode_bit_identical_to_c1():
+    # The task-143 D4 (as_of) rule is unchanged by the M55c2
+    # amendment: exact hand-computed numbers on the same inputs.
+    as_of = _ts("2026-08-05T00:00:00")
+    ratings = {"a": 1600.0, "b": 1400.0, "c": 1900.0, "d": 1300.0}
+    regions = {"a": "emea", "b": "emea", "c": "emea", "d": "emea"}
+    map_dates = {
+        "a": [_ts("2026-04-07T00:00:00")],
+        "b": [_ts("2026-07-01T00:00:00")],
+        "c": [_ts("2026-04-06T23:59:59")],
+        "d": [_ts("2026-07-01T00:00:00")],
+    }
+    means = csp.region_league_means(
+        ratings, regions, map_dates, as_of, csp.D4_PARAMS
+    )
+    assert means == {"emea": (1600.0 + 1400.0 + 1300.0) / 3.0}
+
+
+def test_region_league_means_amended_inclusive_edges():
+    # end_R is region emea's last map 2026-08-01; a key right at end_R
+    # is active (inclusive right edge), a key right at
+    # end_R - 120 days is active (inclusive left edge), one second
+    # earlier is stale.
+    as_of = _ts("2026-12-20T00:00:00")
+    end_r = "2026-08-01T00:00:00"
+    ratings = {
+        "right": 1700.0,
+        "left": 1500.0,
+        "stale": 1300.0,
+    }
+    regions = {"right": "emea", "left": "emea", "stale": "emea"}
+    map_dates = {
+        "right": [_ts(end_r)],
+        "left": [_ts("2026-04-03T00:00:00")],
+        "stale": [_ts("2026-04-02T23:59:59")],
+    }
+    means = csp.region_league_means(
+        ratings, regions, map_dates, as_of
+    )
+    assert means["emea"] == pytest.approx((1700.0 + 1500.0) / 2.0)
+
+
+def test_region_league_means_amended_stale_region_keeps_active_set():
+    # A region whose last map is long before as_of keeps the keys
+    # active relative to its own end_R (no off-season inflation).
+    as_of = _ts("2026-12-23T00:00:00")
+    ratings = {"a": 1600.0, "b": 1400.0, "c": 1900.0}
+    regions = {"a": "china", "b": "china", "c": "china"}
+    map_dates = {
+        "a": [_ts("2026-10-02")],
+        "b": [_ts("2026-09-15")],
+        "c": [_ts("2026-05-01")],
+    }
+    means = csp.region_league_means(
+        ratings, regions, map_dates, as_of
+    )
+    assert means["china"] == pytest.approx((1600.0 + 1400.0) / 2.0)
+
+
+def test_region_league_means_amended_no_dates_falls_back():
+    # A region whose rated keys have no map dates falls back to the
+    # configured region mean; an unrated region also falls back.
+    as_of = _ts("2026-12-23T00:00:00")
+    ratings = {"a": 1600.0}
+    regions = {"a": "emea", "p": "pacific"}
+    map_dates = {"a": [], "p": [_ts("2026-11-01")]}
+    means = csp.region_league_means(
+        ratings, regions, map_dates, as_of,
+        dataclasses.replace(
+            csp.DEFAULT_PARAMS, fallback_region_mean=1499.0
+        ),
+    )
+    assert means["emea"] == 1499.0
+    assert means["pacific"] == 1499.0
+
+
+def test_region_league_means_amended_per_region_independent_edges():
+    # Each region's window ends at its own last map date.
+    as_of = _ts("2026-12-23T00:00:00")
+    ratings = {
+        "e1": 1600.0, "e2": 1400.0,
+        "p1": 1500.0, "p2": 1800.0,
+    }
+    regions = {
+        "e1": "emea", "e2": "emea", "p1": "pacific", "p2": "pacific",
+    }
+    map_dates = {
+        "e1": [_ts("2026-10-18")],
+        "e2": [_ts("2026-06-20")],
+        "p1": [_ts("2026-10-11")],
+        "p2": [_ts("2026-05-01")],
+    }
+    means = csp.region_league_means(
+        ratings, regions, map_dates, as_of
+    )
+    # emea end_R 2026-10-18 -> e2 is 120 days earlier, active.
+    assert means["emea"] == pytest.approx((1600.0 + 1400.0) / 2.0)
+    # pacific end_R 2026-10-11 -> p2 is stale.
+    assert means["pacific"] == pytest.approx(1500.0)
+
+
+def test_region_league_means_unknown_anchor_raises():
+    params = dataclasses.replace(
+        csp.DEFAULT_PARAMS, activity_anchor="bogus"
+    )
+    with pytest.raises(ValueError, match="activity_anchor"):
+        csp.region_league_means(
+            {"a": 1600.0}, {"a": "emea"}, {"a": [_ts("2026-10-01")]},
+            _ts("2026-12-01"), params,
+        )
+
+
+def test_cohort_gap_with_amended_means():
+    # The amended region means flow through cohort_gap unchanged.
+    as_of = _ts("2026-12-23T00:00:00")
+    ratings = {
+        "act1": 1600.0, "act2": 1400.0, "stale": 1900.0,
+        "c1": 1400.0, "c2": 1300.0,
+    }
+    regions = {
+        "act1": "emea", "act2": "emea", "stale": "emea",
+        "c1": "emea", "c2": "emea",
+    }
+    map_dates = {
+        "act1": [_ts("2026-10-18")],
+        "act2": [_ts("2026-09-01")],
+        "stale": [_ts("2026-01-01")],
+        "c1": [_ts("2026-05-01")] * 10,
+        "c2": [_ts("2026-05-02")] * 12,
+    }
+    means = csp.region_league_means(
+        ratings, regions, map_dates, as_of
+    )
+    assert means["emea"] == pytest.approx((1600.0 + 1400.0) / 2.0)
+    gap, used = csp.cohort_gap(
+        ratings, regions, map_dates, ["c1", "c2"], means
+    )
+    assert used == ("c1", "c2")
+    expected = ((1500.0 - 1400.0) + (1500.0 - 1300.0)) / 2.0
+    assert gap == pytest.approx(expected)
 
 
 def test_cohort_gap_mean_and_below_min_zero():
