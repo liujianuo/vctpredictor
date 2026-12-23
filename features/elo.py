@@ -2540,8 +2540,10 @@ def region_strength_as_of(
         k: The K-factor for the as-of Elo differentials (validated).
         initial_rating: The starting rating (validated).
         initial_ratings: Optional per-team starting-rating mapping
-            (validated by :func:`_validate_initial_ratings`) passed to
-            the cross-region map table's Elo differentials.
+            (validated by :func:`_validate_initial_ratings` before
+            any early return, so a malformed mapping raises even on a
+            single-region table) passed to the cross-region map
+            table's Elo differentials.
 
     Returns:
         A :class:`RegionStrength` for the cutoff.
@@ -2560,6 +2562,7 @@ def region_strength_as_of(
     tau_season_value = _validate_tau(tau_season, "tau_season")
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
+    overrides = _validate_initial_ratings(initial_ratings)
     query = asof.parse_query_date(date)
     season = int(query.year)
     empty = RegionStrength(
@@ -2598,7 +2601,7 @@ def region_strength_as_of(
         regions,
         k_value,
         initial,
-        initial_ratings=initial_ratings,
+        initial_ratings=overrides or None,
     )
     cross_dates = (
         None
@@ -2649,8 +2652,10 @@ def batched_region_strength_diff(
         k: The K-factor for the as-of Elo differentials (validated).
         initial_rating: The starting rating (validated).
         initial_ratings: Optional per-team starting-rating mapping
-            (validated by :func:`_validate_initial_ratings`) passed to
-            the cross-region map table's Elo differentials.
+            (validated by :func:`_validate_initial_ratings` before
+            any early return, so a malformed mapping raises even on a
+            single-region or empty-row table) passed to the
+            cross-region map table's Elo differentials.
 
     Returns:
         A ``(n,)`` numpy array of ``float`` differences in Elo points.
@@ -2667,6 +2672,7 @@ def batched_region_strength_diff(
     tau_season_value = _validate_tau(tau_season, "tau_season")
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
+    overrides = _validate_initial_ratings(initial_ratings)
     asof.require_columns(
         rows_df,
         (asof.TEAM1_ID_COL, asof.TEAM2_ID_COL, asof.DATE_COL),
@@ -2690,7 +2696,7 @@ def batched_region_strength_diff(
         regions,
         k_value,
         initial,
-        initial_ratings=initial_ratings,
+        initial_ratings=overrides or None,
     )
     cross_dates = (
         None

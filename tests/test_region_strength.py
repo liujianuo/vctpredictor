@@ -1244,3 +1244,74 @@ def test_region_feature_vector_matches_matrix_world2026():
             nonzero = True
     assert nonzero
     assert gap_seen
+
+
+# A4: malformed initial_ratings must raise even on a single-region
+# table (validation runs before the "< 2 regions" early return).
+def test_region_strength_as_of_validates_initial_ratings_early():
+    single_matches, single_maps = _tables_from_specs(
+        [
+            _spec("L1", "2026-01-01", "T1", "T2", "emea"),
+            _spec("L2", "2026-01-02", "T1", "T3", "emea"),
+        ]
+    )
+    with pytest.raises(ValueError):
+        elo.region_strength_as_of(
+            "2026-02-01",
+            single_matches,
+            single_maps,
+            initial_ratings={"T1": float("nan")},
+        )
+    with pytest.raises(TypeError):
+        elo.region_strength_as_of(
+            "2026-02-01",
+            single_matches,
+            single_maps,
+            initial_ratings={1: 1500.0},
+        )
+    # Valid input stays bit-identical to the no-override result.
+    assert elo.region_strength_as_of(
+        "2026-02-01", single_matches, single_maps,
+        initial_ratings={"T1": 1500.0},
+    ) == elo.region_strength_as_of(
+        "2026-02-01", single_matches, single_maps
+    )
+
+
+# A4: batched_region_strength_diff validates before its zero fast paths.
+def test_batched_region_strength_diff_validates_initial_ratings_early():
+    single_matches, single_maps = _tables_from_specs(
+        [
+            _spec("L1", "2026-01-01", "T1", "T2", "emea"),
+            _spec("L2", "2026-01-02", "T1", "T3", "emea"),
+        ]
+    )
+    rows = pd.DataFrame(
+        [
+            {
+                "team1_id": "T1",
+                "team2_id": "T3",
+                "date": "2026-02-01",
+            }
+        ]
+    )
+    with pytest.raises(ValueError):
+        elo.batched_region_strength_diff(
+            rows,
+            single_matches,
+            single_maps,
+            initial_ratings={"T1": True},
+        )
+    empty_rows = rows.iloc[0:0]
+    with pytest.raises(ValueError):
+        elo.batched_region_strength_diff(
+            empty_rows,
+            single_matches,
+            single_maps,
+            initial_ratings={"T1": float("inf")},
+        )
+    got = elo.batched_region_strength_diff(
+        rows, single_matches, single_maps,
+        initial_ratings={"T1": 1500.0},
+    )
+    assert np.all(got == 0.0)
