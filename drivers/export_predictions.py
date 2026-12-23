@@ -398,6 +398,7 @@ from pathlib import Path
 
 from jsonschema.exceptions import ValidationError
 
+from drivers import cold_start_priors as cold_start_priors_driver
 from drivers import (
     evaluate,
     identity_keys,
@@ -436,6 +437,7 @@ BEST_OF_MAP_COUNT = {"Bo1": 1, "Bo3": 3, "Bo5": 5}
 # D16: the exported artifact's filename under <output-dir>/<version>/.
 ARTIFACT_FILENAME = "predictions.json"
 PRE_DEBUT_IDENTITIES_FILENAME = "pre_debut_identities.json"
+COLD_START_PRIORS_FILENAME = "cold_start_priors.json"
 
 # D38: repo-root defaults for the hand-edited overrides file and the
 # site public root that holds logos/.
@@ -2190,6 +2192,121 @@ def load_pre_debut_entries_soft(
         return None
 
 
+def load_cold_start_priors_soft(
+    path: Path,
+    *,
+    version: str,
+    dataset_max_date: str | None,
+    is_model_form: bool,
+) -> dict[str, float] | None:
+    """Load a cold-start priors artifact fail-soft (M55c2 D7).
+
+    Failure policy (a prior problem never fails an export):
+
+    - missing file -> INFO, ``None`` (flat);
+    - malformed (``ValueError`` / ``KeyError`` / ``TypeError`` / JSON
+      or OS errors) -> WARNING, ``None``;
+    - a non-model-form version -> WARNING, ``None``;
+    - a stale artifact (``dataset_version`` differs from ``version``
+      or ``dataset_max_date`` differs from the current feature
+      table's max date) -> WARNING, ``None``;
+    - no entries -> INFO, ``None``.
+
+    Args:
+        path: The cold-start priors artifact path.
+        version: The export ``--version`` dataset subdirectory.
+        dataset_max_date: The current feature table's max parsed date
+            as an ISO string (or ``None`` when unavailable).
+        is_model_form: Whether the export version carries
+            ``model_form.json``.
+
+    Returns:
+        The validated ``key -> prior`` mapping, or ``None`` to run
+        flat.
+
+    Raises:
+        Nothing; all expected load failures are caught and logged.
+    """
+    try:
+        loaded = cold_start_priors_driver.load_cold_start_priors(path)
+    except FileNotFoundError:
+        logger.info(
+            "cold-start priors artifact %s not found; running flat",
+            path,
+        )
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        logger.warning(
+            "cold-start priors artifact %s is malformed (%s); "
+            "running flat",
+            path,
+            exc,
+        )
+        return None
+    if not is_model_form:
+        logger.warning(
+            "cold-start priors artifact %s given for a non-model-form "
+            "version %s; running flat",
+            path,
+            version,
+        )
+        return None
+    if (
+        loaded.dataset_version != version
+        or loaded.dataset_max_date != dataset_max_date
+    ):
+        logger.warning(
+            "cold-start priors artifact %s is stale (dataset_version=%r "
+            "dataset_max_date=%r vs current %r/%r); running flat",
+            path,
+            loaded.dataset_version,
+            loaded.dataset_max_date,
+            version,
+            dataset_max_date,
+        )
+        return None
+    if not loaded.entries:
+        logger.info(
+            "cold-start priors artifact %s has no entries; running flat",
+            path,
+        )
+        return None
+    return loaded.mapping
+
+
+def _feature_max_date_soft(
+    matches_df, *, version: str
+) -> str | None:
+    """Return the current feature table's max date, fail-soft.
+
+    Args:
+        matches_df: The raw matches table already loaded by the export
+            (re-keying preserves its dates, so its max equals the
+            feature table's max).
+        version: The export version label used in the warning.
+
+    Returns:
+        The maximum parsed date as an ISO string, or ``None`` when the
+        table is empty or cannot be parsed.
+
+    Raises:
+        Nothing; parse failures log a WARNING and return ``None``.
+    """
+    try:
+        if len(matches_df) == 0:
+            return None
+        parsed = asof.parse_date_column(matches_df["date"])
+        return parsed.max().isoformat()
+    except (KeyError, TypeError, ValueError) as exc:
+        logger.warning(
+            "could not compute the current dataset max date for %s "
+            "(%s); cold-start priors will be treated as stale",
+            version,
+            exc,
+        )
+        return None
+
+
 def _load_pre_debut_retained(path: Path) -> dict[str, int | None]:
     """Read each artifact entry's ``retained`` count fail-soft.
 
@@ -2299,7 +2416,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             touching the process-wide ``sys.argv``.
 
     Returns:
-        An ``argparse.Namespace`` with fifteen attributes, in
+        An ``argparse.Namespace`` with sixteen attributes, in
         declaration order: ``version`` (``str``, default ``"v1"``),
         ``output_dir`` (``str``, default ``"data"``),
         ``site_version`` (``str | None``;
@@ -2324,7 +2441,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         (``str``, default :data:`DEFAULT_LOGO_ROOT`; D38/P39b),
         ``pre_debut_identities`` (``str | None``, default ``None``,
         meaning ``<output-dir>/<version>/pre_debut_identities.json``;
-        M55a D11) and ``tracked_events`` (``str``). The
+        M55a D11), ``tracked_events`` (``str``) and
+        ``cold_start_priors`` (``str | None``, default ``None``,
+        meaning ``<output-dir>/<version>/cold_start_priors.json``;
+        M55c2 D7). The
         four knob flags'
         values land in the artifact's ``knobs`` block (D11), and their
         defaults are read from ``drivers.predict``'s constants — never
@@ -2482,6 +2602,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "(default: <repo>/tracked_events.json; P41a)"
         ),
     )
+    parser.add_argument(
+        "--cold-start-priors",
+        default=None,
+        help=(
+            "M55c2 cold-start priors artifact path (default: "
+            "<output-dir>/<version>/cold_start_priors.json; "
+            "missing/malformed/stale is non-fatal and runs flat)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -2541,7 +2670,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     (:func:`build_artifact`, which runs the single
     :func:`presentation.events.apply_event_index` pass) and written
     (:func:`write_artifact`), and
-    one INFO summary line is logged — extended, per D22, with
+    one INFO summary line is logged — extended, per D22 (and M55c2's
+    trailing ``cold_start_priors=<n>``), with
     ``null_interval_maps``, ``predict_seconds`` and
     ``elapsed_seconds`` appended after the existing fields, task 124
     D6's ``cold_start`` and ``excluded_unknown_team`` appended at the
@@ -2676,6 +2806,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     else:
         pre_debut_path = Path(args.pre_debut_identities)
+    if args.cold_start_priors is None:
+        cold_start_path = (
+            output_dir / args.version / COLD_START_PRIORS_FILENAME
+        )
+    else:
+        cold_start_path = Path(args.cold_start_priors)
     pre_debut_entries = load_pre_debut_entries_soft(pre_debut_path)
     pre_debut_retained = (
         _load_pre_debut_retained(pre_debut_path)
@@ -2702,6 +2838,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise
 
     matches_df = evaluate.load_matches_table(output_dir, args.version)
+    is_model_form = (
+        output_dir / args.version / "model_form.json"
+    ).exists()
+    dataset_max_date = _feature_max_date_soft(
+        matches_df, version=args.version
+    )
+    cold_start_priors_map = load_cold_start_priors_soft(
+        cold_start_path,
+        version=args.version,
+        dataset_max_date=dataset_max_date,
+        is_model_form=is_model_form,
+    )
     team_names = reshape.build_team_name_map(matches_df)
     pre_debut_applicable = _applicable_pre_debut_entries(
         pre_debut_entries, matches_df, output_dir, args.version
@@ -2751,11 +2899,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     if pre_debut_entries is not None:
         predictor_kwargs["pre_debut_entries"] = pre_debut_entries
-    predictor = predict.Predictor(
-        output_dir,
-        args.version,
-        **predictor_kwargs,
-    )
+    if cold_start_priors_map is not None:
+        predictor_kwargs["cold_start_priors"] = cold_start_priors_map
+    try:
+        predictor = predict.Predictor(
+            output_dir,
+            args.version,
+            **predictor_kwargs,
+        )
+    except (ValueError, TypeError) as exc:
+        if "cold_start_priors" not in predictor_kwargs:
+            raise
+        logger.warning(
+            "Predictor construction with cold-start priors failed (%s); "
+            "reconstructing without priors (flat default)",
+            exc,
+        )
+        retry_kwargs = dict(predictor_kwargs)
+        retry_kwargs.pop("cold_start_priors", None)
+        predictor = predict.Predictor(
+            output_dir,
+            args.version,
+            **retry_kwargs,
+        )
+        cold_start_priors_map = None
     logger.info(
         "predictor constructed in %.2fs (version=%s)",
         time.perf_counter() - predictor_started,
@@ -2857,6 +3024,39 @@ def main(argv: Sequence[str] | None = None) -> int:
                     pre_debut_retained.get(page),
                 )
                 pre_debut_counts[entry.decision] += 1
+
+    if cold_start_priors_map is not None:
+        try:
+            loaded_priors = (
+                cold_start_priors_driver.load_cold_start_priors(
+                    cold_start_path
+                )
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            loaded_priors = None
+        if loaded_priors is not None:
+            cold_entries = {
+                str(entry.get("page_id")): entry
+                for entry in loaded_priors.entries
+                if entry.get("kind") == "fixture_cold"
+                and entry.get("page_id") is not None
+            }
+            used_cold = set()
+            for fixture in fixtures:
+                for side_key in ("team_a", "team_b"):
+                    page = str(fixture[side_key]["id"])
+                    entry = cold_entries.get(page)
+                    if entry is None or page in used_cold:
+                        continue
+                    used_cold.add(page)
+                    logger.info(
+                        "fixture %s cold-start prior: page=%s key=%s "
+                        "prior=%.4f",
+                        fixture["match_id"],
+                        page,
+                        entry.get("key"),
+                        float(entry.get("prior", 0.0)),
+                    )
 
     null_maps = 0
     total_maps = 0
@@ -2986,7 +3186,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "home_fixtures=%d backing_solid=%d backing_limited=%d "
         "backing_no_history=%d backing_null=%d veto_low=%d "
         "veto_moderate=%d veto_high=%d "
-        "pre_debut_continue=%d pre_debut_new=%d",
+        "pre_debut_continue=%d pre_debut_new=%d "
+        "cold_start_priors=%d",
         len(fixtures),
         artifact_path,
         output_dir,
@@ -3024,6 +3225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         level_stats["veto_high"],
         pre_debut_counts["continue"],
         pre_debut_counts["new"],
+        len(cold_start_priors_map or {}),
     )
     return 0
 

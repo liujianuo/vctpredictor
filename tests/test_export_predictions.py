@@ -4568,3 +4568,277 @@ def test_main_missing_or_malformed_pre_debut_artifact_is_nonfatal(
         )
     )
     contract.validate_artifact(artifact)
+
+
+# --------------------------------------------------------------------------
+# M55c2 D7: cold-start priors artifact loading and export wiring
+# --------------------------------------------------------------------------
+
+
+def _write_cold_start_artifact(
+    path, *, version="v1", max_date="2026-01-01T00:00:00",
+    entries=None,
+):
+    """Write one cold-start priors artifact JSON.
+
+    Args:
+        path: Destination path.
+        version: The ``dataset_version`` field.
+        max_date: The ``dataset_max_date`` field.
+        entries: The entries list (defaults to one fixture-cold entry).
+
+    Returns:
+        Nothing.
+
+    Raises:
+        OSError: If the file cannot be written.
+    """
+    if entries is None:
+        entries = [
+            {
+                "key": "999", "kind": "fixture_cold",
+                "page_id": "999", "prior": 1510.0,
+            }
+        ]
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "dataset_version": version,
+                "dataset_max_date": max_date,
+                "entries": entries,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_load_cold_start_priors_soft_cases(tmp_path, caplog):
+    # Missing -> INFO/None; malformed -> WARNING/None; non-model-form
+    # -> WARNING/None; wrong version or stale date -> WARNING/None; no
+    # entries -> INFO/None; valid -> the mapping.
+    missing = tmp_path / "missing.json"
+    caplog.set_level(logging.INFO)
+    with caplog.at_level(logging.INFO):
+        assert ep.load_cold_start_priors_soft(
+            missing, version="v1", dataset_max_date="2026-01-01T00:00:00",
+            is_model_form=True,
+        ) is None
+    assert any(
+        r.levelname == "INFO" and "not found" in r.message
+        for r in caplog.records
+    )
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert ep.load_cold_start_priors_soft(
+            bad, version="v1", dataset_max_date="2026-01-01T00:00:00",
+            is_model_form=True,
+        ) is None
+    assert any(
+        r.levelname == "WARNING" and "malformed" in r.message
+        for r in caplog.records
+    )
+
+    valid = tmp_path / "valid.json"
+    _write_cold_start_artifact(valid)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert ep.load_cold_start_priors_soft(
+            valid, version="v1", dataset_max_date="2026-01-01T00:00:00",
+            is_model_form=False,
+        ) is None
+    assert any(
+        r.levelname == "WARNING" and "non-model-form" in r.message
+        for r in caplog.records
+    )
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert ep.load_cold_start_priors_soft(
+            valid, version="other",
+            dataset_max_date="2026-01-01T00:00:00",
+            is_model_form=True,
+        ) is None
+    assert any(
+        r.levelname == "WARNING" and "stale" in r.message
+        for r in caplog.records
+    )
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert ep.load_cold_start_priors_soft(
+            valid, version="v1", dataset_max_date="2026-02-02T00:00:00",
+            is_model_form=True,
+        ) is None
+    assert any(
+        r.levelname == "WARNING" and "stale" in r.message
+        for r in caplog.records
+    )
+
+    empty = tmp_path / "empty.json"
+    _write_cold_start_artifact(empty, entries=[])
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        assert ep.load_cold_start_priors_soft(
+            empty, version="v1", dataset_max_date="2026-01-01T00:00:00",
+            is_model_form=True,
+        ) is None
+    assert any(
+        r.levelname == "INFO" and "no entries" in r.message
+        for r in caplog.records
+    )
+
+    assert ep.load_cold_start_priors_soft(
+        valid, version="v1", dataset_max_date="2026-01-01T00:00:00",
+        is_model_form=True,
+    ) == {"999": 1510.0}
+
+
+def _cold_start_export_setup(tmp_path, monkeypatch):
+    """Write tiny export tables plus a valid model_form sidecar.
+
+    Args:
+        tmp_path: The pytest temporary directory.
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        A ``(fixtures_path, cold_path)`` pair.
+
+    Raises:
+        Nothing.
+    """
+    from drivers import train_model_form
+
+    _write_pre_debut_export_tables(tmp_path / "v1")
+    (tmp_path / "v1" / "model_form.json").write_text(
+        json.dumps(
+            train_model_form.model_form_artifact("m48_sep_wide")
+        ),
+        encoding="utf-8",
+    )
+    fixtures = tmp_path / "fixtures.json"
+    _write_json(fixtures, {"fixtures": [_pre_debut_export_record()]})
+    cold_path = tmp_path / "cold_start_priors.json"
+    _write_cold_start_artifact(cold_path)
+    return fixtures, cold_path
+
+
+def test_main_valid_cold_start_priors_reach_predictor_and_log(
+    tmp_path, monkeypatch, caplog
+):
+    # A valid artifact is passed as cold_start_priors= to Predictor,
+    # logs one line per used fixture-cold entry, and the summary line
+    # ends with cold_start_priors=<n>.
+    fixtures, cold_path = _cold_start_export_setup(tmp_path, monkeypatch)
+    stub = _StubPredictor(results=[_pre_debut_result()])
+    monkeypatch.setattr(ep.predict, "Predictor", stub)
+    caplog.set_level(logging.INFO)
+    argv = _pre_debut_export_argv(
+        tmp_path, fixtures, tmp_path / "missing_pre.json"
+    ) + ["--cold-start-priors", str(cold_path)]
+    ep.main(argv)
+    assert stub.construction_kwargs[0]["cold_start_priors"] == {
+        "999": 1510.0
+    }
+    assert "fixture 9001 cold-start prior: page=999 key=999" in (
+        caplog.text
+    )
+    summary_lines = [
+        r.getMessage() for r in caplog.records
+        if r.getMessage().startswith("exported ")
+    ]
+    assert summary_lines[-1].endswith("cold_start_priors=1")
+
+
+def test_main_cold_start_priors_missing_or_stale_runs_flat(
+    tmp_path, monkeypatch, caplog
+):
+    # Missing or stale artifact -> flat Predictor (no kwarg), summary
+    # ends with cold_start_priors=0.
+    fixtures, cold_path = _cold_start_export_setup(tmp_path, monkeypatch)
+    stub = _StubPredictor(results=[_pre_debut_result()])
+    monkeypatch.setattr(ep.predict, "Predictor", stub)
+    caplog.set_level(logging.INFO)
+    argv = _pre_debut_export_argv(
+        tmp_path, fixtures, tmp_path / "missing_pre.json"
+    ) + ["--cold-start-priors", str(tmp_path / "missing.json")]
+    ep.main(argv)
+    assert "cold_start_priors" not in stub.construction_kwargs[0]
+    summary_lines = [
+        r.getMessage() for r in caplog.records
+        if r.getMessage().startswith("exported ")
+    ]
+    assert summary_lines[-1].endswith("cold_start_priors=0")
+
+    # Stale max date -> WARNING and flat.
+    _write_cold_start_artifact(
+        cold_path, max_date="2020-01-01T00:00:00"
+    )
+    stub2 = _StubPredictor(results=[_pre_debut_result()])
+    monkeypatch.setattr(ep.predict, "Predictor", stub2)
+    caplog.clear()
+    argv2 = _pre_debut_export_argv(
+        tmp_path, fixtures, tmp_path / "missing_pre.json"
+    ) + ["--cold-start-priors", str(cold_path)]
+    ep.main(argv2)
+    assert "cold_start_priors" not in stub2.construction_kwargs[0]
+    assert any(
+        r.levelname == "WARNING" and "stale" in r.message
+        for r in caplog.records
+    )
+
+
+def test_main_predictor_failure_with_priors_falls_back_flat(
+    tmp_path, monkeypatch, caplog
+):
+    # If Predictor construction with priors raises ValueError/TypeError,
+    # the export logs a WARNING and retries without priors.
+    fixtures, cold_path = _cold_start_export_setup(tmp_path, monkeypatch)
+    stub = _StubPredictor(results=[_pre_debut_result()])
+    seen = []
+
+    def factory(output_dir, version, *, n_samples, seed, ci_level,
+                **kwargs):
+        """Fail when priors are passed, else return the stub.
+
+        Args:
+            output_dir: Forwarded output directory.
+            version: Forwarded version.
+            n_samples: Forwarded sample count.
+            seed: Forwarded seed.
+            ci_level: Forwarded interval level.
+            **kwargs: Extra construction keywords.
+
+        Returns:
+            The stub Predictor instance on the priors-free retry.
+
+        Raises:
+            ValueError: When ``cold_start_priors`` is passed.
+        """
+        seen.append(dict(kwargs))
+        if "cold_start_priors" in kwargs:
+            raise ValueError("priors rejected")
+        return stub
+
+    monkeypatch.setattr(ep.predict, "Predictor", factory)
+    caplog.set_level(logging.INFO)
+    argv = _pre_debut_export_argv(
+        tmp_path, fixtures, tmp_path / "missing_pre.json"
+    ) + ["--cold-start-priors", str(cold_path)]
+    ep.main(argv)
+    assert len(seen) == 2
+    assert "cold_start_priors" in seen[0]
+    assert "cold_start_priors" not in seen[1]
+    assert any(
+        r.levelname == "WARNING"
+        and "with cold-start priors failed" in r.message
+        for r in caplog.records
+    )
+    summary_lines = [
+        r.getMessage() for r in caplog.records
+        if r.getMessage().startswith("exported ")
+    ]
+    assert summary_lines[-1].endswith("cold_start_priors=0")
