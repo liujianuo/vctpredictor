@@ -1983,3 +1983,62 @@ def test_main_end_to_end_m48c_stub(tmp_path, monkeypatch):
         assert (dump_dir / f"{name}_series.csv").exists()
     assert len(list(dump_dir.glob("*_maps.csv"))) == 7
     assert len(list(dump_dir.glob("*_series.csv"))) == 7
+
+
+def test_make_model_form_config_initial_ratings_hook(monkeypatch):
+    # The D8 hook: a non-None initial_ratings mapping is closed over and
+    # passed into build_region_feature_matrix and adds
+    # "cold_start_prior": true to meta; None keeps meta identical to
+    # the pre-hook meta and passes initial_ratings=None.
+    calls = []
+
+    def fake_build(rows, matches, maps, pms, spec, *,
+                   initial_ratings=None):
+        """Record the mapping and return a dummy matrix.
+
+        Args:
+            rows: Unused row table.
+            matches: Unused matches table.
+            maps: Unused maps table.
+            pms: Unused player-map-stats table.
+            spec: Unused region spec.
+            initial_ratings: The recorded cold-start mapping.
+
+        Returns:
+            A ``(len(rows), p)`` zero matrix.
+
+        Raises:
+            Nothing.
+        """
+        calls.append(initial_ratings)
+        width = len(_shared.region_feature_names(spec))
+        return np.zeros((len(rows), width), dtype=float)
+
+    monkeypatch.setattr(
+        _shared, "build_region_feature_matrix", fake_build
+    )
+    form = _shared.MODEL_FORM_SPECS["m48_sep_wide"]
+    rows = pd.DataFrame({"x": [1, 2]})
+    plain = driver.make_model_form_config(
+        "m48_sep_wide", form, None, None, None
+    )
+    without = plain.feature_fn(rows)
+    assert without.shape == (2, 14)
+    assert calls[-1] is None
+    expected_keys = set(_shared.model_form_to_dict("m48_sep_wide"))
+    expected_keys |= {"fold_prior_sd", "tau_all", "tau_season"}
+    assert set(plain.meta) == expected_keys
+    assert "cold_start_prior" not in plain.meta
+    mapping = {"k1": 1620.0}
+    hooked = driver.make_model_form_config(
+        "m48_sep_wide", form, None, None, None,
+        initial_ratings=mapping,
+    )
+    hooked.feature_fn(rows)
+    assert calls[-1] == mapping
+    assert hooked.meta["cold_start_prior"] is True
+    assert set(hooked.meta) == expected_keys | {"cold_start_prior"}
+    assert {
+        key: value for key, value in hooked.meta.items()
+        if key != "cold_start_prior"
+    } == plain.meta

@@ -1025,6 +1025,8 @@ def make_model_form_config(
     matches_df: pd.DataFrame,
     maps_df: pd.DataFrame,
     pms_df: pd.DataFrame,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> region_splits.ModelConfig:
     """Build one M48c model-form config preset.
 
@@ -1037,6 +1039,13 @@ def make_model_form_config(
         matches_df: The materialised matches table.
         maps_df: The materialised maps table.
         pms_df: The materialised player_map_stats table.
+        initial_ratings: Optional cold-start per-key starting-Elo
+            mapping (M55c1, keyword-only; default ``None``). Closed
+            over and passed into
+            ``models._shared.build_region_feature_matrix``. When not
+            ``None`` the config's ``meta`` gains
+            ``"cold_start_prior": true``; ``None`` leaves behaviour
+            and ``meta`` exactly as before.
 
     Returns:
         A :class:`evaluation.region_splits.ModelConfig` whose
@@ -1046,7 +1055,8 @@ def make_model_form_config(
         and ``cross_temperature_prior_sd`` threaded from the form, and
         ``meta`` combining ``model_form_to_dict(name)`` with the
         region spec's ``fold_prior_sd``, ``tau_all`` and
-        ``tau_season``.
+        ``tau_season`` (plus ``cold_start_prior`` when
+        ``initial_ratings`` is given).
 
     Raises:
         ValueError: If the form's penalty weights name an unknown
@@ -1080,7 +1090,12 @@ def make_model_form_config(
                 ``models._shared.build_region_feature_matrix``.
         """
         return _shared.build_region_feature_matrix(
-            rows, matches_df, maps_df, pms_df, region
+            rows,
+            matches_df,
+            maps_df,
+            pms_df,
+            region,
+            initial_ratings=initial_ratings,
         )
 
     meta = {
@@ -1089,6 +1104,8 @@ def make_model_form_config(
         "tau_all": float(region.tau_all),
         "tau_season": float(region.tau_season),
     }
+    if initial_ratings is not None:
+        meta["cold_start_prior"] = True
     return region_splits.ModelConfig(
         name=name,
         feature_fn=feature_fn,
