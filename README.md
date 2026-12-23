@@ -342,12 +342,11 @@ fresh `<page>@predebut` identity; `--no-split` disables this),
 `debut`, `inconclusive`, `ambiguous`, `no_evidence`, `conflict` (a
 duplicate effective key is demoted) and `override_unresolved`.
 
-The live pipeline currently runs this step carry-over-only:
-`scripts/pipeline.sh` passes `--no-split` unless `PRE_DEBUT_SPLIT=1`,
-and `.github/workflows/refresh.yml` pins `PRE_DEBUT_SPLIT: "0"`. So
-`continue` carry-overs apply, while rebuilt pages are recorded as
-`inconclusive` and keep their page-id history. `new` splits will be
-enabled once a player-based cold-start prior exists (M55c).
+The live workflow runs splits: `.github/workflows/refresh.yml` pins
+`PRE_DEBUT_SPLIT: "1"`, so rebuilt rosters split into new identities
+before their first match and get the player-based cold-start prior
+(M55c). `scripts/pipeline.sh` keeps its own carry-over-only default
+(`--no-split` unless `PRE_DEBUT_SPLIT=1`) for manual runs.
 
 The artifact is `data/<version>/pre_debut_identities.json` (gitignored,
 regenerated each run; the export and `rebrand_artifact` read it
@@ -356,8 +355,9 @@ the checked-in `pre_debut_identity_overrides.json`
 (`{"schema_version": 1, "overrides": []}`): each entry has a `page_id`,
 `action` (`continue` with `from_page_id`, `new` or `ignore`) and a
 `reason`; a structurally invalid file exits 2. The export summary line
-ends with `pre_debut_continue=<n> pre_debut_new=<n>` (fixture-side
-override counts). To run it without network access, pass `--offline`
+ends with `pre_debut_continue=<n> pre_debut_new=<n>
+cold_start_priors=<n>` (fixture-side override counts and the number of
+cold-start priors applied). To run it without network access, pass `--offline`
 (uses cached pages regardless of TTL); a missing or empty fixtures file
 writes a zero-entry artifact and exits 0.
 
@@ -448,15 +448,18 @@ Qualifier has no maps or rosters).
 
 ### 3.8 Cold-start prior (M55c)
 
-The player-based cold-start prior (M55c1, task 143) gives a new or
-rebuilt league team a starting Elo instead of the flat 1500. It is
-**evaluation-only until M55c2**: no live `Predictor`, export, pipeline,
-CI or site change, no retrain, and `PRE_DEBUT_SPLIT` stays `"0"`. The
-pure estimator is `features/cold_start_prior.py`; as-of input assembly
-is `drivers/cold_start_priors.py`; the additive keyword-only
-`initial_ratings` mapping threads through `features.elo` and the batched
-`models._shared` region matrix (`None` or `{}` is bit-identical to the
-default path; it requires `region_offset_prior_sd == 0.0`).
+The player-based cold-start prior (M55c1, task 143; live wiring M55c2,
+task 144) gives a new or rebuilt league team a starting Elo instead of
+the flat 1500. It is live for Kickoff 2027: `PRE_DEBUT_SPLIT: "1"` is
+set in `.github/workflows/refresh.yml`, the live tail builds
+`cold_start_priors.json`, and the export passes it to the Predictor.
+The pure estimator is `features/cold_start_prior.py`; as-of input
+assembly is `drivers/cold_start_priors.py`; the additive keyword-only
+`initial_ratings` mapping threads through `features.elo`, the batched
+and single-row `models._shared` region paths, `drivers.evaluate`, the
+trainer, the replicates and the promotion gate (`None` or `{}` is
+bit-identical to the default path; it requires
+`region_offset_prior_sd == 0.0`).
 
 **As-of rule.** A feature key gets a prior iff its first completed side
 is dated on or after `2026-07-01`. The prior for key `k` is computed
@@ -469,10 +472,19 @@ before `t_k`. The region `R_k` is the static
 `elo.team_league_regions` membership. Starters are the first-map
 roster of `k`'s first world match (lineup information, not a result).
 
-**Estimator and constants** (`DEFAULT_PARAMS`, pre-registered):
+**Estimator and constants** (`DEFAULT_PARAMS`, pre-registered with the
+M55c2 amendments):
 
-- `μ_R(t)` = mean flat league Elo of the region's active keys (at
-  least one league map in `[t − 120 days, t)`), else `1500`.
+- `μ_R(t)` = mean flat league Elo of the region's active keys, else
+  `1500`. The activity window is anchored by
+  `activity_anchor="region_last_map"` (review A1 option (i)): each
+  region's 120-day window ends at that region's last league map date
+  `end_R` on or before the cutoff, and a key is active when it has a
+  league map in `[end_R − 120 days, end_R]` (inclusive both sides).
+  The task-143 pre-registered rule (`activity_anchor="as_of"`, window
+  `[t − 120 days, t)`) is kept as `D4_PARAMS`. The amendment removes
+  the off-season inflation of the anchor (for example +35 to +86 Elo
+  at 2026-12-23) when a region has been idle for months.
 - `Δ(t)` = mean of `μ_R(t) − E_L(c, t)` over qualifying 2025-Ascension
   cohort keys (page id in compact events 2534, 2519, 2535, 2648;
   first world side `< 2026-07-01`; not a debut key; `≥ 10` league maps
@@ -485,6 +497,8 @@ roster of `k`'s first world match (lineup information, not a result).
   team is tier-2 team `T` of region `r` →
   `x_i = T_r(t) + 0.5 · (E_2(T, t) − M_r(t))` (or `T_r(t)` when
   `M_r(t)` is undefined or `T` is unrated); no appearance → unvalued.
+  A team with no complete roster (or no pre-debut entry) gets the
+  anchor (`n_v = 0`), not 1500.
 - Team prior: `n_v` valued starters, `x̄` their mean,
   `w = n_v / (n_v + 5)`, and
   `prior = clip(T_R + w·(x̄ − T_R), T_R − 200, T_R + 200)`; with
@@ -511,8 +525,93 @@ has `ci95_low > 0` on P or O; binary log loss, RPS, the ordinal kind,
 the secondary sets S1–S3 and the exploratory arms E1–E6 are reported
 and never gate. The task-143 run verdict was **adopt** (P Δ −0.001905,
 95% CI [−0.004137, +0.000223], 107 maps; O Δ −0.000214, 95% CI
-[−0.000488, +0.000043], 1080 maps). M55c2 (live wiring) is the next
-step; the exploratory arms never change `DEFAULT_PARAMS`.
+[−0.000488, +0.000043], 1080 maps). M55c2's confirmatory re-run under
+the amended anchor (`--no-exploratory`, report
+`cold_start_prior_evaluation_report_amended.json`) gave the same
+verdict **adopt** with the identical P/O numbers (P Δ −0.001905, 95%
+CI [−0.004137, +0.000223]; O Δ −0.000214, 95% CI
+[−0.000488, +0.000043]). None of the 15 in-corpus priors changed
+beyond 4.6e-13 (float summation order): on the 2026 corpus the two
+anchors select the same active sets at every debut cutoff, while the
+amendment fixes the anchor for the off-season live fixtures. The
+exploratory arms never change `DEFAULT_PARAMS`. The report adds the
+non-gating `prior_d4` arm (the task-143 `D4_PARAMS`), `priors_d4`,
+`prior_change` and the `prior_d4` vs `flat` and `prior` vs `prior_d4`
+bootstrap comparisons.
+
+**Live wiring (M55c2, task 144).** The live tail gains an optional
+step between `resolve_pre_debut_identities` and `export_predictions`:
+
+```bash
+python -m drivers.build_cold_start_priors \
+  --version world --output-dir data   # optional; failure -> flat export
+```
+
+It deletes its `--out` path first (so a failed run leaves no stale
+artifact), exits 0 without writing when
+`<output-dir>/<version>/model_form.json` is absent, and otherwise
+writes `data/<version>/cold_start_priors.json` (gitignored, never
+committed): `schema_version` 1, `dataset_version`, `computed_at`,
+`as_of`, `dataset_max_date`, `prior_from`, `params`,
+`tier2_built_at`, `counts` (`in_corpus`, `fixture_cold`,
+`fixture_cold_with_roster`, `fixture_cold_anchor_only`) and `entries`
+sorted by key. Each entry carries `key`, `kind` (`in_corpus` or
+`fixture_cold`), `team_name`, `page_id`, `pre_debut_decision`,
+`region`, `region_source` (`league`, `fixture_event`, `starters` or
+null), `as_of`, `region_mean`, `cohort_gap`, `anchor`, `n_valued`,
+`raw_mean`, `weight`, `prior` and its `starters` values. In-corpus
+entries use the D2 rule (first completed side on or after
+`2026-07-01`, as-of each key's own first side); fixture-cold entries
+cover fixture pages whose effective identity key has no completed map
+before `--as-of` (never a key with history). Their starters come from
+the pre-debut entry roster, their region from the fixture's tracked
+event region, else the starters' majority last-team region, else the
+anchor fallback. The two key sets are asserted disjoint.
+
+`drivers/export_predictions.py` gains `--cold-start-priors PATH`
+(default `<output-dir>/<version>/cold_start_priors.json`) and loads it
+softly: missing (INFO), malformed (WARNING), wrong `dataset_version`
+or stale `dataset_max_date` (WARNING), non-model-form version
+(WARNING) and no entries (INFO) all run flat. The mapping is passed as
+`cold_start_priors=` to `Predictor`; if Predictor construction with
+priors raises `ValueError`/`TypeError`, the export logs a WARNING and
+retries without priors. The summary line appends
+`cold_start_priors=<n>` after `pre_debut_new`.
+
+Training, the bootstrap replicates and the promotion gate all apply
+the same in-corpus priors to the corpus's debut keys:
+`train_model_form.py`, `train_bootstrap_replicates.py` and
+`check_model_promotion.py` gain `--tier2-dir` (default
+`<output-dir>/tier2`) and `--no-cold-start-prior`; the gate scores the
+candidate and baseline with the same mapping (the feature regime
+belongs to serving transiently, not to one model) and records
+`cold_start_priors: {applied, n_keys}` in `promotion_report.json`.
+Evaluation drivers stay flat; `retrospective_forecasts` trains per day
+in `<work-dir>/<day>/`, where no `tier2/` exists, so it stays flat
+unless there are D2 keys and a tier-2 dir.
+
+**Failure policy.** A prior problem never fails a refresh, export,
+trainer or gate: the pipeline step is optional (WARNING, continue);
+the export's loader and Predictor-construction retry fall back to flat;
+training, replicates and the gate catch every exception in a soft
+wrapper (WARNING, flat) so their exit codes are unchanged.
+
+**Residual early-season limitation.** The amendment does not change
+the first days of a Kickoff: a region's last map is then a recent
+Kickoff map, so the 120-day window reaches back only to about
+mid-September and covers the Champions teams plus the Kickoff teams
+that have already played. That smaller, stronger-skewed active set
+pushes the anchor up until more teams have played; the original D4
+anchor has the same behaviour at those dates. This hits fixture-cold
+teams that have not played yet and later Kickoff debut in-corpus
+priors; re-evaluate after Kickoff as the real test (a separately
+pre-registered later amendment, such as the all-key region mean, is
+possible). The committed tier-2 artifact is static until M55b2, so
+the tier-2 reference ratings do not refresh meanwhile. CI regenerates
+the live artifact on the next run; the first retrain with priors
+happens automatically with the first Kickoff 2027 results and passes
+through the promotion gate (until then the priors serve with the
+current flat-trained coefficients).
 
 ---
 
@@ -2694,9 +2793,10 @@ Contract and options:
 - `--all-region` selects the world chain for `daily` and `refresh`.
   `daily --all-region` without `--site-version` is the P37 shadow chain
   (16/8/14 steps, no live tail). `daily --all-region --site-version S`
-  appends the four-step live tail (20/12/18 steps);
-  `refresh --all-region --site-version S` runs the 10-step world head plus
-  live tail. `refresh --all-region` without `--site-version`, any
+  appends the six-step live tail (22/14/20 steps);
+  `refresh --all-region --site-version S` runs the 7-step world head
+  plus the six-step live tail (13 steps). `refresh --all-region`
+  without `--site-version`, any
   `--site-version` without `--all-region`, and `retrain`/`report` with
   `--all-region` exit `64`. `--site-version S` is validated like
   `--version` and threads the site directory to `export_predictions
@@ -2804,7 +2904,7 @@ predicting dataset; `model_version` comes from
 
 ```bash
 scripts/pipeline.sh refresh --all-region \
-  --version world --site-version v1   # 10 steps: world data head + live tail
+  --version world --site-version v1   # 13 steps: world data head + live tail
 ```
 
 **Rollback to v1 (P38 D11).** The live switch is two commits: the workflow
@@ -3556,19 +3656,20 @@ tail; the promoted branch ends with the optional
 `model_provenance`). The live modes are:
 
 - `daily --all-region --site-version S` — the 16 world steps plus the
-  four-step live tail (`scrape_fixtures --select-version site`,
-  `fetch_team_branding`, `export_predictions --version world
-  --site-version S`, `append_forecast_log --version S`): 20 steps on
-  retrain, 12 when up to date, 18 on a rejection.
+  six-step live tail (`scrape_fixtures --select-version site`,
+  `fetch_team_branding`, `resolve_pre_debut_identities`,
+  `build_cold_start_priors`, `export_predictions --version world
+  --site-version S`, `append_forecast_log --version S`): 22 steps on
+  retrain, 14 when up to date, 20 on a rejection.
 - `refresh --all-region --site-version S` — the world data head
   (`discover_events`, scoped `scrape --delay 3`, `reparse_cache`,
   `materialize`, `resolve_identities`, `labels`,
-  `check_map_pool_drift`) plus the same live tail: 11 steps, ending
-  `refresh ok (11 steps)`.
+  `check_map_pool_drift`) plus the same live tail: 13 steps, ending
+  `refresh ok (13 steps)`.
 - `refresh --all-region` without `--site-version`, or `--site-version`
   without `--all-region`, exits `64`.
 
-Steps (daily live full retrain, 20):
+Steps (daily live full retrain, 22):
 
 1. `discover_events`
 2. `scrape --scope $V --tracked-events tracked_events.json --delay 3`
@@ -3577,14 +3678,14 @@ Steps (daily live full retrain, 20):
 5. `resolve_identities --version $V --output-dir $D --overrides team_identity_overrides.$V.json`
 6. `labels --version $V --output-dir $D`
 7. `check_map_pool_drift --version $V --output-dir $D`
-8. `check_training_set check` (exit `10` → live tail; `daily ok (12 steps,
+8. `check_training_set check` (exit `10` → live tail; `daily ok (14 steps,
    retrained=no)`) — then snapshot the fitted files
 9. `splits --version $V --output-dir $D`
 10. `train_model_form --model-form adopted` (the `model_form.json` sidecar)
 11. `train_conditional_logit_ban --multi-region`
 12. `train_conditional_logit_pick --multi-region`
 13. `check_model_promotion` (exit `4` → restore, `check_training_set
-    reject`, live tail, `daily ok (18 steps, retrained=rejected)`)
+    reject`, live tail, `daily ok (20 steps, retrained=rejected)`)
 14. `check_training_set stamp`
 15. `model_provenance --drivers
     train_model_form.py,train_conditional_logit_ban.py,train_conditional_logit_pick.py`
@@ -3595,8 +3696,11 @@ Steps (daily live full retrain, 20):
     --select-version site --output-dir $D`
 18. `fetch_team_branding --version $V --site-version $S --output-dir $D`
     (optional)
-19. `export_predictions --version $V --site-version $S --output-dir $D`
-20. `append_forecast_log --version $S --output-dir $D`
+19. `resolve_pre_debut_identities --version $V --output-dir $D --scope $V`
+    (optional; `--no-split` unless `PRE_DEBUT_SPLIT=1`)
+20. `build_cold_start_priors --version $V --output-dir $D` (optional)
+21. `export_predictions --version $V --site-version $S --output-dir $D`
+22. `append_forecast_log --version $S --output-dir $D`
 
 The snapshot includes `model_form.json` and the existing `rm_stale_stamp`
 rule runs before step 10; `--force-promote` adds `--ignore-rejected` to
