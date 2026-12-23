@@ -24,6 +24,8 @@ data/*/*
 !data/*/training_set.json
 !data/*/promotion_rejected.json
 !data/*/metrics_summary.json
+!data/tier2/tier2_*.parquet
+!data/tier2/tier2_manifest.json
 
 # refresh-attempt stamp stored in the Actions cache (never committed)
 .refresh-stamp/
