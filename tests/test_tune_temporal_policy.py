@@ -797,11 +797,33 @@ def test_eval_start_validation_and_report_path_safety(
         """
         raise AssertionError("load_tables must not be called")
 
+    hash_calls = []
+
+    def stub_inputs_sha256(*args, **kwargs):
+        """Return a stub input-hash map without reading any files.
+
+        Args:
+            *args: Positional args (ignored).
+            **kwargs: Keyword args (ignored).
+
+        Returns:
+            A dict with one dummy input hash entry.
+
+        Raises:
+            Nothing.
+        """
+        hash_calls.append((args, kwargs))
+        return {"matches": "0" * 64}
+
     monkeypatch.setattr(driver, "load_tables", fail_load)
+    monkeypatch.setattr(
+        driver, "compute_inputs_sha256", stub_inputs_sha256
+    )
     with pytest.raises(ValueError):
         driver.main(["--eval-start", "2024-01-01"])
     with pytest.raises(ValueError):
         driver.main(["--eval-start", "2026-01-01"])
+    assert hash_calls == []
     with pytest.raises(AssertionError):
         driver.main(
             [
@@ -811,6 +833,7 @@ def test_eval_start_validation_and_report_path_safety(
                 str(tmp_path / "r.json"),
             ]
         )
+    assert len(hash_calls) == 1
 
 
 def test_pinned_refit_disables_runtime_guard(tmp_path, monkeypatch):
@@ -963,6 +986,9 @@ def test_holdout_cost_caveat_lists_scored_boundaries(
     single = driver._holdout_cost_caveat([2025], [])
     assert "no season boundaries" in single.lower()
     assert "power" in single
+    one = driver._holdout_cost_caveat([2025], [2024])
+    assert "one season boundary" in one.lower()
+    assert "(2024->2025) informs" in one
     _install_toy(monkeypatch)
     report = driver.run_tune(
         _toy_tables(), **_small_run_kwargs(tmp_path, "cav")

@@ -1554,9 +1554,9 @@ def _draw_matrices(
         or ``None``.
 
     Raises:
-        ValueError: If ``draws`` is not positive, a subset name has no
-            offset, or a non-empty subset clustering fails
-            (propagated).
+        KeyError: If a non-empty subset name has no seed offset.
+        ValueError: If ``draws`` is not positive, or a non-empty
+            subset clustering fails (propagated).
     """
     if int(draws) < 1:
         raise ValueError(f"bootstrap_draws must be >= 1, got {draws}")
@@ -1681,8 +1681,9 @@ def _holdout_cost_caveat(
         boundary_text = "none"
         count_text = "no season boundaries"
         power = "power is low"
+    verb = "informs" if len(boundaries) == 1 else "inform"
     return (
-        f"{count_text.capitalize()} ({boundary_text}) inform the Elo "
+        f"{count_text.capitalize()} ({boundary_text}) {verb} the Elo "
         f"policy over {len(scored)} scored season(s) with "
         f"{len(warmup)} warm-up season(s) before eval_start, so "
         f"{power} and 'not supported by CV' is a likely Elo outcome."
