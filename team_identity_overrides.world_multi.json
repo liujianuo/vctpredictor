@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "overrides": [
+    {
+      "match_id": "712804",
+      "side": 1,
+      "action": "continue",
+      "from_match_id": "660388",
+      "from_side": 1,
+      "reason": "712804: LohaN (2881) stood in for nAts (457) in Liquid's Stage 2 opener; the regular roster from 712810 retains kamo/purp0/nAts from Stage 1."
+    },
+    {
+      "match_id": "427994",
+      "side": 2,
+      "action": "continue",
+      "from_match_id": "353199",
+      "from_side": 2,
+      "player_ids": ["1711", "8673", "25743", "8706", "939"],
+      "reason": "427994: FURIA's 2025 Kickoff opener fielded stand-ins Add3r (4931), stellar (733), penny (7716), bdog (844), jakee (8742); the regular roster from 427998 retains Khalil (1711), havoc (8706), mwzera (939) from 353199."
+    }
+  ]
+}
