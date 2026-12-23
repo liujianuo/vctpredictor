@@ -1015,12 +1015,13 @@ def _evaluate_config(
         season_policy=spec.season_policy,
         half_life_days=spec.half_life_days,
     )
-    extra_feature_seconds = float(feature_seconds)
+    pre_feature_seconds = float(feature_seconds)
+    built_feature_seconds = 0.0
     X_used = X
     if X_used is None:
         feature_start = time.perf_counter()
         X_used = config.feature_fn(played_rows)
-        extra_feature_seconds += time.perf_counter() - feature_start
+        built_feature_seconds = time.perf_counter() - feature_start
     run = region_splits.run_rolling_evaluation(
         played_rows, match_dates, windows, config, X=X_used
     )
@@ -1049,8 +1050,12 @@ def _evaluate_config(
         "label": spec.label,
         "params": _params_dict(spec),
         "fingerprint": fingerprint,
-        "runtime_seconds": float(time.perf_counter() - start),
-        "feature_seconds": extra_feature_seconds,
+        "runtime_seconds": float(
+            pre_feature_seconds + (time.perf_counter() - start)
+        ),
+        "feature_seconds": float(
+            pre_feature_seconds + built_feature_seconds
+        ),
         "match_ids": _sanitize_json(merged["match_id"].tolist()),
         "map_indices": [
             int(value)
@@ -1614,19 +1619,75 @@ def run_tune(
         tables, tune_end
     )
     matches_df, maps_df, labels_df, pms_df, veto_df = truncated
-    maps_df, labels_df, pms_df, excluded_maps = (
-        _apply_first_blood_exclusion(maps_df, labels_df, pms_df)
-    )
-    feature_rows, _series_rows, _exclusions = build_feature_rows(
-        matches_df, maps_df, labels_df, veto_df
-    )
-    played_mask = feature_rows["is_played"].to_numpy(dtype=bool)
-    played_rows = (
-        feature_rows.loc[played_mask].reset_index(drop=True)
-    )
-    match_dates = matches_df[
-        [asof.MATCH_ID_COL, asof.DATE_COL]
-    ].reset_index(drop=True)
+    excluded_maps: list[dict] = []
+
+    def _prepare_played_rows() -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Build played feature rows and match dates from current tables.
+
+        Returns:
+            A ``(played_rows, match_dates)`` tuple.
+
+        Raises:
+            ValueError / KeyError: Propagated from
+                ``build_feature_rows``.
+        """
+        feature_rows, _series, _exclusions = build_feature_rows(
+            matches_df, maps_df, labels_df, veto_df
+        )
+        played_mask = feature_rows["is_played"].to_numpy(dtype=bool)
+        played = feature_rows.loc[played_mask].reset_index(
+            drop=True
+        )
+        dates = matches_df[
+            [asof.MATCH_ID_COL, asof.DATE_COL]
+        ].reset_index(drop=True)
+        return played, dates
+
+    played_rows, match_dates = _prepare_played_rows()
+    X_base: np.ndarray | None = None
+    base_feature_seconds = 0.0
+
+    def _build_base_matrix() -> tuple[np.ndarray, float]:
+        """Build the unweighted base design matrix and time it.
+
+        Returns:
+            A ``(matrix, feature_seconds)`` tuple.
+
+        Raises:
+            ValueError / KeyError: Propagated from the feature
+                builder.
+        """
+        config = make_model_form_config(
+            form_name,
+            form,
+            matches_df,
+            maps_df,
+            pms_df,
+            season_policy=None,
+            half_life_days=None,
+        )
+        feature_start = time.perf_counter()
+        matrix = config.feature_fn(played_rows)
+        return matrix, time.perf_counter() - feature_start
+
+    try:
+        X_base, base_feature_seconds = _build_base_matrix()
+    except ValueError:
+        maps_kept, labels_kept, pms_kept, dropped = (
+            _apply_first_blood_exclusion(
+                maps_df, labels_df, pms_df
+            )
+        )
+        if not dropped:
+            raise
+        maps_df, labels_df, pms_df = (
+            maps_kept,
+            labels_kept,
+            pms_kept,
+        )
+        excluded_maps = dropped
+        played_rows, match_dates = _prepare_played_rows()
+        X_base, base_feature_seconds = _build_base_matrix()
 
     def _setup_windows(
         chosen_refit_days: int,
@@ -1701,15 +1762,18 @@ def run_tune(
             fingerprint = guarded_fp
             guard = dict(existing_base["runtime_guard"])
     final_refit_days = int(fingerprint["refit_days"])
-    X_base: np.ndarray | None = None
-    base_checkpoint, X_base = _ensure_checkpoint(
+    base_checkpoint, maybe_base_x = _ensure_checkpoint(
         base_spec,
         checkpoint_dir=checkpoint_path,
         fingerprint=fingerprint,
         windows=windows,
         eval_rows=eval_rows,
+        X=X_base,
+        feature_seconds=float(base_feature_seconds),
         **shared_kwargs,
     )
+    if maybe_base_x is not None:
+        X_base = maybe_base_x
     if guard is None:
         base_runtime = float(base_checkpoint["runtime_seconds"])
         triggered = (
