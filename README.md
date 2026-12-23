@@ -342,6 +342,13 @@ fresh `<page>@predebut` identity; `--no-split` disables this),
 `debut`, `inconclusive`, `ambiguous`, `no_evidence`, `conflict` (a
 duplicate effective key is demoted) and `override_unresolved`.
 
+The live pipeline currently runs this step carry-over-only:
+`scripts/pipeline.sh` passes `--no-split` unless `PRE_DEBUT_SPLIT=1`,
+and `.github/workflows/refresh.yml` pins `PRE_DEBUT_SPLIT: "0"`. So
+`continue` carry-overs apply, while rebuilt pages are recorded as
+`inconclusive` and keep their page-id history. `new` splits will be
+enabled once a player-based cold-start prior exists (M55c).
+
 The artifact is `data/<version>/pre_debut_identities.json` (gitignored,
 regenerated each run; the export and `rebrand_artifact` read it
 fail-soft and drop stale or dangling entries). Manual overrides live in
