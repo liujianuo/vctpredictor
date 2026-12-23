@@ -436,11 +436,15 @@ forfeits and China Pro Qualifier results without map detail), so
 map-based ratings should use `tier2_maps` and series-only rows should be
 treated with care. Nine series have map wins that do not add up to the
 series score (a forfeited or stats-less map), so do not recompute the
-series score from `tier2_maps`. `best_of` can be null (13 rows, drawn
-Bo2s the parser does not record). China roster coverage is partial
-(81.9% of China sides with maps vs 100% elsewhere; the 41 missing sides
-are China National Tournament 2026 Split Alpha, and the July 2026 China
-Pro Qualifier has no maps or rosters).
+series score from `tier2_maps`. `best_of` is null on 13 Spain Rising
+Stage 1 Bo2 rows (decisive 2-0/0-2; the "2 Maps" note is not parsed).
+The series list is also incomplete: drawn 1-1 Bo2s (15) and 80
+completed results whose pages contain an unplayed placeholder map are
+missing entirely (49 of them China National Tournament 2025 Split
+Alpha); see M55b2. China roster coverage is partial (81.9% of China
+sides with maps vs 100% elsewhere; the 41 missing sides are China
+National Tournament 2026 Split Alpha, and the July 2026 China Pro
+Qualifier has no maps or rosters).
 
 ---
 
