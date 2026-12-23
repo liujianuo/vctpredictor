@@ -136,6 +136,9 @@ permissions:
 env:
   DATASET_VERSION: world
   SITE_VERSION: v1
+  # Carry-over only until M55c's player cold-start prior; set to "1" to
+  # enable `new` splits (M55 / task 141).
+  PRE_DEBUT_SPLIT: "0"
 
 jobs:
   gate:

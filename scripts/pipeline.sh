@@ -16,7 +16,9 @@
 #            sidecar <output-dir>/<site-version>/tbd_fixtures.json for
 #            the event-window gate; team branding and pre-debut
 #            identities are optional steps whose nonzero exit logs a
-#            WARNING and lets the chain continue).
+#            WARNING and lets the chain continue). The pre-debut step
+#            runs carry-over-only (--no-split) unless PRE_DEBUT_SPLIT=1
+#            (M55 / task 141).
 #            refresh --all-region without
 #            --site-version is a usage error. `--incremental` (valid
 #            only with refresh --all-region) forwards --incremental and
@@ -52,7 +54,9 @@
 #            --site-version S (P38) it appends the five-step live tail
 #            (site fixtures, team branding, pre-debut identities, world
 #            export to the site dir, forecast log), totalling 21/13/19
-#            steps on retrain/up-to-date/rejected.
+#            steps on retrain/up-to-date/rejected. As in refresh, the
+#            pre-debut step runs carry-over-only (--no-split) unless
+#            PRE_DEBUT_SPLIT=1.
 #   report   the reproducible-results chain (M42), run after `retrain`:
 #            refits the two comparison-only trainers, then runs every
 #            evaluation/diagnostic driver and summarize_metrics last
@@ -129,6 +133,11 @@ Options:
                    snapshot to the head scrape as
                    --cached-completed-listings <snapshot>
   -h, --help       print this help and exit 0
+
+Environment:
+  PRE_DEBUT_SPLIT  0 (the default) runs resolve_pre_debut_identities
+                   carry-over-only (--no-split); 1 enables `new`
+                   splits. Any other value is a usage error (exit 64)
 
 Exit codes:
   0     success
@@ -308,6 +317,17 @@ fi
 if [[ "$INCREMENTAL" == "yes" ]] && { \
     [[ "$SUBCOMMAND" != "refresh" ]] || [[ "$ALL_REGION" != "yes" ]]; }; then
   printf 'pipeline: --incremental is only valid with refresh --all-region\n' >&2
+  usage >&2
+  exit 64
+fi
+# M55 / task 141: run the pre-debut identity step carry-over-only until
+# M55c's player-based cold-start prior exists. 1 enables `new` splits;
+# any other value is a usage error so a typo cannot silently keep splits
+# off.
+PRE_DEBUT_SPLIT="${PRE_DEBUT_SPLIT:-0}"
+if [[ "$PRE_DEBUT_SPLIT" != "0" && "$PRE_DEBUT_SPLIT" != "1" ]]; then
+  printf 'pipeline: PRE_DEBUT_SPLIT must be 0 or 1 (got '\''%s'\'')\n' \
+    "$PRE_DEBUT_SPLIT" >&2
   usage >&2
   exit 64
 fi
@@ -585,6 +605,10 @@ run_live_tail() {
   if [[ "$INCREMENTAL" == "yes" ]]; then
     fixture_extra+=(--incremental)
   fi
+  local -a pre_debut_extra=()
+  if [[ "$PRE_DEBUT_SPLIT" != "1" ]]; then
+    pre_debut_extra+=(--no-split)
+  fi
   index=$((index + 1))
   run_step "$index" "$total" scrape_fixtures \
     --tracked-events tracked_events.json \
@@ -598,7 +622,8 @@ run_live_tail() {
     --output-dir "$OUTPUT_DIR"
   index=$((index + 1))
   run_optional_step "$index" "$total" resolve_pre_debut_identities \
-    --version "$VERSION" --output-dir "$OUTPUT_DIR" --scope "$VERSION"
+    --version "$VERSION" --output-dir "$OUTPUT_DIR" --scope "$VERSION" \
+    ${pre_debut_extra[@]+"${pre_debut_extra[@]}"}
   index=$((index + 1))
   run_step "$index" "$total" export_predictions \
     --version "$VERSION" --site-version "$SITE_VERSION" \
