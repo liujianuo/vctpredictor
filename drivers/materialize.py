@@ -370,6 +370,40 @@ def filter_matches_by_events(
     return kept, skipped
 
 
+def filter_matches_by_showmatch(
+    matches: list[Match],
+) -> tuple[list[Match], list[str]]:
+    """Drop matches whose ``series_stage`` marks them as showmatches.
+
+    Only used by scopes that opt in via ``exclude_showmatches``
+    (M47a). A match is a showmatch when its ``series_stage``, stripped
+    and lower-cased, starts with ``"showmatch"``; a stage that merely
+    contains the word elsewhere (e.g. ``"Playoffs: Show-down"``) is
+    kept. Pure function: nothing is logged or written here.
+
+    Args:
+        matches: Completed :class:`Match` objects to filter.
+
+    Returns:
+        A tuple of ``(kept, dropped_ids)`` where ``kept`` is the
+        input-order list of non-showmatch matches and ``dropped_ids``
+        lists the ``match_id`` of every dropped showmatch, in input
+        order.
+
+    Raises:
+        Nothing.
+    """
+    kept: list[Match] = []
+    dropped_ids: list[str] = []
+    for match in matches:
+        stage = (match.series_stage or "").strip().lower()
+        if stage.startswith("showmatch"):
+            dropped_ids.append(match.match_id)
+            continue
+        kept.append(match)
+    return kept, dropped_ids
+
+
 def filter_matches_by_members(
     matches: list[Match], members: Sequence[er.ScopeMember]
 ) -> tuple[
@@ -816,6 +850,7 @@ def build_sanity_report(
     *,
     season_derivation: dict[str, int] | None = None,
     scope_summary: dict | None = None,
+    matches_skipped_showmatch: int | None = None,
 ) -> dict:
     """Build the JSON-serializable sanity report for a materialisation.
 
@@ -873,6 +908,12 @@ def build_sanity_report(
             ``scope`` report key; when ``None`` (the default) the
             report carries no ``scope`` key and is byte-identical to
             the pre-M47.1a shape.
+        matches_skipped_showmatch: Optional count of showmatch rows
+            dropped by an ``exclude_showmatches`` scope (keyword-only,
+            M47a). When given (even if ``0``) the report gains a
+            ``matches_skipped_showmatch`` key; when ``None`` (the
+            default) the key is omitted so every other version's
+            report stays byte-identical.
 
     Returns:
         A JSON-serializable dict with keys ``row_counts`` (per-table
@@ -894,7 +935,9 @@ def build_sanity_report(
         ``season_source_counts`` (dict with the three fixed keys
         ``event_name``/``date``/``missing``) and
         ``season_date_year_mismatch`` (an int), plus the additive
-        ``scope`` key only when ``scope_summary`` is given.
+        ``scope`` key only when ``scope_summary`` is given, and the
+        additive ``matches_skipped_showmatch`` key only when
+        ``matches_skipped_showmatch`` is given.
 
     Raises:
         KeyError: If ``tables`` is missing any of the four expected
@@ -976,6 +1019,8 @@ def build_sanity_report(
     }
     if scope_summary is not None:
         report["scope"] = scope_summary
+    if matches_skipped_showmatch is not None:
+        report["matches_skipped_showmatch"] = matches_skipped_showmatch
     return report
 
 
@@ -1129,6 +1174,7 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
         db_path = event_scope.cache_db
     matches, load_counts = load_completed_matches(db_path=db_path)
     matches_skipped_out_of_scope = 0
+    matches_skipped_showmatch: int | None = None
     scope_summary = None
     events_without_matches: list[int] = []
     region_by_match_id: dict[str, str] | None = None
@@ -1145,6 +1191,18 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
             matches, skipped_event_counts = filter_matches_by_events(
                 matches, event_scope.event_names()
             )
+        if event_scope.exclude_showmatches:
+            matches, dropped_showmatch_ids = (
+                filter_matches_by_showmatch(matches)
+            )
+            matches_skipped_showmatch = len(dropped_showmatch_ids)
+            if dropped_showmatch_ids:
+                logger.info(
+                    "skipped %d showmatch(es) in scope %r: %s",
+                    matches_skipped_showmatch,
+                    event_scope.name,
+                    ", ".join(dropped_showmatch_ids),
+                )
         skipped_total = sum(skipped_event_counts.values())
         if skipped_event_counts:
             logger.info(
@@ -1269,6 +1327,7 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
         matches_skipped_out_of_scope=matches_skipped_out_of_scope,
         season_derivation=season_derivation,
         scope_summary=scope_summary,
+        matches_skipped_showmatch=matches_skipped_showmatch,
     )
 
     output_dir = Path(args.output_dir) / args.version

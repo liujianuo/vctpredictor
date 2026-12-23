@@ -1028,12 +1028,13 @@ def _event_scope_config(scope):
     )
 
 
-def _make_scope(cache_db, events):
+def _make_scope(cache_db, events, exclude_showmatches=False):
     """Build a real EventScope for materialize scope tests.
 
     Args:
         cache_db: Path of the scope cache DB.
         events: Sequence of ``(id, name, region)`` triples.
+        exclude_showmatches: Value of the scope's showmatch flag.
 
     Returns:
         A :class:`utils.config.EventScope` named ``world2026`` whose
@@ -1057,7 +1058,10 @@ def _make_scope(cache_db, events):
         for event_id, name, region in events
     )
     return EventScope(
-        name="world2026", cache_db=cache_db, events=scope_events
+        name="world2026",
+        cache_db=cache_db,
+        events=scope_events,
+        exclude_showmatches=exclude_showmatches,
     )
 
 
@@ -1557,3 +1561,81 @@ def test_main_extended_scope_invalid_registry_returns_2(tmp_path):
     )
     assert rc == 2
     assert not (outdir / "world").exists()
+
+
+# --------------------------------------------------------------------------
+# showmatch exclusion (M47a D3)
+# --------------------------------------------------------------------------
+
+
+def test_filter_matches_by_showmatch_prefix_only():
+    # A series_stage starting with "showmatch" (stripped, any case) is
+    # dropped; a stage merely containing "show" mid-string is kept.
+    m1 = _make_match("1")
+    m1.series_stage = "  ShowMatch: Main Event "
+    m2 = _make_match("2")
+    m2.series_stage = "Playoffs: Show-down"
+    m3 = _make_match("3")
+    m3.series_stage = None
+    kept, dropped = materialize.filter_matches_by_showmatch([m1, m2, m3])
+    assert [m.match_id for m in kept] == ["2", "3"]
+    assert dropped == ["1"]
+
+
+def test_main_scope_exclude_showmatches_drops_and_counts(tmp_path, caplog):
+    # With exclude_showmatches true the showmatch is dropped, counted
+    # under the new report key, and its id logged at INFO.
+    caplog.set_level(logging.INFO)
+    db = tmp_path / "scope.sqlite3"
+    outdir = tmp_path / "out"
+    scope = _make_scope(
+        db, [(100, "Event A", "emea")], exclude_showmatches=True
+    )
+    cache.set_cached_match(
+        _make_match("1", event_name="Event A", scores=[(13, 11)]),
+        db_path=db,
+    )
+    show = _make_match("2", event_name="Event A", scores=[(13, 9)])
+    show.series_stage = "Showmatch: Main Event"
+    cache.set_cached_match(show, db_path=db)
+    kept = _make_match("3", event_name="Event A", scores=[(13, 7)])
+    kept.series_stage = "Playoffs: Show-down"
+    cache.set_cached_match(kept, db_path=db)
+    rc = materialize.main(
+        ["--output-dir", str(outdir), "--version", "world2026"],
+        config=_event_scope_config(scope),
+    )
+    assert rc == 0
+    version_dir = outdir / "world2026"
+    matches_df = pd.read_parquet(version_dir / "matches.parquet")
+    assert set(matches_df["match_id"]) == {"1", "3"}
+    report = json.loads((version_dir / "report.json").read_text())
+    assert report["matches_skipped_showmatch"] == 1
+    assert report["scope"]["matches_by_region"] == {"emea": 2}
+    assert "skipped 1 showmatch(es)" in caplog.text
+    assert "2" in caplog.text
+
+
+def test_main_scope_without_exclude_showmatches_keeps_showmatch(tmp_path):
+    # Without the flag the showmatch is kept and the report has no
+    # matches_skipped_showmatch key (byte-identical to today's shape).
+    db = tmp_path / "scope.sqlite3"
+    outdir = tmp_path / "out"
+    scope = _make_scope(db, [(100, "Event A", "emea")])
+    cache.set_cached_match(
+        _make_match("1", event_name="Event A", scores=[(13, 11)]),
+        db_path=db,
+    )
+    show = _make_match("2", event_name="Event A", scores=[(13, 9)])
+    show.series_stage = "Showmatch: Main Event"
+    cache.set_cached_match(show, db_path=db)
+    rc = materialize.main(
+        ["--output-dir", str(outdir), "--version", "world2026"],
+        config=_event_scope_config(scope),
+    )
+    assert rc == 0
+    version_dir = outdir / "world2026"
+    matches_df = pd.read_parquet(version_dir / "matches.parquet")
+    assert set(matches_df["match_id"]) == {"1", "2"}
+    report = json.loads((version_dir / "report.json").read_text())
+    assert "matches_skipped_showmatch" not in report
