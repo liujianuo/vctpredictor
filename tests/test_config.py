@@ -263,6 +263,7 @@ def test_era_as_of_new_2024_2025_boundaries():
     # unchanged. M47b moved several boundaries to the first observed
     # world_multi/tier2 match date of the new pool.
     cfg = load_config()
+    assert cfg.era_as_of(date(2024, 4, 3)).name == "2024-s1"
     assert cfg.era_as_of(date(2024, 6, 24)).name == "2024-s1"
     assert cfg.era_as_of(date(2024, 6, 25)).name == "2024-s2-haven"
     assert cfg.era_as_of(date(2024, 7, 14)).name == "2024-s2-haven"

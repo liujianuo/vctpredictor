@@ -937,11 +937,13 @@ retrain**: no new feature column, no vector-order change, and no edit to
 
 - **International `event_stage`.** `features.h2h_context.event_stage` still
   parses `Stage N` first (so all v1/v2 names are unchanged). A name with no
-  `Stage N` token that matches `^Valorant (Masters|Champions)\b` returns the
-  neutral `1.5` (the midpoint of the 1/2 league grid, ~zero on the v1 stage
-  distribution, so it makes no listing-asymmetry claim). Anything else still
-  raises `ValueError` (including older names such as `Champions Tour 2024:
-  Masters Madrid`).
+  `Stage N` token that matches
+  `^(?:Valorant (?:Masters|Champions)|Champions Tour \d{4}: Masters)\b`
+  returns the neutral `1.5` (the midpoint of the 1/2 league grid, ~zero on
+  the v1 stage distribution, so it makes no listing-asymmetry claim). This
+  includes the 2024 `Champions Tour 2024: Masters Madrid` and `Masters
+  Shanghai` names. Anything else still raises `ValueError` (such as
+  `Champions Tour 2024: Ascension`).
 - **As-of region offset.** `features.elo` fits a ridge Bradley-Terry region
   offset, in Elo points, from cross-region maps dated strictly before the row
   date, shrunk toward 0 with default Gaussian prior SD
@@ -2033,8 +2035,8 @@ python -m drivers.resolve_identities --version v2
 2025 S1/S2 and 2026 S1/S2) with every metric at parity with the 2026
 reference, so no parser fix was needed. The veto evidence yielded five
 pre-2026 eras (M43c2), expanded by M47b's `world_multi`/`tier2`
-evidence to fifteen eras, now committed in `config.json` (the five 2026
-eras are unchanged and v1's tables are byte-identical):
+evidence to fifteen eras, now committed in `config.json` (the five eras
+from `2026-s1-bind` on are unchanged and v1's tables are byte-identical):
 
 | era | start | end | pool |
 |---|---|---|---|
