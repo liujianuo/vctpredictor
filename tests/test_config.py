@@ -5,6 +5,7 @@ network.
 """
 
 import json
+import re
 from datetime import date
 from pathlib import Path
 
@@ -851,6 +852,91 @@ def test_real_config_world_scope():
     assert world.cache_db != world2026.cache_db
     assert world.cache_db != (REPO_ROOT / "cache" / "vlr_cache.sqlite3")
     assert world.events == world2026.events
+
+
+def test_real_config_tier2_scope():
+    # M55b1: the tier-2 scope has 73 verified events in its own cache,
+    # no registry policy, and only the four league regions.
+    cfg = load_config()
+    scope = cfg.event_scopes["tier2"]
+    assert scope.name == "tier2"
+    assert scope.cache_db == (
+        REPO_ROOT / "cache" / "vlr_cache_tier2.sqlite3"
+    )
+    assert scope.tracked_events_version is None
+    assert len(scope.events) == 73
+    assert len({event.id for event in scope.events}) == 73
+    regions = {event.region for event in scope.events}
+    assert regions <= {"emea", "americas", "pacific", "china"}
+    counts = {}
+    for event in scope.events:
+        counts[event.region] = counts.get(event.region, 0) + 1
+    assert counts == {
+        "emea": 29,
+        "pacific": 22,
+        "americas": 15,
+        "china": 7,
+    }
+    for event in scope.events:
+        assert event.url.startswith(
+            f"https://www.vlr.gg/event/matches/{event.id}/"
+        )
+        assert event.url.endswith("/?series_id=all")
+    assert [event.id for event in scope.events][:3] == [
+        3105, 3059, 3063,
+    ]
+    assert scope.events[-1].id == 2648
+
+
+# M55b1 D2: every configured tier-2 event id/slug comes from a plain
+# tier=61 discovery page (never guessed); the fixtures are the trimmed
+# a.event-item cards of the pages fetched in PLAN/BUILD.
+TIER2_DISCOVERY_FIXTURES = (
+    "tier2_events_tier61_p1.html",
+    "tier2_events_tier61_p2.html",
+)
+
+
+def _fixture_event_hrefs():
+    """Collect the (event_id, slug) pairs from the tier=61 fixtures.
+
+    Args:
+        Nothing (reads module-level fixture paths).
+
+    Returns:
+        A set of ``(int event id, str slug)`` tuples parsed from the
+        ``a.event-item`` cards of every discovery fixture.
+
+    Raises:
+        AssertionError: If a fixture file is missing (hooked by the
+            test, not this helper, so the error names the file).
+    """
+    pairs = set()
+    for filename in TIER2_DISCOVERY_FIXTURES:
+        html = (REPO_ROOT / "tests" / "fixtures" / filename).read_text(
+            encoding="utf-8"
+        )
+        for href in re.findall(
+            r'class="[^"]*event-item[^"]*"[^>]*href="([^"]+)"', html
+        ):
+            parts = [p for p in href.split("/") if p]
+            if len(parts) >= 3 and parts[0] == "event":
+                pairs.add((int(parts[1]), parts[2]))
+    return pairs
+
+
+def test_tier2_scope_events_in_discovery_fixtures():
+    # Every configured tier-2 event id/slug appears as an a.event-item
+    # href /event/<id>/<slug> in the tier=61 discovery fixtures.
+    fixtures = REPO_ROOT / "tests" / "fixtures"
+    for filename in TIER2_DISCOVERY_FIXTURES:
+        assert (fixtures / filename).is_file(), filename
+    hrefs = _fixture_event_hrefs()
+    assert hrefs, "no event-item hrefs parsed from the fixtures"
+    cfg = load_config()
+    for event in cfg.event_scopes["tier2"].events:
+        slug = event.url.split("?")[0].rstrip("/").split("/")[-1]
+        assert (event.id, slug) in hrefs, (event.id, slug)
 
 
 @pytest.mark.parametrize("bad", [1, "", "  ", ["world"]])
