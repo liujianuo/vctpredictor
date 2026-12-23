@@ -2316,6 +2316,10 @@ CV**.
 
 ### 14.3b Temporal policy CV (M43.5a re-tune + M43.5c Elo season policy)
 
+**Provisional run (task 147; superseded by the decisive 2023-2025
+re-run below).** The 2024-2025 numbers in the next two paragraphs stay
+for comparison only and select nothing on their own.
+
 An opt-in temporal-policy CV on `world_multi` (local, gitignored) re-tunes
 the M43.5a decay half-life with the live `m48_sep_wide` form and tunes the
 new M43.5c Elo season policy (`features/elo.py::SeasonPolicy`: partial
@@ -2346,6 +2350,37 @@ point loss in both families, so both chosen values are BASE: half-life
 supported by CV". The live model, `data/world`, the export and the site are
 unchanged; the chosen values are tuned hyperparameters for M45, not an
 adoption decision.
+
+**Decisive 2023-2025 re-run (task 149).** The M43.5 amendment changes
+only the data span and the scoring start: 2023 is warm-up only, weekly
+scoring starts on `2024-01-01` (`--eval-start 2024-01-01`; the module
+constant and CLI default `EVAL_START = 2025-01-01` are unchanged), and
+the runtime guard is disabled so `refit_days = 7` stays fixed
+(`--pin-refit-days`, folds unchanged). The grids, model form, metric,
+bootstrap, tie-break and one-SE rule are unchanged. Command: `python -m
+drivers.tune_temporal_policy --version world_multi --output-dir data
+--eval-start 2024-01-01 --pin-refit-days --report-path
+data/world_multi/temporal_policy_selection_2023_2025.json` (report in
+gitignored `data/world_multi/temporal_policy_selection_2023_2025.json`;
+56 non-empty windows; validation set 2376 maps / 932 matches = 1104
+maps in 2024 + 1272 in 2025; input sha256 hashes recorded in the report
+and the checkpoint fingerprint). Half-life curve (point loss, delta vs
+BASE): `60` 1.029235 (+0.004987), `90` 1.027322 (+0.003074), `120`
+1.026493 (+0.002245), `180` 1.025717 (+0.001469), `270` 1.025218
+(+0.000970), `365` 1.024954 (+0.000706), `545` 1.024705 (+0.000457),
+`730` 1.024601 (+0.000353), `inf` 1.024248 (BASE). Elo season-policy
+curve (point loss, delta vs BASE): `elo_fixed` 1.024248 (BASE),
+`elo_r10` 1.024364 (+0.000116), `elo_r25` 1.024573 (+0.000325),
+`elo_r50` 1.025021 (+0.000773), `elo_b15n6` 1.024479 (+0.000231),
+`elo_b20n6` 1.024759 (+0.000511), `elo_b15n12` 1.024455 (+0.000207),
+`elo_b20n12` 1.024672 (+0.000424). Every candidate is worse than BASE
+in point loss in both families again, so both chosen values are BASE:
+half-life `inf` (unweighted; best finite `730` d, delta +0.000353) and
+Elo `elo_fixed` (no season policy; best non-BASE `elo_r10`, delta
++0.000116), each "not supported by CV". No combined config was run. The
+live model, `data/world`, the export and the site are unchanged; the
+chosen values are tuned hyperparameters for M45, not an adoption
+decision.
 
 ### 14.4 The no-skill reference floors of section 4.4
 
