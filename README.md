@@ -2035,11 +2035,14 @@ python -m drivers.resolve_identities --version v2
 2025 S1/S2 and 2026 S1/S2) with every metric at parity with the 2026
 reference, so no parser fix was needed. The veto evidence yielded five
 pre-2026 eras (M43c2), expanded by M47b's `world_multi`/`tier2`
-evidence to fifteen eras, now committed in `config.json` (the five eras
-from `2026-s1-bind` on are unchanged and v1's tables are byte-identical):
+evidence to fifteen eras, now extended by M47c's 2023 evidence to
+seventeen eras, now committed in `config.json` (the five eras from
+`2026-s1-bind` on are unchanged and v1's tables are byte-identical):
 
 | era | start | end | pool |
 |---|---|---|---|
+| 2023-lockin | 2023-02-13 | 2023-04-29 | Ascent Fracture Haven Icebox Lotus Pearl Split |
+| 2023-league-bind | 2023-04-29 | 2024-02-16 | Ascent Bind Fracture Haven Lotus Pearl Split |
 | 2024-s1 | 2024-02-16 | 2024-06-25 | Ascent Bind Breeze Icebox Lotus Split Sunset |
 | 2024-s2-haven | 2024-06-25 | 2024-07-15 | Ascent Bind Haven Icebox Lotus Split Sunset |
 | 2024-s2-abyss | 2024-07-15 | 2025-01-11 | Abyss Ascent Bind Haven Icebox Lotus Sunset |

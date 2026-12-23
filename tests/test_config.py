@@ -105,16 +105,25 @@ def test_active_is_lazy_and_cached(monkeypatch):
     assert len(calls) == 1
 
 
-def test_real_config_has_fifteen_eras_and_rotation():
-    # The 2024-2026 window straddles real pool rotations; each era must
-    # exist so every match date resolves to its pool. The pre-2026 eras
-    # come from veto evidence (M43c2 for the five originals, M47b for the
+def test_real_config_eras_and_rotation():
+    # The 2023-2026 window straddles real pool rotations; each era must
+    # exist so every match date resolves to its pool. The two 2023 eras
+    # come from M47c veto evidence, the pre-2026 eras from veto evidence
+    # (M43c2 for the five originals, M47b for the
     # world_multi/tier2-derived boundaries and pools), 2026-s1-pre from
     # M47.1a Masters Santiago evidence plus M47b's earlier start, and the
     # four 2026 Stage eras are otherwise unchanged.
     cfg = load_config()
-    assert len(cfg.eras) == 15
+    assert len(cfg.eras) == 17
     pools = {e.name: e.map_pool for e in cfg.eras}
+    assert pools["2023-lockin"] == (
+        "Ascent", "Fracture", "Haven", "Icebox", "Lotus", "Pearl",
+        "Split"
+    )
+    assert pools["2023-league-bind"] == (
+        "Ascent", "Bind", "Fracture", "Haven", "Lotus", "Pearl",
+        "Split"
+    )
     assert pools["2024-s1"] == (
         "Ascent", "Bind", "Breeze", "Icebox", "Lotus", "Split", "Sunset"
     )
@@ -247,13 +256,28 @@ def test_era_as_of_2027_kickoff_swaps_pearl_for_sunset():
 
 def test_era_as_of_raises_outside_window():
     cfg = load_config()
-    # The earliest era (2024-s1, from the 2024 Kickoffs evidence) starts
-    # 2024-02-16, so dates before it are out of window and that day is
-    # not.
+    # The earliest era (2023-lockin, from the 2023 LOCK//IN evidence)
+    # starts 2023-02-13, so dates before it are out of window and that
+    # day is not. 2024-02-15 falls in the last 2023 era, whose window
+    # runs up to the unchanged 2024-s1 start (2024-02-16).
     with pytest.raises(ConfigError):
-        cfg.era_as_of(date(2023, 12, 31))
+        cfg.era_as_of(date(2023, 2, 12))
+    assert cfg.era_as_of(date(2023, 2, 13)).name == "2023-lockin"
+    assert cfg.era_as_of(date(2024, 2, 15)).name == "2023-league-bind"
+    assert cfg.era_as_of(date(2024, 2, 16)).name == "2024-s1"
+
+
+def test_era_as_of_2023_boundaries():
+    # Each new 2023 era start resolves to that era and the day before
+    # resolves to the previous one; 2023-04-29 is the first observed
+    # date of the Bind pool.
+    cfg = load_config()
     with pytest.raises(ConfigError):
-        cfg.era_as_of(date(2024, 2, 15))
+        cfg.era_as_of(date(2023, 2, 12))
+    assert cfg.era_as_of(date(2023, 2, 13)).name == "2023-lockin"
+    assert cfg.era_as_of(date(2023, 4, 28)).name == "2023-lockin"
+    assert cfg.era_as_of(date(2023, 4, 29)).name == "2023-league-bind"
+    assert cfg.era_as_of(date(2024, 2, 15)).name == "2023-league-bind"
     assert cfg.era_as_of(date(2024, 2, 16)).name == "2024-s1"
 
 

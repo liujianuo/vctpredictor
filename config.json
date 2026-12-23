@@ -3,6 +3,34 @@
   "active_era": "2027-kickoff-pearl",
   "eras": [
     {
+      "name": "2023-lockin",
+      "start": "2023-02-13",
+      "end": "2023-04-29",
+      "map_pool": [
+        "Ascent",
+        "Fracture",
+        "Haven",
+        "Icebox",
+        "Lotus",
+        "Pearl",
+        "Split"
+      ]
+    },
+    {
+      "name": "2023-league-bind",
+      "start": "2023-04-29",
+      "end": "2024-02-16",
+      "map_pool": [
+        "Ascent",
+        "Bind",
+        "Fracture",
+        "Haven",
+        "Lotus",
+        "Pearl",
+        "Split"
+      ]
+    },
+    {
       "name": "2024-s1",
       "start": "2024-02-16",
       "end": "2024-06-25",
