@@ -1673,17 +1673,29 @@ def build_region_feature_vector(
             "initial_ratings requires region_offset_prior_sd == 0 "
             f"(got {spec.fold_prior_sd!r})"
         )
-    base = build_feature_vector(
-        team1_id,
-        team2_id,
-        map_name,
-        date,
-        matches_df,
-        maps_df,
-        player_map_stats_df,
-        region_offset_prior_sd=spec.fold_prior_sd,
-        initial_ratings=overrides or None,
-    )
+    if overrides:
+        base = build_feature_vector(
+            team1_id,
+            team2_id,
+            map_name,
+            date,
+            matches_df,
+            maps_df,
+            player_map_stats_df,
+            region_offset_prior_sd=spec.fold_prior_sd,
+            initial_ratings=overrides,
+        )
+    else:
+        base = build_feature_vector(
+            team1_id,
+            team2_id,
+            map_name,
+            date,
+            matches_df,
+            maps_df,
+            player_map_stats_df,
+            region_offset_prior_sd=spec.fold_prior_sd,
+        )
     one_row = pd.DataFrame(
         {
             asof.TEAM1_ID_COL: [team1_id],
@@ -1701,19 +1713,33 @@ def build_region_feature_vector(
     ratings_key = _initial_ratings_cache_key(overrides)
     if ratings_key is not None:
         region_key = region_key + (ratings_key,)
-    region = cached_feature_vector(
-        "region",
-        region_key,
-        (matches_df, maps_df),
-        lambda: elo.batched_region_strength_diff(
-            one_row,
-            matches_df,
-            maps_df,
-            tau_all=spec.tau_all,
-            tau_season=spec.tau_season,
-            initial_ratings=overrides or None,
-        ),
-    )
+    if overrides:
+        region = cached_feature_vector(
+            "region",
+            region_key,
+            (matches_df, maps_df),
+            lambda: elo.batched_region_strength_diff(
+                one_row,
+                matches_df,
+                maps_df,
+                tau_all=spec.tau_all,
+                tau_season=spec.tau_season,
+                initial_ratings=overrides,
+            ),
+        )
+    else:
+        region = cached_feature_vector(
+            "region",
+            region_key,
+            (matches_df, maps_df),
+            lambda: elo.batched_region_strength_diff(
+                one_row,
+                matches_df,
+                maps_df,
+                tau_all=spec.tau_all,
+                tau_season=spec.tau_season,
+            ),
+        )
     parts = [base, np.asarray(region, dtype=float).ravel()]
     if spec.include_cross_elo:
         is_cross = bool(

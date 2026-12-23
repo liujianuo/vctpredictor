@@ -601,21 +601,25 @@ def test_vector_cache_distinguishes_mappings_within_scope():
     # mappings are distinct cache entries, while None and {} share
     # one.
     rows_df, matches_df, maps_df, pms_df = _cross_region_league()
-    row = rows_df.iloc[2]
+    row = rows_df.iloc[3]
     args = (
         row.team1_id, row.team2_id, row.map_name, row.date,
         matches_df, maps_df, pms_df,
     )
     with _shared.feature_vector_cache_scope():
         first = _shared.build_feature_vector(
-            *args, initial_ratings={"C": 1700.0}
+            *args, region_offset_prior_sd=0.0,
+            initial_ratings={"C": 1700.0},
         )
         second = _shared.build_feature_vector(
-            *args, initial_ratings={"C": 1900.0}
+            *args, region_offset_prior_sd=0.0,
+            initial_ratings={"C": 1900.0},
         )
-        none_vec = _shared.build_feature_vector(*args)
+        none_vec = _shared.build_feature_vector(
+            *args, region_offset_prior_sd=0.0
+        )
         empty_vec = _shared.build_feature_vector(
-            *args, initial_ratings={}
+            *args, region_offset_prior_sd=0.0, initial_ratings={}
         )
     assert not np.array_equal(first, second)
     assert np.array_equal(none_vec, empty_vec)
