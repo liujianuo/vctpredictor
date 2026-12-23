@@ -12,8 +12,26 @@ for every config before any candidate is scored; the guard uses runtime
 only, never loss). The model form is the adopted ``m48_sep_wide`` with
 flat priors (``initial_ratings = None``).
 
+**M43.5 amendment (task 149).** Only the data span and the scoring
+start change for the decisive 2023-2025 re-run: ``EVAL_START = 2025-01-01``
+stays the module constant and the CLI default, and the decisive run
+passes ``--eval-start 2024-01-01`` so 2023 is warm-up only. That is the
+amendment applied through a flag, not a post-run constant edit, so the
+rule that changing a constant after the first real run is a stop holds.
+The decisive run also passes ``--pin-refit-days``: the runtime guard is
+disabled and ``refit_days`` stays :data:`DEFAULT_REFIT_DAYS` (7) for
+every config ("folds unchanged"); with the flag off the guard behaves
+exactly as in task 147. A non-default ``--eval-start`` requires an
+explicit ``--report-path`` so task 147's provisional report is kept.
+Early-window subsets are per season (:data:`EARLY_SEASON_CUTOFFS`:
+2024-04-01 for 2024, 2025-03-03 for 2025); any scored season without
+a pre-registered cutoff raises. Input file hashes are recorded in the
+report and in the checkpoint fingerprint.
+
 Primary metric: four-way map log loss of the temperature arm
-(``map_log_loss``) as the mean over the 2025 validation set V. Baseline
+(``map_log_loss``) as the mean over the validation set V (2025 rows
+for task 147's provisional run; 2024 + 2025 rows for the decisive
+2023-2025 run). Baseline
 ``BASE`` is the current form: ``half_life = None`` (unweighted) and
 ``season_policy = None`` (fixed K = 32, start 1500). Comparison: a
 paired match-cluster bootstrap of ``delta = loss(candidate) -
@@ -39,7 +57,8 @@ boosted K for the first N maps per team per season).
 Each config's per-row V losses are checkpointed as soon as it finishes
 to ``<checkpoint-dir>/<config>.json``; a rerun skips a checkpoint whose
 recorded protocol fingerprint matches (grids, ``TUNE_END``, windows,
-``refit_days``, form name, git HEAD). Selection, bootstrap and report
+``refit_days``, form name, git HEAD, runtime guard switch and input
+file hashes). Selection, bootstrap and report
 assembly read only from the checkpoints. Outputs go under the
 gitignored ``data/<version>/`` directory; nothing live changes.
 """
@@ -47,6 +66,7 @@ gitignored ``data/<version>/`` directory; nothing live changes.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import math
@@ -93,21 +113,22 @@ EXPECTED_FORM = "m48_sep_wide"
 TIE_TOLERANCE = 1e-12
 Z_975 = 1.959964
 FIRST_N_MAPS = 6
-EARLY_2025_CUTOFF = "2025-03-03"
+EARLY_SEASON_CUTOFFS = {2024: "2024-04-01", 2025: "2025-03-03"}
 FAMILIES = ("half_life", "elo_season")
-SUBSET_ORDER = ("all", "early_2025", "rest_2025", "first_n")
-SUBSET_OFFSETS = {
-    "all": 0,
-    "early_2025": 1,
-    "rest_2025": 2,
-    "first_n": 3,
-}
 TABLE_NAMES = (
     "matches",
     "maps",
     "labels",
     "player_map_stats",
     "veto_actions",
+)
+INPUT_TABLE_NAMES = (
+    "matches",
+    "maps",
+    "labels",
+    "player_map_stats",
+    "veto_actions",
+    "team_identities",
 )
 
 HALF_LIFE_GRID = (
@@ -146,11 +167,6 @@ ELO_POLICY_GRID = (
 )
 
 CAVEATS = {
-    "holdout_cost": (
-        "Only one season boundary (2024->2025) informs the Elo policy "
-        "and 2024 is a whole-corpus cold start, so power is low and "
-        "'not supported by CV' is a likely Elo outcome."
-    ),
     "flat_priors": (
         "Tuning uses flat cold-start priors (initial_ratings=None); the "
         "live form trains with in-corpus priors and tier-2 data is never "
@@ -171,7 +187,7 @@ CAVEATS = {
         "with SeasonPolicy and is out of scope for this tuning."
     ),
     "bo5_gf_exceptions": (
-        "The 5 Bo5 Grand-Final veto-order exceptions only matter at "
+        "The 7 Bo5 Grand-Final veto-order exceptions only matter at "
         "series level; this task is map-level only, so they have no "
         "effect."
     ),
@@ -545,12 +561,15 @@ def _protocol_fingerprint(
     half_life_grid: Sequence[float],
     elo_policy_grid: Sequence[tuple[str, SeasonPolicy]],
     tune_end: str,
+    runtime_guard_enabled: bool = True,
+    inputs_sha256: Mapping[str, str] | None = None,
 ) -> dict:
     """Build the checkpoint protocol fingerprint.
 
-    Covers the grids, ``TUNE_END``, windows, ``refit_days``, form name
-    and git HEAD, exactly the protocol inputs that invalidate a cached
-    per-config loss checkpoint.
+    Covers the grids, ``TUNE_END``, windows, ``refit_days``, form name,
+    git HEAD, the runtime-guard switch and the input file hashes:
+    exactly the protocol inputs that invalidate a cached per-config
+    loss checkpoint.
 
     Args:
         windows: The evaluation windows for this refit_days.
@@ -560,6 +579,10 @@ def _protocol_fingerprint(
         half_life_grid: The half-life grid.
         elo_policy_grid: The Elo policy grid.
         tune_end: The tuning cutoff date string.
+        runtime_guard_enabled: Whether the runtime guard may switch the
+            window length; ``False`` records that refit is pinned.
+        inputs_sha256: Optional mapping of input path to its sha256
+            hex digest, recorded as given (``None`` when unknown).
 
     Returns:
         A JSON-serialisable plain dict fingerprint.
@@ -588,8 +611,17 @@ def _protocol_fingerprint(
             for window in windows
         ],
         "refit_days": int(refit_days),
+        "runtime_guard_enabled": bool(runtime_guard_enabled),
         "form_name": form_name,
         "git_head": git_head,
+        "inputs_sha256": (
+            None
+            if inputs_sha256 is None
+            else {
+                str(key): str(value)
+                for key, value in sorted(inputs_sha256.items())
+            }
+        ),
     }
 
 
@@ -699,36 +731,170 @@ def _first_n_mask(eval_rows: pd.DataFrame) -> np.ndarray:
     return mask
 
 
-def _subset_masks(eval_rows: pd.DataFrame) -> dict[str, np.ndarray]:
-    """Return the boolean masks for the four report subsets.
+def _season_cutoff(year: int) -> str:
+    """Return the pre-registered early-season cutoff for a season.
 
-    Subsets: ``all`` (every V row), ``early_2025`` (maps dated before
-    :data:`EARLY_2025_CUTOFF`, the Kickoffs plus Masters Bangkok),
-    ``rest_2025`` (the complement), and ``first_n`` (either side within
-    its own first :data:`FIRST_N_MAPS` maps of the season).
+    Args:
+        year: Calendar year of the season.
+
+    Returns:
+        The exclusive cutoff date string from
+        :data:`EARLY_SEASON_CUTOFFS`.
+
+    Raises:
+        ValueError: If ``year`` has no pre-registered cutoff.
+    """
+    if int(year) not in EARLY_SEASON_CUTOFFS:
+        raise ValueError(
+            f"no early-season cutoff for season {int(year)}; "
+            "pre-registered cutoffs cover "
+            f"{sorted(EARLY_SEASON_CUTOFFS)}"
+        )
+    return EARLY_SEASON_CUTOFFS[int(year)]
+
+
+def _scored_years(eval_rows: pd.DataFrame) -> list[int]:
+    """Return the sorted calendar years present in the validation rows.
+
+    Args:
+        eval_rows: The validation rows (needs a ``date`` column).
+
+    Returns:
+        A sorted list of unique calendar years in ``eval_rows`` (empty
+        when there are no rows).
+
+    Raises:
+        KeyError: If ``date`` is missing.
+        ValueError: If a date is unparseable (propagated from
+            ``utils.asof.parse_date_column``).
+    """
+    parsed = asof.parse_date_column(eval_rows["date"])
+    if len(parsed) == 0:
+        return []
+    return sorted({int(value) for value in parsed.dt.year.tolist()})
+
+
+def _subset_offsets(years: Sequence[int]) -> dict[str, int]:
+    """Return the bootstrap seed offset for every dynamic subset name.
+
+    The four fixed subsets come first (``all`` 0, ``early_season`` 1,
+    ``rest_season`` 2, ``first_n`` 3); the i-th scored year in
+    ascending order gets ``season_<Y>`` = ``4 + 2i`` and ``early_<Y>``
+    = ``5 + 2i``.
+
+    Args:
+        years: Calendar years present in the validation rows.
+
+    Returns:
+        A dict mapping subset name to integer seed offset, in report
+        order.
+
+    Raises:
+        Nothing.
+    """
+    offsets = {
+        "all": 0,
+        "early_season": 1,
+        "rest_season": 2,
+        "first_n": 3,
+    }
+    year_list = sorted({int(year) for year in years})
+    for index, year in enumerate(year_list):
+        offsets[f"season_{year}"] = 4 + 2 * index
+        offsets[f"early_{year}"] = 5 + 2 * index
+    return offsets
+
+
+def _subset_masks(eval_rows: pd.DataFrame) -> dict[str, np.ndarray]:
+    """Return the boolean masks for every dynamic report subset.
+
+    Subsets: ``all`` (every V row), ``early_season`` (each row dated
+    before its own calendar season's cutoff in
+    :data:`EARLY_SEASON_CUTOFFS`), ``rest_season`` (the complement),
+    ``first_n`` (either side within its own first :data:`FIRST_N_MAPS`
+    maps of the season), then for each calendar year present in V in
+    ascending order ``season_<Y>`` (rows dated in year Y) and
+    ``early_<Y>`` (rows dated in year Y and before its cutoff).
 
     Args:
         eval_rows: The validation rows.
 
     Returns:
-        A dict mapping each name in :data:`SUBSET_ORDER` to a boolean
-        numpy array aligned to ``eval_rows``.
+        An insertion-ordered dict mapping each subset name to a
+        boolean numpy array aligned to ``eval_rows``.
 
     Raises:
         KeyError: If a required column is missing.
-        ValueError: If a date is unparseable (propagated).
+        ValueError: If a date is unparseable (propagated) or a scored
+            season has no pre-registered cutoff.
     """
     n_rows = len(eval_rows)
-    all_mask = np.ones(n_rows, dtype=bool)
     parsed = asof.parse_date_column(eval_rows["date"])
-    cutoff = asof.parse_query_date(EARLY_2025_CUTOFF)
-    early = (parsed < cutoff).to_numpy(dtype=bool)
-    return {
-        "all": all_mask,
-        "early_2025": early,
-        "rest_2025": ~early,
+    years_arr = parsed.dt.year.to_numpy(dtype=int)
+    years = _scored_years(eval_rows)
+    cutoffs = {
+        year: asof.parse_query_date(_season_cutoff(year))
+        for year in years
+    }
+    dated = parsed
+    early = np.zeros(n_rows, dtype=bool)
+    per_year: dict[int, np.ndarray] = {}
+    for year in years:
+        year_mask = years_arr == int(year)
+        year_early = year_mask & (
+            dated < cutoffs[year]
+        ).to_numpy(dtype=bool)
+        per_year[year] = year_early
+        early |= year_early
+    masks: dict[str, np.ndarray] = {
+        "all": np.ones(n_rows, dtype=bool),
+        "early_season": early,
+        "rest_season": ~early,
         "first_n": _first_n_mask(eval_rows),
     }
+    for year in years:
+        masks[f"season_{year}"] = years_arr == int(year)
+        masks[f"early_{year}"] = per_year[year]
+    return masks
+
+
+def _subset_descriptions(years: Sequence[int]) -> dict[str, str]:
+    """Return human-readable descriptions for the dynamic subsets.
+
+    Args:
+        years: Calendar years present in the validation rows.
+
+    Returns:
+        An insertion-ordered dict mapping each subset name (same keys
+        and order as :func:`_subset_offsets`) to a one-line
+        description for the report protocol block.
+
+    Raises:
+        ValueError: If a year has no pre-registered cutoff.
+    """
+    year_list = sorted({int(year) for year in years})
+    cutoff_list = ", ".join(
+        f"{year} < {_season_cutoff(year)}" for year in year_list
+    )
+    descriptions = {
+        "all": "every V row",
+        "early_season": (
+            "map date before its own season's early cutoff "
+            f"({cutoff_list if cutoff_list else 'no scored seasons'})"
+        ),
+        "rest_season": "complement of early_season within V",
+        "first_n": (
+            f"either side within its first {FIRST_N_MAPS} maps "
+            "of its season"
+        ),
+    }
+    for year in year_list:
+        cutoff = _season_cutoff(year)
+        descriptions[f"season_{year}"] = f"map dated in {year}"
+        descriptions[f"early_{year}"] = (
+            f"map dated in {year} and before {cutoff}"
+        )
+    return descriptions
 
 
 def _standard_error(bootstrap: Mapping[str, object]) -> float:
@@ -1226,7 +1392,8 @@ def _config_metrics_report(
     Args:
         checkpoint: The config checkpoint.
         base_checkpoint: The BASE checkpoint.
-        subset_masks: Subset masks aligned to V.
+        subset_masks: Subset masks aligned to V (insertion order sets
+            the report order).
         draws_by_subset: Subset -> ``(inverse, counts, idx)`` or
             ``None`` for an empty subset.
         windows: The evaluation windows.
@@ -1240,7 +1407,7 @@ def _config_metrics_report(
         KeyError: If a checkpoint field is missing.
     """
     metrics: dict[str, dict] = {}
-    for subset in SUBSET_ORDER:
+    for subset in subset_masks:
         mask = subset_masks[subset]
         draw = draws_by_subset[subset]
         per_kind: dict[str, dict] = {}
@@ -1371,11 +1538,13 @@ def _draw_matrices(
     """Build the shared per-subset bootstrap draw matrices.
 
     Each subset gets one draw matrix reused by every candidate and
-    every metric (common random numbers); the ``all`` subset uses the
-    base seed exactly. Empty subsets get ``None``.
+    every metric (common random numbers); each subset uses
+    ``seed + _subset_offsets(years)[subset]``. Empty subsets get
+    ``None``.
 
     Args:
-        eval_rows: The validation rows (needs ``match_id``).
+        eval_rows: The validation rows (needs ``match_id`` and
+            ``date``).
         masks: Subset name -> boolean mask aligned to ``eval_rows``.
         draws: Number of bootstrap draws.
         seed: The base RNG seed.
@@ -1385,22 +1554,23 @@ def _draw_matrices(
         or ``None``.
 
     Raises:
-        ValueError: If ``draws`` is not positive or a non-empty subset
-            clustering fails (propagated).
+        ValueError: If ``draws`` is not positive, a subset name has no
+            offset, or a non-empty subset clustering fails
+            (propagated).
     """
     if int(draws) < 1:
         raise ValueError(f"bootstrap_draws must be >= 1, got {draws}")
     match_ids = eval_rows["match_id"].to_numpy()
+    offsets = _subset_offsets(_scored_years(eval_rows))
     out: dict[str, tuple | None] = {}
-    for subset in SUBSET_ORDER:
-        mask = masks[subset]
+    for subset, mask in masks.items():
         if int(mask.sum()) == 0:
             out[subset] = None
             continue
         out[subset] = region_splits.make_cluster_draws(
             match_ids[mask],
             int(draws),
-            int(seed) + SUBSET_OFFSETS[subset],
+            int(seed) + int(offsets[subset]),
         )
     return out
 
@@ -1411,23 +1581,48 @@ def _guard_record(
     final_refit_days: int,
     baseline_runtime_seconds: float | None,
     threshold_seconds: float,
+    *,
+    enabled: bool = True,
 ) -> dict:
     """Build the runtime-guard record stored in the report.
 
     Args:
-        triggered: Whether the guard fired.
+        triggered: Whether the guard fired (must be ``False`` when
+            ``enabled`` is ``False``).
         initial_refit_days: The initial window length (7).
         final_refit_days: The window length actually used (7 or 14).
         baseline_runtime_seconds: The baseline wall time that decided.
         threshold_seconds: The guard threshold in seconds.
+        enabled: Whether the runtime guard ran at all; ``False`` means
+            refit was pinned by the M43.5 amendment.
 
     Returns:
-        A plain JSON-safe dict describing the guard decision.
+        A plain JSON-safe dict describing the guard decision, with
+        ``enabled``, ``triggered``, the initial/final refit days, the
+        baseline runtime, the threshold and the rule text.
 
     Raises:
-        Nothing.
+        ValueError: If ``enabled`` is ``False`` but ``triggered`` is
+            ``True``.
     """
+    if not enabled and triggered:
+        raise ValueError(
+            "a disabled runtime guard cannot be triggered"
+        )
+    if enabled:
+        rule = (
+            "if baseline wall time > threshold_seconds then refit_days "
+            "becomes the guarded value (14) for every config before any "
+            "candidate is scored; uses runtime only, never loss"
+        )
+    else:
+        rule = (
+            "runtime guard disabled: refit_days is pinned at "
+            f"{int(initial_refit_days)} by the M43.5 amendment so the "
+            "folds stay unchanged"
+        )
     return {
+        "enabled": bool(enabled),
         "triggered": bool(triggered),
         "initial_refit_days": int(initial_refit_days),
         "final_refit_days": int(final_refit_days),
@@ -1437,12 +1632,61 @@ def _guard_record(
             else float(baseline_runtime_seconds)
         ),
         "threshold_seconds": float(threshold_seconds),
-        "rule": (
-            "if baseline wall time > threshold_seconds then refit_days "
-            "becomes the guarded value (14) for every config before any "
-            "candidate is scored; uses runtime only, never loss"
-        ),
+        "rule": rule,
     }
+
+
+def _holdout_cost_caveat(
+    scored_seasons: Sequence[int],
+    warmup_seasons: Sequence[int],
+) -> str:
+    """Build the computed holdout-power caveat for the Elo policy.
+
+    Args:
+        scored_seasons: Calendar years present in the validation set
+            V (the scored seasons).
+        warmup_seasons: Calendar years with played rows dated before
+            ``eval_start`` after truncation.
+
+    Returns:
+        A caveat string naming every ``s-1 -> s`` season boundary (for
+        each scored season ``s`` whose previous year is in the data),
+        the warm-up and scored season counts, and the low-power
+        warning.
+
+    Raises:
+        Nothing.
+    """
+    scored = sorted({int(year) for year in scored_seasons})
+    warmup = sorted({int(year) for year in warmup_seasons})
+    data_years = set(scored) | set(warmup)
+    boundaries = [
+        year for year in scored if year - 1 in data_years
+    ]
+    if boundaries:
+        boundary_text = ", ".join(
+            f"{year - 1}->{year}" for year in boundaries
+        )
+        count_text = (
+            "one season boundary"
+            if len(boundaries) == 1
+            else f"{len(boundaries)} season boundaries"
+        )
+        power = (
+            "power is low"
+            if len(boundaries) < 2
+            else "power is still limited"
+        )
+    else:
+        boundary_text = "none"
+        count_text = "no season boundaries"
+        power = "power is low"
+    return (
+        f"{count_text.capitalize()} ({boundary_text}) inform the Elo "
+        f"policy over {len(scored)} scored season(s) with "
+        f"{len(warmup)} warm-up season(s) before eval_start, so "
+        f"{power} and 'not supported by CV' is a likely Elo outcome."
+    )
 
 
 def _protocol_block(
@@ -1455,10 +1699,13 @@ def _protocol_block(
     refit_days: int,
     guarded_refit_days: int,
     runtime_guard_seconds: float,
+    runtime_guard_enabled: bool,
     bootstrap_draws: int,
     seed: int,
+    subset_seed_offsets: Mapping[str, int],
+    subset_descriptions: Mapping[str, str],
 ) -> dict:
-    """Build the report's protocol block with every D2/D5/D7/D8 constant.
+    """Build the report's protocol block with every pre-registered input.
 
     Args:
         form_name: The model form name.
@@ -1470,8 +1717,11 @@ def _protocol_block(
         refit_days: The final window length in days.
         guarded_refit_days: The guarded window length in days.
         runtime_guard_seconds: The guard runtime threshold in seconds.
+        runtime_guard_enabled: Whether the runtime guard was active.
         bootstrap_draws: The bootstrap draw count.
         seed: The bootstrap base seed.
+        subset_seed_offsets: Subset name -> bootstrap seed offset.
+        subset_descriptions: Subset name -> one-line description.
 
     Returns:
         A JSON-safe protocol dict.
@@ -1486,6 +1736,7 @@ def _protocol_block(
         "refit_days_guarded": int(guarded_refit_days),
         "refit_days_used": int(refit_days),
         "runtime_guard_seconds": float(runtime_guard_seconds),
+        "runtime_guard_enabled": bool(runtime_guard_enabled),
         "form_name": form_name,
         "initial_ratings": None,
         "half_life_grid": [
@@ -1512,7 +1763,7 @@ def _protocol_block(
         "secondary": {
             "kinds": list(KINDS),
             "metrics": list(METRICS),
-            "subsets": list(SUBSET_ORDER),
+            "subsets": list(subset_descriptions),
         },
         "bootstrap": {
             "draws": int(bootstrap_draws),
@@ -1521,7 +1772,10 @@ def _protocol_block(
                 "paired match-cluster bootstrap (make_cluster_draws + "
                 "paired_bootstrap_delta), common random numbers"
             ),
-            "subset_seed_offsets": dict(SUBSET_OFFSETS),
+            "subset_seed_offsets": {
+                str(name): int(offset)
+                for name, offset in subset_seed_offsets.items()
+            },
         },
         "se_formula": (
             "(ci95_high - ci95_low) / (2 * 1.959964)"
@@ -1535,19 +1789,7 @@ def _protocol_block(
             "BASE, then regress, then boost; smaller magnitude within "
             "a kind; for half-life the longer value wins"
         ),
-        "subsets": {
-            "all": "every V row",
-            "early_2025": (
-                f"map date < {EARLY_2025_CUTOFF}"
-            ),
-            "rest_2025": (
-                f"map date >= {EARLY_2025_CUTOFF}"
-            ),
-            "first_n": (
-                f"either side within its first {FIRST_N_MAPS} maps "
-                "of the 2025 season"
-            ),
-        },
+        "subsets": dict(subset_descriptions),
     }
 
 
@@ -1565,8 +1807,10 @@ def run_tune(
     refit_days: int = DEFAULT_REFIT_DAYS,
     guarded_refit_days: int = GUARDED_REFIT_DAYS,
     runtime_guard_seconds: float = RUNTIME_GUARD_SECONDS,
+    runtime_guard_enabled: bool = True,
     bootstrap_draws: int = DEFAULT_BOOTSTRAP_DRAWS,
     seed: int = DEFAULT_SEED,
+    inputs_sha256: Mapping[str, str] | None = None,
     checkpoint_dir: Path | str,
     git_head: str = "unknown",
 ) -> dict:
@@ -1585,8 +1829,16 @@ def run_tune(
         guarded_refit_days: Window length used if the runtime guard
             fires.
         runtime_guard_seconds: Baseline wall-time threshold in seconds.
+        runtime_guard_enabled: Whether the runtime guard may switch
+            ``refit_days`` to ``guarded_refit_days``; ``False`` pins
+            ``refit_days`` for every config and records the guard as
+            disabled (the M43.5 amendment).
         bootstrap_draws: Number of paired bootstrap draws.
         seed: Bootstrap base RNG seed.
+        inputs_sha256: Optional mapping of input file path to its
+            sha256 hex digest; recorded in the report under ``inputs``
+            and in the checkpoint fingerprint so a data or config
+            change forces a recompute.
         checkpoint_dir: Directory for per-config JSON checkpoints.
         git_head: Git HEAD string recorded in the fingerprint/report.
 
@@ -1595,8 +1847,9 @@ def run_tune(
 
     Raises:
         ValueError: If ``form_name`` is not ``m48_sep_wide``, a grid
-            lacks BASE, ``bootstrap_draws`` is not positive, truncation
-            or a fit fails, or the V row sets disagree.
+            lacks BASE, ``bootstrap_draws`` is not positive, a scored
+            season has no early-season cutoff, truncation or a fit
+            fails, or the V row sets disagree.
         KeyError: If a table/column is missing (propagated).
     """
     total_start = time.perf_counter()
@@ -1610,6 +1863,14 @@ def run_tune(
             "bootstrap_draws must be >= 1, got "
             f"{bootstrap_draws}"
         )
+    normalized_inputs = (
+        None
+        if inputs_sha256 is None
+        else {
+            str(key): str(value)
+            for key, value in sorted(inputs_sha256.items())
+        }
+    )
     form = _shared.MODEL_FORM_SPECS[form_name]
     specs, family_entries = build_config_specs(
         half_life_grid, elo_policy_grid, families
@@ -1731,6 +1992,8 @@ def run_tune(
             half_life_grid,
             elo_policy_grid,
             tune_end,
+            runtime_guard_enabled=bool(runtime_guard_enabled),
+            inputs_sha256=normalized_inputs,
         )
         return windows, eval_rows, fingerprint
 
@@ -1750,7 +2013,8 @@ def run_tune(
     windows, eval_rows, fingerprint = _setup_windows(refit_days)
     guard = None
     if (
-        guarded_refit_days != refit_days
+        runtime_guard_enabled
+        and guarded_refit_days != refit_days
         and existing_base is not None
         and existing_base.get("runtime_guard", {}).get("triggered")
     ):
@@ -1782,52 +2046,62 @@ def run_tune(
         X_base = maybe_base_x
     if guard is None:
         base_runtime = float(base_checkpoint["runtime_seconds"])
-        triggered = (
-            base_runtime > float(runtime_guard_seconds)
-            and int(guarded_refit_days) != int(final_refit_days)
-        )
-        if triggered:
-            logger.info(
-                "runtime guard: baseline %.1fs > %.1fs; switching "
-                "refit_days %s -> %s",
-                base_runtime,
-                float(runtime_guard_seconds),
-                final_refit_days,
-                guarded_refit_days,
-            )
-            guard = _guard_record(
-                True,
-                int(refit_days),
-                int(guarded_refit_days),
-                base_runtime,
-                float(runtime_guard_seconds),
-            )
-            windows, eval_rows, fingerprint = _setup_windows(
-                guarded_refit_days
-            )
-            final_refit_days = int(guarded_refit_days)
-            base_checkpoint, maybe_x = _ensure_checkpoint(
-                base_spec,
-                checkpoint_dir=checkpoint_path,
-                fingerprint=fingerprint,
-                windows=windows,
-                eval_rows=eval_rows,
-                X=X_base,
-                feature_seconds=float(
-                    base_checkpoint.get("feature_seconds", 0.0)
-                ),
-                **shared_kwargs,
-            )
-            if maybe_x is not None:
-                X_base = maybe_x
-        else:
+        if not runtime_guard_enabled:
             guard = _guard_record(
                 False,
                 int(refit_days),
                 int(final_refit_days),
                 base_runtime,
                 float(runtime_guard_seconds),
+                enabled=False,
             )
+        else:
+            triggered = (
+                base_runtime > float(runtime_guard_seconds)
+                and int(guarded_refit_days) != int(final_refit_days)
+            )
+            if triggered:
+                logger.info(
+                    "runtime guard: baseline %.1fs > %.1fs; switching "
+                    "refit_days %s -> %s",
+                    base_runtime,
+                    float(runtime_guard_seconds),
+                    final_refit_days,
+                    guarded_refit_days,
+                )
+                guard = _guard_record(
+                    True,
+                    int(refit_days),
+                    int(guarded_refit_days),
+                    base_runtime,
+                    float(runtime_guard_seconds),
+                )
+                windows, eval_rows, fingerprint = _setup_windows(
+                    guarded_refit_days
+                )
+                final_refit_days = int(guarded_refit_days)
+                base_checkpoint, maybe_x = _ensure_checkpoint(
+                    base_spec,
+                    checkpoint_dir=checkpoint_path,
+                    fingerprint=fingerprint,
+                    windows=windows,
+                    eval_rows=eval_rows,
+                    X=X_base,
+                    feature_seconds=float(
+                        base_checkpoint.get("feature_seconds", 0.0)
+                    ),
+                    **shared_kwargs,
+                )
+                if maybe_x is not None:
+                    X_base = maybe_x
+            else:
+                guard = _guard_record(
+                    False,
+                    int(refit_days),
+                    int(final_refit_days),
+                    base_runtime,
+                    float(runtime_guard_seconds),
+                )
         base_checkpoint["runtime_guard"] = guard
         _write_checkpoint(base_path, base_checkpoint)
 
@@ -1897,6 +2171,22 @@ def run_tune(
             name,
         )
     subset_masks = _subset_masks(eval_rows)
+    scored_years = _scored_years(eval_rows)
+    subset_offsets = _subset_offsets(scored_years)
+    subset_descriptions = _subset_descriptions(scored_years)
+    parsed_played_dates = asof.parse_date_column(
+        played_rows[asof.DATE_COL]
+    )
+    warmup_mask = parsed_played_dates < asof.parse_query_date(
+        eval_start
+    )
+    warmup_years = sorted(
+        {
+            int(year)
+            for year in parsed_played_dates[warmup_mask]
+            .dt.year.tolist()
+        }
+    )
     draws_by_subset = _draw_matrices(
         eval_rows, subset_masks, bootstrap_draws, seed
     )
@@ -1993,10 +2283,15 @@ def run_tune(
     else:
         combined_report = None
     window_count = len(windows)
+    caveats = dict(CAVEATS)
+    caveats["holdout_cost"] = _holdout_cost_caveat(
+        scored_years, warmup_years
+    )
     report = {
         "schema_version": SCHEMA_VERSION,
         "git_head": str(git_head),
         "tune_end": tune_end,
+        "inputs": normalized_inputs,
         "protocol": _protocol_block(
             form_name,
             half_life_grid,
@@ -2007,8 +2302,11 @@ def run_tune(
             final_refit_days,
             guarded_refit_days,
             runtime_guard_seconds,
+            bool(runtime_guard_enabled),
             bootstrap_draws,
             seed,
+            subset_offsets,
+            subset_descriptions,
         ),
         "truncation": {
             **truncation_counts,
@@ -2035,19 +2333,99 @@ def run_tune(
             ),
             "n_windows": int(window_count),
             "subsets": {
-                name: int(subset_masks[name].sum())
-                for name in SUBSET_ORDER
+                name: int(mask.sum())
+                for name, mask in subset_masks.items()
             },
         },
         "configs": config_reports,
         "families": family_reports,
         "combined": combined_report,
-        "caveats": dict(CAVEATS),
+        "caveats": caveats,
         "total_runtime_seconds": float(
             time.perf_counter() - total_start
         ),
     }
     return report
+
+
+def validate_eval_start(eval_start: str) -> str:
+    """Validate the ``--eval-start`` date against ``TUNE_END``.
+
+    Args:
+        eval_start: The raw first-window start date string.
+
+    Returns:
+        ``eval_start`` unchanged when it parses and is strictly before
+        :data:`TUNE_END`.
+
+    Raises:
+        ValueError: If ``eval_start`` cannot be parsed by
+            ``utils.asof.parse_query_date`` or is not strictly before
+            :data:`TUNE_END`.
+    """
+    parsed = asof.parse_query_date(eval_start)
+    tune_end_ts = asof.parse_query_date(TUNE_END)
+    if not parsed < tune_end_ts:
+        raise ValueError(
+            f"--eval-start {eval_start!r} must be strictly before "
+            f"TUNE_END {TUNE_END!r}"
+        )
+    return str(eval_start)
+
+
+def _sha256_file(path: Path) -> str:
+    """Return the hex sha256 digest of a file's bytes.
+
+    Args:
+        path: The file path to read.
+
+    Returns:
+        The lowercase hex sha256 digest of the whole file.
+
+    Raises:
+        FileNotFoundError: If the file does not exist.
+        OSError: If the file cannot be opened or read.
+    """
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def compute_inputs_sha256(
+    output_dir: str | Path, version: str
+) -> dict[str, str]:
+    """Hash every input file a CV run reads.
+
+    Covers ``<output_dir>/<version>/{matches,maps,labels,
+    player_map_stats,veto_actions,team_identities}.parquet`` and the
+    repository-root ``config.json``.
+
+    Args:
+        output_dir: The parent directory holding the version
+            subdirectory.
+        version: The dataset version subdirectory name.
+
+    Returns:
+        A dict mapping each input's path string (e.g.
+        ``data/world_multi/matches.parquet``, ``config.json``) to its
+        sha256 hex digest.
+
+    Raises:
+        FileNotFoundError: If any input file is missing.
+        OSError: If any input file cannot be read.
+    """
+    base_dir = Path(output_dir) / version
+    result: dict[str, str] = {}
+    for name in INPUT_TABLE_NAMES:
+        path = base_dir / f"{name}.parquet"
+        result[path.as_posix()] = _sha256_file(path)
+    config_path = (
+        Path(__file__).resolve().parents[1] / "config.json"
+    )
+    result["config.json"] = _sha256_file(config_path)
+    return result
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -2062,8 +2440,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ``world_multi``), ``output_dir`` (default ``data``),
         ``report_path`` (default ``None``), ``families`` (default
         ``half_life,elo_season``), ``bootstrap_draws`` (default 10000),
-        ``seed`` (default 2026) and ``checkpoint_dir`` (default
-        ``None``).
+        ``seed`` (default 2026), ``checkpoint_dir`` (default ``None``),
+        ``eval_start`` (default :data:`EVAL_START`) and
+        ``pin_refit_days`` (``False`` unless ``--pin-refit-days`` is
+        passed).
 
     Raises:
         SystemExit: On invalid arguments (argparse's behavior).
@@ -2079,6 +2459,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--report-path", default=None)
     parser.add_argument(
         "--families", default="half_life,elo_season"
+    )
+    parser.add_argument("--eval-start", default=EVAL_START)
+    parser.add_argument(
+        "--pin-refit-days", action="store_true", default=False
     )
     parser.add_argument(
         "--bootstrap-draws",
@@ -2231,8 +2615,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         ``0`` on success.
 
     Raises:
-        ValueError: If arguments, the report path or the adopted form
-            are invalid.
+        ValueError: If arguments, ``--eval-start`` (invalid or not
+            before ``TUNE_END``), the report path, the A4 report-path
+            safety rule (a non-default ``--eval-start`` without an
+            explicit ``--report-path``) or the adopted form are
+            invalid.
         FileNotFoundError / KeyError / ValueError: On missing or
             malformed tables or a failed run (propagated).
     """
@@ -2244,6 +2631,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parse_args(argv)
     families = parse_families(args.families)
+    eval_start = validate_eval_start(args.eval_start)
+    if eval_start != EVAL_START and args.report_path is None:
+        raise ValueError(
+            "a non-default --eval-start requires an explicit "
+            "--report-path, so task 147's provisional report is kept"
+        )
     output_dir = Path(args.output_dir)
     report_path = resolve_report_path(
         args.report_path, output_dir, args.version
@@ -2252,13 +2645,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.checkpoint_dir, report_path
     )
     form_name = resolve_adopted_form_name()
+    inputs_sha256 = compute_inputs_sha256(
+        output_dir, args.version
+    )
     tables = load_tables(output_dir, args.version)
     report = run_tune(
         tables,
         form_name=form_name,
         families=families,
+        eval_start=eval_start,
+        runtime_guard_enabled=not bool(args.pin_refit_days),
         bootstrap_draws=int(args.bootstrap_draws),
         seed=int(args.seed),
+        inputs_sha256=inputs_sha256,
         checkpoint_dir=checkpoint_dir,
         git_head=_git_head(),
     )
