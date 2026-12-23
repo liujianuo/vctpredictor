@@ -2276,6 +2276,39 @@ train maps (5 folds, 450 validation maps) the pooled losses run from
 `0.00132` per-fold standard error, so weighting is **not supported by
 CV**.
 
+### 14.3b Temporal policy CV (M43.5a re-tune + M43.5c Elo season policy)
+
+An opt-in temporal-policy CV on `world_multi` (local, gitignored) re-tunes
+the M43.5a decay half-life with the live `m48_sep_wide` form and tunes the
+new M43.5c Elo season policy (`features/elo.py::SeasonPolicy`: partial
+regression to 1500 and/or a boosted K for the first N maps per team per
+season). Pre-registered protocol: tables truncated to rows dated before
+`2026-01-01` (2026 is M45's untouched holdout); weekly expanding windows
+over 2025 (`refit_days = 7` unless the baseline wall time exceeds 8 min,
+then 14 for every config before any candidate runs); primary metric the
+temperature-arm four-way map log loss on the 1272-map / 498-match 2025
+validation set; paired match-cluster bootstrap (10 000 draws, seed 2026)
+against the current form (unweighted, fixed K); one-SE rule per family with
+BASE chosen unless `-delta_point > SE`; families tuned independently.
+Driver: `python -m drivers.tune_temporal_policy --version world_multi
+--output-dir data` (report JSON in gitignored
+`data/world_multi/temporal_policy_selection.json`).
+
+Half-life curve (point loss, delta vs BASE): `60` 1.040243 (+0.005087),
+`90` 1.037906 (+0.002750), `120` 1.036935 (+0.001779), `180` 1.036132
+(+0.000976), `270` 1.035699 (+0.000544), `365` 1.035548 (+0.000392), `545`
+1.035384 (+0.000228), `730` 1.035307 (+0.000151), `inf` 1.035156 (BASE).
+Elo season-policy curve (point loss, delta vs BASE): `elo_fixed` 1.035156
+(BASE), `elo_r10` 1.035303 (+0.000147), `elo_r25` 1.035574 (+0.000418),
+`elo_r50` 1.036093 (+0.000937), `elo_b15n6` 1.035412 (+0.000256),
+`elo_b20n6` 1.035842 (+0.000686), `elo_b15n12` 1.035257 (+0.000101),
+`elo_b20n12` 1.035467 (+0.000311). Every candidate is worse than BASE in
+point loss in both families, so both chosen values are BASE: half-life
+`inf` (unweighted) and Elo `elo_fixed` (no season policy), each "not
+supported by CV". The live model, `data/world`, the export and the site are
+unchanged; the chosen values are tuned hyperparameters for M45, not an
+adoption decision.
+
 ### 14.4 The no-skill reference floors of section 4.4
 
 These are not produced by any driver. After running the pipeline of section
