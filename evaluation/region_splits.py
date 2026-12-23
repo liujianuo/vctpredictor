@@ -210,6 +210,9 @@ class ModelConfig:
         cross_temperature_prior_sd: Optional prior SD (M48c) for the
             shrunk cross-region temperature ``T_c``; ``None`` disables
             the cross temperature entirely (the pre-M48c path).
+        half_life_days: Optional exponential-decay half-life in days
+            for row sample weights (M43.5a re-tune, task 147);
+            ``None`` keeps the unweighted fit path unchanged.
 
     Attributes:
         name: The config name.
@@ -220,6 +223,7 @@ class ModelConfig:
         l2_penalty_weights: The optional per-feature L2 weights.
         cross_temperature_prior_sd: The optional cross-temperature
             prior SD.
+        half_life_days: The optional decay half-life in days.
 
     Returns:
         Nothing (a frozen dataclass instance constructed by callers).
@@ -235,6 +239,7 @@ class ModelConfig:
     feature_names: tuple[str, ...] | None = None
     l2_penalty_weights: tuple[float, ...] | None = None
     cross_temperature_prior_sd: float | None = None
+    half_life_days: float | None = None
 
 
 @dataclass(frozen=True)
@@ -499,6 +504,39 @@ def build_windows(
     return windows
 
 
+def _decay_weights_for_rows(
+    dates_subset, half_life_days: float
+) -> np.ndarray:
+    """Compute decay weights using a subset's own latest date.
+
+    Args:
+        dates_subset: The training rows' ISO-8601 date strings, aligned
+            to the rows being weighted.
+        half_life_days: The decay half-life in days (positive finite
+            or ``math.inf``; validated by
+            ``models._shared.decay_weights``).
+
+    Returns:
+        A mean-1-normalised per-row weight array from
+        ``models._shared.decay_weights``.
+
+    Raises:
+        ValueError: If ``dates_subset`` is empty, any date is
+            null/unparseable, or ``half_life_days`` is invalid
+            (propagated from ``utils.asof.parse_date_column`` /
+            ``models._shared.decay_weights``).
+    """
+    if len(dates_subset) == 0:
+        raise ValueError(
+            "decay weights require at least one training row"
+        )
+    parsed = asof.parse_date_column(pd.Series(dates_subset))
+    ref_date = parsed.max()
+    return _shared.decay_weights(
+        dates_subset, ref_date, half_life_days
+    )
+
+
 def fit_window(
     X: np.ndarray,
     y: np.ndarray,
@@ -512,6 +550,9 @@ def fit_window(
     penalty_weights: np.ndarray | None = None,
     row_is_cross: np.ndarray | None = None,
     cross_temperature_prior_sd: float | None = None,
+    *,
+    row_dates=None,
+    half_life_days: float | None = None,
 ) -> WindowFit:
     """Fit one window's model and its out-of-fold temperature (D4).
 
@@ -525,6 +566,14 @@ def fit_window(
     fold model's own thresholds), the
     ``utils.splits.assemble_out_of_fold_predictions`` leak check, and
     ``temperature_scaling.fit_temperature``.
+
+    When ``half_life_days`` is not ``None`` the final fit and every
+    fold fit receive ``sample_weight=decay_weights(...)`` computed from
+    that fit's own training rows and ``ref_date`` = that fit's latest
+    training date (M43.5a D7). The OOF temperature fit stays unweighted
+    (it fits one scalar; a deliberate simplification), as does the
+    standardizer inside ``ordinal_logit.fit``. With ``half_life_days
+    is None`` the exact historical code path runs unchanged.
 
     Args:
         X: The full ``(n, p)`` precomputed design matrix.
@@ -556,6 +605,12 @@ def fit_window(
             after the unchanged ``fit_temperature`` call, the cross
             temperature and its prior-SD sensitivity are fitted on the
             assembled OOF cross rows.
+        row_dates: Optional per-row ISO-8601 date values aligned to
+            ``X`` (keyword-only). Required when ``half_life_days`` is
+            not ``None``; ignored (and never read) otherwise.
+        half_life_days: Optional exponential-decay half-life in days
+            (keyword-only; M43.5a re-tune). ``None`` runs the unweighted
+            historical path.
 
     Returns:
         A :class:`WindowFit` holding the final model, the OOF
@@ -568,15 +623,19 @@ def fit_window(
 
     Raises:
         ValueError: If ``train_mask`` length does not match ``X``; if
-            the training subset is empty; if ``cross_temperature_prior_sd``
-            is not ``None`` and ``row_is_cross`` is missing or has the
-            wrong length, or the cross-temperature fit rejects its
-            inputs; if the fold loop or final fit rejects its inputs
-            (propagated from ``models.ordinal_logit.fit``); if the
-            training region is too small for a fold or a fold's
-            predicted match-id set does not match its recomputed
-            validation set (propagated from ``utils.splits``); or if a
-            date is unparseable/null (propagated from ``utils.splits``).
+            the training subset is empty; if ``half_life_days`` is not
+            ``None`` and ``row_dates`` is missing or misaligned, or a
+            weighted fit has no training rows; if
+            ``cross_temperature_prior_sd`` is not ``None`` and
+            ``row_is_cross`` is missing or has the wrong length, or the
+            cross-temperature fit rejects its inputs; if the fold loop
+            or final fit rejects its inputs (propagated from
+            ``models.ordinal_logit.fit``); if the training region is
+            too small for a fold or a fold's predicted match-id set
+            does not match its recomputed validation set (propagated
+            from ``utils.splits``); or if a date is unparseable/null
+            (propagated from ``utils.splits`` or
+            ``utils.asof.parse_date_column``).
         KeyError: If ``train_matches_df`` lacks ``match_id``/``date``.
     """
     X_arr = np.asarray(X, dtype=float)
@@ -605,13 +664,38 @@ def fit_window(
                 f"has {X_arr.shape[0]} rows"
             )
         cross_train = cross_all[mask]
-    model = ordinal_logit.fit(
-        X_train,
-        y_train,
-        l2_lambda=l2_lambda,
-        feature_names=feature_names,
-        penalty_weights=penalty_weights,
-    )
+    dates_train = None
+    if half_life_days is not None:
+        if row_dates is None:
+            raise ValueError(
+                "row_dates is required when half_life_days is not None"
+            )
+        dates_all = np.asarray(row_dates, dtype=object)
+        if dates_all.ndim != 1 or dates_all.shape[0] != X_arr.shape[0]:
+            raise ValueError(
+                f"row_dates must be a 1-D sequence of {X_arr.shape[0]} "
+                f"entries, got shape {dates_all.shape}"
+            )
+        dates_train = dates_all[mask]
+        final_weights = _decay_weights_for_rows(
+            dates_train, half_life_days
+        )
+        model = ordinal_logit.fit(
+            X_train,
+            y_train,
+            l2_lambda=l2_lambda,
+            feature_names=feature_names,
+            penalty_weights=penalty_weights,
+            sample_weight=final_weights,
+        )
+    else:
+        model = ordinal_logit.fit(
+            X_train,
+            y_train,
+            l2_lambda=l2_lambda,
+            feature_names=feature_names,
+            penalty_weights=penalty_weights,
+        )
     fold_predictions: list[tuple[int, pd.DataFrame]] = []
     for fold_id, fold_train_ids, fold_val_ids in (
         splits.walk_forward_folds(
@@ -622,13 +706,26 @@ def fit_window(
     ):
         fold_train_mask = np.isin(ids_train, fold_train_ids)
         fold_val_mask = np.isin(ids_train, fold_val_ids)
-        fold_model = ordinal_logit.fit(
-            X_train[fold_train_mask],
-            y_train[fold_train_mask],
-            l2_lambda=l2_lambda,
-            feature_names=feature_names,
-            penalty_weights=penalty_weights,
-        )
+        if half_life_days is None:
+            fold_model = ordinal_logit.fit(
+                X_train[fold_train_mask],
+                y_train[fold_train_mask],
+                l2_lambda=l2_lambda,
+                feature_names=feature_names,
+                penalty_weights=penalty_weights,
+            )
+        else:
+            fold_weights = _decay_weights_for_rows(
+                dates_train[fold_train_mask], half_life_days
+            )
+            fold_model = ordinal_logit.fit(
+                X_train[fold_train_mask],
+                y_train[fold_train_mask],
+                l2_lambda=l2_lambda,
+                feature_names=feature_names,
+                penalty_weights=penalty_weights,
+                sample_weight=fold_weights,
+            )
         X_val = X_train[fold_val_mask]
         standardized = ordinal_logit.apply_standardizer(
             X_val,
@@ -830,6 +927,8 @@ def run_rolling_evaluation(
 
     Raises:
         ValueError: If the feature matrix shape is not ``(n, p)``; if
+            ``config.half_life_days`` is not ``None`` and the weighted
+            window fit rejects its dates or half-life; if
             ``config.l2_penalty_weights`` is not ``None`` and its length
             differs from the feature width; if a cross-temperature
             config cannot build its ``pair_kind`` flags (missing
@@ -894,6 +993,10 @@ def run_rolling_evaluation(
             match_dates < window.start
         ].reset_index(drop=True)
         fit_start = time.perf_counter()
+        fit_kwargs: dict[str, object] = {}
+        if config.half_life_days is not None:
+            fit_kwargs["row_dates"] = feature_rows["date"]
+            fit_kwargs["half_life_days"] = config.half_life_days
         fit = fit_window(
             X_arr,
             y_all,
@@ -907,6 +1010,7 @@ def run_rolling_evaluation(
             cross_temperature_prior_sd=(
                 config.cross_temperature_prior_sd
             ),
+            **fit_kwargs,
         )
         fit_seconds = time.perf_counter() - fit_start
         ordinal_probs, temperature_probs = predict_rows(

@@ -1104,3 +1104,226 @@ def test_decide_region_feature_r5_vacuous():
     assert v2["pass"] is True
     assert v2["value"] == {"London": -0.001}
     assert "vacuous" not in v2
+
+
+def test_fit_window_half_life_none_matches_plain_call():
+    # With half_life_days=None the kwargs must leave the WindowFit
+    # identical to a call without them.
+    feature_rows, match_dates, X = _synthetic_rows()
+    y = feature_rows["outcome_ordinal"].to_numpy(dtype=int)
+    ids = feature_rows["match_id"].to_numpy()
+    mask = np.ones(len(feature_rows), dtype=bool)
+    plain = region_splits.fit_window(
+        X, y, ids, mask, match_dates, 1.0
+    )
+    with_dates = region_splits.fit_window(
+        X,
+        y,
+        ids,
+        mask,
+        match_dates,
+        1.0,
+        row_dates=feature_rows["date"],
+        half_life_days=None,
+    )
+    assert ordinal_logit.to_dict(with_dates.model) == (
+        ordinal_logit.to_dict(plain.model)
+    )
+    assert with_dates.temperature == plain.temperature
+
+
+def test_fit_window_decay_weights_use_own_training_max(
+    monkeypatch,
+):
+    # Every weighted fit (final and each fold) computes its ref_date
+    # from its own training subset; a validation-only future date in
+    # row_dates outside train_mask cannot influence the weights.
+    feature_rows, match_dates, X = _synthetic_rows()
+    y = feature_rows["outcome_ordinal"].to_numpy(dtype=int)
+    ids = feature_rows["match_id"].to_numpy()
+    mask = np.ones(len(feature_rows), dtype=bool)
+    n_train_matches = 60
+    keep_ids = set(
+        match_dates["match_id"].iloc[:n_train_matches]
+    )
+    mask = feature_rows["match_id"].isin(keep_ids).to_numpy()
+    train_dates = feature_rows["date"].to_numpy().copy()
+    train_dates[~mask] = "2030-01-01"
+    original = _shared.decay_weights
+    calls = []
+
+    def spy(dates, ref_date, half_life):
+        """Record the decay call and delegate to the real helper.
+
+        Args:
+            dates: The per-row dates passed by fit_window.
+            ref_date: The reference date passed by fit_window.
+            half_life: The half-life passed by fit_window.
+
+        Returns:
+            The real ``models._shared.decay_weights`` result.
+
+        Raises:
+            Nothing (the real helper's errors propagate).
+        """
+        calls.append((list(dates), ref_date, half_life))
+        return original(dates, ref_date, half_life)
+
+    monkeypatch.setattr(_shared, "decay_weights", spy)
+    weighted = region_splits.fit_window(
+        X,
+        y,
+        ids,
+        mask,
+        match_dates[
+            match_dates["match_id"].isin(keep_ids)
+        ].reset_index(drop=True),
+        1.0,
+        row_dates=train_dates,
+        half_life_days=90.0,
+    )
+    assert len(calls) >= 2
+    expected_max = pd.Timestamp(
+        asof.parse_date_column(
+            pd.Series(feature_rows.loc[mask, "date"])
+        ).max()
+    )
+    assert calls[0][1] == expected_max
+    for dates, ref_date, half_life in calls:
+        assert half_life == 90.0
+        assert ref_date <= expected_max
+        assert len(dates) > 0
+    # Out-of-mask 2030 dates never enter any weighted fit's dates.
+    for dates, _ref_date, _half_life in calls:
+        assert "2030-01-01" not in dates
+    # A second call with those out-of-mask dates untouched gives the
+    # same fitted model and temperature.
+    clean_dates = feature_rows["date"].to_numpy()
+    clean = region_splits.fit_window(
+        X,
+        y,
+        ids,
+        mask,
+        match_dates[
+            match_dates["match_id"].isin(keep_ids)
+        ].reset_index(drop=True),
+        1.0,
+        row_dates=clean_dates,
+        half_life_days=90.0,
+    )
+    assert ordinal_logit.to_dict(weighted.model) == (
+        ordinal_logit.to_dict(clean.model)
+    )
+    assert weighted.temperature == clean.temperature
+
+
+def test_fit_window_half_life_requires_aligned_row_dates():
+    # row_dates missing or misaligned is a ValueError when weighting.
+    feature_rows, match_dates, X = _synthetic_rows(
+        n_matches=40, maps_per_match=2, seed=1
+    )
+    y = feature_rows["outcome_ordinal"].to_numpy(dtype=int)
+    ids = feature_rows["match_id"].to_numpy()
+    mask = np.ones(len(feature_rows), dtype=bool)
+    with pytest.raises(ValueError, match="row_dates is required"):
+        region_splits.fit_window(
+            X,
+            y,
+            ids,
+            mask,
+            match_dates,
+            1.0,
+            half_life_days=90.0,
+        )
+    with pytest.raises(ValueError, match="row_dates must be"):
+        region_splits.fit_window(
+            X,
+            y,
+            ids,
+            mask,
+            match_dates,
+            1.0,
+            row_dates=["2026-01-01"],
+            half_life_days=90.0,
+        )
+
+
+def test_run_rolling_evaluation_half_life_none_identical():
+    # Configs with half_life_days=None and the default field produce
+    # identical predictions and window summaries.
+    feature_rows, match_dates, X = _synthetic_rows(
+        n_matches=60, maps_per_match=2, seed=2
+    )
+    windows = region_splits.build_windows(
+        match_dates, "2026-02-20", 14
+    )
+
+    def feature_fn(rows):
+        """Return the fixture design matrix unchanged.
+
+        Args:
+            rows: The feature-row table (unused shape check).
+
+        Returns:
+            The synthetic ``(n, 13)`` design matrix.
+
+        Raises:
+            Nothing.
+        """
+        return X
+
+    plain = region_splits.ModelConfig(
+        name="plain", feature_fn=feature_fn
+    )
+    explicit = region_splits.ModelConfig(
+        name="explicit",
+        feature_fn=feature_fn,
+        half_life_days=None,
+    )
+    first = region_splits.run_rolling_evaluation(
+        feature_rows, match_dates, windows, plain, X=X
+    )
+    second = region_splits.run_rolling_evaluation(
+        feature_rows, match_dates, windows, explicit, X=X
+    )
+    pd.testing.assert_frame_equal(
+        first["predictions"], second["predictions"]
+    )
+    for key in first["windows"][0]:
+        if key == "fit_seconds":
+            continue
+        assert [
+            window[key] for window in first["windows"]
+        ] == [window[key] for window in second["windows"]]
+
+
+def test_run_rolling_evaluation_half_life_applies_weights():
+    # A finite half_life_days reaches fit_window through the config and
+    # changes at least one fitted coefficient (smoke check the option
+    # is wired).
+    feature_rows, match_dates, X = _synthetic_rows(
+        n_matches=60, maps_per_match=2, seed=2
+    )
+    windows = region_splits.build_windows(
+        match_dates, "2026-02-20", 14
+    )
+    config = region_splits.ModelConfig(
+        name="weighted",
+        feature_fn=lambda rows: X,
+        half_life_days=90.0,
+    )
+    weighted = region_splits.run_rolling_evaluation(
+        feature_rows, match_dates, windows, config, X=X
+    )
+    plain = region_splits.run_rolling_evaluation(
+        feature_rows,
+        match_dates,
+        windows,
+        region_splits.ModelConfig(
+            name="plain", feature_fn=lambda rows: X
+        ),
+        X=X,
+    )
+    assert weighted["windows"][0]["coefficients"] != (
+        plain["windows"][0]["coefficients"]
+    )
