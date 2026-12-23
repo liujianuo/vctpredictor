@@ -399,7 +399,8 @@ def truncate_tables(
     Args:
         tables: The ``(matches, maps, labels, player_map_stats,
             veto_actions)`` 5-tuple from ``load_tables``.
-        tune_end: Exclusive exclusive cutoff date string.
+        tune_end: Exclusive cutoff date string (ISO-8601); rows dated
+            on or after it are dropped.
 
     Returns:
         A ``(truncated_tables, counts)`` tuple: the truncated 5-tuple
@@ -653,8 +654,7 @@ def _first_n_mask(eval_rows: pd.DataFrame) -> np.ndarray:
 
     Args:
         eval_rows: The validation rows (needs ``team1_id``,
-            ``team2_id``, ``map_id``? no: ``match_id``, ``map_index`` and
-            ``date``).
+            ``team2_id``, ``match_id``, ``map_index`` and ``date``).
 
     Returns:
         A boolean numpy array aligned to ``eval_rows``.
