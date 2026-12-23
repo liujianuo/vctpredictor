@@ -2137,6 +2137,31 @@ python -m drivers.scrape_tier2 --scope world_multi \
 python -m drivers.materialize --version world_multi --output-dir data
 ```
 
+**M47b: eras, identities and audits.** `config.json` now holds the 15
+evidence-backed eras (see the era table near the M43c2 outcome above:
+`2024-s1` starts 2024-02-16 and the new `2025-kickoff`, `2025-toronto`,
+`2025-champions` and `2025-offseason` eras plus the earlier
+`2026-s1-pre` start are derived from the `world_multi` + `tier2` veto
+pools); `features.h2h_context.event_stage` accepts the 2024
+`Champions Tour 2024: Masters Madrid` / `Masters Shanghai` names as
+`1.5`. The scope's identity overrides live in
+`team_identity_overrides.world_multi.json` (the shared 712804 Liquid
+override plus a `continue` override for FURIA's 427994 stand-in match),
+and resolve into 109 identities. Rebuild and audit locally with:
+
+```bash
+python -m drivers.resolve_identities --version world_multi --output-dir data \
+    --overrides team_identity_overrides.world_multi.json
+python -m drivers.labels --version world_multi --output-dir data
+python -m drivers.splits --version world_multi --output-dir data
+python -m drivers.diagnose_rating_graph --version world_multi --output-dir data
+```
+
+Known Bo5 actor-order exceptions (recorded for M45 to report or exclude;
+`utils/veto_format.py` is unchanged): the 2024 Kickoff Grand Finals
+297258, 298835, 303086, 303095 and the 2025 China Stage 1 Grand Final
+473244.
+
 ### 14.2 Training
 
 ```bash
