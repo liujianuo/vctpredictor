@@ -86,6 +86,7 @@ UTILS_MODULES = (
 # module is added to or removed from features/.
 FEATURE_MODULES = (
     "closeness.py",
+    "cold_start_prior.py",
     "elo.py",
     "first_blood.py",
     "h2h_context.py",
