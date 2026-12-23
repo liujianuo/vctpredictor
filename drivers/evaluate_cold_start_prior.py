@@ -2,9 +2,21 @@
 
 Runs the production rolling evaluation (``m48_sep_wide``, temperature
 arm) on the world corpus for the flat baseline, the player-based
-cold-start prior arm, and (unless ``--no-exploratory``) the six
+cold-start prior arm (the shipped amended ``DEFAULT_PARAMS``), the
+task-143 D4-anchor arm ``prior_d4`` (always run, non-gating; M55c2
+confirmatory check), and (unless ``--no-exploratory``) the six
 exploratory arms E1–E6, then applies the pre-registered adoption test
 of task 143 plan §6 and writes a gitignored JSON report.
+
+**M55c2 confirmatory run (D2).** ``prior_d4`` applies the task-143
+pre-registered ``D4_PARAMS`` (the ``"as_of"`` activity anchor); the
+gating ``prior`` arm uses the amended ``DEFAULT_PARAMS``
+(``"region_last_map"``). The report adds ``priors_d4``,
+``prior_change`` and the non-gating bootstrap comparisons
+``prior_d4_minus_flat`` and ``prior_minus_prior_d4`` (same draws).
+The verdict rule is unchanged: ``decide_adoption`` on ``prior`` vs
+``flat``. The exploratory arms keep their override dicts and now
+derive from the amended ``DEFAULT_PARAMS``.
 
 **Pre-registered decision (must not change after the first real run).**
 Probability kind ``temperature``, per-map four-way log loss
@@ -527,6 +539,7 @@ def _bootstrap_block(
     draws: int,
     seed: int,
     baseline_name: str = "flat",
+    extra_comparisons: Sequence[tuple[str, str, str]] = (),
 ) -> dict:
     """Build the paired bootstrap block for every arm vs the baseline.
 
@@ -543,6 +556,9 @@ def _bootstrap_block(
         draws: Number of bootstrap draws.
         seed: The base RNG seed.
         baseline_name: The baseline arm name.
+        extra_comparisons: Additional ``(label, arm_a, arm_b)`` paired
+            comparisons evaluated on the same draw matrices (M55c2
+            D2: ``prior_minus_prior_d4``).
 
     Returns:
         A dict ``{comparison_label: {subset: {...}}}`` where each
@@ -560,6 +576,7 @@ def _bootstrap_block(
         for name in arm_losses
         if name != baseline_name
     ]
+    comparisons.extend(extra_comparisons)
     block: dict = {}
     for subset in SUBSET_ORDER:
         mask = masks[subset]
@@ -712,6 +729,52 @@ def _priors_report(
     return out
 
 
+def _prior_change_report(
+    priors: dict,
+    priors_d4: dict,
+) -> dict:
+    """Summarise the amended-vs-D4 prior differences for the report.
+
+    Args:
+        priors: Amended ``DEFAULT_PARAMS`` priors keyed by feature key.
+        priors_d4: Task-143 ``D4_PARAMS`` priors keyed by feature key.
+
+    Returns:
+        A dict with ``n_keys``, ``n_changed`` (keys whose absolute
+        difference exceeds ``1e-9``), ``max_abs_diff`` and ``per_key``
+        (sorted by key; entries carry ``key``, ``prior_d4``, ``prior``
+        and ``diff = prior - prior_d4``).
+
+    Raises:
+        KeyError: If a key is absent from ``priors_d4`` (propagated
+            from dict access).
+    """
+    per_key = []
+    max_abs_diff = 0.0
+    n_changed = 0
+    for key in sorted(set(priors) | set(priors_d4)):
+        prior_value = float(priors[key].prior)
+        d4_value = float(priors_d4[key].prior)
+        diff = prior_value - d4_value
+        if abs(diff) > 1e-9:
+            n_changed += 1
+        max_abs_diff = max(max_abs_diff, abs(diff))
+        per_key.append(
+            {
+                "key": str(key),
+                "prior_d4": d4_value,
+                "prior": prior_value,
+                "diff": diff,
+            }
+        )
+    return {
+        "n_keys": len(per_key),
+        "n_changed": n_changed,
+        "max_abs_diff": max_abs_diff,
+        "per_key": per_key,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the cold-start prior backtest and write the JSON report.
 
@@ -779,7 +842,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         compact,
         prior_from=args.prior_from,
     )
+    priors_d4 = compute_cold_start_priors(
+        requests,
+        matches_df,
+        maps_df,
+        pms_df,
+        compact,
+        csp_prior.D4_PARAMS,
+        prior_from=args.prior_from,
+    )
     prior_ratings = initial_ratings_from(priors)
+    prior_d4_ratings = initial_ratings_from(priors_d4)
     form = _shared.MODEL_FORM_SPECS[ADOPTED_FORM]
     region_spec = _shared.M48_FEATURE_SPECS[form.feature_set]
     feature_names = _shared.region_feature_names(region_spec)
@@ -794,9 +867,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         pms_df,
         initial_ratings=prior_ratings,
     )
+    prior_d4_config = make_model_form_config(
+        ADOPTED_FORM,
+        form,
+        matches_df,
+        maps_df,
+        pms_df,
+        initial_ratings=prior_d4_ratings,
+    )
     arm_configs: list[tuple[str, region_splits.ModelConfig]] = [
         ("flat", flat_config),
         ("prior", prior_config),
+        ("prior_d4", prior_d4_config),
     ]
     if not args.no_exploratory:
         for arm_name, overrides in _EXPLORATORY_ARMS:
@@ -828,6 +910,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
     X_flat = flat_config.feature_fn(played_rows)
     X_prior = prior_config.feature_fn(played_rows)
+    X_prior_d4 = prior_d4_config.feature_fn(played_rows)
     team1_all = played_rows["team1_id"].astype(str).to_numpy()
     team2_all = played_rows["team2_id"].astype(str).to_numpy()
     d2_set = set(D2_KEYS)
@@ -860,6 +943,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             X = X_flat
         elif arm_name == "prior":
             X = X_prior
+        elif arm_name == "prior_d4":
+            X = X_prior_d4
         run = region_splits.run_rolling_evaluation(
             played_rows, match_dates, windows, config, X=X
         )
@@ -889,6 +974,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         eval_rows["match_id"].to_numpy(),
         int(args.bootstrap_draws),
         int(args.seed),
+        extra_comparisons=(
+            ("prior_minus_prior_d4", "prior", "prior_d4"),
+        ),
     )
     primary_boot = bootstrap["prior_minus_flat"]["P"][PROB_KIND][
         PRIMARY_METRIC
@@ -952,6 +1040,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "seed": int(args.seed),
         "n_windows": len(windows),
         "priors": _priors_report(requests, priors),
+        "priors_d4": _priors_report(requests, priors_d4),
+        "prior_change": _prior_change_report(priors, priors_d4),
         "cohort": {
             "keys": list(cohort),
             "gap_by_as_of": gap_by_as_of,

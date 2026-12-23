@@ -461,6 +461,8 @@ def test_main_end_to_end_smoke(tmp_path, monkeypatch):
         "eval_start",
         "n_windows",
         "priors",
+        "priors_d4",
+        "prior_change",
         "cohort",
         "subsets",
         "arms",
@@ -482,8 +484,26 @@ def test_main_end_to_end_smoke(tmp_path, monkeypatch):
     assert report["subsets"]["S1"] == {"n_maps": 10, "n_matches": 5}
     assert report["subsets"]["S2"] == {"n_maps": 2, "n_matches": 1}
     assert report["subsets"]["S3"] == {"n_maps": 8, "n_matches": 4}
-    assert set(report["arms"]) == {"flat", "prior"}
-    assert set(report["bootstrap"]) == {"prior_minus_flat"}
+    assert set(report["priors_d4"]) == {
+        "20603", "12784", "12685@701027",
+    }
+    change = report["prior_change"]
+    assert set(change) == {
+        "n_keys", "n_changed", "max_abs_diff", "per_key",
+    }
+    assert change["n_keys"] == 3
+    assert len(change["per_key"]) == 3
+    for entry in change["per_key"]:
+        assert set(entry) == {"key", "prior_d4", "prior", "diff"}
+        assert entry["diff"] == pytest.approx(
+            entry["prior"] - entry["prior_d4"], abs=1e-12
+        )
+    assert set(report["arms"]) == {"flat", "prior", "prior_d4"}
+    assert set(report["bootstrap"]) == {
+        "prior_minus_flat",
+        "prior_d4_minus_flat",
+        "prior_minus_prior_d4",
+    }
     assert report["adoption"]["verdict"] in {"adopt", "reject"}
     diff = report["feature_diff_check"]
     assert diff["early_rows_identical"] is True
