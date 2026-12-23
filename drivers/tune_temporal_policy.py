@@ -1,0 +1,2212 @@
+"""Pre-registered temporal-policy CV on world_multi (M43.5a + M43.5c).
+
+**Pre-registered protocol (fixed before the first real run; must not be
+changed after it).** Corpus ``world_multi`` truncated to rows dated
+before :data:`TUNE_END` (``2026-01-01``; 2026 is M45's untouched
+holdout). Tuning folds use the existing M49 expanding-window harness
+(``evaluation.region_splits``): weekly windows from
+``EVAL_START = 2025-01-01`` to ``TUNE_END``, ``refit_days = 7`` unless
+the pre-registered runtime guard fires (if the baseline config's wall
+time exceeds :data:`RUNTIME_GUARD_SECONDS`, ``refit_days`` becomes 14
+for every config before any candidate is scored; the guard uses runtime
+only, never loss). The model form is the adopted ``m48_sep_wide`` with
+flat priors (``initial_ratings = None``).
+
+Primary metric: four-way map log loss of the temperature arm
+(``map_log_loss``) as the mean over the 2025 validation set V. Baseline
+``BASE`` is the current form: ``half_life = None`` (unweighted) and
+``season_policy = None`` (fixed K = 32, start 1500). Comparison: a
+paired match-cluster bootstrap of ``delta = loss(candidate) -
+loss(BASE)`` on V using ``make_cluster_draws`` +
+``paired_bootstrap_delta``, 10 000 draws, seed 2026, one draw matrix
+shared by every candidate. ``SE = (ci95_high - ci95_low) / (2 *
+1.959964)``. Rule per family: ``chosen = raw_argmin`` iff
+``raw_argmin != BASE`` and ``-delta_point > SE``; otherwise ``BASE``
+("not supported by CV"). Ties within 1e-12 pick the simpler candidate:
+BASE, then regress, then boost (smaller magnitude within a kind); for
+half-life the longer value wins. Families are tuned independently
+against the same BASE; if both choose a non-BASE value the combination
+is run and reported, never selected.
+
+Families: exponential decay half-lives
+:data:`HALF_LIFE_GRID` (same grid as task 098; ``inf`` is BASE) via
+``models._shared.decay_weights`` with each fit's own latest training
+date as ``ref_date`` (the OOF temperature and standardizer stay
+unweighted); and the Elo season policy :data:`ELO_POLICY_GRID`
+(``features.elo.SeasonPolicy``: partial regression to 1500 and/or a
+boosted K for the first N maps per team per season).
+
+Each config's per-row V losses are checkpointed as soon as it finishes
+to ``<checkpoint-dir>/<config>.json``; a rerun skips a checkpoint whose
+recorded protocol fingerprint matches (grids, ``TUNE_END``, windows,
+``refit_days``, form name, git HEAD). Selection, bootstrap and report
+assembly read only from the checkpoints. Outputs go under the
+gitignored ``data/<version>/`` directory; nothing live changes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import subprocess
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from drivers.evaluate_region_splits import (
+    _align_map_predictions,
+    _sanitize_json,
+    _window_mask,
+    build_feature_rows,
+    load_tables,
+    make_model_form_config,
+)
+from drivers.select_half_life import (
+    _exclude_maps_with_null_first_blood,
+)
+from evaluation import region_splits
+from features.elo import SeasonPolicy
+from models import _shared
+from utils import asof
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+TUNE_END = "2026-01-01"
+EVAL_START = "2025-01-01"
+DEFAULT_REFIT_DAYS = 7
+GUARDED_REFIT_DAYS = 14
+RUNTIME_GUARD_SECONDS = 480.0
+DEFAULT_BOOTSTRAP_DRAWS = 10000
+DEFAULT_SEED = 2026
+PRIMARY_KIND = "temperature"
+PRIMARY_METRIC = "map_log_loss"
+METRICS = ("map_log_loss", "map_binary_log_loss", "map_rps")
+KINDS = ("ordinal", "temperature")
+EXPECTED_FORM = "m48_sep_wide"
+TIE_TOLERANCE = 1e-12
+Z_975 = 1.959964
+FIRST_N_MAPS = 6
+EARLY_2025_CUTOFF = "2025-03-03"
+FAMILIES = ("half_life", "elo_season")
+SUBSET_ORDER = ("all", "early_2025", "rest_2025", "first_n")
+SUBSET_OFFSETS = {
+    "all": 0,
+    "early_2025": 1,
+    "rest_2025": 2,
+    "first_n": 3,
+}
+TABLE_NAMES = (
+    "matches",
+    "maps",
+    "labels",
+    "player_map_stats",
+    "veto_actions",
+)
+
+HALF_LIFE_GRID = (
+    60.0,
+    90.0,
+    120.0,
+    180.0,
+    270.0,
+    365.0,
+    545.0,
+    730.0,
+    math.inf,
+)
+
+ELO_POLICY_GRID = (
+    ("elo_fixed", SeasonPolicy()),
+    ("elo_r10", SeasonPolicy(regress_fraction=0.10)),
+    ("elo_r25", SeasonPolicy(regress_fraction=0.25)),
+    ("elo_r50", SeasonPolicy(regress_fraction=0.50)),
+    (
+        "elo_b15n6",
+        SeasonPolicy(boost_k_multiplier=1.5, boost_maps=6),
+    ),
+    (
+        "elo_b20n6",
+        SeasonPolicy(boost_k_multiplier=2.0, boost_maps=6),
+    ),
+    (
+        "elo_b15n12",
+        SeasonPolicy(boost_k_multiplier=1.5, boost_maps=12),
+    ),
+    (
+        "elo_b20n12",
+        SeasonPolicy(boost_k_multiplier=2.0, boost_maps=12),
+    ),
+)
+
+CAVEATS = {
+    "holdout_cost": (
+        "Only one season boundary (2024->2025) informs the Elo policy "
+        "and 2024 is a whole-corpus cold start, so power is low and "
+        "'not supported by CV' is a likely Elo outcome."
+    ),
+    "flat_priors": (
+        "Tuning uses flat cold-start priors (initial_ratings=None); the "
+        "live form trains with in-corpus priors and tier-2 data is never "
+        "loaded."
+    ),
+    "winners_curse": (
+        "About eight candidates per family are compared against one SE; "
+        "a chosen value is a tuned hyperparameter, not an adoption "
+        "decision. Adoption happens only through M45 plus the promotion "
+        "gate."
+    ),
+    "boost_not_zero_sum": (
+        "A boosted Elo update uses each side's own K (Glicko-like), so "
+        "it is not zero-sum while a boost is active."
+    ),
+    "region_offset_not_threaded": (
+        "The region-offset path (fold_prior_sd > 0) is not threaded "
+        "with SeasonPolicy and is out of scope for this tuning."
+    ),
+    "bo5_gf_exceptions": (
+        "The 5 Bo5 Grand-Final veto-order exceptions only matter at "
+        "series level; this task is map-level only, so they have no "
+        "effect."
+    ),
+    "m43_5a_comparison": (
+        "The M43.5a v2 result (raw argmin 730 d, SE rule chose inf) is "
+        "quoted for comparison only; this re-tune uses world_multi and "
+        "the live m48_sep_wide form."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class ConfigSpec:
+    """One candidate configuration keyed by a checkpoint name.
+
+    Args:
+        name: Unique config name used as the checkpoint file stem.
+        family: ``"half_life"``, ``"elo_season"`` or ``None`` for the
+            shared BASE config.
+        label: The family-grid label (``"inf"``/float for half-life, the
+            Elo grid name for the Elo family, ``None`` for BASE).
+        half_life_days: Finite decay half-life in days, or ``None``.
+        season_policy: ``SeasonPolicy`` instance, or ``None`` (BASE and
+            the half-life family).
+
+    Attributes:
+        name: Unique config name.
+        family: Owning family name or ``None``.
+        label: Family-grid label or ``None``.
+        half_life_days: Decay half-life in days or ``None``.
+        season_policy: Optional Elo season policy.
+
+    Returns:
+        Nothing (a frozen dataclass constructed by callers).
+
+    Raises:
+        Nothing (no validation in the dataclass).
+    """
+
+    name: str
+    family: str | None
+    label: object
+    half_life_days: float | None
+    season_policy: SeasonPolicy | None
+
+
+def _half_life_label(half_life: float) -> str | float:
+    """Return the JSON-serialisable label for a grid half-life.
+
+    Args:
+        half_life: A grid entry (positive finite float or ``math.inf``).
+
+    Returns:
+        ``"inf"`` for infinity, otherwise ``float(half_life)``.
+
+    Raises:
+        Nothing.
+    """
+    if math.isinf(float(half_life)):
+        return "inf"
+    return float(half_life)
+
+
+def _half_life_config_name(half_life: float) -> str:
+    """Return the checkpoint config name for a half-life grid entry.
+
+    Args:
+        half_life: A grid entry (positive finite float or ``math.inf``).
+
+    Returns:
+        ``"base"`` for infinity, else ``"hl<N>"`` with the rounded
+        integer day count.
+
+    Raises:
+        Nothing.
+    """
+    if math.isinf(float(half_life)):
+        return "base"
+    return f"hl{round(float(half_life))}"
+
+
+def _season_policy_dict(policy: SeasonPolicy | None) -> dict | None:
+    """Serialise an optional season policy into a plain dict.
+
+    Args:
+        policy: ``None`` or a ``SeasonPolicy``.
+
+    Returns:
+        ``None`` for ``None``; otherwise a dict with
+        ``regress_fraction``, ``boost_k_multiplier`` and ``boost_maps``.
+
+    Raises:
+        Nothing.
+    """
+    if policy is None:
+        return None
+    return {
+        "regress_fraction": float(policy.regress_fraction),
+        "boost_k_multiplier": float(policy.boost_k_multiplier),
+        "boost_maps": int(policy.boost_maps),
+    }
+
+
+def _params_dict(spec: ConfigSpec) -> dict:
+    """Return the JSON-serialisable params block for a config spec.
+
+    Args:
+        spec: The config spec.
+
+    Returns:
+        A dict with ``half_life_days`` (``None`` for BASE and Elo
+        configs, else a float) and ``season_policy`` (``None`` or a
+        policy dict).
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "half_life_days": (
+            None
+            if spec.half_life_days is None
+            else float(spec.half_life_days)
+        ),
+        "season_policy": _season_policy_dict(spec.season_policy),
+    }
+
+
+def build_config_specs(
+    half_life_grid: Sequence[float],
+    elo_policy_grid: Sequence[tuple[str, SeasonPolicy]],
+    families: Sequence[str],
+) -> tuple[dict[str, ConfigSpec], dict[str, list[ConfigSpec]]]:
+    """Build the unique config specs and ordered per-family curves.
+
+    Args:
+        half_life_grid: Candidate half-lives (must include ``math.inf``
+            for BASE).
+        elo_policy_grid: Pairs ``(name, SeasonPolicy)`` (must include
+            ``"elo_fixed"`` for BASE).
+        families: Requested family names (subset of :data:`FAMILIES`,
+            non-empty).
+
+    Returns:
+        A ``(specs, family_entries)`` tuple: ``specs`` maps config name
+        to :class:`ConfigSpec` (BASE first, then non-base half-life
+        configs, then non-base Elo configs); ``family_entries`` maps
+        each requested family name to its ordered list of config specs
+        (BASE included under its family label).
+
+    Raises:
+        ValueError: If ``families`` is empty or names an unknown family,
+            or either grid lacks its BASE entry.
+    """
+    family_list = tuple(families)
+    if not family_list:
+        raise ValueError("families must be non-empty")
+    for family in family_list:
+        if family not in FAMILIES:
+            raise ValueError(f"unknown family {family!r}")
+    half_life_values = [float(value) for value in half_life_grid]
+    if not any(math.isinf(value) for value in half_life_values):
+        raise ValueError("half_life_grid must include math.inf (BASE)")
+    elo_names = [str(name) for name, _policy in elo_policy_grid]
+    if "elo_fixed" not in elo_names:
+        raise ValueError("elo_policy_grid must include 'elo_fixed' (BASE)")
+
+    base = ConfigSpec(
+        name="base",
+        family=None,
+        label=None,
+        half_life_days=None,
+        season_policy=None,
+    )
+    specs: dict[str, ConfigSpec] = {"base": base}
+    family_entries: dict[str, list[ConfigSpec]] = {}
+    if "half_life" in family_list:
+        entries: list[ConfigSpec] = []
+        for half_life in half_life_values:
+            if math.isinf(half_life):
+                entries.append(base)
+                continue
+            name = _half_life_config_name(half_life)
+            spec = ConfigSpec(
+                name=name,
+                family="half_life",
+                label=_half_life_label(half_life),
+                half_life_days=half_life,
+                season_policy=None,
+            )
+            specs[name] = spec
+            entries.append(spec)
+        family_entries["half_life"] = entries
+    if "elo_season" in family_list:
+        entries = []
+        for raw_name, policy in elo_policy_grid:
+            name = str(raw_name)
+            if name == "elo_fixed":
+                entries.append(base)
+                continue
+            spec = ConfigSpec(
+                name=name,
+                family="elo_season",
+                label=name,
+                half_life_days=None,
+                season_policy=policy,
+            )
+            specs[name] = spec
+            entries.append(spec)
+        family_entries["elo_season"] = entries
+    return specs, family_entries
+
+
+def truncate_tables(
+    tables: Sequence[pd.DataFrame],
+    tune_end: str = TUNE_END,
+) -> tuple[tuple[pd.DataFrame, ...], dict]:
+    """Truncate all five tables to matches dated before ``tune_end``.
+
+    Keeps every match dated strictly before ``tune_end`` and filters
+    maps, labels, player_map_stats and veto_actions to those match ids,
+    before any feature, label row or window is built. Asserts that the
+    maximum date implied by every truncated table is earlier than the
+    cutoff.
+
+    Args:
+        tables: The ``(matches, maps, labels, player_map_stats,
+            veto_actions)`` 5-tuple from ``load_tables``.
+        tune_end: Exclusive exclusive cutoff date string.
+
+    Returns:
+        A ``(truncated_tables, counts)`` tuple: the truncated 5-tuple
+        (index reset) and a dict with ``before`` and ``after`` row
+        counts per table name.
+
+    Raises:
+        ValueError: If ``tune_end`` is invalid; if a non-match table
+            names a match absent from the truncated matches table; or
+            if any truncated table's maximum implied date is not
+            earlier than ``tune_end``.
+        KeyError: If a table lacks ``match_id`` or ``matches`` lacks
+            ``date``.
+    """
+    if len(tables) != 5:
+        raise ValueError(
+            "tables must be (matches, maps, labels, pms, veto)"
+        )
+    matches, maps, labels, pms, veto = tables
+    parsed = asof.parse_date_column(matches[asof.DATE_COL])
+    cutoff = asof.parse_query_date(tune_end)
+    keep = (parsed < cutoff).to_numpy(dtype=bool)
+    kept_matches = matches.loc[keep].reset_index(drop=True)
+    kept_ids = set(kept_matches[asof.MATCH_ID_COL].tolist())
+
+    def _filter(frame: pd.DataFrame) -> pd.DataFrame:
+        """Filter one non-match table to the kept match ids.
+
+        Args:
+            frame: The table to filter.
+
+        Returns:
+            The filtered frame with a reset index.
+
+        Raises:
+            KeyError: If the frame lacks ``match_id``.
+        """
+        return frame.loc[
+            frame[asof.MATCH_ID_COL].isin(kept_ids)
+        ].reset_index(drop=True)
+
+    filtered = (_filter(maps), _filter(labels), _filter(pms), _filter(veto))
+    truncated = (kept_matches, *filtered)
+    counts = {
+        "before": {
+            name: len(frame)
+            for name, frame in zip(TABLE_NAMES, tables)
+        },
+        "after": {
+            name: len(frame)
+            for name, frame in zip(TABLE_NAMES, truncated)
+        },
+    }
+    _assert_all_before_cutoff(truncated, cutoff, tune_end)
+    return truncated, counts
+
+
+def _assert_all_before_cutoff(
+    tables: Sequence[pd.DataFrame],
+    cutoff: pd.Timestamp,
+    tune_end: str,
+) -> None:
+    """Assert every truncated table has max date before ``cutoff``.
+
+    Args:
+        tables: The truncated 5-tuple of tables.
+        cutoff: The parsed exclusive cutoff timestamp.
+        tune_end: The original cutoff string for error messages.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        ValueError: If ``matches`` has a date at or after ``cutoff``,
+            if a non-match table names a match absent from ``matches``,
+            or if its maximum mapped match date is not before ``cutoff``.
+    """
+    matches, maps, labels, pms, veto = tables
+    parsed_matches = asof.parse_date_column(matches[asof.DATE_COL])
+    if len(parsed_matches) > 0 and parsed_matches.max() >= cutoff:
+        raise ValueError(
+            "truncated matches still contain a date at or after "
+            f"{tune_end!r}"
+        )
+    date_by_match = dict(
+        zip(
+            matches[asof.MATCH_ID_COL].tolist(),
+            parsed_matches.tolist(),
+        )
+    )
+    for name, frame in zip(
+        TABLE_NAMES[1:], (maps, labels, pms, veto)
+    ):
+        if len(frame) == 0:
+            continue
+        mapped = frame[asof.MATCH_ID_COL].map(date_by_match)
+        if bool(mapped.isna().any()):
+            raise ValueError(
+                f"truncated {name} references a match_id absent from "
+                "the truncated matches table"
+            )
+        if max(mapped.tolist()) >= cutoff:
+            raise ValueError(
+                f"truncated {name} has a row at or after {tune_end!r}"
+            )
+
+
+def _apply_first_blood_exclusion(
+    maps_df: pd.DataFrame,
+    labels_df: pd.DataFrame,
+    pms_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[dict]]:
+    """Drop maps with null first-blood rows when those columns exist.
+
+    Args:
+        maps_df: The truncated maps table.
+        labels_df: The truncated labels table.
+        pms_df: The truncated player_map_stats table.
+
+    Returns:
+        A ``(maps, labels, pms, excluded_maps)`` tuple with the bad maps
+        removed and the excluded list recorded (empty when the first-blood
+        columns are absent or no nulls exist).
+
+    Raises:
+        Nothing (the helper's own KeyError/ValueError propagate).
+    """
+    if "first_kills" not in pms_df.columns or (
+        "first_deaths" not in pms_df.columns
+    ):
+        return maps_df, labels_df, pms_df, []
+    return _exclude_maps_with_null_first_blood(
+        maps_df, labels_df, pms_df
+    )
+
+
+def _protocol_fingerprint(
+    windows: Sequence[region_splits.EvalWindow],
+    refit_days: int,
+    git_head: str,
+    form_name: str,
+    half_life_grid: Sequence[float],
+    elo_policy_grid: Sequence[tuple[str, SeasonPolicy]],
+    tune_end: str,
+) -> dict:
+    """Build the checkpoint protocol fingerprint.
+
+    Covers the grids, ``TUNE_END``, windows, ``refit_days``, form name
+    and git HEAD, exactly the protocol inputs that invalidate a cached
+    per-config loss checkpoint.
+
+    Args:
+        windows: The evaluation windows for this refit_days.
+        refit_days: The window length in days.
+        git_head: The git HEAD hash/string.
+        form_name: The model form name.
+        half_life_grid: The half-life grid.
+        elo_policy_grid: The Elo policy grid.
+        tune_end: The tuning cutoff date string.
+
+    Returns:
+        A JSON-serialisable plain dict fingerprint.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "half_life_grid": [
+            _half_life_label(value) for value in half_life_grid
+        ],
+        "elo_policy_grid": [
+            {
+                "name": str(name),
+                "policy": _season_policy_dict(policy),
+            }
+            for name, policy in elo_policy_grid
+        ],
+        "tune_end": tune_end,
+        "windows": [
+            {
+                "index": int(window.index),
+                "start": window.start.strftime("%Y-%m-%d"),
+                "end": window.end.strftime("%Y-%m-%d"),
+            }
+            for window in windows
+        ],
+        "refit_days": int(refit_days),
+        "form_name": form_name,
+        "git_head": git_head,
+    }
+
+
+def _v_row_keys(frame: pd.DataFrame) -> list[tuple]:
+    """Return the canonical ``(match_id, map_index)`` alignment keys.
+
+    Args:
+        frame: A row table with ``match_id`` and ``map_index``.
+
+    Returns:
+        A list of ``(match_id, int(map_index))`` tuples in row order.
+
+    Raises:
+        KeyError: If either column is missing.
+    """
+    match_ids = _sanitize_json(frame["match_id"].tolist())
+    map_indices = [
+        int(value)
+        for value in frame["map_index"].to_numpy(dtype=int).tolist()
+    ]
+    return list(zip(match_ids, map_indices))
+
+
+def _assert_same_v_rows(
+    reference: Sequence[tuple], candidate: Sequence[tuple], label: str
+) -> None:
+    """Assert two configs scored the identical V row set.
+
+    Args:
+        reference: The reference ``(match_id, map_index)`` key list.
+        candidate: The candidate key list to compare.
+        label: The candidate config name for the error message.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        ValueError: If the key lists differ (length or any entry).
+    """
+    if len(reference) != len(candidate):
+        raise ValueError(
+            f"config {label!r} scored {len(candidate)} V rows but the "
+            f"reference has {len(reference)}"
+        )
+    for index, (ref_key, cand_key) in enumerate(
+        zip(reference, candidate)
+    ):
+        if tuple(ref_key) != tuple(cand_key):
+            raise ValueError(
+                f"config {label!r} V key at position {index} differs: "
+                f"{cand_key!r} != {ref_key!r}"
+            )
+
+
+def _first_n_mask(eval_rows: pd.DataFrame) -> np.ndarray:
+    """Mark rows where either side is in its first N maps of its season.
+
+    Counts maps per team per calendar-year season in chronological
+    ``(date, match_id, map_index)`` order; a row is true when at least
+    one side's map number in that season is at most
+    :data:`FIRST_N_MAPS`.
+
+    Args:
+        eval_rows: The validation rows (needs ``team1_id``,
+            ``team2_id``, ``map_id``? no: ``match_id``, ``map_index`` and
+            ``date``).
+
+    Returns:
+        A boolean numpy array aligned to ``eval_rows``.
+
+    Raises:
+        KeyError: If a required column is missing.
+        ValueError: If a date is null/unparseable (propagated from
+            ``utils.asof.parse_date_column``).
+    """
+    n_rows = len(eval_rows)
+    mask = np.zeros(n_rows, dtype=bool)
+    if n_rows == 0:
+        return mask
+    parsed = asof.parse_date_column(eval_rows["date"])
+    seasons = parsed.dt.year.to_numpy(dtype=int)
+    sort_frame = pd.DataFrame(
+        {
+            "date": parsed.to_numpy(),
+            "match_id": eval_rows["match_id"].to_numpy(),
+            "map_index": eval_rows["map_index"].to_numpy(),
+            "position": np.arange(n_rows),
+        }
+    )
+    order = sort_frame.sort_values(
+        ["date", "match_id", "map_index"], kind="stable"
+    )["position"].to_numpy()
+    team1_values = eval_rows["team1_id"].to_numpy()
+    team2_values = eval_rows["team2_id"].to_numpy()
+    counts: dict[tuple, int] = {}
+    for position in order:
+        season = int(seasons[position])
+        team1 = team1_values[position]
+        team2 = team2_values[position]
+        key1 = (team1, season)
+        key2 = (team2, season)
+        count1 = counts.get(key1, 0) + 1
+        count2 = counts.get(key2, 0) + 1
+        counts[key1] = count1
+        counts[key2] = count2
+        if count1 <= FIRST_N_MAPS or count2 <= FIRST_N_MAPS:
+            mask[position] = True
+    return mask
+
+
+def _subset_masks(eval_rows: pd.DataFrame) -> dict[str, np.ndarray]:
+    """Return the boolean masks for the four report subsets.
+
+    Subsets: ``all`` (every V row), ``early_2025`` (maps dated before
+    :data:`EARLY_2025_CUTOFF`, the Kickoffs plus Masters Bangkok),
+    ``rest_2025`` (the complement), and ``first_n`` (either side within
+    its own first :data:`FIRST_N_MAPS` maps of the season).
+
+    Args:
+        eval_rows: The validation rows.
+
+    Returns:
+        A dict mapping each name in :data:`SUBSET_ORDER` to a boolean
+        numpy array aligned to ``eval_rows``.
+
+    Raises:
+        KeyError: If a required column is missing.
+        ValueError: If a date is unparseable (propagated).
+    """
+    n_rows = len(eval_rows)
+    all_mask = np.ones(n_rows, dtype=bool)
+    parsed = asof.parse_date_column(eval_rows["date"])
+    cutoff = asof.parse_query_date(EARLY_2025_CUTOFF)
+    early = (parsed < cutoff).to_numpy(dtype=bool)
+    return {
+        "all": all_mask,
+        "early_2025": early,
+        "rest_2025": ~early,
+        "first_n": _first_n_mask(eval_rows),
+    }
+
+
+def _standard_error(bootstrap: Mapping[str, object]) -> float:
+    """Return the SE implied by a paired-bootstrap 95% CI.
+
+    Args:
+        bootstrap: A ``paired_bootstrap_delta`` result dict carrying
+            finite ``ci95_low`` and ``ci95_high``.
+
+    Returns:
+        ``(ci95_high - ci95_low) / (2 * 1.959964)`` as a ``float``.
+
+    Raises:
+        ValueError: If either bound is missing, None or non-finite.
+    """
+    for key in ("ci95_low", "ci95_high"):
+        value = bootstrap.get(key)
+        if (
+            value is None
+            or isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+        ):
+            raise ValueError(
+                f"bootstrap {key} is not a finite number: {value!r}"
+            )
+    return (
+        float(bootstrap["ci95_high"])
+        - float(bootstrap["ci95_low"])
+    ) / (2.0 * Z_975)
+
+
+def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
+    """Return the deterministic tie-break sort key for one curve entry.
+
+    Args:
+        entry: A curve entry with ``config``, ``label`` and ``params``.
+        family: ``"half_life"`` or ``"elo_season"``.
+
+    Returns:
+        A tuple ordered so the preferred candidate sorts first: for
+        half-life the longer half-life wins (BASE is ``inf``); for Elo,
+        BASE then regress then boost, with smaller magnitude first.
+
+    Raises:
+        ValueError: If ``family`` is unknown.
+    """
+    if family == "half_life":
+        label = entry["label"]
+        length = (
+            math.inf
+            if label == "inf"
+            else float(entry["params"]["half_life_days"])
+        )
+        return (-length,)
+    if family != "elo_season":
+        raise ValueError(f"unknown family {family!r}")
+    if entry["config"] == "base":
+        return (0, 0.0, 0)
+    policy = entry["params"].get("season_policy") or {}
+    regress = float(policy.get("regress_fraction", 0.0))
+    boost_maps = int(policy.get("boost_maps", 0))
+    multiplier = float(policy.get("boost_k_multiplier", 1.0))
+    if boost_maps == 0:
+        return (1, regress, 0)
+    return (2, multiplier, boost_maps)
+
+
+def decide_family_choice(
+    curve: Sequence[Mapping[str, object]], family: str
+) -> dict:
+    """Apply the pre-registered one-SE selection rule to one family.
+
+    Args:
+        curve: Ordered curve entries, each with ``config``, ``label``,
+            ``params``, ``point_loss`` and a ``delta`` bootstrap dict
+            (candidate minus BASE on the primary metric).
+        family: ``"half_life"`` or ``"elo_season"``.
+
+    Returns:
+        A dict with ``raw_argmin`` (``config``/``label``/``point_loss``),
+        ``chosen`` (``config``/``label``/``supported_by_cv``/``note``)
+        and ``rule`` (the rule numbers: ``delta_point``, ``se``,
+        ``neg_delta_point``, ``threshold_met``, ``tie_tolerance`` and
+        the formula string).
+
+    Raises:
+        ValueError: If ``curve`` is empty, has no BASE entry, misses a
+            required field, or has a non-finite delta/CI.
+    """
+    entries = list(curve)
+    if not entries:
+        raise ValueError("family curve is empty")
+    base_entries = [
+        entry for entry in entries if entry["config"] == "base"
+    ]
+    if len(base_entries) != 1:
+        raise ValueError("family curve must contain exactly one BASE")
+    for entry in entries:
+        for key in ("config", "label", "params", "point_loss", "delta"):
+            if key not in entry:
+                raise ValueError(f"curve entry missing {key!r}")
+    min_loss = min(float(entry["point_loss"]) for entry in entries)
+    eligible = [
+        entry
+        for entry in entries
+        if float(entry["point_loss"]) <= min_loss + TIE_TOLERANCE
+    ]
+    raw = min(eligible, key=lambda entry: _tie_key(entry, family))
+    delta = raw["delta"]
+    delta_point = float(delta["point"])
+    se = _standard_error(delta)
+    neg_delta_point = -delta_point
+    threshold_met = (
+        raw["config"] != "base" and neg_delta_point > se
+    )
+    if threshold_met:
+        chosen_config = raw["config"]
+        chosen_label = raw["label"]
+        supported = True
+        note = "selected"
+    else:
+        chosen_entry = base_entries[0]
+        chosen_config = "base"
+        chosen_label = chosen_entry["label"]
+        supported = False
+        note = "not supported by CV"
+    return {
+        "raw_argmin": {
+            "config": raw["config"],
+            "label": raw["label"],
+            "point_loss": float(raw["point_loss"]),
+        },
+        "chosen": {
+            "config": chosen_config,
+            "label": chosen_label,
+            "supported_by_cv": bool(supported),
+            "note": note,
+        },
+        "rule": {
+            "metric": PRIMARY_METRIC,
+            "kind": PRIMARY_KIND,
+            "delta_point": delta_point,
+            "se": se,
+            "neg_delta_point": neg_delta_point,
+            "threshold_met": bool(threshold_met),
+            "tie_tolerance": TIE_TOLERANCE,
+            "formula": (
+                "chosen = raw_argmin iff raw_argmin != BASE and "
+                "-delta_point > SE; otherwise BASE"
+            ),
+        },
+    }
+
+
+def _checkpoint_path(
+    checkpoint_dir: Path, config_name: str
+) -> Path:
+    """Return the checkpoint file path for one config.
+
+    Args:
+        checkpoint_dir: The checkpoint directory.
+        config_name: The config name (file stem).
+
+    Returns:
+        ``checkpoint_dir / f"{config_name}.json"``.
+
+    Raises:
+        Nothing.
+    """
+    return Path(checkpoint_dir) / f"{config_name}.json"
+
+
+def _load_checkpoint(path: Path) -> dict | None:
+    """Load a checkpoint JSON file if it exists.
+
+    Args:
+        path: The checkpoint file path.
+
+    Returns:
+        The parsed dict, or ``None`` when the file does not exist.
+
+    Raises:
+        ValueError: If the file exists but is not valid JSON
+            (propagated from ``json.loads``).
+    """
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
+
+
+def _write_checkpoint(path: Path, payload: dict) -> None:
+    """Write one checkpoint atomically as sorted JSON.
+
+    Args:
+        path: The checkpoint file path.
+        payload: The checkpoint dict (sanitised before writing).
+
+    Returns:
+        Nothing.
+
+    Raises:
+        OSError: If the directory cannot be created or the write fails.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_suffix(path.suffix + ".tmp")
+    safe = _sanitize_json(payload)
+    temp_path.write_text(
+        json.dumps(safe, indent=2, sort_keys=True) + "\n"
+    )
+    temp_path.replace(path)
+
+
+def _checkpoint_matches(checkpoint: dict | None, fingerprint: dict) -> bool:
+    """Return whether a loaded checkpoint matches a protocol fingerprint.
+
+    Args:
+        checkpoint: The loaded checkpoint dict or ``None``.
+        fingerprint: The current protocol fingerprint dict.
+
+    Returns:
+        ``True`` only when the checkpoint exists and its recorded
+        ``fingerprint`` equals ``fingerprint``.
+
+    Raises:
+        Nothing.
+    """
+    if checkpoint is None:
+        return False
+    return checkpoint.get("fingerprint") == fingerprint
+
+
+def _evaluate_config(
+    spec: ConfigSpec,
+    *,
+    form_name: str,
+    form: object,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    pms_df: pd.DataFrame,
+    played_rows: pd.DataFrame,
+    match_dates: pd.DataFrame,
+    windows: Sequence[region_splits.EvalWindow],
+    eval_rows: pd.DataFrame,
+    fingerprint: dict,
+    X: np.ndarray | None = None,
+    feature_seconds: float = 0.0,
+) -> tuple[dict, np.ndarray]:
+    """Run one config's rolling evaluation and build its checkpoint.
+
+    Args:
+        spec: The config spec to evaluate.
+        form_name: The model form name.
+        form: The ``ModelFormSpec`` object.
+        matches_df: The truncated matches table.
+        maps_df: The truncated maps table.
+        pms_df: The truncated player_map_stats table.
+        played_rows: The played feature rows.
+        match_dates: The matches table with only ``match_id``/``date``.
+        windows: The evaluation windows.
+        eval_rows: The canonical validation rows V.
+        fingerprint: The protocol fingerprint recorded in the checkpoint.
+        X: Optional precomputed design matrix (shared by the half-life
+            family); when ``None`` the config's feature_fn builds it.
+        feature_seconds: Extra feature-build time already spent outside
+            this call (for the baseline shared matrix).
+
+    Returns:
+        A ``(checkpoint, X_used)`` tuple: the checkpoint dict (also
+        returned for writing) and the design matrix used.
+
+    Raises:
+        ValueError: If the config's V row keys differ from ``eval_rows``
+            or a feature/fit step fails (propagated).
+        KeyError: If a required column is missing (propagated).
+    """
+    start = time.perf_counter()
+    config = make_model_form_config(
+        form_name,
+        form,
+        matches_df,
+        maps_df,
+        pms_df,
+        season_policy=spec.season_policy,
+        half_life_days=spec.half_life_days,
+    )
+    extra_feature_seconds = float(feature_seconds)
+    X_used = X
+    if X_used is None:
+        feature_start = time.perf_counter()
+        X_used = config.feature_fn(played_rows)
+        extra_feature_seconds += time.perf_counter() - feature_start
+    run = region_splits.run_rolling_evaluation(
+        played_rows, match_dates, windows, config, X=X_used
+    )
+    merged = _align_map_predictions(run["predictions"], eval_rows)
+    expected_keys = _v_row_keys(eval_rows)
+    got_keys = _v_row_keys(merged)
+    _assert_same_v_rows(expected_keys, got_keys, spec.name)
+    y_values = merged["outcome_ordinal"].to_numpy(dtype=int)
+    losses: dict[str, dict[str, list[float]]] = {}
+    for kind, prefix in (("ordinal", "ord"), ("temperature", "tmp")):
+        probs = merged[
+            [f"{prefix}_p{i}" for i in range(4)]
+        ].to_numpy(dtype=float)
+        row_losses = region_splits.map_row_losses(probs, y_values)
+        losses[kind] = {
+            metric: [
+                float(value)
+                for value in row_losses[metric].tolist()
+            ]
+            for metric in METRICS
+        }
+    window_values = merged["window_index"].to_numpy(dtype=int)
+    checkpoint = {
+        "config": spec.name,
+        "family": spec.family,
+        "label": spec.label,
+        "params": _params_dict(spec),
+        "fingerprint": fingerprint,
+        "runtime_seconds": float(time.perf_counter() - start),
+        "feature_seconds": extra_feature_seconds,
+        "match_ids": _sanitize_json(merged["match_id"].tolist()),
+        "map_indices": [
+            int(value)
+            for value in merged["map_index"]
+            .to_numpy(dtype=int)
+            .tolist()
+        ],
+        "window_indices": [
+            int(value) for value in window_values.tolist()
+        ],
+        "losses": losses,
+    }
+    return checkpoint, X_used
+
+
+def _ensure_checkpoint(
+    spec: ConfigSpec,
+    *,
+    checkpoint_dir: Path,
+    fingerprint: dict,
+    **kwargs,
+) -> tuple[dict, np.ndarray | None]:
+    """Load a matching checkpoint or evaluate and write the config.
+
+    Args:
+        spec: The config spec.
+        checkpoint_dir: The checkpoint directory.
+        fingerprint: The current protocol fingerprint.
+        **kwargs: Forwarded to :func:`_evaluate_config` (excluding the
+            checkpoint-specific args).
+
+    Returns:
+        A ``(checkpoint, X_used)`` tuple; ``X_used`` is ``None`` when
+        the config was skipped from a matching checkpoint.
+
+    Raises:
+        ValueError: If evaluation fails (propagated from
+            :func:`_evaluate_config`).
+        OSError: If the checkpoint cannot be written.
+    """
+    path = _checkpoint_path(checkpoint_dir, spec.name)
+    existing = _load_checkpoint(path)
+    if _checkpoint_matches(existing, fingerprint):
+        logger.info("skip %s (checkpoint fingerprint match)", spec.name)
+        return existing, None
+    logger.info("run %s", spec.name)
+    checkpoint, X_used = _evaluate_config(
+        spec,
+        fingerprint=fingerprint,
+        **kwargs,
+    )
+    _write_checkpoint(path, checkpoint)
+    logger.info(
+        "%s done in %.1fs (feature %.1fs)",
+        spec.name,
+        float(checkpoint["runtime_seconds"]),
+        float(checkpoint["feature_seconds"]),
+    )
+    return checkpoint, X_used
+
+
+def _checkpoint_keys(checkpoint: Mapping[str, object]) -> list[tuple]:
+    """Extract the aligned V row keys from one checkpoint.
+
+    Args:
+        checkpoint: A loaded/created checkpoint dict.
+
+    Returns:
+        A list of ``(match_id, map_index)`` tuples in V row order.
+
+    Raises:
+        KeyError: If ``match_ids`` or ``map_indices`` is missing.
+    """
+    return list(
+        zip(
+            checkpoint["match_ids"],
+            [int(value) for value in checkpoint["map_indices"]],
+        )
+    )
+
+
+def _window_curve(
+    checkpoint: Mapping[str, object],
+    windows: Sequence[region_splits.EvalWindow],
+) -> list[dict]:
+    """Compute the per-window mean temperature log-loss curve.
+
+    Args:
+        checkpoint: The config checkpoint (primary losses and
+            ``window_indices``).
+        windows: The evaluation windows in index order.
+
+    Returns:
+        A list of dicts (one per window) with ``window_index``,
+        ``start``, ``end``, ``n_rows`` and ``map_log_loss`` (``None``
+        when the window has no rows).
+
+    Raises:
+        KeyError: If the checkpoint lacks the needed loss/key fields.
+    """
+    losses = np.asarray(
+        checkpoint["losses"][PRIMARY_KIND][PRIMARY_METRIC],
+        dtype=float,
+    )
+    window_indices = np.asarray(
+        checkpoint["window_indices"], dtype=int
+    )
+    curve = []
+    for window in windows:
+        mask = window_indices == int(window.index)
+        n_rows = int(mask.sum())
+        curve.append(
+            {
+                "window_index": int(window.index),
+                "start": window.start.strftime("%Y-%m-%d"),
+                "end": window.end.strftime("%Y-%m-%d"),
+                "n_rows": n_rows,
+                "map_log_loss": (
+                    float(np.mean(losses[mask]))
+                    if n_rows > 0
+                    else None
+                ),
+            }
+        )
+    return curve
+
+
+def _bootstrap_subset(
+    losses_a: np.ndarray,
+    losses_b: np.ndarray,
+    inverse: np.ndarray,
+    counts: np.ndarray,
+    idx: np.ndarray,
+) -> dict:
+    """Wrap ``paired_bootstrap_delta`` and attach the SE field.
+
+    Args:
+        losses_a: Candidate per-row losses on the subset.
+        losses_b: BASE per-row losses on the subset.
+        inverse: Cluster inverse indices for the subset rows.
+        counts: Per-cluster row counts.
+        idx: The shared ``(draws, n_clusters)`` draw matrix.
+
+    Returns:
+        The ``paired_bootstrap_delta`` dict plus ``se`` computed from
+        its 95% CI.
+
+    Raises:
+        ValueError: If the loss arrays are empty/misaligned or the CI
+            bounds are non-finite (propagated).
+    """
+    result = region_splits.paired_bootstrap_delta(
+        losses_a, losses_b, inverse, counts, idx
+    )
+    result["se"] = _standard_error(result)
+    return result
+
+
+def _config_metrics_report(
+    checkpoint: Mapping[str, object],
+    base_checkpoint: Mapping[str, object],
+    subset_masks: Mapping[str, np.ndarray],
+    draws_by_subset: Mapping[str, tuple | None],
+    windows: Sequence[region_splits.EvalWindow],
+) -> dict:
+    """Build one config's metrics, deltas, curve and runtime block.
+
+    Args:
+        checkpoint: The config checkpoint.
+        base_checkpoint: The BASE checkpoint.
+        subset_masks: Subset masks aligned to V.
+        draws_by_subset: Subset -> ``(inverse, counts, idx)`` or
+            ``None`` for an empty subset.
+        windows: The evaluation windows.
+
+    Returns:
+        A dict with ``params``, ``primary``, ``metrics``, ``subsets``,
+        ``window_curve``, ``runtime_seconds`` and ``feature_seconds``.
+
+    Raises:
+        ValueError: If loss arrays are misaligned (propagated).
+        KeyError: If a checkpoint field is missing.
+    """
+    metrics: dict[str, dict] = {}
+    for subset in SUBSET_ORDER:
+        mask = subset_masks[subset]
+        draw = draws_by_subset[subset]
+        per_kind: dict[str, dict] = {}
+        for kind in KINDS:
+            per_metric: dict[str, dict] = {}
+            for metric in METRICS:
+                cand_all = np.asarray(
+                    checkpoint["losses"][kind][metric], dtype=float
+                )
+                base_all = np.asarray(
+                    base_checkpoint["losses"][kind][metric],
+                    dtype=float,
+                )
+                n_rows = int(mask.sum())
+                cand_mean = (
+                    float(np.mean(cand_all[mask]))
+                    if n_rows > 0
+                    else None
+                )
+                base_mean = (
+                    float(np.mean(base_all[mask]))
+                    if n_rows > 0
+                    else None
+                )
+                if n_rows == 0 or draw is None:
+                    bootstrap = {
+                        "point": None,
+                        "mean": None,
+                        "ci95_low": None,
+                        "ci95_high": None,
+                        "p_delta_lt_0": None,
+                        "se": None,
+                    }
+                else:
+                    inverse, counts, idx = draw
+                    bootstrap = _bootstrap_subset(
+                        cand_all[mask],
+                        base_all[mask],
+                        inverse,
+                        counts,
+                        idx,
+                    )
+                per_metric[metric] = {
+                    "mean": cand_mean,
+                    "base_mean": base_mean,
+                    "delta_vs_base": bootstrap,
+                }
+            per_kind[kind] = per_metric
+        metrics[subset] = {
+            "n_rows": int(mask.sum()),
+            "kinds": per_kind,
+        }
+    primary_boot = metrics["all"]["kinds"][PRIMARY_KIND][
+        PRIMARY_METRIC
+    ]
+    return {
+        "params": dict(checkpoint["params"]),
+        "primary": {
+            "kind": PRIMARY_KIND,
+            "metric": PRIMARY_METRIC,
+            "point": primary_boot["mean"],
+            "delta_vs_base": primary_boot["delta_vs_base"],
+        },
+        "metrics": metrics,
+        "window_curve": _window_curve(checkpoint, windows),
+        "runtime_seconds": float(checkpoint["runtime_seconds"]),
+        "feature_seconds": float(checkpoint["feature_seconds"]),
+    }
+
+
+def _family_report(
+    family: str,
+    entries: Sequence[ConfigSpec],
+    config_reports: Mapping[str, dict],
+) -> dict:
+    """Build one family's curve and selection decision.
+
+    Args:
+        family: The family name.
+        entries: Ordered family specs (BASE included).
+        config_reports: Config name -> metrics report dict.
+
+    Returns:
+        A dict with ``family``, ``grid``, ``curve``, ``raw_argmin``,
+        ``chosen`` and ``rule``.
+
+    Raises:
+        ValueError: If a config report is missing or selection fails
+            (propagated from :func:`decide_family_choice`).
+    """
+    curve = []
+    base_label = "inf" if family == "half_life" else "elo_fixed"
+    for spec in entries:
+        report = config_reports[spec.name]
+        primary = report["primary"]
+        label = spec.label
+        if label is None:
+            label = base_label
+        curve.append(
+            {
+                "config": spec.name,
+                "label": label,
+                "params": report["params"],
+                "point_loss": float(primary["point"]),
+                "delta": dict(primary["delta_vs_base"]),
+            }
+        )
+    decision = decide_family_choice(curve, family)
+    return {
+        "family": family,
+        "grid": [
+            {"config": entry["config"], "label": entry["label"]}
+            for entry in curve
+        ],
+        "curve": curve,
+        "raw_argmin": decision["raw_argmin"],
+        "chosen": decision["chosen"],
+        "rule": decision["rule"],
+    }
+
+
+def _draw_matrices(
+    eval_rows: pd.DataFrame,
+    masks: Mapping[str, np.ndarray],
+    draws: int,
+    seed: int,
+) -> dict[str, tuple | None]:
+    """Build the shared per-subset bootstrap draw matrices.
+
+    Each subset gets one draw matrix reused by every candidate and
+    every metric (common random numbers); the ``all`` subset uses the
+    base seed exactly. Empty subsets get ``None``.
+
+    Args:
+        eval_rows: The validation rows (needs ``match_id``).
+        masks: Subset name -> boolean mask aligned to ``eval_rows``.
+        draws: Number of bootstrap draws.
+        seed: The base RNG seed.
+
+    Returns:
+        A dict mapping each subset name to ``(inverse, counts, idx)``
+        or ``None``.
+
+    Raises:
+        ValueError: If ``draws`` is not positive or a non-empty subset
+            clustering fails (propagated).
+    """
+    if int(draws) < 1:
+        raise ValueError(f"bootstrap_draws must be >= 1, got {draws}")
+    match_ids = eval_rows["match_id"].to_numpy()
+    out: dict[str, tuple | None] = {}
+    for subset in SUBSET_ORDER:
+        mask = masks[subset]
+        if int(mask.sum()) == 0:
+            out[subset] = None
+            continue
+        out[subset] = region_splits.make_cluster_draws(
+            match_ids[mask],
+            int(draws),
+            int(seed) + SUBSET_OFFSETS[subset],
+        )
+    return out
+
+
+def _guard_record(
+    triggered: bool,
+    initial_refit_days: int,
+    final_refit_days: int,
+    baseline_runtime_seconds: float | None,
+    threshold_seconds: float,
+) -> dict:
+    """Build the runtime-guard record stored in the report.
+
+    Args:
+        triggered: Whether the guard fired.
+        initial_refit_days: The initial window length (7).
+        final_refit_days: The window length actually used (7 or 14).
+        baseline_runtime_seconds: The baseline wall time that decided.
+        threshold_seconds: The guard threshold in seconds.
+
+    Returns:
+        A plain JSON-safe dict describing the guard decision.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "triggered": bool(triggered),
+        "initial_refit_days": int(initial_refit_days),
+        "final_refit_days": int(final_refit_days),
+        "baseline_runtime_seconds": (
+            None
+            if baseline_runtime_seconds is None
+            else float(baseline_runtime_seconds)
+        ),
+        "threshold_seconds": float(threshold_seconds),
+        "rule": (
+            "if baseline wall time > threshold_seconds then refit_days "
+            "becomes the guarded value (14) for every config before any "
+            "candidate is scored; uses runtime only, never loss"
+        ),
+    }
+
+
+def _protocol_block(
+    form_name: str,
+    half_life_grid: Sequence[float],
+    elo_policy_grid: Sequence[tuple[str, SeasonPolicy]],
+    tune_end: str,
+    eval_start: str,
+    initial_refit_days: int,
+    refit_days: int,
+    guarded_refit_days: int,
+    runtime_guard_seconds: float,
+    bootstrap_draws: int,
+    seed: int,
+) -> dict:
+    """Build the report's protocol block with every D2/D5/D7/D8 constant.
+
+    Args:
+        form_name: The model form name.
+        half_life_grid: The half-life grid.
+        elo_policy_grid: The Elo policy grid.
+        tune_end: The exclusive tuning cutoff string.
+        eval_start: The first-window start string.
+        initial_refit_days: The initial window length in days.
+        refit_days: The final window length in days.
+        guarded_refit_days: The guarded window length in days.
+        runtime_guard_seconds: The guard runtime threshold in seconds.
+        bootstrap_draws: The bootstrap draw count.
+        seed: The bootstrap base seed.
+
+    Returns:
+        A JSON-safe protocol dict.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "tune_end": tune_end,
+        "eval_start": eval_start,
+        "refit_days_default": int(initial_refit_days),
+        "refit_days_guarded": int(guarded_refit_days),
+        "refit_days_used": int(refit_days),
+        "runtime_guard_seconds": float(runtime_guard_seconds),
+        "form_name": form_name,
+        "initial_ratings": None,
+        "half_life_grid": [
+            _half_life_label(value) for value in half_life_grid
+        ],
+        "elo_policy_grid": [
+            {
+                "name": str(name),
+                "regress_fraction": float(
+                    policy.regress_fraction
+                ),
+                "boost_k_multiplier": float(
+                    policy.boost_k_multiplier
+                ),
+                "boost_maps": int(policy.boost_maps),
+            }
+            for name, policy in elo_policy_grid
+        ],
+        "primary": {
+            "kind": PRIMARY_KIND,
+            "metric": PRIMARY_METRIC,
+            "aggregation": "mean over V",
+        },
+        "secondary": {
+            "kinds": list(KINDS),
+            "metrics": list(METRICS),
+            "subsets": list(SUBSET_ORDER),
+        },
+        "bootstrap": {
+            "draws": int(bootstrap_draws),
+            "seed": int(seed),
+            "method": (
+                "paired match-cluster bootstrap (make_cluster_draws + "
+                "paired_bootstrap_delta), common random numbers"
+            ),
+            "subset_seed_offsets": dict(SUBSET_OFFSETS),
+        },
+        "se_formula": (
+            "(ci95_high - ci95_low) / (2 * 1.959964)"
+        ),
+        "selection_rule": (
+            "chosen = raw_argmin iff raw_argmin != BASE and "
+            "-delta_point > SE; otherwise BASE ('not supported by CV')"
+        ),
+        "tie_tolerance": TIE_TOLERANCE,
+        "tie_break": (
+            "BASE, then regress, then boost; smaller magnitude within "
+            "a kind; for half-life the longer value wins"
+        ),
+        "subsets": {
+            "all": "every V row",
+            "early_2025": (
+                f"map date < {EARLY_2025_CUTOFF}"
+            ),
+            "rest_2025": (
+                f"map date >= {EARLY_2025_CUTOFF}"
+            ),
+            "first_n": (
+                f"either side within its first {FIRST_N_MAPS} maps "
+                "of the 2025 season"
+            ),
+        },
+    }
+
+
+def run_tune(
+    tables: Sequence[pd.DataFrame],
+    *,
+    form_name: str = EXPECTED_FORM,
+    half_life_grid: Sequence[float] = HALF_LIFE_GRID,
+    elo_policy_grid: Sequence[tuple[str, SeasonPolicy]] = (
+        ELO_POLICY_GRID
+    ),
+    families: Sequence[str] = FAMILIES,
+    tune_end: str = TUNE_END,
+    eval_start: str = EVAL_START,
+    refit_days: int = DEFAULT_REFIT_DAYS,
+    guarded_refit_days: int = GUARDED_REFIT_DAYS,
+    runtime_guard_seconds: float = RUNTIME_GUARD_SECONDS,
+    bootstrap_draws: int = DEFAULT_BOOTSTRAP_DRAWS,
+    seed: int = DEFAULT_SEED,
+    checkpoint_dir: Path | str,
+    git_head: str = "unknown",
+) -> dict:
+    """Run the pre-registered temporal-policy CV and return the report.
+
+    Args:
+        tables: The ``(matches, maps, labels, player_map_stats,
+            veto_actions)`` 5-tuple.
+        form_name: The model form name (must be ``m48_sep_wide``).
+        half_life_grid: Candidate half-lives (must include ``inf``).
+        elo_policy_grid: Candidate ``(name, SeasonPolicy)`` pairs.
+        families: Families to tune (subset of :data:`FAMILIES`).
+        tune_end: Exclusive cutoff date string.
+        eval_start: First evaluation window start string.
+        refit_days: Initial window length in days.
+        guarded_refit_days: Window length used if the runtime guard
+            fires.
+        runtime_guard_seconds: Baseline wall-time threshold in seconds.
+        bootstrap_draws: Number of paired bootstrap draws.
+        seed: Bootstrap base RNG seed.
+        checkpoint_dir: Directory for per-config JSON checkpoints.
+        git_head: Git HEAD string recorded in the fingerprint/report.
+
+    Returns:
+        The report dict (JSON-serialisable, not yet written).
+
+    Raises:
+        ValueError: If ``form_name`` is not ``m48_sep_wide``, a grid
+            lacks BASE, ``bootstrap_draws`` is not positive, truncation
+            or a fit fails, or the V row sets disagree.
+        KeyError: If a table/column is missing (propagated).
+    """
+    total_start = time.perf_counter()
+    if form_name != EXPECTED_FORM:
+        raise ValueError(
+            f"adopted model form is {form_name!r}; expected "
+            f"{EXPECTED_FORM!r}"
+        )
+    if int(bootstrap_draws) < 1:
+        raise ValueError(
+            "bootstrap_draws must be >= 1, got "
+            f"{bootstrap_draws}"
+        )
+    form = _shared.MODEL_FORM_SPECS[form_name]
+    specs, family_entries = build_config_specs(
+        half_life_grid, elo_policy_grid, families
+    )
+    checkpoint_path = Path(checkpoint_dir)
+    truncated, truncation_counts = truncate_tables(
+        tables, tune_end
+    )
+    matches_df, maps_df, labels_df, pms_df, veto_df = truncated
+    maps_df, labels_df, pms_df, excluded_maps = (
+        _apply_first_blood_exclusion(maps_df, labels_df, pms_df)
+    )
+    feature_rows, _series_rows, _exclusions = build_feature_rows(
+        matches_df, maps_df, labels_df, veto_df
+    )
+    played_mask = feature_rows["is_played"].to_numpy(dtype=bool)
+    played_rows = (
+        feature_rows.loc[played_mask].reset_index(drop=True)
+    )
+    match_dates = matches_df[
+        [asof.MATCH_ID_COL, asof.DATE_COL]
+    ].reset_index(drop=True)
+
+    def _setup_windows(
+        chosen_refit_days: int,
+    ) -> tuple[list, pd.DataFrame, dict]:
+        """Build windows, V and the protocol fingerprint.
+
+        Args:
+            chosen_refit_days: Window length in days.
+
+        Returns:
+            A ``(windows, eval_rows, fingerprint)`` tuple.
+
+        Raises:
+            ValueError: If window construction or date parsing fails
+                (propagated).
+        """
+        windows = region_splits.build_windows(
+            match_dates,
+            eval_start,
+            int(chosen_refit_days),
+            eval_end=tune_end,
+        )
+        parsed_played = asof.parse_date_column(
+            played_rows[asof.DATE_COL]
+        )
+        in_window = _window_mask(parsed_played, windows)
+        eval_rows = played_rows[in_window].reset_index(
+            drop=True
+        )
+        fingerprint = _protocol_fingerprint(
+            windows,
+            int(chosen_refit_days),
+            git_head,
+            form_name,
+            half_life_grid,
+            elo_policy_grid,
+            tune_end,
+        )
+        return windows, eval_rows, fingerprint
+
+    shared_kwargs = {
+        "form_name": form_name,
+        "form": form,
+        "matches_df": matches_df,
+        "maps_df": maps_df,
+        "pms_df": pms_df,
+        "played_rows": played_rows,
+        "match_dates": match_dates,
+    }
+    base_spec = specs["base"]
+    base_path = _checkpoint_path(checkpoint_path, "base")
+    existing_base = _load_checkpoint(base_path)
+
+    windows, eval_rows, fingerprint = _setup_windows(refit_days)
+    guard = None
+    if (
+        guarded_refit_days != refit_days
+        and existing_base is not None
+        and existing_base.get("runtime_guard", {}).get("triggered")
+    ):
+        guarded_windows, guarded_eval, guarded_fp = _setup_windows(
+            guarded_refit_days
+        )
+        if existing_base.get("fingerprint") == guarded_fp:
+            logger.info(
+                "resume: baseline checkpoint records a triggered "
+                "runtime guard; using refit_days=%s",
+                guarded_refit_days,
+            )
+            windows = guarded_windows
+            eval_rows = guarded_eval
+            fingerprint = guarded_fp
+            guard = dict(existing_base["runtime_guard"])
+    final_refit_days = int(fingerprint["refit_days"])
+    X_base: np.ndarray | None = None
+    base_checkpoint, X_base = _ensure_checkpoint(
+        base_spec,
+        checkpoint_dir=checkpoint_path,
+        fingerprint=fingerprint,
+        windows=windows,
+        eval_rows=eval_rows,
+        **shared_kwargs,
+    )
+    if guard is None:
+        base_runtime = float(base_checkpoint["runtime_seconds"])
+        triggered = (
+            base_runtime > float(runtime_guard_seconds)
+            and int(guarded_refit_days) != int(final_refit_days)
+        )
+        if triggered:
+            logger.info(
+                "runtime guard: baseline %.1fs > %.1fs; switching "
+                "refit_days %s -> %s",
+                base_runtime,
+                float(runtime_guard_seconds),
+                final_refit_days,
+                guarded_refit_days,
+            )
+            guard = _guard_record(
+                True,
+                int(refit_days),
+                int(guarded_refit_days),
+                base_runtime,
+                float(runtime_guard_seconds),
+            )
+            windows, eval_rows, fingerprint = _setup_windows(
+                guarded_refit_days
+            )
+            final_refit_days = int(guarded_refit_days)
+            base_checkpoint, maybe_x = _ensure_checkpoint(
+                base_spec,
+                checkpoint_dir=checkpoint_path,
+                fingerprint=fingerprint,
+                windows=windows,
+                eval_rows=eval_rows,
+                X=X_base,
+                feature_seconds=float(
+                    base_checkpoint.get("feature_seconds", 0.0)
+                ),
+                **shared_kwargs,
+            )
+            if maybe_x is not None:
+                X_base = maybe_x
+        else:
+            guard = _guard_record(
+                False,
+                int(refit_days),
+                int(final_refit_days),
+                base_runtime,
+                float(runtime_guard_seconds),
+            )
+        base_checkpoint["runtime_guard"] = guard
+        _write_checkpoint(base_path, base_checkpoint)
+
+    def _get_x_base() -> np.ndarray:
+        """Return the shared unweighted feature matrix, building it once.
+
+        Returns:
+            The ``(n, 13)`` or region-width design matrix for
+            ``played_rows``.
+
+        Raises:
+            ValueError/KeyError: Propagated from the feature builder.
+        """
+        nonlocal X_base
+        if X_base is None:
+            config = make_model_form_config(
+                form_name,
+                form,
+                matches_df,
+                maps_df,
+                pms_df,
+                season_policy=None,
+                half_life_days=None,
+            )
+            X_base = config.feature_fn(played_rows)
+        return X_base
+
+    for name, spec in specs.items():
+        if name == "base":
+            continue
+        X_override = None
+        if spec.season_policy is None:
+            X_override = _get_x_base()
+        _ensure_checkpoint(
+            spec,
+            checkpoint_dir=checkpoint_path,
+            fingerprint=fingerprint,
+            windows=windows,
+            eval_rows=eval_rows,
+            X=X_override,
+            **shared_kwargs,
+        )
+
+    checkpoints: dict[str, dict] = {}
+    for name in specs:
+        loaded = _load_checkpoint(
+            _checkpoint_path(checkpoint_path, name)
+        )
+        if loaded is None:
+            raise ValueError(
+                f"missing checkpoint for config {name!r}"
+            )
+        checkpoints[name] = loaded
+    expected_keys = _v_row_keys(eval_rows)
+    _assert_same_v_rows(
+        expected_keys,
+        _checkpoint_keys(checkpoints["base"]),
+        "base",
+    )
+    for name, checkpoint in checkpoints.items():
+        _assert_same_v_rows(
+            _checkpoint_keys(checkpoints["base"]),
+            _checkpoint_keys(checkpoint),
+            name,
+        )
+    subset_masks = _subset_masks(eval_rows)
+    draws_by_subset = _draw_matrices(
+        eval_rows, subset_masks, bootstrap_draws, seed
+    )
+    base_checkpoint = checkpoints["base"]
+    config_reports: dict[str, dict] = {}
+    for name, checkpoint in checkpoints.items():
+        config_reports[name] = _config_metrics_report(
+            checkpoint,
+            base_checkpoint,
+            subset_masks,
+            draws_by_subset,
+            windows,
+        )
+    family_reports: dict[str, dict] = {}
+    for family in families:
+        family_reports[family] = _family_report(
+            family,
+            family_entries[family],
+            config_reports,
+        )
+    combined_report = None
+    if (
+        "half_life" in family_reports
+        and "elo_season" in family_reports
+        and family_reports["half_life"]["chosen"][
+            "supported_by_cv"
+        ]
+        and family_reports["elo_season"]["chosen"][
+            "supported_by_cv"
+        ]
+    ):
+        chosen_hl_name = family_reports["half_life"]["chosen"][
+            "config"
+        ]
+        chosen_elo_name = family_reports["elo_season"]["chosen"][
+            "config"
+        ]
+        half_life_spec = specs[chosen_hl_name]
+        elo_spec = specs[chosen_elo_name]
+        combined_spec = ConfigSpec(
+            name="combined",
+            family="combined",
+            label="combined",
+            half_life_days=half_life_spec.half_life_days,
+            season_policy=elo_spec.season_policy,
+        )
+        _ensure_checkpoint(
+            combined_spec,
+            checkpoint_dir=checkpoint_path,
+            fingerprint=fingerprint,
+            windows=windows,
+            eval_rows=eval_rows,
+            **shared_kwargs,
+        )
+        combined_checkpoint = _load_checkpoint(
+            _checkpoint_path(checkpoint_path, "combined")
+        )
+        if combined_checkpoint is None:
+            raise ValueError("missing checkpoint for config 'combined'")
+        _assert_same_v_rows(
+            _checkpoint_keys(checkpoints["base"]),
+            _checkpoint_keys(combined_checkpoint),
+            "combined",
+        )
+        checkpoints["combined"] = combined_checkpoint
+        config_reports["combined"] = _config_metrics_report(
+            combined_checkpoint,
+            base_checkpoint,
+            subset_masks,
+            draws_by_subset,
+            windows,
+        )
+        combined_primary = config_reports["combined"]["primary"]
+        combined_report = {
+            "config": "combined",
+            "params": dict(combined_checkpoint["params"]),
+            "half_life_days": combined_checkpoint["params"][
+                "half_life_days"
+            ],
+            "season_policy": combined_checkpoint["params"][
+                "season_policy"
+            ],
+            "primary": {
+                "point": combined_primary["point"],
+                "delta_vs_base": combined_primary[
+                    "delta_vs_base"
+                ],
+            },
+            "note": (
+                "reported, never selected; combination of the two "
+                "families' chosen non-BASE values"
+            ),
+        }
+    else:
+        combined_report = None
+    window_count = len(windows)
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "git_head": str(git_head),
+        "tune_end": tune_end,
+        "protocol": _protocol_block(
+            form_name,
+            half_life_grid,
+            elo_policy_grid,
+            tune_end,
+            eval_start,
+            int(refit_days),
+            final_refit_days,
+            guarded_refit_days,
+            runtime_guard_seconds,
+            bootstrap_draws,
+            seed,
+        ),
+        "truncation": {
+            **truncation_counts,
+            "cutoff": tune_end,
+            "excluded_maps": excluded_maps,
+        },
+        "windows": {
+            "count": int(window_count),
+            "starts": [
+                window.start.strftime("%Y-%m-%d")
+                for window in windows
+            ],
+            "ends": [
+                window.end.strftime("%Y-%m-%d")
+                for window in windows
+            ],
+            "refit_days": int(final_refit_days),
+            "runtime_guard": dict(guard),
+        },
+        "validation_set": {
+            "n_rows": len(eval_rows),
+            "n_matches": int(
+                eval_rows[asof.MATCH_ID_COL].nunique()
+            ),
+            "n_windows": int(window_count),
+            "subsets": {
+                name: int(subset_masks[name].sum())
+                for name in SUBSET_ORDER
+            },
+        },
+        "configs": config_reports,
+        "families": family_reports,
+        "combined": combined_report,
+        "caveats": dict(CAVEATS),
+        "total_runtime_seconds": float(
+            time.perf_counter() - total_start
+        ),
+    }
+    return report
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse the temporal-policy CV command line.
+
+    Args:
+        argv: The argument list to parse; ``None`` uses
+            ``sys.argv[1:]``.
+
+    Returns:
+        An ``argparse.Namespace`` with ``version`` (default
+        ``world_multi``), ``output_dir`` (default ``data``),
+        ``report_path`` (default ``None``), ``families`` (default
+        ``half_life,elo_season``), ``bootstrap_draws`` (default 10000),
+        ``seed`` (default 2026) and ``checkpoint_dir`` (default
+        ``None``).
+
+    Raises:
+        SystemExit: On invalid arguments (argparse's behavior).
+    """
+    parser = argparse.ArgumentParser(
+        description=(
+            "Pre-registered temporal-policy CV (M43.5a re-tune + "
+            "M43.5c Elo season policy)."
+        )
+    )
+    parser.add_argument("--version", default="world_multi")
+    parser.add_argument("--output-dir", default="data")
+    parser.add_argument("--report-path", default=None)
+    parser.add_argument(
+        "--families", default="half_life,elo_season"
+    )
+    parser.add_argument(
+        "--bootstrap-draws",
+        type=int,
+        default=DEFAULT_BOOTSTRAP_DRAWS,
+    )
+    parser.add_argument(
+        "--seed", type=int, default=DEFAULT_SEED
+    )
+    parser.add_argument("--checkpoint-dir", default=None)
+    return parser.parse_args(argv)
+
+
+def parse_families(text: str) -> tuple[str, ...]:
+    """Parse and validate the comma-separated ``--families`` value.
+
+    Args:
+        text: The raw CLI string (e.g. ``"half_life,elo_season"``).
+
+    Returns:
+        A tuple of unique family names in input order.
+
+    Raises:
+        ValueError: If the string is empty or names an unknown family.
+    """
+    names = tuple(
+        part.strip() for part in str(text).split(",") if part.strip()
+    )
+    if not names:
+        raise ValueError("--families must be non-empty")
+    for name in names:
+        if name not in FAMILIES:
+            raise ValueError(
+                f"unknown family {name!r}; expected one of {FAMILIES}"
+            )
+    return names
+
+
+def resolve_report_path(
+    report_path: str | Path | None,
+    output_dir: str | Path,
+    version: str,
+) -> Path:
+    """Resolve and validate the JSON report output path.
+
+    Args:
+        report_path: Explicit ``--report-path`` value or ``None`` for
+            ``<output_dir>/<version>/temporal_policy_selection.json``.
+        output_dir: The parent output directory.
+        version: The dataset version subdirectory.
+
+    Returns:
+        The report path as a ``Path``.
+
+    Raises:
+        ValueError: If the filename ends in ``_model.json``.
+    """
+    if report_path is None:
+        path = (
+            Path(output_dir)
+            / version
+            / "temporal_policy_selection.json"
+        )
+    else:
+        path = Path(report_path)
+    if path.name.endswith("_model.json"):
+        raise ValueError(
+            f"report path {str(path)!r} must not end in '_model.json' "
+            "(this driver writes no model artifacts)"
+        )
+    return path
+
+
+def resolve_checkpoint_dir(
+    checkpoint_dir: str | Path | None, report_path: Path
+) -> Path:
+    """Resolve the checkpoint directory for a report path.
+
+    Args:
+        checkpoint_dir: Explicit ``--checkpoint-dir`` value or ``None``.
+        report_path: The resolved report JSON path.
+
+    Returns:
+        The explicit path, or ``<report-path>.d/`` when omitted.
+
+    Raises:
+        Nothing.
+    """
+    if checkpoint_dir is None:
+        return Path(str(report_path) + ".d")
+    return Path(checkpoint_dir)
+
+
+def resolve_adopted_form_name() -> str:
+    """Return the adopted model form name after asserting the D3 form.
+
+    Returns:
+        ``models._shared.ADOPTED_MODEL_FORM`` (``m48_sep_wide``).
+
+    Raises:
+        ValueError: If the adopted form is not ``m48_sep_wide``.
+    """
+    adopted = str(_shared.ADOPTED_MODEL_FORM)
+    if adopted != EXPECTED_FORM:
+        raise ValueError(
+            f"adopted model form is {adopted!r}; expected "
+            f"{EXPECTED_FORM!r} (stop and report)"
+        )
+    return adopted
+
+
+def _git_head() -> str:
+    """Return the current git HEAD hash for the fingerprint.
+
+    Returns:
+        The stripped ``git rev-parse HEAD`` stdout, or ``"unknown"`` if
+        git is unavailable or the command fails.
+
+    Raises:
+        Nothing.
+    """
+    repo_root = Path(__file__).resolve().parents[1]
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo_root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return result.stdout.strip() or "unknown"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the temporal-policy CV and write the JSON report.
+
+    Args:
+        argv: The argument list to parse; ``None`` uses
+            ``sys.argv[1:]``.
+
+    Returns:
+        ``0`` on success.
+
+    Raises:
+        ValueError: If arguments, the report path or the adopted form
+            are invalid.
+        FileNotFoundError / KeyError / ValueError: On missing or
+            malformed tables or a failed run (propagated).
+    """
+    logging.basicConfig(
+        level=logging.INFO,
+        format=(
+            "%(asctime)s %(levelname)s %(name)s: %(message)s"
+        ),
+    )
+    args = parse_args(argv)
+    families = parse_families(args.families)
+    output_dir = Path(args.output_dir)
+    report_path = resolve_report_path(
+        args.report_path, output_dir, args.version
+    )
+    checkpoint_dir = resolve_checkpoint_dir(
+        args.checkpoint_dir, report_path
+    )
+    form_name = resolve_adopted_form_name()
+    tables = load_tables(output_dir, args.version)
+    report = run_tune(
+        tables,
+        form_name=form_name,
+        families=families,
+        bootstrap_draws=int(args.bootstrap_draws),
+        seed=int(args.seed),
+        checkpoint_dir=checkpoint_dir,
+        git_head=_git_head(),
+    )
+    safe_report = _sanitize_json(report)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(
+        json.dumps(safe_report, indent=2, sort_keys=True) + "\n"
+    )
+    logger.info(
+        "temporal policy report written to %s (total %.1fs)",
+        report_path,
+        float(report["total_runtime_seconds"]),
+    )
+    for family, family_report in report["families"].items():
+        chosen = family_report["chosen"]
+        rule = family_report["rule"]
+        logger.info(
+            "%s: raw_argmin=%s chosen=%s (%s) delta=%.6g SE=%.6g",
+            family,
+            family_report["raw_argmin"]["label"],
+            chosen["label"],
+            chosen["note"],
+            rule["delta_point"],
+            rule["se"],
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
