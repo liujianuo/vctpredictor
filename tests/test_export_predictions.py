@@ -4287,12 +4287,18 @@ def _write_pre_debut_export_tables(version_dir):
     ).to_parquet(version_dir / "team_identities.parquet", index=False)
 
 
-def _pre_debut_result(team_a="200", team_b="999"):
+def _pre_debut_result(
+    team_a="200", team_b="999", *, include_ranked=False
+):
     """Build a stub result whose veto actions name the given teams.
 
     Args:
-        team_a: The team id substituted for action team ``A``.
-        team_b: The team id substituted for action team ``B``.
+        team_a: The team id or feature key substituted for action team
+            ``A``.
+        team_b: The team id or feature key substituted for action team
+            ``B``.
+        include_ranked: Whether to attach one ranked veto entry whose
+            fixed sequence uses the same mapped teams.
 
     Returns:
         A synthetic :class:`drivers.predict.PredictionResult`.
@@ -4310,7 +4316,12 @@ def _pre_debut_result(team_a="200", team_b="999"):
         )
         for action in _make_actions()
     )
-    return _make_result(predicted_veto=actions)
+    if not include_ranked:
+        return _make_result(predicted_veto=actions)
+    ranked = _make_ranked_entry(
+        actions, _make_series((0.4, 0.3, 0.2, 0.1), 3)
+    )
+    return _make_result(predicted_veto=actions, top_vetos=(ranked,))
 
 
 def _pre_debut_export_record():
@@ -4390,7 +4401,9 @@ def test_main_pre_debut_override_summary_and_backing(
         ),
         encoding="utf-8",
     )
-    stub = _StubPredictor(results=[_pre_debut_result("100", "999")])
+    stub = _StubPredictor(
+        results=[_pre_debut_result("100", "999", include_ranked=True)]
+    )
     monkeypatch.setattr(ep.predict, "Predictor", stub)
     caplog.set_level(logging.INFO)
     ep.main(
@@ -4410,13 +4423,117 @@ def test_main_pre_debut_override_summary_and_backing(
             encoding="utf-8"
         )
     )
-    backing = artifact["fixtures"][0]["data_backing"]
+    fixture = artifact["fixtures"][0]
+    backing = fixture["data_backing"]
     assert backing["team_a"] == {
         "matches": 1, "maps": 1, "cold_start": False,
     }
-    action = artifact["fixtures"][0]["overall"]["greedy_veto"][0]
-    assert action["team"] == "100"
+    action = fixture["overall"]["greedy_veto"][0]
+    assert action["team"] == "200"
     assert action["team_name"] == "New 200"
+    allowed = {fixture["team_a"]["id"], fixture["team_b"]["id"]}
+    sequences = [fixture["overall"]["greedy_veto"]] + [
+        entry["actions"] for entry in fixture["top_vetos"]
+    ]
+    for sequence in sequences:
+        for step in sequence:
+            if step["team"] is not None:
+                assert step["team"] in allowed
+                assert step["team_name"] in {
+                    "New 200", "New 999",
+                }
+
+
+# A continue page's override key keeps its own page id and the source
+# page's name stays its own even when the source page is also a fixture.
+def test_main_pre_debut_override_keeps_source_page_name(
+    tmp_path, monkeypatch
+):
+    _write_pre_debut_export_tables(tmp_path / "v1")
+    fixtures = tmp_path / "fixtures.json"
+    _write_json(
+        fixtures,
+        {
+            "fixtures": [
+                _pre_debut_export_record(),
+                {
+                    "match_id": "9002",
+                    "event": "VCT 2027: EMEA Kickoff",
+                    "scheduled_at": "2026-12-21T12:00:00",
+                    "best_of": "Bo3",
+                    "team_a_id": "100",
+                    "team_b_id": "400",
+                    "team_a_name": "Scraped 100",
+                    "team_b_name": "Scraped 400",
+                },
+            ]
+        },
+    )
+    pre_artifact = tmp_path / "pre.json"
+    pre_artifact.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "dataset_version": "v1",
+                "entries": [
+                    {
+                        "page_id": "200",
+                        "decision": "continue",
+                        "key": "100",
+                        "page_last_side": None,
+                    },
+                    {
+                        "page_id": "100",
+                        "decision": "new",
+                        "key": "100@predebut",
+                        "page_last_side": "2026-01-01T00:00:00",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    stub = _StubPredictor(
+        results=[
+            _pre_debut_result("100", "999", include_ranked=True),
+            _pre_debut_result(
+                "100@predebut", "400", include_ranked=True
+            ),
+        ]
+    )
+    monkeypatch.setattr(ep.predict, "Predictor", stub)
+    ep.main(_pre_debut_export_argv(tmp_path, fixtures, pre_artifact))
+    artifact = json.loads(
+        (tmp_path / "v1" / "predictions.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    first, second = artifact["fixtures"]
+    assert first["team_a"]["id"] == "200"
+    assert first["team_a"]["name"] == "New 200"
+    assert first["team_b"]["id"] == "999"
+    assert first["team_b"]["name"] == "New 999"
+    assert second["team_a"]["id"] == "100"
+    assert second["team_a"]["name"] == "Team 100"
+    assert second["team_b"]["id"] == "400"
+    assert second["team_b"]["name"] == "Team 400"
+    allowed = {
+        first["match_id"]: {"200", "999"},
+        second["match_id"]: {"100", "400"},
+    }
+    for fixture in (first, second):
+        sequences = [fixture["overall"]["greedy_veto"]] + [
+            entry["actions"] for entry in fixture["top_vetos"]
+        ]
+        for sequence in sequences:
+            for step in sequence:
+                if step["team"] is not None:
+                    assert step["team"] in allowed[fixture["match_id"]]
+    second_action = second["overall"]["greedy_veto"][0]
+    assert second_action["team"] == "100"
+    assert second_action["team_name"] == "Team 100"
+    serialized = json.dumps(artifact)
+    assert "100@predebut" not in serialized
 
 
 def test_main_missing_or_malformed_pre_debut_artifact_is_nonfatal(

@@ -391,7 +391,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import cache
 from pathlib import Path
@@ -1469,6 +1469,96 @@ def fixture_map_pool(spec: FixtureSpec, era_config: Config) -> list[str]:
     return list(era_config.era_as_of(scheduled).map_pool)
 
 
+def _remap_result_veto_teams(
+    result: predict.PredictionResult,
+    key_to_page: Mapping[str, str],
+) -> predict.PredictionResult:
+    """Rewrite veto-step keys back to fixture page ids (M55a).
+
+    The predictor maps a fixture side's page id to its identity feature
+    key before simulating the veto, so with a pre-debut override the
+    returned veto actions carry the override key (``<page>@predebut``
+    or a carried-over identity key) rather than the fixture's stable
+    page id. This walks the greedy sequence and every ranked entry's
+    fixed sequence and replaces any acting team present in
+    ``key_to_page`` with its page id, leaving the decider
+    (``team is None``) and all other fields untouched.
+
+    Args:
+        result: The predictor's
+            :class:`drivers.predict.PredictionResult` for one fixture.
+        key_to_page: A ``feature key -> page id`` mapping for the
+            fixture's overridden sides.
+
+    Returns:
+        A new :class:`drivers.predict.PredictionResult` with remapped
+        veto actions. With an empty mapping, ``result`` is returned
+        unchanged.
+
+    Raises:
+        AttributeError: If an action lacks a ``team`` attribute
+            (propagated from the attribute access on a malformed
+            action; the dataclasses always provide it).
+    """
+    if not key_to_page:
+        return result
+
+    def remap_action(action):
+        """Return one veto action with its team key mapped to a page id.
+
+        Args:
+            action: One veto step object carrying a ``team`` attribute.
+
+        Returns:
+            The original action when its team is ``None`` or not in
+            ``key_to_page``, otherwise a copy with the mapped page id.
+
+        Raises:
+            AttributeError: If ``action`` lacks a ``team`` attribute.
+        """
+        team = action.team
+        if team is None:
+            return action
+        page = key_to_page.get(team)
+        if page is None or page == team:
+            return action
+        return replace(action, team=page)
+
+    def remap_actions(actions):
+        """Return a tuple of veto actions with teams remapped.
+
+        Args:
+            actions: The veto sequence to remap.
+
+        Returns:
+            A tuple of actions with each non-decider ``team`` mapped
+            through ``key_to_page``.
+
+        Raises:
+            AttributeError: Propagated from :func:`remap_action` for a
+                malformed action.
+        """
+        return tuple(remap_action(action) for action in actions)
+
+    top_vetos = tuple(
+        replace(
+            entry,
+            result=replace(
+                entry.result,
+                predicted_veto=remap_actions(
+                    entry.result.predicted_veto
+                ),
+            ),
+        )
+        for entry in result.top_vetos
+    )
+    return replace(
+        result,
+        predicted_veto=remap_actions(result.predicted_veto),
+        top_vetos=top_vetos,
+    )
+
+
 def export_fixtures(
     predictor,
     specs: Sequence[FixtureSpec],
@@ -1481,6 +1571,7 @@ def export_fixtures(
     unknown_team_policy: str = "cold_start",
     counts: dict | None = None,
     era_config: Config | None = None,
+    pre_debut_overrides: Mapping[str, str] | None = None,
 ) -> tuple[list[contract.Fixture], int, bool]:
     """Run the per-fixture predict → derive → reshape → assemble loop.
 
@@ -1507,7 +1598,12 @@ def export_fixtures(
     pending-placeholder path; M47.1d passes the optional
     ``series_stage`` so a Bo5 Grand Final uses the A A A B A B actor
     order. After the loop one INFO line logs the count of fixtures per
-    era name (``"fixture map-pool eras: {'<era>': <n>}"``). It
+    era name (``"fixture map-pool eras: {'<era>': <n>}"``). With
+    ``pre_debut_overrides`` (M55a), each fixture's applied page→override
+    key mapping is inverted for its two sides and the predictor
+    result's veto actions have those keys mapped back to the side page
+    ids (:func:`_remap_result_veto_teams`) before :func:`build_fixture`,
+    so every wire veto action carries a stable fixture page id. It
     assembles the fixture via
     :func:`build_fixture`, and ORs the fixture's overall ``per_map``
     intervals into the running ``intervals_present`` bool (D12). One
@@ -1565,6 +1661,13 @@ def export_fixtures(
             :func:`utils.config.load_config` before the loop; that
             load's :class:`utils.config.ConfigError` propagates and is
             fatal before any fixture.
+        pre_debut_overrides: Optional M55a ``page_id -> override key``
+            mapping of entries that apply to this export
+            (keyword-only). For each fixture, keys belonging to its
+            two sides are mapped back to the side page id in every
+            veto action before reshaping, so wire veto actions carry
+            stable fixture page ids. ``None`` (the default) leaves
+            actions untouched.
 
     Returns:
         A ``(fixtures, failures, intervals_present)`` tuple: the
@@ -1656,6 +1759,14 @@ def export_fixtures(
                 series_stage=spec.series_stage,
             )
             predict_elapsed = time.perf_counter() - predict_started
+            key_to_page: dict[str, str] = {}
+            if pre_debut_overrides:
+                for team_id in (spec.team_a_id, spec.team_b_id):
+                    override_key = pre_debut_overrides.get(str(team_id))
+                    if override_key is not None:
+                        key_to_page[override_key] = team_id
+            if key_to_page:
+                result = _remap_result_veto_teams(result, key_to_page)
             assemble_started = time.perf_counter()
             fixture = build_fixture(
                 result, spec, fixture_names, thresholds=thresholds
@@ -2442,7 +2553,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     backing_null=%d veto_low=%d veto_moderate=%d veto_high=%d``
     appended last of all, then M55a's
     ``pre_debut_continue=%d pre_debut_new=%d`` (fixture-side counts)
-    appended after the existing fields. The team-history lookup for
+    appended after the existing fields. The applicable pre-debut
+    overrides are also passed to :func:`export_fixtures`, which maps
+    each fixture's applied override keys back to its side page ids in
+    every veto action before reshaping, so wire ``team`` values stay
+    the fixture's stable page ids. The team-history lookup for
     data backing is built fail-soft via :func:`make_team_history`
     after the event catalog.
 
@@ -2591,29 +2706,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     pre_debut_applicable = _applicable_pre_debut_entries(
         pre_debut_entries, matches_df, output_dir, args.version
     )
-    export_team_names: Mapping[str, str] = team_names
-    if pre_debut_applicable:
-        scraped_names: dict[str, str] = {}
-        for spec in specs:
-            if spec.team_a_name:
-                scraped_names.setdefault(
-                    spec.team_a_id, spec.team_a_name
-                )
-            if spec.team_b_name:
-                scraped_names.setdefault(
-                    spec.team_b_id, spec.team_b_name
-                )
-        override_names: dict[str, str] = {}
-        for page, entry in pre_debut_applicable.items():
-            if entry.decision not in ("continue", "new"):
-                continue
-            if not entry.key:
-                continue
-            display = team_names.get(page) or scraped_names.get(page)
-            if display is not None:
-                override_names[entry.key] = display
-        if override_names:
-            export_team_names = {**team_names, **override_names}
+    pre_debut_overrides: dict[str, str] = {}
+    for page, entry in pre_debut_applicable.items():
+        if entry.decision in ("continue", "new") and entry.key:
+            pre_debut_overrides[page] = entry.key
 
     result_records, result_counts = export_results(
         matches_df,
@@ -2730,7 +2826,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     fixtures, failures, intervals_present = export_fixtures(
         predictor,
         specs,
-        export_team_names,
+        team_names,
         as_of_iso=as_of_iso,
         top_n=args.top_n,
         timings=timings,
@@ -2738,6 +2834,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         unknown_team_policy=args.unknown_team_policy,
         counts=counts,
         era_config=era_config,
+        pre_debut_overrides=pre_debut_overrides,
     )
 
     pre_debut_counts = {"continue": 0, "new": 0}
