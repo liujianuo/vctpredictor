@@ -446,6 +446,74 @@ sides with maps vs 100% elsewhere; the 41 missing sides are China
 National Tournament 2026 Split Alpha, and the July 2026 China Pro
 Qualifier has no maps or rosters).
 
+### 3.8 Cold-start prior (M55c)
+
+The player-based cold-start prior (M55c1, task 143) gives a new or
+rebuilt league team a starting Elo instead of the flat 1500. It is
+**evaluation-only until M55c2**: no live `Predictor`, export, pipeline,
+CI or site change, no retrain, and `PRE_DEBUT_SPLIT` stays `"0"`. The
+pure estimator is `features/cold_start_prior.py`; as-of input assembly
+is `drivers/cold_start_priors.py`; the additive keyword-only
+`initial_ratings` mapping threads through `features.elo` and the batched
+`models._shared` region matrix (`None` or `{}` is bit-identical to the
+default path; it requires `region_offset_prior_sd == 0.0`).
+
+**As-of rule.** A feature key gets a prior iff its first completed side
+is dated on or after `2026-07-01`. The prior for key `k` is computed
+as-of `t_k` (the date of `k`'s first completed side) using only data
+dated strictly before `t_k`: flat league Elo `E_L(j, t)` and flat
+tier-2 Elo `E_2(T, t)` from `elo.ratings_as_of` (no priors, which
+avoids recursion), league/tier-2 map dates, last-player appearances
+(`last_appearances`), and the tier-2 team's latest-match region
+before `t_k`. The region `R_k` is the static
+`elo.team_league_regions` membership. Starters are the first-map
+roster of `k`'s first world match (lineup information, not a result).
+
+**Estimator and constants** (`DEFAULT_PARAMS`, pre-registered):
+
+- `μ_R(t)` = mean flat league Elo of the region's active keys (at
+  least one league map in `[t − 120 days, t)`), else `1500`.
+- `Δ(t)` = mean of `μ_R(t) − E_L(c, t)` over qualifying 2025-Ascension
+  cohort keys (page id in compact events 2534, 2519, 2535, 2648;
+  first world side `< 2026-07-01`; not a debut key; `≥ 10` league maps
+  before `t`). If fewer than 2 keys qualify, `Δ(t) = 0`.
+- Anchor `T_R(t) = μ_R(t) − Δ(t)`.
+- Tier-2 reference `M_r(t)` = mean `E_2` of the top 4 teams of region
+  `r` with `≥ 15` tier-2 maps in `[t − 365 days, t)` (fewer when
+  fewer qualify; undefined when none qualify).
+- Starter value: last team is league key `L` → `x_i = E_L(L, t)`; last
+  team is tier-2 team `T` of region `r` →
+  `x_i = T_r(t) + 0.5 · (E_2(T, t) − M_r(t))` (or `T_r(t)` when
+  `M_r(t)` is undefined or `T` is unrated); no appearance → unvalued.
+- Team prior: `n_v` valued starters, `x̄` their mean,
+  `w = n_v / (n_v + 5)`, and
+  `prior = clip(T_R + w·(x̄ − T_R), T_R − 200, T_R + 200)`; with
+  `n_v = 0`, `prior = T_R`.
+
+The backtest driver is:
+
+```bash
+# rolling evaluation of flat, prior and exploratory arms; JSON report
+# at data/world/cold_start_prior_evaluation_report.json (gitignored)
+python -m drivers.evaluate_cold_start_prior --version world --output-dir data
+```
+
+Flags: `--tier2-dir` (default `<output-dir>/tier2`), `--prior-from`
+(default `2026-07-01`), `--eval-start`, `--refit-days`,
+`--bootstrap-draws`, `--seed`, `--no-exploratory`, `--report-path`
+(must not end in `_model.json`). The pre-registered adoption test uses
+the production temperature arm's per-map four-way log loss, paired
+match-clustered percentile bootstrap (10000 draws, seed 2026 + subset
+offset), primary set P = played eval rows where exactly one side is
+among the 14 promoted Stage 2 debut keys, overall set O = all played
+eval rows, and rejects iff the 95% CI of Δ = loss(prior) − loss(flat)
+has `ci95_low > 0` on P or O; binary log loss, RPS, the ordinal kind,
+the secondary sets S1–S3 and the exploratory arms E1–E6 are reported
+and never gate. The task-143 run verdict was **adopt** (P Δ −0.001905,
+95% CI [−0.004137, +0.000223], 107 maps; O Δ −0.000214, 95% CI
+[−0.000488, +0.000043], 1080 maps). M55c2 (live wiring) is the next
+step; the exploratory arms never change `DEFAULT_PARAMS`.
+
 ---
 
 ## 4. Evaluation protocol
