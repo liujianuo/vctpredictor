@@ -1027,6 +1027,8 @@ def make_model_form_config(
     pms_df: pd.DataFrame,
     *,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: elo.SeasonPolicy | None = None,
+    half_life_days: float | None = None,
 ) -> region_splits.ModelConfig:
     """Build one M48c model-form config preset.
 
@@ -1046,6 +1048,17 @@ def make_model_form_config(
             ``None`` the config's ``meta`` gains
             ``"cold_start_prior": true``; ``None`` leaves behaviour
             and ``meta`` exactly as before.
+        season_policy: Optional :class:`features.elo.SeasonPolicy`
+            (M43.5c, keyword-only; default ``None``). Closed over and
+            passed into ``models._shared.build_region_feature_matrix``.
+            When not ``None`` the config's ``meta`` gains a
+            ``season_policy`` dict; ``None`` leaves behaviour and
+            ``meta`` exactly as before.
+        half_life_days: Optional exponential-decay half-life in days
+            (M43.5a re-tune, keyword-only; default ``None``). Stored on
+            the returned :class:`evaluation.region_splits.ModelConfig`
+            and added to ``meta`` when not ``None``; ``None`` leaves
+            behaviour and ``meta`` exactly as before.
 
     Returns:
         A :class:`evaluation.region_splits.ModelConfig` whose
@@ -1056,12 +1069,15 @@ def make_model_form_config(
         ``meta`` combining ``model_form_to_dict(name)`` with the
         region spec's ``fold_prior_sd``, ``tau_all`` and
         ``tau_season`` (plus ``cold_start_prior`` when
-        ``initial_ratings`` is given).
+        ``initial_ratings`` is given, ``season_policy`` when a policy
+        is given and ``half_life_days`` when a half-life is given).
 
     Raises:
         ValueError: If the form's penalty weights name an unknown
             feature or are invalid (propagated from
-            :func:`models._shared.model_form_penalty_vector`).
+            :func:`models._shared.model_form_penalty_vector`); or if
+            ``season_policy`` is not a ``SeasonPolicy`` or ``None``
+            (propagated from ``features.elo._validate_season_policy``).
         KeyError: If ``form.feature_set`` is not a key of
             ``models._shared.M48_FEATURE_SPECS``.
     """
@@ -1075,9 +1091,14 @@ def make_model_form_config(
         if penalty_vector is None
         else tuple(float(value) for value in penalty_vector)
     )
+    policy = elo._validate_season_policy(season_policy)
 
     def feature_fn(rows: pd.DataFrame) -> np.ndarray:
         """Build the extended as-of design matrix for ``rows``.
+
+        Passes the closed-over ``initial_ratings`` and, when given,
+        ``season_policy`` to
+        ``models._shared.build_region_feature_matrix``.
 
         Args:
             rows: The feature-row table.
@@ -1089,6 +1110,9 @@ def make_model_form_config(
             KeyError / ValueError / ConfigError: Propagated from
                 ``models._shared.build_region_feature_matrix``.
         """
+        kwargs: dict[str, object] = {}
+        if policy is not None:
+            kwargs["season_policy"] = policy
         return _shared.build_region_feature_matrix(
             rows,
             matches_df,
@@ -1096,6 +1120,7 @@ def make_model_form_config(
             pms_df,
             region,
             initial_ratings=initial_ratings,
+            **kwargs,
         )
 
     meta = {
@@ -1106,6 +1131,16 @@ def make_model_form_config(
     }
     if initial_ratings is not None:
         meta["cold_start_prior"] = True
+    if policy is not None:
+        meta["season_policy"] = {
+            "regress_fraction": float(policy.regress_fraction),
+            "boost_k_multiplier": float(
+                policy.boost_k_multiplier
+            ),
+            "boost_maps": int(policy.boost_maps),
+        }
+    if half_life_days is not None:
+        meta["half_life_days"] = float(half_life_days)
     return region_splits.ModelConfig(
         name=name,
         feature_fn=feature_fn,
@@ -1114,6 +1149,11 @@ def make_model_form_config(
         feature_names=feature_names,
         l2_penalty_weights=penalty_weights,
         cross_temperature_prior_sd=form.cross_temperature_prior_sd,
+        half_life_days=(
+            None
+            if half_life_days is None
+            else float(half_life_days)
+        ),
     )
 
 

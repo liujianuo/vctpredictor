@@ -14,6 +14,7 @@ import pytest
 from drivers import evaluate_cross_region, training_data
 from drivers import evaluate_region_splits as driver
 from evaluation import harness, region_splits
+from features import elo
 from models import _shared, ordinal_logit, temperature_scaling
 from utils import asof, splits
 
@@ -2042,3 +2043,108 @@ def test_make_model_form_config_initial_ratings_hook(monkeypatch):
         key: value for key, value in hooked.meta.items()
         if key != "cold_start_prior"
     } == plain.meta
+
+
+def test_make_model_form_config_season_policy_and_half_life(
+    monkeypatch,
+):
+    # Both None leaves meta/penalty/features unchanged; set values are
+    # closed over into build_region_feature_matrix and recorded in meta.
+    calls = []
+
+    def fake_build(
+        rows,
+        matches,
+        maps,
+        pms,
+        spec,
+        *,
+        initial_ratings=None,
+        season_policy=None,
+    ):
+        """Record closed-over kwargs and return a dummy matrix.
+
+        Args:
+            rows: Unused row table.
+            matches: Unused matches table.
+            maps: Unused maps table.
+            pms: Unused player-map-stats table.
+            spec: The region spec (used for output width).
+            initial_ratings: Recorded cold-start mapping.
+            season_policy: Recorded season policy.
+
+        Returns:
+            A ``(len(rows), p)`` zero matrix.
+
+        Raises:
+            Nothing.
+        """
+        calls.append(
+            {
+                "initial_ratings": initial_ratings,
+                "season_policy": season_policy,
+            }
+        )
+        width = len(_shared.region_feature_names(spec))
+        return np.zeros((len(rows), width), dtype=float)
+
+    monkeypatch.setattr(
+        _shared, "build_region_feature_matrix", fake_build
+    )
+    form = _shared.MODEL_FORM_SPECS["m48_sep_wide"]
+    rows = pd.DataFrame({"x": [1, 2, 3]})
+    plain = driver.make_model_form_config(
+        "m48_sep_wide", form, None, None, None
+    )
+    none_kwargs = driver.make_model_form_config(
+        "m48_sep_wide",
+        form,
+        None,
+        None,
+        None,
+        season_policy=None,
+        half_life_days=None,
+    )
+    assert none_kwargs.meta == plain.meta
+    assert none_kwargs.l2_penalty_weights == plain.l2_penalty_weights
+    assert none_kwargs.half_life_days is None
+    assert np.array_equal(
+        none_kwargs.feature_fn(rows), plain.feature_fn(rows)
+    )
+    assert calls[-1]["season_policy"] is None
+    policy = elo.SeasonPolicy(
+        regress_fraction=0.25, boost_k_multiplier=1.5, boost_maps=6
+    )
+    set_kwargs = driver.make_model_form_config(
+        "m48_sep_wide",
+        form,
+        None,
+        None,
+        None,
+        season_policy=policy,
+        half_life_days=90.0,
+    )
+    assert set_kwargs.l2_penalty_weights == plain.l2_penalty_weights
+    assert set_kwargs.half_life_days == 90.0
+    assert set_kwargs.meta["season_policy"] == {
+        "regress_fraction": 0.25,
+        "boost_k_multiplier": 1.5,
+        "boost_maps": 6,
+    }
+    assert set_kwargs.meta["half_life_days"] == 90.0
+    expected_keys = set(plain.meta) | {
+        "season_policy",
+        "half_life_days",
+    }
+    assert set(set_kwargs.meta) == expected_keys
+    set_kwargs.feature_fn(rows)
+    assert calls[-1]["season_policy"] == policy
+    with pytest.raises(ValueError):
+        driver.make_model_form_config(
+            "m48_sep_wide",
+            form,
+            None,
+            None,
+            None,
+            season_policy={"regress_fraction": 0.1},
+        )
