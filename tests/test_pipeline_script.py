@@ -1344,7 +1344,7 @@ def _live_tail_expected(
             ``--no-split`` because the live default is carry-over-only.
 
     Returns:
-        A list of five ``[module, ...args]`` lists in tail order.
+        A list of six ``[module, ...args]`` lists in tail order.
 
     Raises:
         Nothing.
@@ -1378,6 +1378,11 @@ def _live_tail_expected(
         ],
         pre_debut_args,
         [
+            "drivers.build_cold_start_priors",
+            "--version", version,
+            "--output-dir", str(out),
+        ],
+        [
             "drivers.export_predictions",
             "--version", version,
             "--site-version", site_version,
@@ -1391,9 +1396,9 @@ def _live_tail_expected(
     ]
 
 
-def test_refresh_all_region_site_version_exact_12_steps(tmp_path):
+def test_refresh_all_region_site_version_exact_13_steps(tmp_path):
     # refresh --all-region --site-version v1 runs the world head then the
-    # five-step live tail: 12 steps with a constant total.
+    # six-step live tail: 13 steps with a constant total.
     out = tmp_path / "out"
     proc, log = _run(
         [
@@ -1426,12 +1431,12 @@ def test_refresh_all_region_site_version_exact_12_steps(tmp_path):
          "--output-dir", str(out)],
     ] + _live_tail_expected("world", "v1", out)
     assert [_driver_argv(line) for line in log] == expected
-    assert "[12/12] append_forecast_log" in proc.stderr
-    assert "refresh ok (12 steps)" in proc.stderr
+    assert "[13/13] append_forecast_log" in proc.stderr
+    assert "refresh ok (13 steps)" in proc.stderr
 
 
-def test_daily_all_region_site_version_up_to_date_13_steps(tmp_path):
-    # check exit 10 with --site-version: 8 head steps + 5 tail = 13.
+def test_daily_all_region_site_version_up_to_date_14_steps(tmp_path):
+    # check exit 10 with --site-version: 8 head steps + 6 tail = 14.
     out = tmp_path / "out"
     proc, log = _run(
         [
@@ -1444,15 +1449,15 @@ def test_daily_all_region_site_version_up_to_date_13_steps(tmp_path):
     )
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
-    assert len(argvs) == 13
+    assert len(argvs) == 14
     assert argvs[7][0] == "drivers.check_training_set"
     assert argvs[8:] == _live_tail_expected("world", "v1", out)
-    assert "daily ok (13 steps, retrained=no)" in proc.stderr
-    assert "[13/21]" in proc.stderr
+    assert "daily ok (14 steps, retrained=no)" in proc.stderr
+    assert "[14/22]" in proc.stderr
 
 
-def test_daily_all_region_site_version_full_retrain_21_steps(tmp_path):
-    # Full retrain with --site-version: 16 world steps + 5 tail = 21.
+def test_daily_all_region_site_version_full_retrain_22_steps(tmp_path):
+    # Full retrain with --site-version: 16 world steps + 6 tail = 22.
     out = tmp_path / "out"
     proc, log = _run(
         [
@@ -1463,7 +1468,7 @@ def test_daily_all_region_site_version_full_retrain_21_steps(tmp_path):
     )
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
-    assert len(argvs) == 21
+    assert len(argvs) == 22
     assert argvs[13][0] == "drivers.check_training_set"
     assert argvs[14][0] == "drivers.model_provenance"
     assert argvs[15] == [
@@ -1473,12 +1478,12 @@ def test_daily_all_region_site_version_full_retrain_21_steps(tmp_path):
         "--output-dir", str(out),
     ]
     assert argvs[16:] == _live_tail_expected("world", "v1", out)
-    assert "daily ok (21 steps, retrained=yes)" in proc.stderr
-    assert "[21/21]" in proc.stderr
+    assert "daily ok (22 steps, retrained=yes)" in proc.stderr
+    assert "[22/22]" in proc.stderr
 
 
-def test_daily_all_region_site_version_rejected_19_steps(tmp_path):
-    # Promotion reject with --site-version: 14 world steps + 5 tail = 19.
+def test_daily_all_region_site_version_rejected_20_steps(tmp_path):
+    # Promotion reject with --site-version: 14 world steps + 6 tail = 20.
     out = tmp_path / "out"
     proc, log = _run(
         [
@@ -1491,12 +1496,12 @@ def test_daily_all_region_site_version_rejected_19_steps(tmp_path):
     )
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
-    assert len(argvs) == 19
+    assert len(argvs) == 20
     assert argvs[12][0] == "drivers.check_model_promotion"
     assert argvs[13][0] == "drivers.check_training_set"
     assert argvs[14:] == _live_tail_expected("world", "v1", out)
-    assert "daily ok (19 steps, retrained=rejected)" in proc.stderr
-    assert "[19/21]" in proc.stderr
+    assert "daily ok (20 steps, retrained=rejected)" in proc.stderr
+    assert "[20/22]" in proc.stderr
     assert not any(
         argv[0] == "drivers.train_bootstrap_replicates"
         for argv in argvs
@@ -1511,7 +1516,7 @@ def test_fetch_team_branding_failure_is_non_fatal(
     tmp_path, fail_code
 ):
     # A failing optional branding step logs a WARNING (plus the do-not-
-    # retry note for exit 5) and the chain still finishes all 12 steps.
+    # retry note for exit 5) and the chain still finishes all 13 steps.
     out = tmp_path / "out"
     proc, log = _run(
         [
@@ -1525,13 +1530,14 @@ def test_fetch_team_branding_failure_is_non_fatal(
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
     modules = [argv[0] for argv in argvs]
-    assert len(argvs) == 12
+    assert len(argvs) == 13
     assert modules[8] == "drivers.fetch_team_branding"
     assert modules[9] == "drivers.resolve_pre_debut_identities"
-    assert modules[10] == "drivers.export_predictions"
-    assert modules[11] == "drivers.append_forecast_log"
+    assert modules[10] == "drivers.build_cold_start_priors"
+    assert modules[11] == "drivers.export_predictions"
+    assert modules[12] == "drivers.append_forecast_log"
     assert (
-        "pipeline: WARNING: optional step [9/12] "
+        "pipeline: WARNING: optional step [9/13] "
         f"fetch_team_branding failed (exit {fail_code}); continuing"
         in proc.stderr
     )
@@ -1541,7 +1547,7 @@ def test_fetch_team_branding_failure_is_non_fatal(
             "do not retry" in proc.stderr
         )
     assert "FAILED at" not in proc.stderr
-    assert "refresh ok (12 steps)" in proc.stderr
+    assert "refresh ok (13 steps)" in proc.stderr
 
 
 @pytest.mark.parametrize(
@@ -1553,7 +1559,7 @@ def test_pre_debut_identities_failure_is_non_fatal(
 ):
     # A failing optional pre-debut identities step logs a WARNING (plus
     # its own do-not-retry note for exit 5) and the chain still finishes
-    # all 12 steps.
+    # all 13 steps.
     out = tmp_path / "out"
     proc, log = _run(
         [
@@ -1567,12 +1573,13 @@ def test_pre_debut_identities_failure_is_non_fatal(
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
     modules = [argv[0] for argv in argvs]
-    assert len(argvs) == 12
+    assert len(argvs) == 13
     assert modules[9] == "drivers.resolve_pre_debut_identities"
-    assert modules[10] == "drivers.export_predictions"
-    assert modules[11] == "drivers.append_forecast_log"
+    assert modules[10] == "drivers.build_cold_start_priors"
+    assert modules[11] == "drivers.export_predictions"
+    assert modules[12] == "drivers.append_forecast_log"
     assert (
-        "pipeline: WARNING: optional step [10/12] "
+        "pipeline: WARNING: optional step [10/13] "
         "resolve_pre_debut_identities failed "
         f"(exit {fail_code}); continuing"
         in proc.stderr
@@ -1585,7 +1592,44 @@ def test_pre_debut_identities_failure_is_non_fatal(
         )
         assert "vlr.gg blocked the logo fetch" not in proc.stderr
     assert "FAILED at" not in proc.stderr
-    assert "refresh ok (12 steps)" in proc.stderr
+    assert "refresh ok (13 steps)" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "fail_code",
+    [2, 5],
+)
+def test_build_cold_start_priors_failure_is_non_fatal(
+    tmp_path, fail_code
+):
+    # A failing optional build_cold_start_priors step logs a WARNING and
+    # the chain still finishes all 13 steps (the export sees no artifact
+    # and runs flat).
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+        FAKE_FAIL_MODULE="build_cold_start_priors",
+        FAKE_FAIL_CODE=str(fail_code),
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    modules = [argv[0] for argv in argvs]
+    assert len(argvs) == 13
+    assert modules[10] == "drivers.build_cold_start_priors"
+    assert modules[11] == "drivers.export_predictions"
+    assert modules[12] == "drivers.append_forecast_log"
+    assert (
+        "pipeline: WARNING: optional step [11/13] "
+        "build_cold_start_priors failed "
+        f"(exit {fail_code}); continuing"
+        in proc.stderr
+    )
+    assert "FAILED at" not in proc.stderr
+    assert "refresh ok (13 steps)" in proc.stderr
 
 
 @pytest.mark.parametrize(
@@ -1647,7 +1691,7 @@ def test_refresh_all_region_incremental_argv(tmp_path):
     assert argvs[7:] == _live_tail_expected(
         "world", "v1", out, incremental=True
     )
-    assert "refresh ok (12 steps)" in proc.stderr
+    assert "refresh ok (13 steps)" in proc.stderr
 
 
 def test_refresh_all_region_without_incremental_unchanged(tmp_path):
@@ -1704,7 +1748,7 @@ def test_daily_all_region_replicates_optional_failure_continues(tmp_path):
     )
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
-    assert len(argvs) == 21
+    assert len(argvs) == 22
     assert argvs[15] == [
         "drivers.train_bootstrap_replicates",
         "--only-if-present",
@@ -1712,10 +1756,10 @@ def test_daily_all_region_replicates_optional_failure_continues(tmp_path):
         "--output-dir", str(out),
     ]
     assert argvs[16:] == _live_tail_expected("world", "v1", out)
-    assert "optional step [16/21] train_bootstrap_replicates failed" in (
+    assert "optional step [16/22] train_bootstrap_replicates failed" in (
         proc.stderr
     )
-    assert "daily ok (21 steps, retrained=yes)" in proc.stderr
+    assert "daily ok (22 steps, retrained=yes)" in proc.stderr
 
 
 def test_reject_up_to_date_and_refresh_never_invoke_replicates(tmp_path):
@@ -1821,7 +1865,7 @@ def _pre_debut_argv(log):
 
 
 def test_pre_debut_split_unset_defaults_to_carry_over(tmp_path):
-    # With PRE_DEBUT_SPLIT absent the live tail runs 12 steps and the
+    # With PRE_DEBUT_SPLIT absent the live tail runs 13 steps and the
     # pre-debut step receives --no-split, shown in the progress line.
     out = tmp_path / "out"
     proc, log = _run(
@@ -1833,14 +1877,14 @@ def test_pre_debut_split_unset_defaults_to_carry_over(tmp_path):
     )
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
-    assert len(argvs) == 12
+    assert len(argvs) == 13
     assert _pre_debut_argv(log)[-1] == "--no-split"
     assert argvs[7:] == _live_tail_expected("world", "v1", out)
     assert (
         "resolve_pre_debut_identities" in proc.stderr
         and "--no-split" in proc.stderr
     )
-    assert "refresh ok (12 steps)" in proc.stderr
+    assert "refresh ok (13 steps)" in proc.stderr
 
 
 @pytest.mark.parametrize("value", ["0", ""])
@@ -1858,14 +1902,14 @@ def test_pre_debut_split_zero_or_empty_is_carry_over(tmp_path, value):
     )
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
-    assert len(argvs) == 12
+    assert len(argvs) == 13
     assert argvs[7:] == _live_tail_expected("world", "v1", out)
     assert _pre_debut_argv(log)[-1] == "--no-split"
 
 
 def test_pre_debut_split_one_enables_new_splits(tmp_path):
     # PRE_DEBUT_SPLIT=1 omits --no-split anywhere in the log and keeps
-    # the 12-step count.
+    # the 13-step count.
     out = tmp_path / "out"
     proc, log = _run(
         [
@@ -1877,17 +1921,17 @@ def test_pre_debut_split_one_enables_new_splits(tmp_path):
     )
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
-    assert len(argvs) == 12
+    assert len(argvs) == 13
     assert argvs[7:] == _live_tail_expected(
         "world", "v1", out, pre_debut_split=True
     )
     assert "--no-split" not in proc.stderr
     assert all("--no-split" not in argv for argv in argvs)
-    assert "refresh ok (12 steps)" in proc.stderr
+    assert "refresh ok (13 steps)" in proc.stderr
 
 
 def test_pre_debut_split_one_daily_up_to_date_no_no_split(tmp_path):
-    # PRE_DEBUT_SPLIT=1 on the daily up-to-date path (exit 10) keeps 13
+    # PRE_DEBUT_SPLIT=1 on the daily up-to-date path (exit 10) keeps 14
     # steps and omits --no-split from the live tail.
     out = tmp_path / "out"
     proc, log = _run(
@@ -1902,13 +1946,13 @@ def test_pre_debut_split_one_daily_up_to_date_no_no_split(tmp_path):
     )
     assert proc.returncode == 0
     argvs = [_driver_argv(line) for line in log]
-    assert len(argvs) == 13
+    assert len(argvs) == 14
     assert argvs[8:] == _live_tail_expected(
         "world", "v1", out, pre_debut_split=True
     )
     assert "--no-split" not in proc.stderr
     assert all("--no-split" not in argv for argv in argvs)
-    assert "daily ok (13 steps, retrained=no)" in proc.stderr
+    assert "daily ok (14 steps, retrained=no)" in proc.stderr
 
 
 @pytest.mark.parametrize("value", ["true", "yes", "2", "01"])

@@ -10,13 +10,15 @@
 #            --all-region --site-version S (P38) it runs the world data
 #            head (discover, scoped scrape/reparse, materialize,
 #            identities, labels, map-pool drift check) then the live
-#            tail (12 steps: site fixtures, team branding, pre-debut
-#            identities, world export to the site dir, forecast log;
+#            tail (13 steps: site fixtures, team branding, pre-debut
+#            identities, cold-start priors, world export to the site
+#            dir, forecast log;
 #            the fixture scrape also writes the timestamp-free TBD
 #            sidecar <output-dir>/<site-version>/tbd_fixtures.json for
-#            the event-window gate; team branding and pre-debut
-#            identities are optional steps whose nonzero exit logs a
-#            WARNING and lets the chain continue). The pre-debut step
+#            the event-window gate; team branding, pre-debut
+#            identities and cold-start priors are optional steps whose
+#            nonzero exit logs a WARNING and lets the chain continue).
+#            The pre-debut step
 #            runs carry-over-only (--no-split) unless PRE_DEBUT_SPLIT=1
 #            (M55 / task 141).
 #            refresh --all-region without
@@ -51,10 +53,11 @@
 #            step after model_provenance, with no
 #            refresh tail (8 steps when up to date, 14 on a rejection).
 #            With --all-region
-#            --site-version S (P38) it appends the five-step live tail
-#            (site fixtures, team branding, pre-debut identities, world
-#            export to the site dir, forecast log), totalling 21/13/19
-#            steps on retrain/up-to-date/rejected. As in refresh, the
+#            --site-version S (P38) it appends the six-step live tail
+#            (site fixtures, team branding, pre-debut identities,
+#            cold-start priors, world export to the site dir, forecast
+#            log), totalling 22/14/20 steps on retrain/up-to-date/
+#            rejected. As in refresh, the
 #            pre-debut step runs carry-over-only (--no-split) unless
 #            PRE_DEBUT_SPLIT=1.
 #   report   the reproducible-results chain (M42), run after `retrain`:
@@ -91,7 +94,7 @@ Sequence the existing python -m drivers.* CLIs end to end.
 
   refresh  discovery + data head + fixture scrape + export + forecast
            log (9 steps; 8 with --config-events). With --all-region
-           --site-version S: world data head + live tail (12 steps);
+           --site-version S: world data head + live tail (13 steps);
            --all-region requires --site-version here
   retrain  discovery + data head, splits, the five export-consumed
            trainers, the provenance stamp, then the refresh tail
@@ -107,8 +110,8 @@ Sequence the existing python -m drivers.* CLIs end to end.
                    labels, drift check). daily without --site-version is
                    the P37 shadow chain (16 steps, no refresh tail;
                    8/14 when up to date/rejected). daily with
-                   --site-version S appends the live tail (21/13/19
-                   steps). refresh requires --site-version S (12 steps)
+                   --site-version S appends the live tail (22/14/20
+                   steps). refresh requires --site-version S (13 steps)
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
            (19 steps); run after retrain
@@ -320,10 +323,10 @@ if [[ "$INCREMENTAL" == "yes" ]] && { \
   usage >&2
   exit 64
 fi
-# M55 / task 141: run the pre-debut identity step carry-over-only until
-# M55c's player-based cold-start prior exists. 1 enables `new` splits;
-# any other value is a usage error so a typo cannot silently keep splits
-# off.
+# M55 / task 141: the script default stays carry-over-only for manual
+# runs; CI's refresh.yml sets PRE_DEBUT_SPLIT=1 (M55c live). 1 enables
+# `new` splits; any other value is a usage error so a typo cannot
+# silently keep splits off.
 PRE_DEBUT_SPLIT="${PRE_DEBUT_SPLIT:-0}"
 if [[ "$PRE_DEBUT_SPLIT" != "0" && "$PRE_DEBUT_SPLIT" != "1" ]]; then
   printf 'pipeline: PRE_DEBUT_SPLIT must be 0 or 1 (got '\''%s'\'')\n' \
@@ -339,8 +342,8 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="${PYTHON:-python}"
 # Number of steps in the all-region live tail (scrape_fixtures,
 # fetch_team_branding, resolve_pre_debut_identities,
-# export_predictions, append_forecast_log).
-LIVE_TAIL_STEPS=5
+# build_cold_start_priors, export_predictions, append_forecast_log).
+LIVE_TAIL_STEPS=6
 
 # The daily chain's snapshot state (created lazily in run_daily). These
 # are global so the EXIT trap below can restore the snapshot on any
@@ -625,6 +628,9 @@ run_live_tail() {
     --version "$VERSION" --output-dir "$OUTPUT_DIR" --scope "$VERSION" \
     ${pre_debut_extra[@]+"${pre_debut_extra[@]}"}
   index=$((index + 1))
+  run_optional_step "$index" "$total" build_cold_start_priors \
+    --version "$VERSION" --output-dir "$OUTPUT_DIR"
+  index=$((index + 1))
   run_step "$index" "$total" export_predictions \
     --version "$VERSION" --site-version "$SITE_VERSION" \
     --output-dir "$OUTPUT_DIR"
@@ -639,7 +645,7 @@ run_refresh_all_region() {
     labels check_map_pool_drift
   )
   local index=0
-  local total=12
+  local total=13
   local step
   local -a scrape_extra=()
   if [[ "$INCREMENTAL" == "yes" ]]; then
@@ -700,7 +706,7 @@ run_daily_all_region() {
   local total=16
   local step
   if [[ -n "$SITE_VERSION" ]]; then
-    total=21
+    total=22
   fi
 
   for step in "${head[@]}"; do
