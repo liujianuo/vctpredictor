@@ -8,7 +8,8 @@ A pure in-memory library producing four features from the materialised
 - :func:`event_stage` / :func:`match_event_stage` — the stage number
   parsed out of a match's ``event_name`` (an integer stage for league
   events, the neutral :data:`INTERNATIONAL_EVENT_STAGE` for Masters /
-  Champions names);
+  Champions / LOCK//IN names, and M47c's 2023 League / qualifier
+  stages);
 - :func:`days_since_last_match` — a team's rest gap (days since its most
   recent strictly-prior match);
 - :func:`team_roster_change` — a roster-change flag (Jaccard similarity
@@ -66,15 +67,24 @@ number as an **ordinal int** (stages are chronologically ordered within
 a season, so an ordinal is more defensible than an unordered
 categorical). A string with no ``Stage N`` token is then checked against
 the international pattern
-``^(?:Valorant (?:Masters|Champions)|Champions Tour \\d{4}: Masters)\\b``
-(the three ``world2026`` international event names plus the M47
-``Champions Tour 2024: Masters Madrid`` / ``Masters Shanghai`` names); a
-match returns the neutral :data:`INTERNATIONAL_EVENT_STAGE` (``1.5`` —
-the midpoint of the 1/2 stage grid, which standardizes to about zero on
-v1's stage distribution, i.e. "no claim" about a listing/seeding
-asymmetry the feature has never seen in international brackets).
-Anything else raises ``ValueError`` rather than emitting a
-sentinel/default stage.
+``^(?:Valorant (?:Masters|Champions)|Champions Tour \\d{4}:``
+``(?:Masters|LOCK//IN))\\b``
+(the three ``world2026`` international event names, the M47
+``Champions Tour 2024: Masters Madrid`` / ``Masters Shanghai`` names and
+M47c's ``Champions Tour 2023: LOCK//IN São Paulo``); a match returns
+the neutral :data:`INTERNATIONAL_EVENT_STAGE` (``1.5`` — the midpoint
+of the 1/2 stage grid, which standardizes to about zero on v1's stage
+distribution, i.e. "no claim" about a listing/seeding asymmetry the
+feature has never seen in international brackets). Next, M47c's 2023
+regional names resolve to their 2023 stages: a
+``Champions Tour YYYY: <Americas|EMEA|Pacific> League`` name returns
+:data:`LEAGUE_2023_EVENT_STAGE` (``1``, the first and only regional
+league stage, qualifying for Masters) and a ``Champions Tour YYYY:
+<Americas|EMEA|Pacific> Last Chance Qualifier`` or ``Champions
+Tour YYYY: Champions China Qualifier`` name returns
+:data:`QUALIFIER_2023_EVENT_STAGE` (``2``, the late-season regional
+stage qualifying for Champions). Anything else raises ``ValueError``
+rather than emitting a sentinel/default stage.
 **Known limitation, intentionally brittle:** the day a differently-named
 event or region appears in ``event_name`` (a playoffs finale, another
 year's or region's formatting), this *will* raise. That is deliberate — a
@@ -228,13 +238,36 @@ _STAGE_PATTERN = re.compile(r"Stage\s+(\d+)")
 INTERNATIONAL_EVENT_STAGE = 1.5
 KICKOFF_EVENT_STAGE = 1
 
+# The 2023 regional stage values (M47c): the Leagues (the first and
+# only regional league stage, qualifying for Masters) and the Last
+# Chance / China qualifiers (the late-season regional stage, qualifying
+# for Champions). See module docstring for the U3 rationale.
+LEAGUE_2023_EVENT_STAGE = 1
+QUALIFIER_2023_EVENT_STAGE = 2
+
+# The 2023 League event-name pattern: exactly a full name ending in
+# "League" (so a hypothetical "... League Playoffs" still raises).
+_LEAGUE_2023_PATTERN = re.compile(
+    r"^Champions Tour \d{4}: (?:Americas|EMEA|Pacific) League$"
+)
+
+# The 2023 qualifier event-name pattern: exactly a full name ending in
+# a regional "Last Chance Qualifier" or the "Champions China
+# Qualifier". Case-sensitive on purpose, so lower-case drift fails loud.
+_QUALIFIER_2023_PATTERN = re.compile(
+    r"^Champions Tour \d{4}: (?:(?:Americas|EMEA|Pacific) Last "
+    r"Chance Qualifier|Champions China Qualifier)$"
+)
+
 # The international event-name pattern: anchored at the start on the
 # literal "Valorant Masters" / "Valorant Champions" prefix (the
-# ``world2026`` international names) or the older
-# "Champions Tour YYYY: Masters" prefix (2024 Masters Madrid/Shanghai).
+# ``world2026`` international names), the older
+# "Champions Tour YYYY: Masters" prefix (2024 Masters Madrid/Shanghai)
+# or the 2023 "Champions Tour YYYY: LOCK//IN" prefix (M47c).
 # Case-sensitive on purpose, so lower-case drift still fails loud.
 _INTERNATIONAL_EVENT_PATTERN = re.compile(
-    r"^(?:Valorant (?:Masters|Champions)|Champions Tour \d{4}: Masters)\b"
+    r"^(?:Valorant (?:Masters|Champions)"
+    r"|Champions Tour \d{4}: (?:Masters|LOCK//IN))\b"
 )
 
 # The Kickoff event-name pattern: the word "Kickoff" (e.g. "VCT 2027:
@@ -575,13 +608,19 @@ def event_stage(event_name: str) -> int | float:
     number as an ``int``. A string with no such token (including a bare
     ``"Stage"`` with no number or a different casing) is then checked
     against the international pattern
-    ``^(?:Valorant (?:Masters|Champions)|Champions Tour \\d{4}: Masters)\\b``
-    (the world2026 Masters/Champions names and the 2024
-    ``Champions Tour 2024: Masters Madrid`` / ``Masters Shanghai``
-    names); a match returns the neutral float
-    :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``). Next, a
-    string containing the word ``Kickoff`` (e.g. ``"VCT 2027: EMEA
-    Kickoff"``) returns :data:`KICKOFF_EVENT_STAGE` (``1``), the
+    ``^(?:Valorant (?:Masters|Champions)|Champions Tour \\d{4}:
+    (?:Masters|LOCK//IN))\\b`` (the world2026 Masters/Champions names,
+    the 2024 ``Champions Tour 2024: Masters Madrid`` / ``Masters
+    Shanghai`` names and the 2023 ``Champions Tour 2023: LOCK//IN São
+    Paulo`` name); a match returns the neutral float
+    :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``). Next, a M47c 2023
+    regional league name (``Champions Tour YYYY: <Americas|EMEA|Pacific>
+    League``) returns :data:`LEAGUE_2023_EVENT_STAGE` (``1``), and a
+    2023 qualifier name (``Champions Tour YYYY: <Americas|EMEA|Pacific>
+    Last Chance Qualifier`` or ``Champions Tour YYYY: Champions China
+    Qualifier``) returns :data:`QUALIFIER_2023_EVENT_STAGE` (``2``).
+    Next, a string containing the word ``Kickoff`` (e.g. ``"VCT 2027:
+    EMEA Kickoff"``) returns :data:`KICKOFF_EVENT_STAGE` (``1``), the
     earliest league stage, so 2027 Kickoff matches never crash feature
     building. Anything else raises ``ValueError`` rather than emitting
     a sentinel/default. This brittleness is intentional and documented
@@ -590,20 +629,24 @@ def event_stage(event_name: str) -> int | float:
     Args:
         event_name: The match's ``event_name`` string (e.g.
             ``"VCT 2026: EMEA Stage 1"``, ``"Valorant Masters London
-            2026"`` or ``"VCT 2027: EMEA Kickoff"``).
+            2026"``, ``"VCT 2027: EMEA Kickoff"`` or ``"Champions Tour
+            2023: EMEA League"``).
 
     Returns:
         The integer stage number (e.g. ``1``) for a ``Stage N`` name,
         the neutral float :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``)
-        for a Masters/Champions international name, or
-        :data:`KICKOFF_EVENT_STAGE` (``1``) for a Kickoff name.
+        for a Masters/Champions/LOCK//IN international name,
+        :data:`LEAGUE_2023_EVENT_STAGE` (``1``) for a 2023 league name,
+        :data:`QUALIFIER_2023_EVENT_STAGE` (``2``) for a 2023 qualifier
+        name, or :data:`KICKOFF_EVENT_STAGE` (``1``) for a Kickoff name.
 
     Raises:
         TypeError: If ``event_name`` is not a ``str``.
         ValueError: If ``event_name`` contains none of a parseable
             ``Stage N`` token, an international ``Valorant
             Masters``/``Valorant Champions``/``Champions Tour YYYY:
-            Masters`` prefix, or ``Kickoff``.
+            Masters``/``Champions Tour YYYY: LOCK//IN`` prefix, a 2023
+            League or qualifier name, or ``Kickoff``.
     """
     if not isinstance(event_name, str):
         raise TypeError(
@@ -614,6 +657,10 @@ def event_stage(event_name: str) -> int | float:
         return int(match.group(1))
     if _INTERNATIONAL_EVENT_PATTERN.search(event_name) is not None:
         return INTERNATIONAL_EVENT_STAGE
+    if _LEAGUE_2023_PATTERN.search(event_name) is not None:
+        return LEAGUE_2023_EVENT_STAGE
+    if _QUALIFIER_2023_PATTERN.search(event_name) is not None:
+        return QUALIFIER_2023_EVENT_STAGE
     if _KICKOFF_PATTERN.search(event_name) is not None:
         return KICKOFF_EVENT_STAGE
     raise ValueError(
@@ -641,9 +688,11 @@ def match_event_stage(
             ``match_id`` and ``event_name``).
 
     Returns:
-        The stage number — an ``int`` for a ``Stage N`` name, or the
-        neutral float ``1.5`` for an international Masters/Champions
-        name (see :func:`event_stage`).
+        The stage number — an ``int`` for a ``Stage N`` name, the
+        neutral float ``1.5`` for an international
+        Masters/Champions/LOCK//IN name, ``1`` for a 2023 League or
+        Kickoff name, or ``2`` for a 2023 qualifier name (see
+        :func:`event_stage`).
 
     Raises:
         KeyError: If ``matches_df`` lacks ``match_id`` or ``event_name``
@@ -1145,18 +1194,20 @@ def batched_event_stage(
 
     Returns:
         A ``(n,)`` numpy array of ``float``: each row's stage number
-        (e.g. ``1.0``/``2.0``, or ``1.5`` for an international
-        Masters/Champions name).
+        (e.g. ``1.0``/``2.0``, ``1.5`` for an international
+        Masters/Champions/LOCK//IN name, or the 2023 League/qualifier
+        values).
 
     Raises:
         KeyError: If a table lacks a required column (propagated from
             ``utils.asof.require_columns``).
         ValueError: If a row's ``match_id`` is absent from
             ``matches_df``, or if any match's ``event_name`` contains
-            neither a parseable ``Stage N`` token nor an international
+            neither a parseable ``Stage N`` token, an international
             ``Valorant Masters``/``Valorant Champions``/``Champions Tour
-            YYYY: Masters`` prefix (propagated from
-            :func:`event_stage`).
+            YYYY: Masters``/``Champions Tour YYYY: LOCK//IN`` prefix, a
+            2023 League or qualifier name, nor ``Kickoff`` (propagated
+            from :func:`event_stage`).
         TypeError: If a match's ``event_name`` cell is not a string
             (propagated from :func:`event_stage`).
     """

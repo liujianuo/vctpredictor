@@ -362,6 +362,100 @@ def test_event_stage_kickoff_names_return_earliest_stage():
     assert h2h_context.event_stage("VCT 2027: China Kickoff") == 1
 
 
+def test_event_stage_2023_lockin_returns_neutral():
+    # The 2023 LOCK//IN name is an international event (stage 1.5).
+    assert (
+        h2h_context.event_stage(
+            "Champions Tour 2023: LOCK//IN S\u00e3o Paulo"
+        )
+        == 1.5
+    )
+
+
+def test_event_stage_2023_league_names_return_stage_one():
+    # Each 2023 regional League name is the first regional stage (1).
+    for name in (
+        "Champions Tour 2023: Americas League",
+        "Champions Tour 2023: EMEA League",
+        "Champions Tour 2023: Pacific League",
+    ):
+        assert (
+            h2h_context.event_stage(name)
+            == h2h_context.LEAGUE_2023_EVENT_STAGE
+            == 1
+        )
+
+
+def test_event_stage_2023_qualifier_names_return_stage_two():
+    # Each 2023 Last Chance Qualifier and the China qualifier are the
+    # late-season regional stage (2).
+    for name in (
+        "Champions Tour 2023: Americas Last Chance Qualifier",
+        "Champions Tour 2023: EMEA Last Chance Qualifier",
+        "Champions Tour 2023: Pacific Last Chance Qualifier",
+        "Champions Tour 2023: Champions China Qualifier",
+    ):
+        assert (
+            h2h_context.event_stage(name)
+            == h2h_context.QUALIFIER_2023_EVENT_STAGE
+            == 2
+        )
+
+
+def test_event_stage_2023_international_names_return_neutral():
+    # 2023 Masters Tokyo and Champions 2023 return the neutral 1.5.
+    for name in (
+        "Champions Tour 2023: Masters Tokyo",
+        "Valorant Champions 2023",
+    ):
+        assert h2h_context.event_stage(name) == 1.5
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "champions tour 2023: americas league",
+        "Champions Tour 2023: China League",
+        "Champions Tour 2023: Americas League Playoffs",
+        "Challengers 2023: LOCK//IN",
+        "Champions Tour 2023: Ascension Pacific",
+    ],
+)
+def test_event_stage_2023_near_miss_names_raise(bad):
+    # Lower-case, non-League and near-miss 2023 names still raise.
+    with pytest.raises(ValueError):
+        h2h_context.event_stage(bad)
+
+
+def test_batched_event_stage_2023_names():
+    # The batched path returns the same values for the 2023 names.
+    names = [
+        "Champions Tour 2023: LOCK//IN S\u00e3o Paulo",
+        "Champions Tour 2023: Pacific League",
+        "Champions Tour 2023: EMEA League",
+        "Champions Tour 2023: Americas League",
+        "Champions Tour 2023: Champions China Qualifier",
+        "Champions Tour 2023: Masters Tokyo",
+        "Champions Tour 2023: Americas Last Chance Qualifier",
+        "Champions Tour 2023: Pacific Last Chance Qualifier",
+        "Champions Tour 2023: EMEA Last Chance Qualifier",
+        "Valorant Champions 2023",
+    ]
+    matches_df = _matches_df(
+        [
+            {"match_id": f"m{i}", "event_name": name}
+            for i, name in enumerate(names)
+        ]
+    )
+    rows_df = pd.DataFrame(
+        {"match_id": [f"m{i}" for i in range(len(names))]}
+    )
+    got = h2h_context.batched_event_stage(rows_df, matches_df)
+    assert got.tolist() == [
+        1.5, 1.0, 1.0, 1.0, 2.0, 1.5, 2.0, 2.0, 2.0, 1.5
+    ]
+
+
 @pytest.mark.parametrize(
     "bad",
     [
