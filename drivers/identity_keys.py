@@ -61,7 +61,6 @@ class PreDebutEntry:
     page_last_side: pd.Timestamp | None
 
 
-
 def _norm(value: Any) -> str | None:
     """Normalise a possibly-null team id to ``str | None``.
 
@@ -375,6 +374,9 @@ def applicable_pre_debut_keys(
         A ``page_id -> key`` dict containing only the applicable
         ``continue``/``new`` overrides. Empty when ``entries`` is
         ``None`` or nothing applies.
+
+    Raises:
+        Nothing.
     """
     if not entries:
         return {}

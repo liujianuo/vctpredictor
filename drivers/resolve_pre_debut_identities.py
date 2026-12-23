@@ -410,7 +410,7 @@ def page_latest_sides(
     Iterates the identity table joined to the matches dates and keeps,
     for each raw page id (``team_id``), the side with the latest
     ``(date, match_id, side)``. The returned dict drives "page has
-    history", ``own`` and the artifact's ``page_last_side`` / 
+    history", ``own`` and the artifact's ``page_last_side`` /
     ``page_identity`` fields.
 
     Args:
