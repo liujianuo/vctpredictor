@@ -1156,6 +1156,7 @@ def build_feature_matrix(
     *,
     region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: elo.SeasonPolicy | None = None,
 ) -> np.ndarray:
     """Build the 13-feature design matrix for a whole row table at once.
 
@@ -1222,6 +1223,12 @@ def build_feature_matrix(
             (per-team starting rating and unseen-side default).
             ``None`` or empty is bit-identical to the default path.
             Must be combined with ``region_offset_prior_sd == 0.0``.
+        season_policy: Optional :class:`features.elo.SeasonPolicy`
+            (M43.5c, keyword-only; default ``None``). Threaded to
+            ``elo.batched_elo_differential`` only; ``None`` runs the
+            unmodified path and the identity policy is bit-identical
+            to it. Must be combined with
+            ``region_offset_prior_sd == 0.0``.
 
     Returns:
         An ``(n, 13)`` numpy array of ``float`` in
@@ -1237,9 +1244,12 @@ def build_feature_matrix(
             conservation violations, unparseable dates, or an invalid
             region-offset prior SD / fit — all propagated from the
             individual feature modules, which validate the whole league
-            once up front on the batched path); or if a non-empty
+            once up front on the batched path); if a non-empty
             ``initial_ratings`` mapping is combined with a non-zero
-            ``region_offset_prior_sd``.
+            ``region_offset_prior_sd``; or if a non-``None``
+            ``season_policy`` is combined with a non-zero
+            ``region_offset_prior_sd`` or is not a
+            :class:`features.elo.SeasonPolicy`.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
@@ -1256,9 +1266,15 @@ def build_feature_matrix(
     )
     asof.require_columns(rows_df, required, "rows_df")
     overrides = elo._validate_initial_ratings(initial_ratings)
+    policy = elo._validate_season_policy(season_policy)
     if overrides and region_offset_prior_sd != 0.0:
         raise ValueError(
             "initial_ratings requires region_offset_prior_sd == 0 "
+            f"(got {region_offset_prior_sd!r})"
+        )
+    if policy is not None and region_offset_prior_sd != 0.0:
+        raise ValueError(
+            "season_policy requires region_offset_prior_sd == 0 "
             f"(got {region_offset_prior_sd!r})"
         )
 
@@ -1277,6 +1293,7 @@ def build_feature_matrix(
         k=elo.DEFAULT_K,
         initial_rating=elo.INITIAL_RATING,
         initial_ratings=overrides or None,
+        season_policy=policy,
     )
     region_adj = elo.batched_region_offset_adjustment(
         rows_df,
@@ -1453,6 +1470,7 @@ def build_region_feature_matrix(
     spec: RegionFeatureSpec,
     *,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: elo.SeasonPolicy | None = None,
 ) -> np.ndarray:
     """Build an extended region-strength design matrix for a row table.
 
@@ -1477,6 +1495,14 @@ def build_region_feature_matrix(
             ``features.elo.batched_region_strength_diff``; ``None`` or
             empty is bit-identical to the default path. Requires
             ``spec.fold_prior_sd == 0.0`` when non-empty.
+        season_policy: Optional :class:`features.elo.SeasonPolicy`
+            (M43.5c, keyword-only; default ``None``). Passed to
+            :func:`build_feature_matrix` and
+            ``features.elo.batched_region_strength_diff`` so the Elo
+            and region-strength columns share the same policy. ``None``
+            runs the unmodified path and the identity policy is
+            bit-identical to it. Requires ``spec.fold_prior_sd == 0.0``
+            when non-``None``.
 
     Returns:
         An ``(n, p)`` float numpy array with ``p`` equal to
@@ -1488,15 +1514,24 @@ def build_region_feature_matrix(
             ``features.elo.batched_region_strength_diff``).
         ValueError: If any feature computation fails (null/tied
             scores, invalid hyperparameters, an invalid prior SD/fit,
-            an unparseable date — all propagated) or if a non-empty
+            an unparseable date — all propagated); if a non-empty
             ``initial_ratings`` mapping is combined with a non-zero
-            ``spec.fold_prior_sd``.
+            ``spec.fold_prior_sd``; or if a non-``None``
+            ``season_policy`` is combined with a non-zero
+            ``spec.fold_prior_sd`` or is invalid.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
         ConfigError: If a map name is not a string (propagated from
             :func:`build_feature_matrix`).
     """
+    elo._validate_initial_ratings(initial_ratings)
+    policy = elo._validate_season_policy(season_policy)
+    if policy is not None and spec.fold_prior_sd != 0.0:
+        raise ValueError(
+            "season_policy requires region_offset_prior_sd == 0 "
+            f"(got {spec.fold_prior_sd!r})"
+        )
     base = build_feature_matrix(
         rows_df,
         matches_df,
@@ -1504,6 +1539,7 @@ def build_region_feature_matrix(
         player_map_stats_df,
         region_offset_prior_sd=spec.fold_prior_sd,
         initial_ratings=initial_ratings,
+        season_policy=policy,
     )
     region_diff = elo.batched_region_strength_diff(
         rows_df,
@@ -1512,6 +1548,7 @@ def build_region_feature_matrix(
         tau_all=spec.tau_all,
         tau_season=spec.tau_season,
         initial_ratings=initial_ratings,
+        season_policy=policy,
     )
     columns = [base, region_diff]
     if spec.include_cross_elo:

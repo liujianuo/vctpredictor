@@ -897,3 +897,439 @@ def test_validate_initial_ratings_type_and_value_errors():
         )
     with pytest.raises(TypeError):
         elo.ratings_as_of(D1, matches_df, maps_df, initial_ratings={1: 1.0})
+
+
+# --------------------------------------------------------------------------
+# M43.5c SeasonPolicy (task 147)
+# --------------------------------------------------------------------------
+
+
+def _season_matches(matches_df, maps_df):
+    """Build a matches/maps pair for a compact list of one-map matches.
+
+    Args:
+        matches_df: A list of ``(match_id, date, team1_id, team2_id,
+            team1_score, team2_score)`` tuples, already in chronological
+            order.
+        maps_df: Unused placeholder retained so callers can pass
+            fixtures uniformly (must be ``None``).
+
+    Returns:
+        A ``(matches_df, maps_df)`` tuple built by :func:`_matches_df` /
+        :func:`_maps_df` with one map per match.
+
+    Raises:
+        ValueError: If ``maps_df`` is not ``None``.
+    """
+    if maps_df is not None:
+        raise ValueError("maps_df must be None")
+    match_rows = []
+    map_rows = []
+    for match_id, date, team1, team2, score1, score2 in matches_df:
+        match_rows.append(
+            {
+                "match_id": match_id,
+                "date": date,
+                "team1_id": team1,
+                "team2_id": team2,
+                "status": "completed",
+            }
+        )
+        map_rows.append(
+            {
+                "match_id": match_id,
+                "map_index": 0,
+                "map_name": "Haven",
+                "team1_score": score1,
+                "team2_score": score2,
+                "winner": team1 if score1 > score2 else team2,
+            }
+        )
+    return _matches_df(match_rows), _maps_df(map_rows)
+
+
+def _run_policy_fold(rows, k=32.0, initial=1500.0, policy=None,
+                     initial_ratings=None):
+    """Run the Elo fold over a one-map-per-match league fixture.
+
+    Args:
+        rows: A list of ``(match_id, date, team1_id, team2_id,
+            team1_score, team2_score)`` tuples.
+        k: The K-factor to use.
+        initial: The starting rating.
+        policy: Optional ``SeasonPolicy`` passed to the fold.
+        initial_ratings: Optional per-team prior mapping.
+
+    Returns:
+        The ``(ratings, matches_df, maps_df)`` triple: post-fold
+        ratings and the built tables.
+
+    Raises:
+        Nothing (the fold's own errors propagate).
+    """
+    matches_df, maps_df = _season_matches(rows, None)
+    ratings, _ledger = elo._fold_map_sequence(
+        elo._league_maps_subset(matches_df, maps_df),
+        k,
+        initial,
+        record_ledger=False,
+        initial_ratings=initial_ratings,
+        season_policy=policy,
+    )
+    return ratings, matches_df, maps_df
+
+
+def test_season_policy_default_is_identity():
+    # The default instance carries the identity values and validates
+    # to plain floats/ints.
+    policy = elo.SeasonPolicy()
+    assert policy.regress_fraction == 0.0
+    assert policy.boost_k_multiplier == 1.0
+    assert policy.boost_maps == 0
+    assert elo._validate_season_policy(None) is None
+    assert elo._validate_season_policy(policy) is policy
+
+
+def test_season_policy_validation_errors():
+    # Out-of-range, non-finite, bool and wrong-type fields all raise.
+    for bad in (-0.01, 1.01, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            elo.SeasonPolicy(regress_fraction=bad)
+    for bad in (0.99, float("inf"), float("nan"), True):
+        with pytest.raises(ValueError):
+            elo.SeasonPolicy(boost_k_multiplier=bad)
+    for bad in (-1, True, False, 6.0, "6"):
+        with pytest.raises(ValueError):
+            elo.SeasonPolicy(boost_maps=bad)
+    with pytest.raises(ValueError):
+        elo._validate_season_policy({"regress_fraction": 0.1})
+
+
+def test_season_regression_after_boundary_exact():
+    # r = 0.5 regresses each team halfway to 1500 before the first map
+    # of the new season, then applies the standard update.
+    rows = [
+        ("m1", "2023-03-01", "A", "B", 13, 5),
+        ("m2", "2024-03-01", "A", "B", 13, 5),
+    ]
+    policy = elo.SeasonPolicy(regress_fraction=0.5)
+    ratings, _matches_df, _maps_df = _run_policy_fold(
+        rows, policy=policy
+    )
+    a_before = 1500.0 + 0.5 * (1516.0 - 1500.0)
+    b_before = 1500.0 + 0.5 * (1484.0 - 1500.0)
+    expected_a, expected_b = elo._update_pair(
+        a_before, b_before, True, 32.0
+    )
+    assert ratings["A"] == expected_a
+    assert ratings["B"] == expected_b
+
+
+def test_season_double_regression_after_skipped_season():
+    # A skipped season means two boundaries crossed, so (1 - r)^2.
+    rows = [
+        ("m1", "2023-03-01", "A", "B", 13, 5),
+        ("m2", "2025-03-01", "A", "B", 13, 5),
+    ]
+    policy = elo.SeasonPolicy(regress_fraction=0.5)
+    ratings, _matches_df, _maps_df = _run_policy_fold(
+        rows, policy=policy
+    )
+    a_before = 1500.0 + 0.25 * (1516.0 - 1500.0)
+    b_before = 1500.0 + 0.25 * (1484.0 - 1500.0)
+    expected_a, expected_b = elo._update_pair(
+        a_before, b_before, True, 32.0
+    )
+    assert ratings["A"] == expected_a
+    assert ratings["B"] == expected_b
+
+
+def test_season_boost_counts_maps_per_team_per_season():
+    # N = 2: A's maps 1-2 are boosted, map 3 plain; C's debut map is
+    # its own map 1 and is boosted even though A's same map is plain.
+    rows = [
+        ("m1", "2024-01-01", "A", "B", 13, 5),
+        ("m2", "2024-01-02", "A", "B", 13, 5),
+        ("m3", "2024-01-03", "A", "B", 13, 5),
+        ("m4", "2024-01-04", "A", "C", 13, 5),
+    ]
+    policy = elo.SeasonPolicy(
+        boost_k_multiplier=2.0, boost_maps=2
+    )
+    ratings, _matches_df, _maps_df = _run_policy_fold(
+        rows, k=32.0, policy=policy
+    )
+    a, b = 1500.0, 1500.0
+    for _ in range(2):
+        a, b = elo._update_pair(a, b, True, 64.0)
+    a, b = elo._update_pair(a, b, True, 32.0)
+    a_before_m4 = a
+    c_before_m4 = 1500.0
+    a, c = elo._update_pair_with_ks(
+        a_before_m4, c_before_m4, True, 32.0, 64.0
+    )
+    assert ratings["A"] == a
+    assert ratings["B"] == b
+    assert ratings["C"] == c
+
+
+def test_season_boost_update_not_zero_sum():
+    # When only one side is boosted (A on map 3 plain, C on debut map
+    # boosted), the pair sum moves away from 3000.
+    rows = [
+        ("m1", "2024-01-01", "A", "B", 13, 5),
+        ("m2", "2024-01-02", "A", "B", 13, 5),
+        ("m3", "2024-01-03", "A", "B", 13, 5),
+        ("m4", "2024-01-04", "A", "C", 13, 5),
+    ]
+    policy = elo.SeasonPolicy(
+        boost_k_multiplier=2.0, boost_maps=2
+    )
+    matches_df, maps_df = _season_matches(rows, None)
+    ratings, _ledger = elo._fold_map_sequence(
+        elo._league_maps_subset(matches_df, maps_df),
+        32.0,
+        1500.0,
+        record_ledger=False,
+        season_policy=policy,
+    )
+    assert ratings["A"] + ratings["C"] != 3000.0
+
+
+def test_season_policy_none_and_identity_bit_identical():
+    # None and SeasonPolicy() give the same fold, single-row and
+    # batched values on a multi-season league.
+    rows = [
+        ("m1", "2023-03-01", "A", "B", 13, 5),
+        ("m2", "2024-03-01", "A", "B", 13, 8),
+        ("m3", "2025-03-01", "A", "C", 13, 11),
+        ("m4", "2025-04-01", "B", "C", 13, 7),
+    ]
+    matches_df, maps_df = _season_matches(rows, None)
+    maps = elo._league_maps_subset(matches_df, maps_df)
+    none_ratings, none_ledger = elo._fold_map_sequence(
+        maps, 32.0, 1500.0, record_ledger=True
+    )
+    ident_ratings, ident_ledger = elo._fold_map_sequence(
+        maps,
+        32.0,
+        1500.0,
+        record_ledger=True,
+        season_policy=elo.SeasonPolicy(),
+    )
+    assert none_ratings == ident_ratings
+    assert none_ledger == ident_ledger
+    query = "2025-05-01"
+    none_single = elo.elo_differential(
+        "A", "C", query, matches_df, maps_df
+    )
+    ident_single = elo.elo_differential(
+        "A",
+        "C",
+        query,
+        matches_df,
+        maps_df,
+        season_policy=elo.SeasonPolicy(),
+    )
+    assert none_single == ident_single
+    query_rows = pd.DataFrame(
+        {
+            "team1_id": ["A", "B"],
+            "team2_id": ["C", "A"],
+            "date": [query, "2024-04-01"],
+        }
+    )
+    none_batch = elo.batched_elo_differential(
+        query_rows, matches_df, maps_df
+    )
+    ident_batch = elo.batched_elo_differential(
+        query_rows,
+        matches_df,
+        maps_df,
+        season_policy=elo.SeasonPolicy(),
+    )
+    assert np.array_equal(none_batch, ident_batch)
+
+
+def test_season_policy_with_initial_ratings_debut_not_regressed():
+    # A prior starts at 1700 in its debut season (no regression); the
+    # next season it regresses halfway to the global 1500.
+    rows = [
+        ("m1", "2024-03-01", "A", "B", 13, 5),
+        ("m2", "2025-03-01", "A", "B", 13, 5),
+    ]
+    policy = elo.SeasonPolicy(regress_fraction=0.5)
+    priors = {"A": 1700.0}
+    ratings, _matches, _maps = _run_policy_fold(
+        rows, policy=policy, initial_ratings=priors
+    )
+    a_after_m1, b_after_m1 = elo._update_pair(
+        1700.0, 1500.0, True, 32.0
+    )
+    a_before_m2 = 1500.0 + 0.5 * (a_after_m1 - 1500.0)
+    b_before_m2 = 1500.0 + 0.5 * (b_after_m1 - 1500.0)
+    expected_a, expected_b = elo._update_pair(
+        a_before_m2, b_before_m2, True, 32.0
+    )
+    assert ratings["A"] == expected_a
+    assert ratings["B"] == expected_b
+
+
+def test_season_query_regression_before_first_new_season_map():
+    # After a season boundary and before A's first new-season map, an
+    # as-of query returns the regressed rating in both paths.
+    rows = [
+        ("m1", "2024-03-01", "A", "B", 13, 5),
+        ("m2", "2025-03-01", "A", "B", 13, 5),
+    ]
+    matches_df, maps_df = _season_matches(rows, None)
+    policy = elo.SeasonPolicy(regress_fraction=0.5)
+    ratings = elo.ratings_as_of(
+        "2025-02-01", matches_df, maps_df, season_policy=policy
+    )
+    a_reg = 1500.0 + 0.5 * (1516.0 - 1500.0)
+    b_reg = 1500.0 + 0.5 * (1484.0 - 1500.0)
+    assert ratings["A"] == a_reg
+    assert ratings["B"] == b_reg
+    single = elo.elo_differential(
+        "A",
+        "B",
+        "2025-02-01",
+        matches_df,
+        maps_df,
+        season_policy=policy,
+    )
+    assert single.rating_a == a_reg
+    assert single.rating_b == b_reg
+    query_rows = pd.DataFrame(
+        {
+            "team1_id": ["A"],
+            "team2_id": ["B"],
+            "date": ["2025-02-01"],
+        }
+    )
+    batched = elo.batched_elo_differential(
+        query_rows,
+        matches_df,
+        maps_df,
+        season_policy=policy,
+    )
+    assert batched[0] == (a_reg - b_reg)
+
+
+def test_season_batched_matches_single_row_bit_for_bit():
+    # Every pre-registered grid policy gives bit-identical batched and
+    # looped single-row differentials on a multi-season league.
+    rows = [
+        ("m1", "2023-03-01", "A", "B", 13, 5),
+        ("m2", "2023-04-01", "A", "C", 13, 8),
+        ("m3", "2024-03-01", "A", "B", 13, 11),
+        ("m4", "2024-04-01", "B", "C", 13, 7),
+        ("m5", "2025-03-01", "C", "A", 13, 4),
+        ("m6", "2025-04-01", "A", "D", 13, 9),
+        ("m7", "2025-05-01", "B", "D", 13, 9),
+    ]
+    matches_df, maps_df = _season_matches(rows, None)
+    query_rows = pd.DataFrame(
+        {
+            "team1_id": ["A", "B", "C", "A", "D", "B", "A"],
+            "team2_id": ["B", "C", "A", "D", "A", "C", "E"],
+            "date": [
+                "2023-03-15",
+                "2024-03-15",
+                "2024-04-15",
+                "2025-03-15",
+                "2025-04-15",
+                "2025-05-02",
+                "2025-06-01",
+            ],
+        }
+    )
+    policies = [
+        elo.SeasonPolicy(),
+        elo.SeasonPolicy(regress_fraction=0.10),
+        elo.SeasonPolicy(regress_fraction=0.25),
+        elo.SeasonPolicy(regress_fraction=0.50),
+        elo.SeasonPolicy(boost_k_multiplier=1.5, boost_maps=6),
+        elo.SeasonPolicy(boost_k_multiplier=2.0, boost_maps=6),
+        elo.SeasonPolicy(boost_k_multiplier=1.5, boost_maps=12),
+        elo.SeasonPolicy(boost_k_multiplier=2.0, boost_maps=12),
+    ]
+    for policy in policies:
+        batched = elo.batched_elo_differential(
+            query_rows,
+            matches_df,
+            maps_df,
+            season_policy=policy,
+        )
+        looped = np.array(
+            [
+                elo.elo_differential(
+                    team1,
+                    team2,
+                    date,
+                    matches_df,
+                    maps_df,
+                    season_policy=policy,
+                ).differential
+                for team1, team2, date in zip(
+                    query_rows["team1_id"],
+                    query_rows["team2_id"],
+                    query_rows["date"],
+                )
+            ]
+        )
+        assert np.array_equal(batched, looped)
+
+
+def test_season_unseen_team_returns_initial_or_prior():
+    # An unseen side gets its initial rating or mapped prior, never a
+    # regressed value.
+    rows = [("m1", "2024-03-01", "A", "B", 13, 5)]
+    matches_df, maps_df = _season_matches(rows, None)
+    policy = elo.SeasonPolicy(regress_fraction=0.5)
+    ratings = elo.ratings_as_of(
+        "2025-02-01", matches_df, maps_df, season_policy=policy
+    )
+    assert "Z" not in ratings
+    single = elo.elo_differential(
+        "A",
+        "Z",
+        "2025-02-01",
+        matches_df,
+        maps_df,
+        season_policy=policy,
+    )
+    assert single.rating_b == 1500.0
+    query_rows = pd.DataFrame(
+        {
+            "team1_id": ["A"],
+            "team2_id": ["Z"],
+            "date": ["2025-02-01"],
+        }
+    )
+    batched = elo.batched_elo_differential(
+        query_rows,
+        matches_df,
+        maps_df,
+        season_policy=policy,
+    )
+    assert batched[0] == single.differential
+    prior_single = elo.elo_differential(
+        "A",
+        "Z",
+        "2025-02-01",
+        matches_df,
+        maps_df,
+        season_policy=policy,
+        initial_ratings={"Z": 1650.0},
+    )
+    assert prior_single.rating_b == 1650.0
+    prior_batch = elo.batched_elo_differential(
+        query_rows,
+        matches_df,
+        maps_df,
+        season_policy=policy,
+        initial_ratings={"Z": 1650.0},
+    )
+    assert prior_batch[0] == prior_single.differential

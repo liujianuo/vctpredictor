@@ -453,6 +453,279 @@ class RegionStrength:
     n_iter: int
 
 
+@dataclass(frozen=True)
+class SeasonPolicy:
+    """Opt-in Elo behaviour across calendar-year season boundaries.
+
+    The M43.5c policy value: partial regression to the mean just before
+    a team's first map of a new calendar-year season, and/or a raised
+    K-factor for a team's first ``boost_maps`` maps of each season.
+    The default instance is the identity policy and is bit-identical to
+    ``season_policy=None`` in every replay path because the regression
+    arithmetic is skipped when ``regress_fraction == 0`` and K is used
+    unchanged when ``boost_maps == 0`` or
+    ``boost_k_multiplier == 1.0``.
+
+    Args:
+        regress_fraction: Fraction of the gap to the global
+            ``initial_rating`` removed per season boundary crossed
+            (``0.0`` disables regression; ``1.0`` resets fully to the
+            mean). Must be a finite real in ``[0, 1]``; bools are
+            rejected.
+        boost_k_multiplier: Multiplier on a team's own K-factor while
+            it has played fewer than ``boost_maps`` maps in the current
+            season. Must be finite and ``>= 1``; bools are rejected.
+        boost_maps: Number of maps per team per season (counted from
+            the team's first map of that season, including its debut
+            season) that receive the boosted K. Must be an integer
+            ``>= 0``; bools and floats are rejected.
+
+    Attributes:
+        regress_fraction: Validated regression fraction in ``[0, 1]``.
+        boost_k_multiplier: Validated K multiplier ``>= 1``.
+        boost_maps: Validated non-negative map count.
+
+    Returns:
+        Nothing (a frozen dataclass constructed by callers).
+
+    Raises:
+        ValueError: If any field fails validation (see the parameter
+            descriptions; the checks run in ``__post_init__``).
+    """
+
+    regress_fraction: float = 0.0
+    boost_k_multiplier: float = 1.0
+    boost_maps: int = 0
+
+    def __post_init__(self) -> None:
+        """Validate and normalise the policy fields in place.
+
+        Args:
+            Nothing (reads the three dataclass fields).
+
+        Returns:
+            Nothing (mutates the frozen instance via ``object.__setattr__``
+            with coerced ``float``/``int`` values).
+
+        Raises:
+            ValueError: If ``regress_fraction`` is not a finite real in
+                ``[0, 1]``, ``boost_k_multiplier`` is not a finite real
+                ``>= 1``, or ``boost_maps`` is not an int ``>= 0``;
+                bools are rejected for every field.
+        """
+        object.__setattr__(
+            self,
+            "regress_fraction",
+            _validate_season_regress_fraction(self.regress_fraction),
+        )
+        object.__setattr__(
+            self,
+            "boost_k_multiplier",
+            _validate_season_boost_multiplier(
+                self.boost_k_multiplier
+            ),
+        )
+        object.__setattr__(
+            self,
+            "boost_maps",
+            _validate_season_boost_maps(self.boost_maps),
+        )
+
+
+def _validate_season_regress_fraction(value) -> float:
+    """Validate a season-policy regression fraction.
+
+    Args:
+        value: The proposed fraction. Any real number in ``[0, 1]`` is
+            coerced to ``float``; bools are rejected.
+
+    Returns:
+        The validated fraction as a ``float``.
+
+    Raises:
+        ValueError: If ``value`` is a bool, not a real number, NaN,
+            infinite, or outside ``[0, 1]``.
+    """
+    if isinstance(value, (bool, np.bool_)) or not isinstance(
+        value, numbers.Real
+    ):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            "regress_fraction must be a real in [0, 1], "
+            f"got {value!r}"
+        )
+    result = float(value)
+    if not math.isfinite(result) or result < 0.0 or result > 1.0:
+        raise ValueError(
+            "regress_fraction must be a finite real in [0, 1], "
+            f"got {value!r}"
+        )
+    return result
+
+
+def _validate_season_boost_multiplier(value) -> float:
+    """Validate a season-policy boosted K multiplier.
+
+    Args:
+        value: The proposed multiplier. Any real number ``>= 1`` is
+            coerced to ``float``; bools are rejected.
+
+    Returns:
+        The validated multiplier as a ``float``.
+
+    Raises:
+        ValueError: If ``value`` is a bool, not a real number, NaN,
+            infinite, or below ``1``.
+    """
+    if isinstance(value, (bool, np.bool_)) or not isinstance(
+        value, numbers.Real
+    ):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            "boost_k_multiplier must be a finite real >= 1, "
+            f"got {value!r}"
+        )
+    result = float(value)
+    if not math.isfinite(result) or result < 1.0:
+        raise ValueError(
+            "boost_k_multiplier must be a finite real >= 1, "
+            f"got {value!r}"
+        )
+    return result
+
+
+def _validate_season_boost_maps(value) -> int:
+    """Validate a season-policy boosted map count.
+
+    Args:
+        value: The proposed map count. Must be an integer (``int`` or
+            numpy integer) ``>= 0``; bools and floats are rejected.
+
+    Returns:
+        The validated count as a Python ``int``.
+
+    Raises:
+        ValueError: If ``value`` is a bool, not an integral type, or
+            negative.
+    """
+    if isinstance(value, (bool, np.bool_)) or not isinstance(
+        value, numbers.Integral
+    ):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            "boost_maps must be an int >= 0, "
+            f"got {value!r}"
+        )
+    result = int(value)
+    if result < 0:
+        raise ValueError(
+            "boost_maps must be an int >= 0, "
+            f"got {value!r}"
+        )
+    return result
+
+
+def _validate_season_policy(
+    season_policy,
+) -> SeasonPolicy | None:
+    """Validate an optional :class:`SeasonPolicy` argument.
+
+    ``None`` is passed through unchanged (the unmodified legacy code
+    path); a :class:`SeasonPolicy` instance is returned as-is (it was
+    validated at construction); anything else is rejected.
+
+    Args:
+        season_policy: ``None`` or a :class:`SeasonPolicy` instance.
+
+    Returns:
+        ``None`` or the validated :class:`SeasonPolicy`.
+
+    Raises:
+        ValueError: If ``season_policy`` is neither ``None`` nor a
+            :class:`SeasonPolicy`.
+    """
+    if season_policy is None:
+        return None
+    if not isinstance(season_policy, SeasonPolicy):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            "season_policy must be a SeasonPolicy or None, got "
+            f"{season_policy!r}"
+        )
+    return season_policy
+
+
+def _regress_rating(
+    rating: float,
+    last_season: int,
+    query_season: int,
+    season_policy: SeasonPolicy,
+    initial: float,
+) -> float:
+    """Apply the season-boundary regression to one rating.
+
+    ``R' = initial + (1 - r)^(s_q - s) * (R - initial)`` where ``r`` is
+    the policy's ``regress_fraction``, ``s`` the team's last season and
+    ``s_q`` the query season. When ``r == 0`` or no boundary is crossed
+    the input rating is returned untouched (no arithmetic), so the
+    identity policy is bit-identical to no policy.
+
+    Args:
+        rating: The team's rating before regression.
+        last_season: Calendar year of the team's last map.
+        query_season: Calendar year of the map or query being scored.
+        season_policy: The validated season policy.
+        initial: The global initial rating (regression target).
+
+    Returns:
+        The regressed rating as a ``float``.
+
+    Raises:
+        Nothing.
+    """
+    fraction = season_policy.regress_fraction
+    if fraction == 0.0:
+        return rating
+    boundaries = int(query_season) - int(last_season)
+    if boundaries <= 0:
+        return rating
+    return initial + (1.0 - fraction) ** boundaries * (
+        rating - initial
+    )
+
+
+def _update_pair_with_ks(
+    rating_a: float,
+    rating_b: float,
+    team_a_won: bool,
+    k_a: float,
+    k_b: float,
+) -> tuple[float, float]:
+    """Apply one map's Elo update with a per-side K-factor.
+
+    Used only when a non-identity :class:`SeasonPolicy` boost is active:
+    each side uses its own K (Glicko-like), so a boosted update is not
+    zero-sum. When both sides use the same K the arithmetic matches
+    :func:`_update_pair`.
+
+    Args:
+        rating_a: Team A's pre-update rating.
+        rating_b: Team B's pre-update rating.
+        team_a_won: ``True`` if team A won this map, else ``False``.
+        k_a: Team A's K-factor for this map.
+        k_b: Team B's K-factor for this map.
+
+    Returns:
+        A ``(new_rating_a, new_rating_b)`` tuple.
+
+    Raises:
+        Nothing.
+    """
+    expected_a = _expected_score(rating_a, rating_b)
+    score_a = 1.0 if team_a_won else 0.0
+    score_b = 1.0 - score_a
+    expected_b = 1.0 - expected_a
+    new_a = rating_a + k_a * (score_a - expected_a)
+    new_b = rating_b + k_b * (score_b - expected_b)
+    return new_a, new_b
+
+
 def _validate_k(k) -> float:
     """Validate the K-factor and return it as a float.
 
@@ -770,6 +1043,7 @@ def _fold_map_sequence(
     record_ledger: bool,
     *,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: SeasonPolicy | None = None,
 ) -> tuple[dict[str, float], list[tuple] | None]:
     """Fold a maps frame through the Elo update rule in chronological order.
 
@@ -787,13 +1061,33 @@ def _fold_map_sequence(
     same-date events (the as-of tie-break must resolve to the last map
     actually replayed).
 
+    When ``season_policy`` is ``None`` the exact historical loop runs
+    unchanged. A non-``None`` policy adds two opt-in M43.5c behaviours,
+    with the season taken as the calendar year of each map's date:
+
+    - just before a team's first map of season ``s'`` whose previous map
+      was in season ``s < s'``, its rating is regressed as
+      ``R <- initial + (1 - r)^(s' - s) * (R - initial)``; a team that
+      sat out a season regresses for every boundary crossed and a debut
+      is never regressed;
+    - each team's update uses its own K, ``K * multiplier`` while it has
+      played fewer than ``boost_maps`` maps in the current season and
+      ``K`` afterwards. The update is therefore not zero-sum while a
+      boost is active.
+
+    The identity policy (``SeasonPolicy()``) skips the regression
+    arithmetic when ``r == 0`` and uses K unchanged when ``boost_maps
+    == 0`` or the multiplier is 1.0, so it is bit-identical to
+    ``None``.
+
     Args:
         maps: A maps frame (output of :func:`_league_maps_as_of` or
             :func:`_league_maps_subset` with the full league) carrying
             ``match_id``, ``map_index``, ``team1_score``,
             ``team2_score``, ``team1_id``, ``team2_id`` and ``date``.
         k_value: The K-factor (already validated positive finite real).
-        initial: The starting rating (already validated finite real).
+        initial: The starting rating (already validated finite real);
+            also the regression target when a season policy is active.
         record_ledger: Whether to collect per-team ledger rows.
         initial_ratings: Optional validated mapping from team id to a
             per-team starting rating (M55c1). A key present in the
@@ -801,6 +1095,9 @@ def _fold_map_sequence(
             on its first appearance; every other key starts at
             ``initial``. ``None`` or empty leaves the fold
             bit-identical.
+        season_policy: Optional :class:`SeasonPolicy` (M43.5c,
+            keyword-only); ``None`` runs the unmodified historical
+            loop.
 
     Returns:
         A ``(ratings, ledger)`` tuple: ``ratings`` maps each team_id
@@ -812,7 +1109,11 @@ def _fold_map_sequence(
     Raises:
         ValueError: If a map in the frame has a null/NaN score or tied
             scores (see the replay functions' docstrings for the exact
-            guard ordering).
+            guard ordering); or if a map date cannot be parsed when a
+            season policy is active (propagated from
+            :func:`utils.asof.parse_date_column`).
+        TypeError: If ``season_policy`` is not a :class:`SeasonPolicy`
+            or ``None``.
     """
     # Dates were already validated non-null/parseable by the caller's
     # filter, so this re-parse cannot raise a null-date error; it
@@ -831,37 +1132,179 @@ def _fold_map_sequence(
     overrides = initial_ratings or {}
     ratings: dict[str, float] = {}
     ledger: list[tuple] = [] if record_ledger else None
+    policy = _validate_season_policy(season_policy)
+    if policy is None:
+        for position in order:
+            team1_id = maps[asof.TEAM1_ID_COL].iloc[position]
+            team2_id = maps[asof.TEAM2_ID_COL].iloc[position]
+            rating_a = ratings.get(
+                team1_id, overrides.get(team1_id, initial)
+            )
+            rating_b = ratings.get(
+                team2_id, overrides.get(team2_id, initial)
+            )
+
+            team1_score = maps[TEAM1_SCORE_COL].iloc[position]
+            team2_score = maps[TEAM2_SCORE_COL].iloc[position]
+            if pd.isna(team1_score) or pd.isna(team2_score):
+                raise ValueError(
+                    f"map for match "
+                    f"{maps[asof.MATCH_ID_COL].iloc[position]!r} has "
+                    f"a null/NaN score ({team1_score!r} vs "
+                    f"{team2_score!r}); a finished map must have both "
+                    "scores present"
+                )
+            if team1_score == team2_score:
+                raise ValueError(
+                    f"map for match "
+                    f"{maps[asof.MATCH_ID_COL].iloc[position]!r} has "
+                    f"tied scores ({team1_score} == {team2_score}); a "
+                    "finished map must have a winner"
+                )
+
+            team1_won = team1_score > team2_score
+            new_a, new_b = _update_pair(
+                rating_a, rating_b, team1_won, k_value
+            )
+            ratings[team1_id] = new_a
+            ratings[team2_id] = new_b
+            if record_ledger:
+                row_date = maps[asof.DATE_COL].iloc[position]
+                row_match_id = maps[asof.MATCH_ID_COL].iloc[position]
+                row_map_index = maps[MAP_INDEX_COL].iloc[position]
+                ledger.append(
+                    (
+                        team1_id,
+                        row_date,
+                        row_match_id,
+                        row_map_index,
+                        new_a,
+                    )
+                )
+                ledger.append(
+                    (
+                        team2_id,
+                        row_date,
+                        row_match_id,
+                        row_map_index,
+                        new_b,
+                    )
+                )
+        return ratings, ledger
+
+    season_by_pos = _season_of(
+        asof.parse_date_column(maps[asof.DATE_COL])
+    )
+    boost_active = (
+        policy.boost_maps > 0 and policy.boost_k_multiplier != 1.0
+    )
+    last_season: dict[str, int] = {}
+    season_counts: dict[str, int] = {}
     for position in order:
         team1_id = maps[asof.TEAM1_ID_COL].iloc[position]
         team2_id = maps[asof.TEAM2_ID_COL].iloc[position]
-        rating_a = ratings.get(team1_id, overrides.get(team1_id, initial))
-        rating_b = ratings.get(team2_id, overrides.get(team2_id, initial))
-
+        season = int(season_by_pos[position])
+        rating_a = ratings.get(
+            team1_id, overrides.get(team1_id, initial)
+        )
+        rating_b = ratings.get(
+            team2_id, overrides.get(team2_id, initial)
+        )
+        if team1_id not in last_season:
+            last_season[team1_id] = season
+            season_counts[team1_id] = 0
+        elif season > last_season[team1_id]:
+            rating_a = _regress_rating(
+                rating_a,
+                last_season[team1_id],
+                season,
+                policy,
+                initial,
+            )
+            season_counts[team1_id] = 0
+            last_season[team1_id] = season
+        if team2_id not in last_season:
+            last_season[team2_id] = season
+            season_counts[team2_id] = 0
+        elif season > last_season[team2_id]:
+            rating_b = _regress_rating(
+                rating_b,
+                last_season[team2_id],
+                season,
+                policy,
+                initial,
+            )
+            season_counts[team2_id] = 0
+            last_season[team2_id] = season
+        # A team's rating is stored in ``ratings`` after its first map;
+        # a debut keeps the raw initial/prior value above.
         team1_score = maps[TEAM1_SCORE_COL].iloc[position]
         team2_score = maps[TEAM2_SCORE_COL].iloc[position]
         if pd.isna(team1_score) or pd.isna(team2_score):
             raise ValueError(
-                f"map for match {maps[asof.MATCH_ID_COL].iloc[position]!r} has "
-                f"a null/NaN score ({team1_score!r} vs {team2_score!r}); a "
-                "finished map must have both scores present"
+                f"map for match "
+                f"{maps[asof.MATCH_ID_COL].iloc[position]!r} has a "
+                f"null/NaN score ({team1_score!r} vs "
+                f"{team2_score!r}); a finished map must have both "
+                "scores present"
             )
         if team1_score == team2_score:
             raise ValueError(
-                f"map for match {maps[asof.MATCH_ID_COL].iloc[position]!r} has "
-                f"tied scores ({team1_score} == {team2_score}); a finished "
-                "map must have a winner"
+                f"map for match "
+                f"{maps[asof.MATCH_ID_COL].iloc[position]!r} has "
+                f"tied scores ({team1_score} == {team2_score}); a "
+                "finished map must have a winner"
             )
-
         team1_won = team1_score > team2_score
-        new_a, new_b = _update_pair(rating_a, rating_b, team1_won, k_value)
+        if boost_active:
+            k_a = (
+                k_value * policy.boost_k_multiplier
+                if season_counts[team1_id] < policy.boost_maps
+                else k_value
+            )
+            k_b = (
+                k_value * policy.boost_k_multiplier
+                if season_counts[team2_id] < policy.boost_maps
+                else k_value
+            )
+            if k_a == k_value and k_b == k_value:
+                new_a, new_b = _update_pair(
+                    rating_a, rating_b, team1_won, k_value
+                )
+            else:
+                new_a, new_b = _update_pair_with_ks(
+                    rating_a, rating_b, team1_won, k_a, k_b
+                )
+        else:
+            new_a, new_b = _update_pair(
+                rating_a, rating_b, team1_won, k_value
+            )
         ratings[team1_id] = new_a
         ratings[team2_id] = new_b
+        season_counts[team1_id] += 1
+        season_counts[team2_id] += 1
         if record_ledger:
             row_date = maps[asof.DATE_COL].iloc[position]
             row_match_id = maps[asof.MATCH_ID_COL].iloc[position]
             row_map_index = maps[MAP_INDEX_COL].iloc[position]
-            ledger.append((team1_id, row_date, row_match_id, row_map_index, new_a))
-            ledger.append((team2_id, row_date, row_match_id, row_map_index, new_b))
+            ledger.append(
+                (
+                    team1_id,
+                    row_date,
+                    row_match_id,
+                    row_map_index,
+                    new_a,
+                )
+            )
+            ledger.append(
+                (
+                    team2_id,
+                    row_date,
+                    row_match_id,
+                    row_map_index,
+                    new_b,
+                )
+            )
 
     return ratings, ledger
 
@@ -874,6 +1317,7 @@ def _replay_ratings_as_of(
     initial_rating: float = INITIAL_RATING,
     *,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: SeasonPolicy | None = None,
 ) -> dict[str, float]:
     """Replay the league's as-of maps and return the post-replay ratings.
 
@@ -887,6 +1331,16 @@ def _replay_ratings_as_of(
     from the returned dict (callers default it to ``initial_rating``;
     this function does not invent a zero-history entry).
 
+    With a non-``None`` ``season_policy`` the fold applies the
+    season-boundary policy (regression and per-side boosted K, see
+    :class:`SeasonPolicy`). After the fold, every team whose last map
+    was in an earlier calendar-year season than the query date is
+    regressed at query time with the same formula, so a lookup after a
+    boundary but before the team's first new-season map returns the
+    regressed value. The regression arithmetic is skipped when the
+    policy's ``regress_fraction`` is zero, so the identity policy is
+    bit-identical to ``None``.
+
     Args:
         date: The as-of cutoff; maps dated equal to or after this are
             never replayed (strict ``<``, enforced by
@@ -896,12 +1350,15 @@ def _replay_ratings_as_of(
         k: The K-factor; must be a positive finite real (see
             :func:`_validate_k`).
         initial_rating: The starting rating; must be a finite real (see
-            :func:`_validate_initial_rating`).
+            :func:`_validate_initial_rating`); also the regression
+            target under a season policy.
         initial_ratings: Optional per-team starting-rating mapping
             (validated by :func:`_validate_initial_ratings`); a key in
             the mapping starts at its mapped value instead of
             ``initial_rating``. ``None`` or empty is bit-identical to
             no override.
+        season_policy: Optional :class:`SeasonPolicy` (M43.5c,
+            keyword-only); ``None`` runs the unmodified code path.
 
     Returns:
         A ``dict`` mapping each ``team_id`` that appears in at least one
@@ -916,24 +1373,63 @@ def _replay_ratings_as_of(
             before the tie comparison) or tied scores
             (``team1_score == team2_score``); if ``k`` or
             ``initial_rating`` is invalid (see :func:`_validate_k` /
-            :func:`_validate_initial_rating`); or if the query date or a
-            row date is null/unparseable/timezone-aware (propagated from
-            :func:`_league_maps_as_of`).
+            :func:`_validate_initial_rating`); if ``season_policy`` is
+            not a :class:`SeasonPolicy` or ``None``; or if the query
+            date or a row date is null/unparseable/timezone-aware
+            (propagated from :func:`_league_maps_as_of`).
         TypeError: If the query date is list-like (propagated from
             :func:`_league_maps_as_of`).
     """
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
     overrides = _validate_initial_ratings(initial_ratings)
+    policy = _validate_season_policy(season_policy)
 
     maps = _league_maps_as_of(date, matches_df, maps_df)
+    if policy is None:
+        ratings, _ledger = _fold_map_sequence(
+            maps,
+            k_value,
+            initial,
+            record_ledger=False,
+            initial_ratings=overrides,
+        )
+        return ratings
     ratings, _ledger = _fold_map_sequence(
         maps,
         k_value,
         initial,
         record_ledger=False,
         initial_ratings=overrides,
+        season_policy=policy,
     )
+    if policy.regress_fraction != 0.0 and ratings:
+        query_season = int(asof.parse_query_date(date).year)
+        if not maps.empty:
+            map_seasons = _season_of(
+                asof.parse_date_column(maps[asof.DATE_COL])
+            )
+            last_season: dict[str, int] = {}
+            team1_values = maps[asof.TEAM1_ID_COL].to_numpy()
+            team2_values = maps[asof.TEAM2_ID_COL].to_numpy()
+            for team, season in zip(team1_values, map_seasons):
+                current = last_season.get(team)
+                if current is None or int(season) > current:
+                    last_season[team] = int(season)
+            for team, season in zip(team2_values, map_seasons):
+                current = last_season.get(team)
+                if current is None or int(season) > current:
+                    last_season[team] = int(season)
+            for team in list(ratings):
+                season = last_season.get(team)
+                if season is not None and query_season > season:
+                    ratings[team] = _regress_rating(
+                        ratings[team],
+                        season,
+                        query_season,
+                        policy,
+                        initial,
+                    )
     return ratings
 
 
@@ -945,6 +1441,7 @@ def ratings_as_of(
     initial_rating: float = INITIAL_RATING,
     *,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: SeasonPolicy | None = None,
 ) -> dict[str, float]:
     """Return every as-of team rating from a full league replay.
 
@@ -967,6 +1464,9 @@ def ratings_as_of(
             (feature key -> finite real); a key in the mapping starts
             at its mapped value instead of ``initial_rating``.
             ``None`` or empty is bit-identical to no override.
+        season_policy: Optional :class:`SeasonPolicy` (M43.5c,
+            keyword-only); ``None`` runs the unmodified code path and
+            the identity policy is bit-identical to it.
 
     Returns:
         A ``dict`` mapping each ``team_id`` that appears in at least one
@@ -976,7 +1476,8 @@ def ratings_as_of(
         KeyError: If either table lacks a required column (propagated
             from :func:`_replay_ratings_as_of`).
         ValueError: If ``k``, ``initial_rating`` or any value in
-            ``initial_ratings`` is invalid; if an as-of map has a
+            ``initial_ratings`` is invalid; if ``season_policy`` is not
+            a :class:`SeasonPolicy` or ``None``; if an as-of map has a
             null/NaN or tied score; or if the query date or a row date
             is null/unparseable/timezone-aware (propagated from
             :func:`_replay_ratings_as_of`).
@@ -991,6 +1492,7 @@ def ratings_as_of(
         k,
         initial_rating,
         initial_ratings=initial_ratings,
+        season_policy=season_policy,
     )
 
 
@@ -1001,6 +1503,7 @@ def _replay_full_ledger(
     initial_rating: float = INITIAL_RATING,
     *,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: SeasonPolicy | None = None,
 ) -> pd.DataFrame:
     """Replay the entire league history once and return the full rating ledger.
 
@@ -1030,6 +1533,12 @@ def _replay_full_ledger(
     such maps, so this is a failure-mode difference on corrupt input
     only, never a value difference on valid input.
 
+    When ``season_policy`` is not ``None`` the fold runs with the
+    season-boundary policy and the returned frame gains a per-ledger-row
+    ``season`` column (calendar year of the map date) so the batched
+    lookup can apply query-time regression. ``None`` keeps the exact
+    historical column set and code path.
+
     Args:
         matches_df: The materialised ``matches`` table.
         maps_df: The materialised ``maps`` table.
@@ -1041,39 +1550,65 @@ def _replay_full_ledger(
             the mapping starts at its mapped value instead of
             ``initial_rating``. ``None`` or empty is bit-identical to
             no override.
+        season_policy: Optional :class:`SeasonPolicy` (M43.5c,
+            keyword-only); when non-``None`` the ledger carries a
+            ``season`` column.
 
     Returns:
         A ``pandas.DataFrame`` with columns ``team_id``, ``date``,
         ``match_id``, ``map_index`` and ``rating`` (the rating *after*
         that team's map, in full replay order — pre-sorted so
-        same-date as-of ties resolve to the chronologically-last map).
+        same-date as-of ties resolve to the chronologically-last map),
+        plus ``season`` (an ``int`` calendar year per row) when
+        ``season_policy`` is not ``None``.
 
     Raises:
         KeyError: If either table lacks a required column (propagated
             from :func:`_league_maps_subset` /
             ``utils.asof.require_columns``).
         ValueError: If ``k`` or ``initial_rating`` is invalid (see
-            :func:`_validate_k` / :func:`_validate_initial_rating`), or
-            if any league map has a null/NaN score or tied scores (see
-            :func:`_fold_map_sequence`).
+            :func:`_validate_k` / :func:`_validate_initial_rating`),
+            if ``season_policy`` is not a :class:`SeasonPolicy` or
+            ``None``, or if any league map has a null/NaN score or
+            tied scores (see :func:`_fold_map_sequence`).
     """
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
     overrides = _validate_initial_ratings(initial_ratings)
+    policy = _validate_season_policy(season_policy)
 
     asof.require_columns(matches_df, _MATCHES_REQUIRED, "matches_df")
     is_completed = matches_df[asof.STATUS_COL] == asof.COMPLETED_STATUS
     completed = matches_df[is_completed]
     maps = _league_maps_subset(completed, maps_df)
 
+    if policy is None:
+        _ratings, ledger = _fold_map_sequence(
+            maps,
+            k_value,
+            initial,
+            record_ledger=True,
+            initial_ratings=overrides,
+        )
+        return pd.DataFrame(
+            ledger,
+            columns=[
+                "team_id",
+                asof.DATE_COL,
+                asof.MATCH_ID_COL,
+                MAP_INDEX_COL,
+                "rating",
+            ],
+        )
     _ratings, ledger = _fold_map_sequence(
         maps,
         k_value,
         initial,
         record_ledger=True,
         initial_ratings=overrides,
+        season_policy=policy,
     )
-    return pd.DataFrame(
+    ledger_df = pd.DataFrame(
         ledger,
         columns=[
             "team_id",
@@ -1083,6 +1618,13 @@ def _replay_full_ledger(
             "rating",
         ],
     )
+    if len(ledger_df) == 0:
+        ledger_df["season"] = np.zeros(0, dtype=int)
+    else:
+        ledger_df["season"] = _season_of(
+            asof.parse_date_column(ledger_df[asof.DATE_COL])
+        ).astype(int)
+    return ledger_df
 
 
 def batched_elo_differential(
@@ -1093,6 +1635,7 @@ def batched_elo_differential(
     initial_rating: float = INITIAL_RATING,
     *,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: SeasonPolicy | None = None,
 ) -> np.ndarray:
     """Return per-row ``rating_a - rating_b`` for every row of a row table.
 
@@ -1111,6 +1654,14 @@ def batched_elo_differential(
     defaulting to ``initial_rating`` (``NaN`` from the as-of fill),
     matching the single-row API's empty-history contract.
 
+    With a non-``None`` ``season_policy`` the ledger is built with that
+    policy and carries a per-ledger-row ``season``; after the lookup,
+    each matched side whose ledger season is earlier than the row's
+    calendar-year season is regressed with the same formula as the
+    single-row path (the arithmetic is skipped when the policy's
+    ``regress_fraction`` is zero, so the identity policy is
+    bit-identical to ``None``).
+
     Args:
         rows_df: The row table; needs ``team1_id``, ``team2_id`` and
             ``date`` columns (each row's as-of cutoff). Row order is
@@ -1126,6 +1677,8 @@ def batched_elo_differential(
             ``initial_rating``, including as the value for a side with
             no as-of history. ``None`` or empty is bit-identical to no
             override.
+        season_policy: Optional :class:`SeasonPolicy` (M43.5c,
+            keyword-only); ``None`` runs the unmodified code path.
 
     Returns:
         A ``(n,)`` numpy array of ``float``: ``rating_a - rating_b``
@@ -1135,16 +1688,84 @@ def batched_elo_differential(
     Raises:
         KeyError: If a table lacks a required column (propagated from
             the ledger builder / as-of helpers).
-        ValueError: If ``k``/``initial_rating`` is invalid, or if any
-            league map has a null/NaN score or tied scores (propagated
-            from :func:`_replay_full_ledger`); or if any row date is
-            null/unparseable (propagated from
+        ValueError: If ``k``/``initial_rating`` is invalid; if
+            ``season_policy`` is not a :class:`SeasonPolicy` or
+            ``None``; if any league map has a null/NaN score or tied
+            scores (propagated from :func:`_replay_full_ledger`); or
+            if any row date is null/unparseable (propagated from
             :func:`utils.asof.parse_date_column` inside
             ``merge_asof_lookup``).
     """
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
     overrides = _validate_initial_ratings(initial_ratings)
+    policy = _validate_season_policy(season_policy)
+
+    if policy is None:
+        ledger = _replay_full_ledger(
+            matches_df,
+            maps_df,
+            k_value,
+            initial,
+            initial_ratings=overrides,
+        )
+        queries_a = rows_df[
+            [asof.TEAM1_ID_COL, asof.DATE_COL]
+        ].reset_index(drop=True)
+        queries_b = rows_df[
+            [asof.TEAM2_ID_COL, asof.DATE_COL]
+        ].reset_index(drop=True)
+        looked_a = asof.merge_asof_lookup(
+            ledger,
+            ("team_id",),
+            asof.DATE_COL,
+            ("rating",),
+            queries_a,
+            (asof.TEAM1_ID_COL,),
+            asof.DATE_COL,
+        )
+        looked_b = asof.merge_asof_lookup(
+            ledger,
+            ("team_id",),
+            asof.DATE_COL,
+            ("rating",),
+            queries_b,
+            (asof.TEAM2_ID_COL,),
+            asof.DATE_COL,
+        )
+        if overrides:
+            default_a = np.array(
+                [
+                    overrides.get(team_id, initial)
+                    for team_id in rows_df[
+                        asof.TEAM1_ID_COL
+                    ].tolist()
+                ],
+                dtype=float,
+            )
+            default_b = np.array(
+                [
+                    overrides.get(team_id, initial)
+                    for team_id in rows_df[
+                        asof.TEAM2_ID_COL
+                    ].tolist()
+                ],
+                dtype=float,
+            )
+        else:
+            default_a = initial
+            default_b = initial
+        rating_a = np.where(
+            np.isnan(looked_a["rating"].to_numpy(dtype=float)),
+            default_a,
+            looked_a["rating"].to_numpy(dtype=float),
+        )
+        rating_b = np.where(
+            np.isnan(looked_b["rating"].to_numpy(dtype=float)),
+            default_b,
+            looked_b["rating"].to_numpy(dtype=float),
+        )
+        return (rating_a - rating_b).astype(dtype=float, copy=False)
 
     ledger = _replay_full_ledger(
         matches_df,
@@ -1152,14 +1773,19 @@ def batched_elo_differential(
         k_value,
         initial,
         initial_ratings=overrides,
+        season_policy=policy,
     )
-    queries_a = rows_df[[asof.TEAM1_ID_COL, asof.DATE_COL]].reset_index(drop=True)
-    queries_b = rows_df[[asof.TEAM2_ID_COL, asof.DATE_COL]].reset_index(drop=True)
+    queries_a = rows_df[
+        [asof.TEAM1_ID_COL, asof.DATE_COL]
+    ].reset_index(drop=True)
+    queries_b = rows_df[
+        [asof.TEAM2_ID_COL, asof.DATE_COL]
+    ].reset_index(drop=True)
     looked_a = asof.merge_asof_lookup(
         ledger,
         ("team_id",),
         asof.DATE_COL,
-        ("rating",),
+        ("rating", "season"),
         queries_a,
         (asof.TEAM1_ID_COL,),
         asof.DATE_COL,
@@ -1168,7 +1794,7 @@ def batched_elo_differential(
         ledger,
         ("team_id",),
         asof.DATE_COL,
-        ("rating",),
+        ("rating", "season"),
         queries_b,
         (asof.TEAM2_ID_COL,),
         asof.DATE_COL,
@@ -1191,16 +1817,41 @@ def batched_elo_differential(
     else:
         default_a = initial
         default_b = initial
+    raw_rating_a = looked_a["rating"].to_numpy(dtype=float)
+    raw_rating_b = looked_b["rating"].to_numpy(dtype=float)
+    raw_season_a = looked_a["season"].to_numpy(dtype=float)
+    raw_season_b = looked_b["season"].to_numpy(dtype=float)
     rating_a = np.where(
-        np.isnan(looked_a["rating"].to_numpy(dtype=float)),
-        default_a,
-        looked_a["rating"].to_numpy(dtype=float),
+        np.isnan(raw_rating_a), default_a, raw_rating_a
     )
     rating_b = np.where(
-        np.isnan(looked_b["rating"].to_numpy(dtype=float)),
-        default_b,
-        looked_b["rating"].to_numpy(dtype=float),
+        np.isnan(raw_rating_b), default_b, raw_rating_b
     )
+    if policy.regress_fraction != 0.0:
+        query_seasons = _season_of(
+            asof.parse_date_column(rows_df[asof.DATE_COL])
+        ).astype(int)
+        for i in range(len(rows_df)):
+            if not np.isnan(raw_rating_a[i]):
+                season_a = int(raw_season_a[i])
+                if int(query_seasons[i]) > season_a:
+                    rating_a[i] = _regress_rating(
+                        float(rating_a[i]),
+                        season_a,
+                        int(query_seasons[i]),
+                        policy,
+                        initial,
+                    )
+            if not np.isnan(raw_rating_b[i]):
+                season_b = int(raw_season_b[i])
+                if int(query_seasons[i]) > season_b:
+                    rating_b[i] = _regress_rating(
+                        float(rating_b[i]),
+                        season_b,
+                        int(query_seasons[i]),
+                        policy,
+                        initial,
+                    )
     return (rating_a - rating_b).astype(dtype=float, copy=False)
 
 
@@ -1281,6 +1932,7 @@ def elo_differential(
     initial_rating: float = INITIAL_RATING,
     *,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: SeasonPolicy | None = None,
 ) -> EloDifferential:
     """Return the signed and absolute Elo differential between two teams.
 
@@ -1308,6 +1960,9 @@ def elo_differential(
             ``initial_rating`` and is the default for a side with no
             as-of maps. ``None`` or empty is bit-identical to no
             override.
+        season_policy: Optional :class:`SeasonPolicy` (M43.5c,
+            keyword-only); ``None`` runs the unmodified code path and
+            the identity policy is bit-identical to it.
 
     Returns:
         An :class:`EloDifferential` holding both ratings, the signed
@@ -1318,10 +1973,12 @@ def elo_differential(
     Raises:
         KeyError: If either table lacks a required column (propagated
             from :func:`_replay_ratings_as_of`).
-        ValueError: If ``k`` or ``initial_rating`` is invalid; if an
-            as-of map has a null/NaN score or tied scores; or if the
-            query date or a row date is null/unparseable/timezone-aware
-            (all propagated from :func:`_replay_ratings_as_of`).
+        ValueError: If ``k`` or ``initial_rating`` is invalid; if
+            ``season_policy`` is not a :class:`SeasonPolicy` or
+            ``None``; if an as-of map has a null/NaN score or tied
+            scores; or if the query date or a row date is
+            null/unparseable/timezone-aware (all propagated from
+            :func:`_replay_ratings_as_of`).
         TypeError: If the query date is list-like (propagated from
             :func:`_replay_ratings_as_of`).
     """
@@ -1334,6 +1991,7 @@ def elo_differential(
         k,
         initial,
         initial_ratings=overrides,
+        season_policy=season_policy,
     )
 
     rating_a = ratings.get(team_a_id, overrides.get(team_a_id, initial))
@@ -1565,6 +2223,7 @@ def _cross_region_maps(
     initial_rating: float,
     *,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: SeasonPolicy | None = None,
 ) -> pd.DataFrame:
     """Build the all-dates cross-region map table for the offset fit.
 
@@ -1585,6 +2244,10 @@ def _cross_region_maps(
         initial_ratings: Optional per-team starting-rating mapping
             (validated by :func:`_validate_initial_ratings`) passed
             through to :func:`batched_elo_differential`.
+        season_policy: Optional :class:`SeasonPolicy` (M43.5c,
+            keyword-only) passed through to
+            :func:`batched_elo_differential` so the pre-map Elo
+            differential ``d`` uses the same policy.
 
     Returns:
         A ``pandas.DataFrame`` with columns ``match_id``, ``map_index``,
@@ -1596,8 +2259,9 @@ def _cross_region_maps(
         KeyError: If either table lacks a required column (propagated
             from ``utils.asof.require_columns``).
         ValueError: If completed matches contain duplicate
-            ``match_id`` values, or any league map has a null/tied
-            score (propagated from :func:`batched_elo_differential`).
+            ``match_id`` values, if ``season_policy`` is invalid, or if
+            any league map has a null/tied score (propagated from
+            :func:`batched_elo_differential`).
     """
     columns = [
         asof.MATCH_ID_COL,
@@ -1653,6 +2317,7 @@ def _cross_region_maps(
         k=k,
         initial_rating=initial_rating,
         initial_ratings=initial_ratings,
+        season_policy=season_policy,
     )
     sub["y"] = (
         sub[TEAM1_SCORE_COL] > sub[TEAM2_SCORE_COL]
@@ -2629,6 +3294,7 @@ def batched_region_strength_diff(
     k: float = DEFAULT_K,
     initial_rating: float = INITIAL_RATING,
     initial_ratings: Mapping[str, float] | None = None,
+    season_policy: SeasonPolicy | None = None,
 ) -> np.ndarray:
     """Return per-row hierarchical region-strength differences.
 
@@ -2656,6 +3322,9 @@ def batched_region_strength_diff(
             any early return, so a malformed mapping raises even on a
             single-region or empty-row table) passed to the
             cross-region map table's Elo differentials.
+        season_policy: Optional :class:`SeasonPolicy` (M43.5c,
+            keyword-only) passed to the cross-region map table's Elo
+            differentials so the fit's ``d`` uses the same policy.
 
     Returns:
         A ``(n,)`` numpy array of ``float`` differences in Elo points.
@@ -2663,8 +3332,9 @@ def batched_region_strength_diff(
     Raises:
         KeyError: If a table lacks a required column (propagated).
         ValueError: If ``tau_all``/``tau_season``/``k``/
-            ``initial_rating`` is invalid; if any cross-pair row date
-            is null/unparseable/timezone-aware; or any fit error
+            ``initial_rating`` is invalid; if ``season_policy`` is not
+            a :class:`SeasonPolicy` or ``None``; if any cross-pair row
+            date is null/unparseable/timezone-aware; or any fit error
             propagated from the shared core.
         TypeError: If a cross-pair row date is list-like (propagated).
     """
@@ -2673,6 +3343,7 @@ def batched_region_strength_diff(
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
     overrides = _validate_initial_ratings(initial_ratings)
+    policy = _validate_season_policy(season_policy)
     asof.require_columns(
         rows_df,
         (asof.TEAM1_ID_COL, asof.TEAM2_ID_COL, asof.DATE_COL),
@@ -2697,6 +3368,7 @@ def batched_region_strength_diff(
         k_value,
         initial,
         initial_ratings=overrides or None,
+        season_policy=policy,
     )
     cross_dates = (
         None

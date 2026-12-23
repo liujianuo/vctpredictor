@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from features import elo
 from models import _shared
 from tests._shared import _real_v1_available
 
@@ -680,3 +681,87 @@ def test_region_vector_equals_matrix_with_initial_ratings():
         assert np.array_equal(
             got[:, column_index], expected[:, column_index]
         ), f"column {name!r} differs"
+
+
+def test_season_policy_none_and_identity_byte_identical():
+    # None and SeasonPolicy() must give byte-identical base and region
+    # matrices on the existing synthetic fixtures.
+    for builder in (_synthetic_league, _cross_region_league):
+        rows_df, matches_df, maps_df, pms_df = builder()
+        spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+        base = _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=0.0,
+        )
+        ident = _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=0.0,
+            season_policy=elo.SeasonPolicy(),
+        )
+        assert ident.tobytes() == base.tobytes()
+        base_region = _shared.build_region_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df, spec
+        )
+        ident_region = _shared.build_region_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df, spec,
+            season_policy=elo.SeasonPolicy(),
+        )
+        assert ident_region.tobytes() == base_region.tobytes()
+
+
+def test_season_policy_changes_only_elo_columns():
+    # A non-identity policy changes only elo_differential and
+    # region_strength_diff; the other 12 region-matrix columns stay
+    # bit-identical.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    policy = elo.SeasonPolicy(
+        boost_k_multiplier=2.0, boost_maps=6
+    )
+    flat = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec
+    )
+    policy_matrix = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec,
+        season_policy=policy,
+    )
+    names = list(_shared.region_feature_names(spec))
+    elo_index = names.index("elo_differential")
+    rsd_index = names.index(_shared.REGION_STRENGTH_FEATURE)
+    for column_index, name in enumerate(names):
+        if column_index in (elo_index, rsd_index):
+            continue
+        assert np.array_equal(
+            policy_matrix[:, column_index], flat[:, column_index]
+        ), f"column {name!r} must not change with a season policy"
+    assert not np.array_equal(
+        policy_matrix[:, elo_index], flat[:, elo_index]
+    )
+    assert not np.array_equal(
+        policy_matrix[:, rsd_index], flat[:, rsd_index]
+    )
+
+
+def test_season_policy_requires_zero_fold_prior_sd():
+    # Any non-None policy (including the identity) with a non-zero
+    # region prior SD is a hard ValueError in both builders.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    policy = elo.SeasonPolicy()
+    with pytest.raises(ValueError, match="season_policy requires"):
+        _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=50.0,
+            season_policy=policy,
+        )
+    spec = _shared.M48_FEATURE_SPECS["m48_both"]
+    with pytest.raises(ValueError, match="season_policy requires"):
+        _shared.build_region_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df, spec,
+            season_policy=policy,
+        )
+    with pytest.raises(ValueError):
+        _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=0.0,
+            season_policy="r50",
+        )
