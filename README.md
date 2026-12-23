@@ -430,6 +430,18 @@ audit (`drivers.audit_tier2_coverage`) traces each 2026 Stage 2 debut
 team's starters and each live pre-debut roster to their last league or
 tier-2 team before the debut time.
 
+Caveats for consumers: `tier2_matches` includes 109 series with no map
+rows (31 are 0-0 withdrawn/unplayed placeholders; the other 78 are
+forfeits and China Pro Qualifier results without map detail), so
+map-based ratings should use `tier2_maps` and series-only rows should be
+treated with care. Nine series have map wins that do not add up to the
+series score (a forfeited or stats-less map), so do not recompute the
+series score from `tier2_maps`. `best_of` can be null (13 rows, drawn
+Bo2s the parser does not record). China roster coverage is partial
+(81.9% of China sides with maps vs 100% elsewhere; the 41 missing sides
+are China National Tournament 2026 Split Alpha, and the July 2026 China
+Pro Qualifier has no maps or rosters).
+
 ---
 
 ## 4. Evaluation protocol
