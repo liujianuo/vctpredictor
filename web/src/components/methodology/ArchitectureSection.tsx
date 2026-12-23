@@ -11,9 +11,10 @@ export const ARCHITECTURE_HEADING_ID = "methodology-how-it-works";
 /**
  * Renders the two-stage architecture and all-region explanation.
  *
- * @returns A `<section aria-labelledby>` with an `<h2>` and three prose
- *   paragraphs describing the per-map model, the series simulation and
- *   the all-region training and league-strength inputs.
+ * @returns A `<section aria-labelledby>` with an `<h2>` and four prose
+ *   paragraphs describing the per-map model, the series simulation, the
+ *   all-region training and league-strength inputs, and the cold-start
+ *   rating.
  * @throws Nothing — pure static copy.
  */
 export function ArchitectureSection(): JSX.Element {
@@ -42,6 +43,18 @@ export function ArchitectureSection(): JSX.Element {
         where teams from different leagues do meet. The difference between the
         two teams&apos; league strengths is one of its inputs; for two teams
         from the same league it is zero.
+      </p>
+      <p className="text-sm text-muted">
+        A team with no completed matches in the model&apos;s data — a newly
+        promoted team, or a team that has replaced most of its roster — starts
+        from a rating built from its five players&apos; most recent teams. A
+        player arriving from a league team carries that team&apos;s rating; a
+        player arriving from Challengers or Ascension carries their
+        team&apos;s result placed on the league&apos;s scale. The five are
+        averaged and pulled toward the usual level of a newly promoted team in
+        that league. A team that keeps at least three players from another
+        team&apos;s last lineup carries that team&apos;s record instead. Once
+        a team plays, its own results take over.
       </p>
     </section>
   );
