@@ -361,6 +361,75 @@ override counts). To run it without network access, pass `--offline`
 (uses cached pages regardless of TTL); a missing or empty fixtures file
 writes a zero-entry artifact and exits 0.
 
+### 3.7 Tier-2 results and rosters (M55b)
+
+The tier-2 scope (`config.event_scopes["tier2"]`) is the separate event
+list for Challengers, Ascension and open qualifiers that feeds the M55c
+cold-start prior. It has its own cache DB
+(`cache/vlr_cache_tier2.sqlite3`) and its own materialised output
+directory `data/tier2/`; its data never enters the `world`, `world2026`
+or `v1` datasets, and CI never scrapes it. The scope holds **73 verified
+events** from vlr.gg's `tier=61` listing (ids and slugs come from the
+checked-in `tests/fixtures/tier2_events_tier61_p*.html` discovery
+pages): every tier=61 event dated **2025-10-01 to 2026-12-22**,
+excluding five third-party events (Project Blender 2026, Elevate Play:
+Avalanche, THE POKAL 2026 and two Fortress (touch)Grassroots Esports
+2026 events). Each event is tagged with one of the four league regions
+(emea 29, pacific 22, americas 15, china 7).
+
+The scrape is a manual, local, resumable job
+(`drivers.scrape_tier2`), polite to vlr.gg: robots.txt is checked once up
+front and per URL, at least 1.5 s elapses between HTTP requests, and a
+per-run `--max-fetches` cap counts listing, pagination and match pages
+(robots.txt is not counted). Cached listings and cached matches are
+reused, so a re-run resumes where a capped run stopped. Progress is
+written atomically to `data/tier2/scrape_progress.json` after every
+event, every 25 HTTP fetches and at exit. Exit codes: `0` complete, `1`
+complete with failed matches, `2` robots.txt fetch failed (nothing
+fetched), `3` complete with robots-disallowed URLs, `4` configuration
+error, `5` blocked by vlr.gg (stopped immediately, never retried), `6`
+fetch cap reached (re-run to resume). Useful flags: `--event-id` to
+restrict to one or more events, `--listings-only` to fetch/count the
+event listings without match pages, `--offline` for zero HTTP (cached
+coverage only), `--refresh-listings` to re-fetch cached listings.
+
+```bash
+# scrape (one-off, about 3.5k match pages; resume with the same command)
+python -m drivers.scrape_tier2 --scope tier2 --max-fetches 5000 --delay 1.5
+# materialise the full tables under data/tier2/ (gitignored)
+python -m drivers.materialize --version tier2 --output-dir data
+# build and verify the small committed artifact
+python -m drivers.tier2_data build --output-dir data
+python -m drivers.tier2_data verify --output-dir data
+```
+
+The committed artifact is four files under `data/tier2/` (negated back
+into git; the materialised tables, `report.json` and progress/log files
+stay ignored):
+
+- `tier2_matches.parquet` — one row per completed series with both team
+  ids present: `match_id`, `event_id`, `event_name`, `region`, `date`,
+  `season`, `series_stage`, `best_of`, `team1_id`, `team1_name`,
+  `team2_id`, `team2_name`, `team1_score`, `team2_score` (maps won).
+- `tier2_maps.parquet` — `match_id`, `map_index`, `map_name`,
+  `team1_score`, `team2_score` (rounds), for the kept matches.
+- `tier2_rosters.parquet` — one row per match, side and player:
+  `match_id`, `team_id`, `player_id`, `player_name`, `maps_played`,
+  `on_first_map` (the same first-map roster rule as
+  `resolve_identities.build_side_rosters`).
+- `tier2_manifest.json` — `schema_version` 1, `scope`, `built_at`,
+  `window`, `counts`, per-event match counts and dates, per-file
+  `sha256`/`rows`/`bytes`, and a `scrape` summary copied from the
+  progress file when present.
+
+`drivers.tier2_data.load_tier2_compact(directory)` is the reader for
+downstream code (M55c): it validates the manifest schema version, file
+hashes, row counts, required columns and match-id referential integrity,
+raising `Tier2ArtifactError` on any mismatch. A diagnostic coverage
+audit (`drivers.audit_tier2_coverage`) traces each 2026 Stage 2 debut
+team's starters and each live pre-debut roster to their last league or
+tier-2 team before the debut time.
+
 ---
 
 ## 4. Evaluation protocol
