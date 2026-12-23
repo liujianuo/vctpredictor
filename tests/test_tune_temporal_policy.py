@@ -1,4 +1,4 @@
-"""Fast synthetic tests for drivers.tune_temporal_policy (task 147)."""
+"""Fast synthetic tests for drivers.tune_temporal_policy (147, 149)."""
 
 from __future__ import annotations
 
@@ -325,6 +325,42 @@ def _small_run_kwargs(tmp_path, name="c"):
         "checkpoint_dir": tmp_path / name,
         "git_head": "toy-head",
     }
+
+
+def _synthetic_eval_rows(dates):
+    """Build a minimal V-shaped frame for subset and date tests.
+
+    Args:
+        dates: ISO date strings, one per synthetic map row.
+
+    Returns:
+        A DataFrame with ``match_id``, ``map_index``, ``date``,
+        ``team1_id`` and ``team2_id`` columns.
+
+    Raises:
+        Nothing.
+    """
+    rows = []
+    for index, date in enumerate(dates):
+        rows.append(
+            {
+                "match_id": f"m{index:03d}",
+                "map_index": 0,
+                "date": date,
+                "team1_id": f"T{index % 3}",
+                "team2_id": f"T{(index + 1) % 3}",
+            }
+        )
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "match_id",
+            "map_index",
+            "date",
+            "team1_id",
+            "team2_id",
+        ],
+    )
 
 
 def test_truncate_tables_drops_all_tune_end_rows():
@@ -722,3 +758,298 @@ def test_runtime_guard_switches_refit_days(tmp_path, monkeypatch):
     saved = json.loads(base_path.read_text())
     assert saved["fingerprint"]["refit_days"] == 14
     assert saved["runtime_guard"]["triggered"] is True
+
+
+def test_cli_defaults_for_eval_start_and_pin_refit_days():
+    # The CLI defaults keep task 147's eval start and leave the guard on.
+    args = driver.parse_args([])
+    assert args.eval_start == "2025-01-01"
+    assert args.pin_refit_days is False
+    pinned = driver.parse_args(
+        ["--eval-start", "2024-01-01", "--pin-refit-days"]
+    )
+    assert pinned.eval_start == "2024-01-01"
+    assert pinned.pin_refit_days is True
+
+
+def test_eval_start_validation_and_report_path_safety(
+    tmp_path, monkeypatch
+):
+    # Invalid or non-earlier eval starts raise; a non-default eval start
+    # without --report-path raises before any table is loaded.
+    assert driver.validate_eval_start("2024-01-01") == "2024-01-01"
+    for bad in ("not-a-date", driver.TUNE_END, "2027-01-01"):
+        with pytest.raises(ValueError):
+            driver.validate_eval_start(bad)
+
+    def fail_load(*args, **kwargs):
+        """Fail the test if load_tables is ever called.
+
+        Args:
+            *args: Positional args (ignored).
+            **kwargs: Keyword args (ignored).
+
+        Returns:
+            Nothing; always raises.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("load_tables must not be called")
+
+    monkeypatch.setattr(driver, "load_tables", fail_load)
+    with pytest.raises(ValueError):
+        driver.main(["--eval-start", "2024-01-01"])
+    with pytest.raises(ValueError):
+        driver.main(["--eval-start", "2026-01-01"])
+    with pytest.raises(AssertionError):
+        driver.main(
+            [
+                "--eval-start",
+                "2024-01-01",
+                "--report-path",
+                str(tmp_path / "r.json"),
+            ]
+        )
+
+
+def test_pinned_refit_disables_runtime_guard(tmp_path, monkeypatch):
+    # With the guard disabled, a negative threshold never switches:
+    # refit stays 7 everywhere and the guard record says disabled.
+    _install_toy(monkeypatch)
+    kwargs = _small_run_kwargs(tmp_path, "pin")
+    kwargs["families"] = ("half_life",)
+    kwargs["runtime_guard_seconds"] = -1.0
+    kwargs["runtime_guard_enabled"] = False
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    assert report["windows"]["refit_days"] == 7
+    assert report["protocol"]["refit_days_used"] == 7
+    assert report["protocol"]["runtime_guard_enabled"] is False
+    guard = report["windows"]["runtime_guard"]
+    assert guard["enabled"] is False
+    assert guard["triggered"] is False
+    assert guard["initial_refit_days"] == 7
+    assert guard["final_refit_days"] == 7
+    assert guard["baseline_runtime_seconds"] is not None
+    assert "pinned" in guard["rule"]
+    base_path = Path(kwargs["checkpoint_dir"]) / "base.json"
+    saved = json.loads(base_path.read_text())
+    assert saved["fingerprint"]["refit_days"] == 7
+    assert saved["fingerprint"]["runtime_guard_enabled"] is False
+    assert saved["runtime_guard"]["enabled"] is False
+    assert saved["runtime_guard"]["triggered"] is False
+
+
+def test_pinned_resume_does_not_adopt_triggered_guard(
+    tmp_path, monkeypatch
+):
+    # A triggered-guard checkpoint is not adopted by a pinned resume:
+    # the fingerprint mismatches, so it recomputes at refit 7.
+    _install_toy(monkeypatch)
+    kwargs = _small_run_kwargs(tmp_path, "adopt")
+    kwargs["families"] = ("half_life",)
+    kwargs["runtime_guard_seconds"] = -1.0
+    triggered_report = driver.run_tune(_toy_tables(), **kwargs)
+    assert triggered_report["windows"]["refit_days"] == 14
+    assert (
+        triggered_report["windows"]["runtime_guard"]["triggered"]
+        is True
+    )
+    pinned = dict(kwargs)
+    pinned["runtime_guard_enabled"] = False
+    resumed = driver.run_tune(_toy_tables(), **pinned)
+    assert resumed["windows"]["refit_days"] == 7
+    guard = resumed["windows"]["runtime_guard"]
+    assert guard["enabled"] is False
+    assert guard["triggered"] is False
+    base_path = Path(kwargs["checkpoint_dir"]) / "base.json"
+    saved = json.loads(base_path.read_text())
+    assert saved["fingerprint"]["refit_days"] == 7
+    assert saved["fingerprint"]["runtime_guard_enabled"] is False
+
+
+def test_subsets_per_season_masks_and_offsets():
+    # A 2025-only V has early_season == date < 2025-03-03 at offset 1.
+    rows_2025 = _synthetic_eval_rows(
+        [
+            "2025-02-01",
+            "2025-03-02",
+            "2025-03-03",
+            "2025-06-01",
+        ]
+    )
+    masks = driver._subset_masks(rows_2025)
+    parsed = asof.parse_date_column(rows_2025["date"])
+    expected = (
+        parsed < asof.parse_query_date("2025-03-03")
+    ).to_numpy(dtype=bool)
+    assert np.array_equal(masks["early_season"], expected)
+    assert list(masks) == [
+        "all",
+        "early_season",
+        "rest_season",
+        "first_n",
+        "season_2025",
+        "early_2025",
+    ]
+    offsets = driver._subset_offsets(
+        driver._scored_years(rows_2025)
+    )
+    assert offsets == {
+        "all": 0,
+        "early_season": 1,
+        "rest_season": 2,
+        "first_n": 3,
+        "season_2025": 4,
+        "early_2025": 5,
+    }
+    draws = driver._draw_matrices(rows_2025, masks, 25, 2026)
+    expected_draws = region_splits.make_cluster_draws(
+        rows_2025["match_id"].to_numpy()[expected], 25, 2027
+    )
+    assert np.array_equal(draws["early_season"][2], expected_draws[2])
+
+    # A 2024+2025 V: per-year names/offsets and the 2024 cutoff.
+    rows = _synthetic_eval_rows(
+        [
+            "2024-02-20",
+            "2024-03-31",
+            "2024-04-01",
+            "2024-06-01",
+            "2025-02-01",
+            "2025-03-03",
+        ]
+    )
+    masks = driver._subset_masks(rows)
+    parsed = asof.parse_date_column(rows["date"])
+    years = parsed.dt.year.to_numpy()
+    early_2024 = (
+        years == 2024
+    ) & (parsed < asof.parse_query_date("2024-04-01")).to_numpy(
+        dtype=bool
+    )
+    assert np.array_equal(masks["early_2024"], early_2024)
+    assert list(masks) == [
+        "all",
+        "early_season",
+        "rest_season",
+        "first_n",
+        "season_2024",
+        "early_2024",
+        "season_2025",
+        "early_2025",
+    ]
+    offsets = driver._subset_offsets(driver._scored_years(rows))
+    assert offsets["season_2024"] == 4
+    assert offsets["early_2024"] == 5
+    assert offsets["season_2025"] == 6
+    assert offsets["early_2025"] == 7
+
+    # A V year missing from EARLY_SEASON_CUTOFFS raises.
+    rows_2023 = _synthetic_eval_rows(["2023-06-01"])
+    with pytest.raises(ValueError):
+        driver._subset_masks(rows_2023)
+
+
+def test_holdout_cost_caveat_lists_scored_boundaries(
+    tmp_path, monkeypatch
+):
+    # The computed caveat names every scored boundary that exists.
+    text = driver._holdout_cost_caveat([2024, 2025], [2023])
+    assert "2023->2024" in text
+    assert "2024->2025" in text
+    assert "2 season boundaries" in text
+    assert "power" in text
+    single = driver._holdout_cost_caveat([2025], [])
+    assert "no season boundaries" in single.lower()
+    assert "power" in single
+    _install_toy(monkeypatch)
+    report = driver.run_tune(
+        _toy_tables(), **_small_run_kwargs(tmp_path, "cav")
+    )
+    assert report["caveats"]["holdout_cost"] == (
+        driver._holdout_cost_caveat([2025], [2025])
+    )
+
+
+def test_changed_inputs_hash_forces_recompute(tmp_path, monkeypatch):
+    # Identical input hashes skip every config; a changed hash
+    # invalidates the fingerprint and reruns.
+    _install_toy(monkeypatch)
+    original = region_splits.run_rolling_evaluation
+    calls = {"count": 0}
+
+    def counting_run(*args, **kwargs):
+        """Count rolling-evaluation calls and delegate to the real one.
+
+        Args:
+            *args: Positional args for run_rolling_evaluation.
+            **kwargs: Keyword args for run_rolling_evaluation.
+
+        Returns:
+            The real function's result.
+
+        Raises:
+            Nothing (errors propagate).
+        """
+        calls["count"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        region_splits, "run_rolling_evaluation", counting_run
+    )
+    tables = _toy_tables()
+    kwargs = _small_run_kwargs(tmp_path, "hash")
+    kwargs["families"] = ("half_life",)
+    kwargs["inputs_sha256"] = {
+        "data/world_multi/matches.parquet": "aaa",
+        "config.json": "bbb",
+    }
+    driver.run_tune(tables, **kwargs)
+    first_calls = calls["count"]
+    assert first_calls >= 2
+    calls["count"] = 0
+    driver.run_tune(tables, **kwargs)
+    assert calls["count"] == 0
+    changed = dict(kwargs)
+    changed["inputs_sha256"] = {
+        "data/world_multi/matches.parquet": "ccc",
+        "config.json": "bbb",
+    }
+    driver.run_tune(tables, **changed)
+    assert calls["count"] == first_calls
+
+
+def test_report_contains_inputs_eval_start_and_guard_switch(
+    tmp_path, monkeypatch
+):
+    # The report carries the input hashes, eval_start and the guard
+    # switch, and the protocol subsets describe the dynamic names.
+    _install_toy(monkeypatch)
+    kwargs = _small_run_kwargs(tmp_path, "inp")
+    kwargs["families"] = ("half_life",)
+    kwargs["inputs_sha256"] = {
+        "data/world_multi/matches.parquet": "h1"
+    }
+    kwargs["runtime_guard_enabled"] = False
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    assert report["inputs"] == {
+        "data/world_multi/matches.parquet": "h1"
+    }
+    assert report["protocol"]["eval_start"] == "2025-12-01"
+    assert report["protocol"]["runtime_guard_enabled"] is False
+    assert report["protocol"]["subsets"]["first_n"].endswith(
+        "of its season"
+    )
+    offsets = report["protocol"]["bootstrap"][
+        "subset_seed_offsets"
+    ]
+    assert offsets["early_season"] == 1
+    assert offsets["season_2025"] == 4
+    assert offsets["early_2025"] == 5
+    assert report["validation_set"]["subsets"]["early_season"] == 0
+    default = driver.run_tune(
+        _toy_tables(), **_small_run_kwargs(tmp_path, "noinp")
+    )
+    assert default["inputs"] is None
+    assert default["protocol"]["runtime_guard_enabled"] is True
