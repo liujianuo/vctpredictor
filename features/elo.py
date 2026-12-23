@@ -2310,6 +2310,9 @@ def _cross_region_maps(
         return pd.DataFrame(columns=columns)
     sub["r1"] = r1[mask].to_numpy()
     sub["r2"] = r2[mask].to_numpy()
+    policy_kwargs: dict[str, object] = {}
+    if season_policy is not None:
+        policy_kwargs["season_policy"] = season_policy
     sub["d"] = batched_elo_differential(
         sub,
         matches_df,
@@ -2317,7 +2320,7 @@ def _cross_region_maps(
         k=k,
         initial_rating=initial_rating,
         initial_ratings=initial_ratings,
-        season_policy=season_policy,
+        **policy_kwargs,
     )
     sub["y"] = (
         sub[TEAM1_SCORE_COL] > sub[TEAM2_SCORE_COL]

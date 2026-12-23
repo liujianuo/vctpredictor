@@ -1286,6 +1286,9 @@ def build_feature_matrix(
     #    replay (the ledger path replays once for the whole table).
     #    M47.1b adds the as-of region offset into the existing Elo
     #    column (0.0 on the v1 single-region fast path).
+    elo_kwargs: dict[str, object] = {}
+    if policy is not None:
+        elo_kwargs["season_policy"] = policy
     elo_diff = elo.batched_elo_differential(
         rows_df,
         matches_df,
@@ -1293,7 +1296,7 @@ def build_feature_matrix(
         k=elo.DEFAULT_K,
         initial_rating=elo.INITIAL_RATING,
         initial_ratings=overrides or None,
-        season_policy=policy,
+        **elo_kwargs,
     )
     region_adj = elo.batched_region_offset_adjustment(
         rows_df,
@@ -1532,6 +1535,9 @@ def build_region_feature_matrix(
             "season_policy requires region_offset_prior_sd == 0 "
             f"(got {spec.fold_prior_sd!r})"
         )
+    policy_kwargs: dict[str, object] = {}
+    if policy is not None:
+        policy_kwargs["season_policy"] = policy
     base = build_feature_matrix(
         rows_df,
         matches_df,
@@ -1539,7 +1545,7 @@ def build_region_feature_matrix(
         player_map_stats_df,
         region_offset_prior_sd=spec.fold_prior_sd,
         initial_ratings=initial_ratings,
-        season_policy=policy,
+        **policy_kwargs,
     )
     region_diff = elo.batched_region_strength_diff(
         rows_df,
@@ -1548,7 +1554,7 @@ def build_region_feature_matrix(
         tau_all=spec.tau_all,
         tau_season=spec.tau_season,
         initial_ratings=initial_ratings,
-        season_policy=policy,
+        **policy_kwargs,
     )
     columns = [base, region_diff]
     if spec.include_cross_elo:
