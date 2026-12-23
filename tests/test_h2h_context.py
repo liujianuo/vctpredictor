@@ -321,11 +321,16 @@ def test_event_stage_non_string_raises():
 
 
 def test_event_stage_international_names_return_neutral():
-    # The three world2026 Masters/Champions names return 1.5.
+    # The three world2026 Masters/Champions names and the two 2024
+    # Champions Tour Masters names return 1.5.
     for name in (
         "Valorant Masters London 2026",
         "Valorant Masters Santiago 2026",
         "Valorant Champions 2026",
+        "Valorant Champions 2024",
+        "Valorant Masters Bangkok 2025",
+        "Champions Tour 2024: Masters Madrid",
+        "Champions Tour 2024: Masters Shanghai",
     ):
         assert h2h_context.event_stage(name) == 1.5
         assert h2h_context.INTERNATIONAL_EVENT_STAGE == 1.5
@@ -360,7 +365,9 @@ def test_event_stage_kickoff_names_return_earliest_stage():
 @pytest.mark.parametrize(
     "bad",
     [
-        "Champions Tour 2024: Masters Madrid",
+        "champions tour 2024: masters madrid",
+        "Champions Tour 2024: Ascension",
+        "Challengers 2024: Masters",
         "valorant champions 2026",
         "Stage",
         "VCT 2026: EMEA kickoff",
@@ -370,6 +377,26 @@ def test_event_stage_non_international_unparseable_raises(bad):
     # Non-Stage, non-international, lower-case and bare-Stage names raise.
     with pytest.raises(ValueError):
         h2h_context.event_stage(bad)
+
+
+def test_batched_event_stage_2024_masters_names():
+    # The batched path accepts the 2024 Champions Tour Masters names too.
+    matches_df = _matches_df(
+        [
+            {"match_id": "m1",
+             "event_name": "Champions Tour 2024: Masters Madrid"},
+            {"match_id": "m2",
+             "event_name": "Champions Tour 2024: Masters Shanghai"},
+            {"match_id": "m3",
+             "event_name": "Champions Tour 2024: EMEA Stage 2"},
+            {"match_id": "m4",
+             "event_name": "Champions Tour 2024: EMEA Kickoff"},
+            {"match_id": "m5", "event_name": "VCT 2025: China Kickoff"},
+        ]
+    )
+    rows_df = pd.DataFrame({"match_id": ["m1", "m2", "m3", "m4", "m5"]})
+    got = h2h_context.batched_event_stage(rows_df, matches_df)
+    assert got.tolist() == [1.5, 1.5, 2.0, 1.0, 1.0]
 
 
 def test_batched_event_stage_mixed_international_table():

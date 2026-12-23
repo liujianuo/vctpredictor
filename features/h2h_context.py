@@ -65,23 +65,26 @@ the string, but the literal token must be present) and returns the stage
 number as an **ordinal int** (stages are chronologically ordered within
 a season, so an ordinal is more defensible than an unordered
 categorical). A string with no ``Stage N`` token is then checked against
-the international pattern ``^Valorant (Masters|Champions)\\b`` (the
-three ``world2026`` international event names); a match returns the
-neutral :data:`INTERNATIONAL_EVENT_STAGE` (``1.5`` — the midpoint of the
-1/2 stage grid, which standardizes to about zero on v1's stage
-distribution, i.e. "no claim" about a listing/seeding asymmetry the
-feature has never seen in international brackets). Anything else raises
-``ValueError`` rather than emitting a sentinel/default stage.
+the international pattern
+``^(?:Valorant (?:Masters|Champions)|Champions Tour \\d{4}: Masters)\\b``
+(the three ``world2026`` international event names plus the M47
+``Champions Tour 2024: Masters Madrid`` / ``Masters Shanghai`` names); a
+match returns the neutral :data:`INTERNATIONAL_EVENT_STAGE` (``1.5`` —
+the midpoint of the 1/2 stage grid, which standardizes to about zero on
+v1's stage distribution, i.e. "no claim" about a listing/seeding
+asymmetry the feature has never seen in international brackets).
+Anything else raises ``ValueError`` rather than emitting a
+sentinel/default stage.
 **Known limitation, intentionally brittle:** the day a differently-named
-event or region appears in ``event_name`` (a playoffs finale, an older
-``Champions Tour 2024: Masters Madrid`` name, another region's
-formatting), this *will* raise. That is deliberate — a wrong stage
-number would silently corrupt every downstream feature using it, and the
-repo convention (``utils.config``, M13/M16/M17) is to fail at the first
-sign of unrecognised input, not to guess. The ``^Valorant`` anchor
+event or region appears in ``event_name`` (a playoffs finale, another
+year's or region's formatting), this *will* raise. That is deliberate — a
+wrong stage number would silently corrupt every downstream feature using
+it, and the repo convention (``utils.config``, M13/M16/M17) is to fail at
+the first sign of unrecognised input, not to guess. The anchor
 deliberately excludes ``"Champions Tour 2024: EMEA Stage 1"`` (whose
-``Stage N`` token wins first anyway). Parsing a region or sub-stage
-("Group"/"Playoffs") is explicitly **out of scope**.
+``Stage N`` token wins first anyway) and ``"Champions Tour 2024:
+Ascension"``. Parsing a region or sub-stage ("Group"/"Playoffs") is
+explicitly **out of scope**.
 
 **Days since last match — honest ``None`` on empty history.** For the
 queried team, the most recent strictly-prior match's date is found via
@@ -227,9 +230,12 @@ KICKOFF_EVENT_STAGE = 1
 
 # The international event-name pattern: anchored at the start on the
 # literal "Valorant Masters" / "Valorant Champions" prefix (the
-# ``world2026`` international names). Case-sensitive on purpose, so
-# lower-case drift still fails loud.
-_INTERNATIONAL_EVENT_PATTERN = re.compile(r"^Valorant (Masters|Champions)\b")
+# ``world2026`` international names) or the older
+# "Champions Tour YYYY: Masters" prefix (2024 Masters Madrid/Shanghai).
+# Case-sensitive on purpose, so lower-case drift still fails loud.
+_INTERNATIONAL_EVENT_PATTERN = re.compile(
+    r"^(?:Valorant (?:Masters|Champions)|Champions Tour \d{4}: Masters)\b"
+)
 
 # The Kickoff event-name pattern: the word "Kickoff" (e.g. "VCT 2027:
 # EMEA Kickoff"). Checked after Stage N and international names; yields
@@ -568,9 +574,12 @@ def event_stage(event_name: str) -> int | float:
     (``Stage\\s+(\\d+)``, searched, not full-matched) and returns that
     number as an ``int``. A string with no such token (including a bare
     ``"Stage"`` with no number or a different casing) is then checked
-    against the international pattern ``^Valorant (Masters|Champions)\\b``
-    (the ``world2026`` Masters/Champions names); a match returns the
-    neutral float :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``). Next, a
+    against the international pattern
+    ``^(?:Valorant (?:Masters|Champions)|Champions Tour \\d{4}: Masters)\\b``
+    (the world2026 Masters/Champions names and the 2024
+    ``Champions Tour 2024: Masters Madrid`` / ``Masters Shanghai``
+    names); a match returns the neutral float
+    :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``). Next, a
     string containing the word ``Kickoff`` (e.g. ``"VCT 2027: EMEA
     Kickoff"``) returns :data:`KICKOFF_EVENT_STAGE` (``1``), the
     earliest league stage, so 2027 Kickoff matches never crash feature
@@ -592,8 +601,9 @@ def event_stage(event_name: str) -> int | float:
     Raises:
         TypeError: If ``event_name`` is not a ``str``.
         ValueError: If ``event_name`` contains none of a parseable
-            ``Stage N`` token, the international
-            ``^Valorant (Masters|Champions)`` prefix, or ``Kickoff``.
+            ``Stage N`` token, an international ``Valorant
+            Masters``/``Valorant Champions``/``Champions Tour YYYY:
+            Masters`` prefix, or ``Kickoff``.
     """
     if not isinstance(event_name, str):
         raise TypeError(
@@ -1144,8 +1154,9 @@ def batched_event_stage(
         ValueError: If a row's ``match_id`` is absent from
             ``matches_df``, or if any match's ``event_name`` contains
             neither a parseable ``Stage N`` token nor an international
-            ``Valorant Masters``/``Valorant Champions`` prefix
-            (propagated from :func:`event_stage`).
+            ``Valorant Masters``/``Valorant Champions``/``Champions Tour
+            YYYY: Masters`` prefix (propagated from
+            :func:`event_stage`).
         TypeError: If a match's ``event_name`` cell is not a string
             (propagated from :func:`event_stage`).
     """
