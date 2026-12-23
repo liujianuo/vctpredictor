@@ -105,14 +105,15 @@ def test_active_is_lazy_and_cached(monkeypatch):
     assert len(calls) == 1
 
 
-def test_real_config_has_eleven_eras_and_rotation():
+def test_real_config_has_fifteen_eras_and_rotation():
     # The 2024-2026 window straddles real pool rotations; each era must
-    # exist so every match date resolves to its pool. The five
-    # pre-2026 eras come from veto evidence (M43c2), 2026-s1-pre from
-    # M47.1a Masters Santiago evidence, and the four 2026 Stage eras are
-    # otherwise unchanged.
+    # exist so every match date resolves to its pool. The pre-2026 eras
+    # come from veto evidence (M43c2 for the five originals, M47b for the
+    # world_multi/tier2-derived boundaries and pools), 2026-s1-pre from
+    # M47.1a Masters Santiago evidence plus M47b's earlier start, and the
+    # four 2026 Stage eras are otherwise unchanged.
     cfg = load_config()
-    assert len(cfg.eras) == 11
+    assert len(cfg.eras) == 15
     pools = {e.name: e.map_pool for e in cfg.eras}
     assert pools["2024-s1"] == (
         "Ascent", "Bind", "Breeze", "Icebox", "Lotus", "Split", "Sunset"
@@ -123,11 +124,23 @@ def test_real_config_has_eleven_eras_and_rotation():
     assert pools["2024-s2-abyss"] == (
         "Abyss", "Ascent", "Bind", "Haven", "Icebox", "Lotus", "Sunset"
     )
+    assert pools["2025-kickoff"] == (
+        "Abyss", "Bind", "Fracture", "Haven", "Lotus", "Pearl", "Split"
+    )
     assert pools["2025-s1-fracture"] == (
         "Ascent", "Fracture", "Haven", "Icebox", "Lotus", "Pearl", "Split"
     )
+    assert pools["2025-toronto"] == (
+        "Ascent", "Haven", "Icebox", "Lotus", "Pearl", "Split", "Sunset"
+    )
     assert pools["2025-s2-bind"] == (
         "Ascent", "Bind", "Corrode", "Haven", "Icebox", "Lotus", "Sunset"
+    )
+    assert pools["2025-champions"] == (
+        "Abyss", "Ascent", "Bind", "Corrode", "Haven", "Lotus", "Sunset"
+    )
+    assert pools["2025-offseason"] == (
+        "Abyss", "Bind", "Corrode", "Haven", "Pearl", "Split", "Sunset"
     )
     assert pools["2026-s1-pre"] == (
         "Abyss", "Bind", "Breeze", "Corrode", "Haven", "Pearl", "Split"
@@ -234,29 +247,45 @@ def test_era_as_of_2027_kickoff_swaps_pearl_for_sunset():
 
 def test_era_as_of_raises_outside_window():
     cfg = load_config()
-    # The earliest era now starts 2024-04-03, so dates before it are out
-    # of window.
+    # The earliest era (2024-s1, from the 2024 Kickoffs evidence) starts
+    # 2024-02-16, so dates before it are out of window and that day is
+    # not.
     with pytest.raises(ConfigError):
         cfg.era_as_of(date(2023, 12, 31))
     with pytest.raises(ConfigError):
-        cfg.era_as_of(date(2024, 4, 2))
+        cfg.era_as_of(date(2024, 2, 15))
+    assert cfg.era_as_of(date(2024, 2, 16)).name == "2024-s1"
 
 
 def test_era_as_of_new_2024_2025_boundaries():
-    # Each new pre-2026 era boundary resolves to the era whose window
+    # Each pre-2026 era boundary resolves to the era whose window
     # contains it (half-open [start, end)), and the 2026 boundaries are
-    # unchanged.
+    # unchanged. M47b moved several boundaries to the first observed
+    # world_multi/tier2 match date of the new pool.
     cfg = load_config()
-    assert cfg.era_as_of(date(2024, 4, 3)).name == "2024-s1"
     assert cfg.era_as_of(date(2024, 6, 24)).name == "2024-s1"
     assert cfg.era_as_of(date(2024, 6, 25)).name == "2024-s2-haven"
     assert cfg.era_as_of(date(2024, 7, 14)).name == "2024-s2-haven"
     assert cfg.era_as_of(date(2024, 7, 15)).name == "2024-s2-abyss"
-    assert cfg.era_as_of(date(2025, 3, 25)).name == "2024-s2-abyss"
+    assert cfg.era_as_of(date(2025, 1, 10)).name == "2024-s2-abyss"
+    assert cfg.era_as_of(date(2025, 1, 11)).name == "2025-kickoff"
+    assert cfg.era_as_of(date(2025, 3, 12)).name == "2025-kickoff"
+    assert cfg.era_as_of(date(2025, 3, 13)).name == "2025-s1-fracture"
+    assert cfg.era_as_of(date(2025, 3, 25)).name == "2025-s1-fracture"
     assert cfg.era_as_of(date(2025, 3, 26)).name == "2025-s1-fracture"
-    assert cfg.era_as_of(date(2025, 7, 15)).name == "2025-s1-fracture"
+    assert cfg.era_as_of(date(2025, 6, 6)).name == "2025-s1-fracture"
+    assert cfg.era_as_of(date(2025, 6, 7)).name == "2025-toronto"
+    assert cfg.era_as_of(date(2025, 7, 2)).name == "2025-toronto"
+    assert cfg.era_as_of(date(2025, 7, 3)).name == "2025-s2-bind"
+    assert cfg.era_as_of(date(2025, 7, 15)).name == "2025-s2-bind"
     assert cfg.era_as_of(date(2025, 7, 16)).name == "2025-s2-bind"
-    assert cfg.era_as_of(date(2026, 2, 27)).name == "2025-s2-bind"
+    assert cfg.era_as_of(date(2025, 9, 11)).name == "2025-s2-bind"
+    assert cfg.era_as_of(date(2025, 9, 12)).name == "2025-champions"
+    assert cfg.era_as_of(date(2025, 11, 3)).name == "2025-champions"
+    assert cfg.era_as_of(date(2025, 11, 4)).name == "2025-offseason"
+    assert cfg.era_as_of(date(2026, 1, 8)).name == "2025-offseason"
+    assert cfg.era_as_of(date(2026, 1, 9)).name == "2026-s1-pre"
+    assert cfg.era_as_of(date(2026, 2, 27)).name == "2026-s1-pre"
     assert cfg.era_as_of(date(2026, 2, 28)).name == "2026-s1-pre"
     assert cfg.era_as_of(date(2026, 3, 30)).name == "2026-s1-pre"
     assert cfg.era_as_of(date(2026, 3, 31)).name == "2026-s1-bind"

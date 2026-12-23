@@ -13,8 +13,8 @@ season rule (roadmap M44 D1) is:
 3. Otherwise the season is null. Source: ``missing``.
 
 Eras are deliberately *not* a season source: an era such as
-``2024-s2-abyss`` runs from 2024 into 2025-03-26, so era boundaries do
-not line up with seasons.
+``2025-offseason`` runs from 2025-11-04 into 2026-01-09, so era
+boundaries do not line up with seasons.
 
 This module imports nothing from ``utils/``, ``features/``, ``models/``
 or any other repo module — only stdlib, pandas and numpy — so it is a

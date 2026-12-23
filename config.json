@@ -4,7 +4,7 @@
   "eras": [
     {
       "name": "2024-s1",
-      "start": "2024-04-03",
+      "start": "2024-02-16",
       "end": "2024-06-25",
       "map_pool": [
         "Ascent",
@@ -33,7 +33,7 @@
     {
       "name": "2024-s2-abyss",
       "start": "2024-07-15",
-      "end": "2025-03-26",
+      "end": "2025-01-11",
       "map_pool": [
         "Abyss",
         "Ascent",
@@ -45,9 +45,23 @@
       ]
     },
     {
+      "name": "2025-kickoff",
+      "start": "2025-01-11",
+      "end": "2025-03-13",
+      "map_pool": [
+        "Abyss",
+        "Bind",
+        "Fracture",
+        "Haven",
+        "Lotus",
+        "Pearl",
+        "Split"
+      ]
+    },
+    {
       "name": "2025-s1-fracture",
-      "start": "2025-03-26",
-      "end": "2025-07-16",
+      "start": "2025-03-13",
+      "end": "2025-06-07",
       "map_pool": [
         "Ascent",
         "Fracture",
@@ -59,9 +73,23 @@
       ]
     },
     {
+      "name": "2025-toronto",
+      "start": "2025-06-07",
+      "end": "2025-07-03",
+      "map_pool": [
+        "Ascent",
+        "Haven",
+        "Icebox",
+        "Lotus",
+        "Pearl",
+        "Split",
+        "Sunset"
+      ]
+    },
+    {
       "name": "2025-s2-bind",
-      "start": "2025-07-16",
-      "end": "2026-02-28",
+      "start": "2025-07-03",
+      "end": "2025-09-12",
       "map_pool": [
         "Ascent",
         "Bind",
@@ -73,8 +101,36 @@
       ]
     },
     {
+      "name": "2025-champions",
+      "start": "2025-09-12",
+      "end": "2025-11-04",
+      "map_pool": [
+        "Abyss",
+        "Ascent",
+        "Bind",
+        "Corrode",
+        "Haven",
+        "Lotus",
+        "Sunset"
+      ]
+    },
+    {
+      "name": "2025-offseason",
+      "start": "2025-11-04",
+      "end": "2026-01-09",
+      "map_pool": [
+        "Abyss",
+        "Bind",
+        "Corrode",
+        "Haven",
+        "Pearl",
+        "Split",
+        "Sunset"
+      ]
+    },
+    {
       "name": "2026-s1-pre",
-      "start": "2026-02-28",
+      "start": "2026-01-09",
       "end": "2026-03-31",
       "map_pool": [
         "Abyss",

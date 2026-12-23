@@ -2032,16 +2032,27 @@ python -m drivers.resolve_identities --version v2
 **M43c2 outcome.** The runbook above produced 258 matches (2024 S1/S2,
 2025 S1/S2 and 2026 S1/S2) with every metric at parity with the 2026
 reference, so no parser fix was needed. The veto evidence yielded five
-pre-2026 eras, now committed in `config.json` before the four 2026 eras
-(the 2026 eras are unchanged and v1's tables are byte-identical):
+pre-2026 eras (M43c2), expanded by M47b's `world_multi`/`tier2`
+evidence to fifteen eras, now committed in `config.json` (the five 2026
+eras are unchanged and v1's tables are byte-identical):
 
 | era | start | end | pool |
 |---|---|---|---|
-| 2024-s1 | 2024-04-03 | 2024-06-25 | Ascent Bind Breeze Icebox Lotus Split Sunset |
+| 2024-s1 | 2024-02-16 | 2024-06-25 | Ascent Bind Breeze Icebox Lotus Split Sunset |
 | 2024-s2-haven | 2024-06-25 | 2024-07-15 | Ascent Bind Haven Icebox Lotus Split Sunset |
-| 2024-s2-abyss | 2024-07-15 | 2025-03-26 | Abyss Ascent Bind Haven Icebox Lotus Sunset |
-| 2025-s1-fracture | 2025-03-26 | 2025-07-16 | Ascent Fracture Haven Icebox Lotus Pearl Split |
-| 2025-s2-bind | 2025-07-16 | 2026-04-01 | Ascent Bind Corrode Haven Icebox Lotus Sunset |
+| 2024-s2-abyss | 2024-07-15 | 2025-01-11 | Abyss Ascent Bind Haven Icebox Lotus Sunset |
+| 2025-kickoff | 2025-01-11 | 2025-03-13 | Abyss Bind Fracture Haven Lotus Pearl Split |
+| 2025-s1-fracture | 2025-03-13 | 2025-06-07 | Ascent Fracture Haven Icebox Lotus Pearl Split |
+| 2025-toronto | 2025-06-07 | 2025-07-03 | Ascent Haven Icebox Lotus Pearl Split Sunset |
+| 2025-s2-bind | 2025-07-03 | 2025-09-12 | Ascent Bind Corrode Haven Icebox Lotus Sunset |
+| 2025-champions | 2025-09-12 | 2025-11-04 | Abyss Ascent Bind Corrode Haven Lotus Sunset |
+| 2025-offseason | 2025-11-04 | 2026-01-09 | Abyss Bind Corrode Haven Pearl Split Sunset |
+| 2026-s1-pre | 2026-01-09 | 2026-03-31 | Abyss Bind Breeze Corrode Haven Pearl Split |
+| 2026-s1-bind | 2026-03-31 | 2026-05-02 | Bind Breeze Fracture Haven Lotus Pearl Split |
+| 2026-s1-ascent | 2026-05-02 | 2026-07-15 | Ascent Breeze Fracture Haven Lotus Pearl Split |
+| 2026-s2-breeze | 2026-07-15 | 2026-08-17 | Ascent Breeze Haven Lotus Split Summit Sunset |
+| 2026-abyss | 2026-08-17 | 2027-01-01 | Abyss Ascent Haven Lotus Split Summit Sunset |
+| 2027-kickoff-pearl | 2027-01-01 | — | Abyss Ascent Haven Lotus Pearl Split Summit |
 
 `v2` is **local-only for now**: `data/v2/` is gitignored, CI still
 scrapes only `event_urls` and materialises only v1, and no model is
