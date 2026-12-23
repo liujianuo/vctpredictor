@@ -409,7 +409,7 @@ def test_cold_start_exports_recorded_kickoff_fixtures(
         "events_unresolved=1 home_mode=window home_fixtures=4 "
         "backing_solid=0 backing_limited=0 backing_no_history=0 "
         "backing_null=4 veto_low=0 veto_moderate=0 veto_high=4 "
-        "pre_debut_continue=0 pre_debut_new=0"
+        "pre_debut_continue=0 pre_debut_new=0 cold_start_priors=0"
     )
 
 
@@ -470,7 +470,7 @@ def test_exclude_policy_drops_unknown_team_fixtures(
         "events_unresolved=1 home_mode=window home_fixtures=1 "
         "backing_solid=0 backing_limited=0 backing_no_history=0 "
         "backing_null=1 veto_low=0 veto_moderate=0 veto_high=1 "
-        "pre_debut_continue=0 pre_debut_new=0"
+        "pre_debut_continue=0 pre_debut_new=0 cold_start_priors=0"
     )
 
 
@@ -587,7 +587,7 @@ def test_unknown_without_scraped_name_still_fails(
         "events_unresolved=1 home_mode=window home_fixtures=3 "
         "backing_solid=0 backing_limited=0 backing_no_history=0 "
         "backing_null=3 veto_low=0 veto_moderate=0 veto_high=3 "
-        "pre_debut_continue=0 pre_debut_new=0"
+        "pre_debut_continue=0 pre_debut_new=0 cold_start_priors=0"
     )
 
 
@@ -689,7 +689,7 @@ def test_all_unknown_guard_needs_four_distinct_ids(
         "events_unresolved=1 home_mode=window home_fixtures=1 "
         "backing_solid=0 backing_limited=0 backing_no_history=0 "
         "backing_null=1 veto_low=0 veto_moderate=0 veto_high=1 "
-        "pre_debut_continue=0 pre_debut_new=0"
+        "pre_debut_continue=0 pre_debut_new=0 cold_start_priors=0"
     )
 
 
