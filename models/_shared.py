@@ -126,7 +126,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -1081,6 +1081,7 @@ def build_feature_matrix(
     player_map_stats_df: pd.DataFrame,
     *,
     region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> np.ndarray:
     """Build the 13-feature design matrix for a whole row table at once.
 
@@ -1141,6 +1142,12 @@ def build_feature_matrix(
             :data:`features.elo.REGION_OFFSET_PRIOR_SD`). ``0.0``
             disables the adjustment; a single-region table takes the
             fast path and leaves the Elo column untouched.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c1, keyword-only; default
+            ``None``). Threaded to ``elo.batched_elo_differential``
+            (per-team starting rating and unseen-side default).
+            ``None`` or empty is bit-identical to the default path.
+            Must be combined with ``region_offset_prior_sd == 0.0``.
 
     Returns:
         An ``(n, 13)`` numpy array of ``float`` in
@@ -1156,7 +1163,12 @@ def build_feature_matrix(
             conservation violations, unparseable dates, or an invalid
             region-offset prior SD / fit — all propagated from the
             individual feature modules, which validate the whole league
-            once up front on the batched path).
+            once up front on the batched path); or if a non-empty
+            ``initial_ratings`` mapping is combined with a non-zero
+            ``region_offset_prior_sd``.
+        TypeError: If ``initial_ratings`` is not a mapping or has a
+            non-string key (propagated from
+            ``features.elo._validate_initial_ratings``).
         ConfigError: If a map name is not a string (propagated from
             :func:`utils.config.normalize_map_name` via the feature
             modules).
@@ -1169,6 +1181,12 @@ def build_feature_matrix(
         asof.MATCH_ID_COL,
     )
     asof.require_columns(rows_df, required, "rows_df")
+    overrides = elo._validate_initial_ratings(initial_ratings)
+    if overrides and region_offset_prior_sd != 0.0:
+        raise ValueError(
+            "initial_ratings requires region_offset_prior_sd == 0 "
+            f"(got {region_offset_prior_sd!r})"
+        )
 
     # 1. map_win_rate_diff — shrunk per-map win rate, A minus B.
     map_win_rate_diff = map_win_rate.batched_map_win_rate_diff(
@@ -1184,6 +1202,7 @@ def build_feature_matrix(
         maps_df,
         k=elo.DEFAULT_K,
         initial_rating=elo.INITIAL_RATING,
+        initial_ratings=overrides or None,
     )
     region_adj = elo.batched_region_offset_adjustment(
         rows_df,
@@ -1358,6 +1377,8 @@ def build_region_feature_matrix(
     maps_df: pd.DataFrame,
     player_map_stats_df: pd.DataFrame,
     spec: RegionFeatureSpec,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
 ) -> np.ndarray:
     """Build an extended region-strength design matrix for a row table.
 
@@ -1376,6 +1397,12 @@ def build_region_feature_matrix(
         player_map_stats_df: The materialised ``player_map_stats``
             table.
         spec: The :class:`RegionFeatureSpec` to build.
+        initial_ratings: Optional mapping from feature key to a
+            cold-start starting Elo (M55c1, keyword-only; default
+            ``None``). Passed to :func:`build_feature_matrix` and
+            ``features.elo.batched_region_strength_diff``; ``None`` or
+            empty is bit-identical to the default path. Requires
+            ``spec.fold_prior_sd == 0.0`` when non-empty.
 
     Returns:
         An ``(n, p)`` float numpy array with ``p`` equal to
@@ -1387,7 +1414,12 @@ def build_region_feature_matrix(
             ``features.elo.batched_region_strength_diff``).
         ValueError: If any feature computation fails (null/tied
             scores, invalid hyperparameters, an invalid prior SD/fit,
-            or an unparseable date — all propagated).
+            an unparseable date — all propagated) or if a non-empty
+            ``initial_ratings`` mapping is combined with a non-zero
+            ``spec.fold_prior_sd``.
+        TypeError: If ``initial_ratings`` is not a mapping or has a
+            non-string key (propagated from
+            ``features.elo._validate_initial_ratings``).
         ConfigError: If a map name is not a string (propagated from
             :func:`build_feature_matrix`).
     """
@@ -1397,6 +1429,7 @@ def build_region_feature_matrix(
         maps_df,
         player_map_stats_df,
         region_offset_prior_sd=spec.fold_prior_sd,
+        initial_ratings=initial_ratings,
     )
     region_diff = elo.batched_region_strength_diff(
         rows_df,
@@ -1404,6 +1437,7 @@ def build_region_feature_matrix(
         maps_df,
         tau_all=spec.tau_all,
         tau_season=spec.tau_season,
+        initial_ratings=initial_ratings,
     )
     columns = [base, region_diff]
     if spec.include_cross_elo:

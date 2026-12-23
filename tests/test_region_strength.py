@@ -737,6 +737,7 @@ def test_build_region_feature_matrix_columns(monkeypatch):
         pms_df,
         *,
         region_offset_prior_sd=None,
+        initial_ratings=None,
     ):
         """Return the known base matrix and record the fold prior SD.
 
@@ -746,6 +747,7 @@ def test_build_region_feature_matrix_columns(monkeypatch):
             maps_df: Unused maps table.
             pms_df: Unused player-map-stats table.
             region_offset_prior_sd: Recorded prior SD.
+            initial_ratings: Unused cold-start mapping (task 143).
 
         Returns:
             The known ``(n, 13)`` base matrix.

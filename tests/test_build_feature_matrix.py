@@ -370,3 +370,146 @@ def test_batched_matches_single_row_on_real_v1_train_split(
             f"batched column {name!r} (index {column_index}) differs from the "
             "per-row ground truth on real v1"
         )
+
+
+def _cross_region_league():
+    """Build the synthetic league with two league regions and a C-D match.
+
+    Extends :func:`_synthetic_league` with region labels (m1/m2 EMEA,
+    m3/m4 international, plus a new Americas match m5 between ``C`` and
+    ``D``) so ``team_league_regions`` knows two regions and the
+    cross-region map table is non-empty (m3 and m4).
+
+    Returns:
+        A ``(rows_df, matches_df, maps_df, pms_df)`` 4-tuple; the
+        matches table carries a ``region`` column.
+
+    Raises:
+        Nothing.
+    """
+    rows_df, matches_df, maps_df, pms_df = _synthetic_league()
+    d5 = "2026-01-09T10:00:00"
+    extra_match = {
+        "match_id": "m5",
+        "date": d5,
+        "team1_id": "C",
+        "team2_id": "D",
+        "team1_name": "Gamma",
+        "team2_name": "Delta",
+        "event_name": "VCT 2026: Americas Stage 1",
+        "status": "completed",
+    }
+    matches_df = pd.concat(
+        [matches_df, _matches_df([extra_match])], ignore_index=True
+    )
+    extra_map = _regulation_map_row(
+        "m5", 0, "Haven", "C", "D", "Gamma", "Delta", d5,
+        13, 8, "C", 7, 6, 3, 5,
+    )
+    maps_df = pd.concat(
+        [maps_df, _maps_df([extra_map])], ignore_index=True
+    )
+    extra_pms = [
+        {"match_id": "m5", "map_index": 0, "player_name": "pc3",
+         "team_name": "Gamma", "rating": 1.0, "acs": 200.0,
+         "first_kills": 8, "first_deaths": 8},
+        {"match_id": "m5", "map_index": 0, "player_name": "pd1",
+         "team_name": "Delta", "rating": 1.0, "acs": 200.0,
+         "first_kills": 8, "first_deaths": 8},
+    ]
+    pms_df = pd.concat(
+        [pms_df, _pms_df(extra_pms)], ignore_index=True
+    )
+    region_by_match = {
+        "m1": "emea",
+        "m2": "emea",
+        "m3": "international",
+        "m4": "international",
+        "m5": "americas",
+    }
+    matches_df = matches_df.assign(
+        region=matches_df["match_id"].map(region_by_match)
+    )
+    return rows_df, matches_df, maps_df, pms_df
+
+
+def test_initial_ratings_none_and_empty_unchanged():
+    # None and {} must reproduce the default matrices exactly for both
+    # build_feature_matrix and build_region_feature_matrix.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    base = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+    )
+    for mapping in (None, {}):
+        got = _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=0.0,
+            initial_ratings=mapping,
+        )
+        assert np.array_equal(got, base)
+    base_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec
+    )
+    for mapping in (None, {}):
+        got_region = _shared.build_region_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df, spec,
+            initial_ratings=mapping,
+        )
+        assert np.array_equal(got_region, base_region)
+
+
+def test_initial_ratings_changes_only_elo_columns():
+    # With a prior for key C (first appearing at m3 / d3), only
+    # elo_differential and region_strength_diff may change, and every
+    # row dated before d3 must be bit-identical across all columns.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    mapping = {"C": 1700.0}
+    flat = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec
+    )
+    prior = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec,
+        initial_ratings=mapping,
+    )
+    names = list(_shared.region_feature_names(spec))
+    elo_index = names.index("elo_differential")
+    rsd_index = names.index(_shared.REGION_STRENGTH_FEATURE)
+    for column_index, name in enumerate(names):
+        if column_index in (elo_index, rsd_index):
+            continue
+        assert np.array_equal(
+            prior[:, column_index], flat[:, column_index]
+        ), f"column {name!r} must not change with a prior"
+    assert not np.array_equal(prior[:, elo_index], flat[:, elo_index])
+    assert not np.array_equal(prior[:, rsd_index], flat[:, rsd_index])
+    early = rows_df["date"].to_numpy() < "2026-01-03T10:00:00"
+    assert int(early.sum()) == 2
+    assert np.array_equal(prior[early], flat[early])
+
+
+def test_initial_ratings_requires_zero_fold_prior_sd():
+    # A non-empty mapping combined with a non-zero fold prior SD is a
+    # hard ValueError in build_feature_matrix and the region wrapper;
+    # an empty mapping is allowed.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    with pytest.raises(ValueError, match="initial_ratings requires"):
+        _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=50.0,
+            initial_ratings={"C": 1700.0},
+        )
+    spec = _shared.M48_FEATURE_SPECS["m48_both"]
+    with pytest.raises(ValueError, match="initial_ratings requires"):
+        _shared.build_region_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df, spec,
+            initial_ratings={"C": 1700.0},
+        )
+    empty = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=50.0,
+        initial_ratings={},
+    )
+    assert empty.shape == (len(rows_df), len(_shared.FEATURE_NAMES))
