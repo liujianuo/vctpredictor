@@ -1082,7 +1082,12 @@ def main(argv: Sequence[str] | None = None, config=None) -> int:
     or the default / ``--db-path`` cache otherwise. A scoped version
     applies its event-name allowlist (see
     :func:`filter_matches_by_events`), does not apply any
-    ``dataset_scopes`` floor (D9), tags each row's region from its
+    ``dataset_scopes`` floor (D9); a scope with ``exclude_showmatches``
+    then drops matches whose ``series_stage`` starts with ``showmatch``
+    (see :func:`filter_matches_by_showmatch`), logs their ids at INFO
+    and records the count under the additive
+    ``matches_skipped_showmatch`` report key (the key is absent for
+    every other version); it then tags each row's region from its
     event (see ``region_by_event`` on :func:`build_matches_table`),
     and adds an additive ``scope`` block to the report; a scope with
     ``tracked_events_version`` instead loads the registry and policy
