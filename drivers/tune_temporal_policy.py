@@ -1624,6 +1624,9 @@ def run_tune(
     def _prepare_played_rows() -> tuple[pd.DataFrame, pd.DataFrame]:
         """Build played feature rows and match dates from current tables.
 
+        Args:
+            Nothing (reads the enclosing current tables).
+
         Returns:
             A ``(played_rows, match_dates)`` tuple.
 
@@ -1649,6 +1652,9 @@ def run_tune(
 
     def _build_base_matrix() -> tuple[np.ndarray, float]:
         """Build the unweighted base design matrix and time it.
+
+        Args:
+            Nothing (reads the enclosing form, tables and rows).
 
         Returns:
             A ``(matrix, feature_seconds)`` tuple.
@@ -1827,6 +1833,9 @@ def run_tune(
 
     def _get_x_base() -> np.ndarray:
         """Return the shared unweighted feature matrix, building it once.
+
+        Args:
+            Nothing (reads the enclosing played rows and tables).
 
         Returns:
             The ``(n, 13)`` or region-width design matrix for
@@ -2166,6 +2175,9 @@ def resolve_checkpoint_dir(
 def resolve_adopted_form_name() -> str:
     """Return the adopted model form name after asserting the D3 form.
 
+    Args:
+        Nothing.
+
     Returns:
         ``models._shared.ADOPTED_MODEL_FORM`` (``m48_sep_wide``).
 
@@ -2183,6 +2195,9 @@ def resolve_adopted_form_name() -> str:
 
 def _git_head() -> str:
     """Return the current git HEAD hash for the fingerprint.
+
+    Args:
+        Nothing.
 
     Returns:
         The stripped ``git rev-parse HEAD`` stdout, or ``"unknown"`` if

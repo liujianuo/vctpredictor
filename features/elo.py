@@ -1111,9 +1111,9 @@ def _fold_map_sequence(
             scores (see the replay functions' docstrings for the exact
             guard ordering); or if a map date cannot be parsed when a
             season policy is active (propagated from
-            :func:`utils.asof.parse_date_column`).
-        TypeError: If ``season_policy`` is not a :class:`SeasonPolicy`
-            or ``None``.
+            :func:`utils.asof.parse_date_column`); or if
+            ``season_policy`` is not a :class:`SeasonPolicy` or
+            ``None`` (propagated from :func:`_validate_season_policy`).
     """
     # Dates were already validated non-null/parseable by the caller's
     # filter, so this re-parse cannot raise a null-date error; it
