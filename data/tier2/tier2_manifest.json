@@ -1,0 +1,635 @@
+{
+  "built_at": "2026-12-23T04:01:22.936608",
+  "counts": {
+    "dropped_missing_team_id": 26,
+    "dropped_null_player_id": 4,
+    "dropped_roster_rows": 0,
+    "events": 73,
+    "maps": 7452,
+    "matches": 3306,
+    "players": 4667,
+    "roster_rows": 31914,
+    "teams": 935
+  },
+  "events": [
+    {
+      "first_date": "2026-09-03T05:00:00",
+      "id": 3105,
+      "last_date": "2026-09-13T05:00:00",
+      "matches": 16,
+      "name": "China Evolution Series 2026: Act 3",
+      "region": "china"
+    },
+    {
+      "first_date": "2026-07-09T02:00:00",
+      "id": 3059,
+      "last_date": "2026-07-30T04:00:00",
+      "matches": 53,
+      "name": "China National Tournament 2026: Pro Qualifier",
+      "region": "china"
+    },
+    {
+      "first_date": "2026-07-28T15:00:00",
+      "id": 3063,
+      "last_date": "2026-07-30T18:00:00",
+      "matches": 4,
+      "name": "VCL 26: Americas Last Chance Qualifier",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-07-27T15:00:00",
+      "id": 3062,
+      "last_date": "2026-07-27T15:00:00",
+      "matches": 1,
+      "name": "VCL 26: Latin America Finals",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-05-11T03:30:00",
+      "id": 2974,
+      "last_date": "2026-06-28T06:00:00",
+      "matches": 58,
+      "name": "Challengers 2026: Japan Split 2",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-07-05T03:00:00",
+      "id": 2991,
+      "last_date": "2026-07-26T01:00:00",
+      "matches": 5,
+      "name": "Challengers 2026: Japan Season Finals",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-05-08T01:00:00",
+      "id": 2973,
+      "last_date": "2026-07-15T04:00:00",
+      "matches": 36,
+      "name": "Challengers 2026: Korea WDG Split 2",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-05-05T16:00:00",
+      "id": 2962,
+      "last_date": "2026-07-16T16:00:00",
+      "matches": 65,
+      "name": "Challengers 2026: Brazil Gamers Club Stage 2",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-05-25T16:00:00",
+      "id": 2858,
+      "last_date": "2026-07-12T16:00:00",
+      "matches": 60,
+      "name": "Challengers 2026: North America ACE Stage 3",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-05-18T18:00:00",
+      "id": 2779,
+      "last_date": "2026-07-11T18:00:00",
+      "matches": 34,
+      "name": "Challengers 2026: LATAM North ACE Stage 2",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-05-18T15:00:00",
+      "id": 2780,
+      "last_date": "2026-07-12T15:00:00",
+      "matches": 34,
+      "name": "Challengers 2026: LATAM South ACE Stage 2",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-06-04T09:00:00",
+      "id": 3018,
+      "last_date": "2026-07-12T11:00:00",
+      "matches": 95,
+      "name": "Challengers 2026: EMEA Last Chance Qualifier",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-07-07T04:00:00",
+      "id": 3039,
+      "last_date": "2026-07-10T04:00:00",
+      "matches": 6,
+      "name": "Challengers 2026: Pacific Last Chance Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-06-22T11:00:00",
+      "id": 3016,
+      "last_date": "2026-07-05T11:00:00",
+      "matches": 34,
+      "name": "Challengers 2026: EMEA Stage 3",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-05-15T07:00:00",
+      "id": 2825,
+      "last_date": "2026-07-05T04:00:00",
+      "matches": 44,
+      "name": "Challengers 2026: Southeast Asia Split 2",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-05-05T05:30:00",
+      "id": 2968,
+      "last_date": "2026-06-28T02:30:00",
+      "matches": 54,
+      "name": "Challengers 2026: South Asia Split 2",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-05-21T05:00:00",
+      "id": 2988,
+      "last_date": "2026-05-31T05:00:00",
+      "matches": 16,
+      "name": "China Evolution Series 2026: Act 2",
+      "region": "china"
+    },
+    {
+      "first_date": "2026-05-18T11:00:00",
+      "id": 2925,
+      "last_date": "2026-05-28T11:00:00",
+      "matches": 24,
+      "name": "Challengers 2026: EMEA Stage 2",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-04-14T07:00:00",
+      "id": 2829,
+      "last_date": "2026-05-20T07:00:00",
+      "matches": 89,
+      "name": "Challengers 2026: SEA Split 2 - Vietnam Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-03-21T10:00:00",
+      "id": 2884,
+      "last_date": "2026-05-14T11:00:00",
+      "matches": 139,
+      "name": "Challengers 2026: NORTH//EAST Stage 2",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-03-23T16:00:00",
+      "id": 2857,
+      "last_date": "2026-05-13T16:00:00",
+      "matches": 66,
+      "name": "Challengers 2026: North America ACE Stage 2",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-04-04T12:00:00",
+      "id": 2922,
+      "last_date": "2026-05-13T12:00:00",
+      "matches": 16,
+      "name": "Challengers 2026: MENA Resilience Pulse Stage - Middle East",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-04-05T12:00:00",
+      "id": 2923,
+      "last_date": "2026-05-14T12:00:00",
+      "matches": 16,
+      "name": "Challengers 2026: MENA Resilience Pulse Stage - North Africa",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-04-04T09:00:00",
+      "id": 2842,
+      "last_date": "2026-05-12T12:00:00",
+      "matches": 34,
+      "name": "Challengers 2026: France Revolution Stage 2",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-04-05T11:00:00",
+      "id": 2921,
+      "last_date": "2026-05-12T11:00:00",
+      "matches": 36,
+      "name": "Challengers 2026: Spain Rising Stage 3",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-04-14T07:00:00",
+      "id": 2824,
+      "last_date": "2026-05-12T07:00:00",
+      "matches": 63,
+      "name": "Challengers 2026: SEA Split 2 - Indonesia Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-04-14T07:00:00",
+      "id": 2828,
+      "last_date": "2026-05-12T07:00:00",
+      "matches": 65,
+      "name": "Challengers 2026: SEA Split 2 - Thailand Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-04-14T05:00:00",
+      "id": 2826,
+      "last_date": "2026-05-12T07:00:00",
+      "matches": 149,
+      "name": "Challengers 2026: SEA Split 2 - Philippines Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-04-14T07:00:00",
+      "id": 2827,
+      "last_date": "2026-05-12T07:00:00",
+      "matches": 112,
+      "name": "Challengers 2026: SEA Split 2 - Rest of SEA Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-04-04T10:30:00",
+      "id": 2907,
+      "last_date": "2026-05-14T10:30:00",
+      "matches": 32,
+      "name": "Challengers 2026: T\u00fcrkiye Birlik Stage 2",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-04-04T11:00:00",
+      "id": 2908,
+      "last_date": "2026-05-10T09:00:00",
+      "matches": 31,
+      "name": "Challengers 2026: DACH Evolution Stage 2",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-04-01T02:00:00",
+      "id": 2934,
+      "last_date": "2026-05-04T01:00:00",
+      "matches": 54,
+      "name": "China National Tournament 2026 Split Alpha: Pro Division",
+      "region": "china"
+    },
+    {
+      "first_date": "2026-04-08T18:00:00",
+      "id": 2919,
+      "last_date": "2026-04-29T18:00:00",
+      "matches": 13,
+      "name": "Challengers 2026: LATAM North ACE Masters",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-04-09T15:00:00",
+      "id": 2920,
+      "last_date": "2026-04-30T15:00:00",
+      "matches": 13,
+      "name": "Challengers 2026: LATAM South ACE Masters",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-02-01T05:00:00",
+      "id": 2830,
+      "last_date": "2026-04-16T04:00:00",
+      "matches": 62,
+      "name": "Challengers 2026: Korea WDG Split 1",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-02-02T02:30:00",
+      "id": 2847,
+      "last_date": "2026-04-16T04:00:00",
+      "matches": 63,
+      "name": "Challengers 2026: Japan Split 1",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-01-28T15:00:00",
+      "id": 2787,
+      "last_date": "2026-04-09T16:00:00",
+      "matches": 74,
+      "name": "Challengers 2026: Brazil Gamers Club Stage 1",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-03-07T02:30:00",
+      "id": 2880,
+      "last_date": "2026-04-09T05:30:00",
+      "matches": 112,
+      "name": "Challengers 2026: South Asia Split 1",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-01-26T17:00:00",
+      "id": 2777,
+      "last_date": "2026-03-28T18:00:00",
+      "matches": 39,
+      "name": "Challengers 2026: LATAM North ACE Stage 1",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-01-26T14:00:00",
+      "id": 2778,
+      "last_date": "2026-03-29T15:00:00",
+      "matches": 39,
+      "name": "Challengers 2026: LATAM South ACE Stage 1",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-03-19T12:00:00",
+      "id": 2782,
+      "last_date": "2026-03-29T11:00:00",
+      "matches": 21,
+      "name": "Challengers 2026: EMEA Stage 1",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-02-11T06:00:00",
+      "id": 2823,
+      "last_date": "2026-03-29T07:00:00",
+      "matches": 43,
+      "name": "Challengers 2026: Southeast Asia Split 1",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-03-18T13:00:00",
+      "id": 2898,
+      "last_date": "2026-03-22T12:00:00",
+      "matches": 9,
+      "name": "Challengers 2026: DACH Evolution Stage 1 Relegation",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-03-16T05:00:00",
+      "id": 2894,
+      "last_date": "2026-03-22T05:00:00",
+      "matches": 12,
+      "name": "China Evolution Series 2026: Act 1",
+      "region": "china"
+    },
+    {
+      "first_date": "2026-03-11T15:00:00",
+      "id": 2889,
+      "last_date": "2026-03-15T15:00:00",
+      "matches": 10,
+      "name": "Challengers 2026: MENA Resilience Kickoff Promotion/Relegation",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-01-19T16:00:00",
+      "id": 2783,
+      "last_date": "2026-03-12T16:00:00",
+      "matches": 65,
+      "name": "Challengers 2026: North America ACE Stage 1",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-03-05T13:00:00",
+      "id": 2877,
+      "last_date": "2026-03-11T13:20:00",
+      "matches": 29,
+      "name": "Challengers 2026: DACH Evolution - VCL EMEA Qualifier",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-01-10T09:30:00",
+      "id": 2801,
+      "last_date": "2026-03-19T06:30:00",
+      "matches": 39,
+      "name": "Challengers 2026: T\u00fcrkiye Birlik Kickoff",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-02-07T09:00:00",
+      "id": 2834,
+      "last_date": "2026-03-08T07:00:00",
+      "matches": 70,
+      "name": "Challengers 2026: NORTH//EAST Stage 1",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-02-28T05:00:00",
+      "id": 2865,
+      "last_date": "2026-03-26T12:00:00",
+      "matches": 18,
+      "name": "Challengers 2026: Spain Rising Stage 2",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-01-06T11:00:00",
+      "id": 2799,
+      "last_date": "2026-03-07T14:00:00",
+      "matches": 34,
+      "name": "Challengers 2026: MENA Resilience - North Africa Kickoff",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-01-05T11:00:00",
+      "id": 2800,
+      "last_date": "2026-03-06T14:00:00",
+      "matches": 34,
+      "name": "Challengers 2026: MENA Resilience - Middle East Kickoff",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-01-10T11:00:00",
+      "id": 2781,
+      "last_date": "2026-03-01T09:00:00",
+      "matches": 74,
+      "name": "Challengers 2026: DACH Evolution Stage 1",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-01-29T06:00:00",
+      "id": 2822,
+      "last_date": "2026-02-27T06:00:00",
+      "matches": 80,
+      "name": "Challengers 2026: SEA Split 1 - Vietnam Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-01-29T06:00:00",
+      "id": 2818,
+      "last_date": "2026-02-22T06:00:00",
+      "matches": 74,
+      "name": "Challengers 2026: SEA Split 1 - Indonesia Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-01-29T06:00:00",
+      "id": 2821,
+      "last_date": "2026-02-22T06:00:00",
+      "matches": 66,
+      "name": "Challengers 2026: SEA Split  1 - Thailand Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-01-29T06:00:00",
+      "id": 2820,
+      "last_date": "2026-02-22T06:00:00",
+      "matches": 84,
+      "name": "Challengers 2026: SEA Split 1 - Rest of SEA Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-01-29T06:00:00",
+      "id": 2819,
+      "last_date": "2026-02-22T06:00:00",
+      "matches": 109,
+      "name": "Challengers 2026: SEA Split 1 - Philippines Qualifier",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2026-01-09T12:00:00",
+      "id": 2803,
+      "last_date": "2026-03-22T12:00:00",
+      "matches": 43,
+      "name": "Challengers 2026: France Revolution Stage 1",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-01-11T13:00:00",
+      "id": 2792,
+      "last_date": "2026-02-08T11:00:00",
+      "matches": 16,
+      "name": "Challengers 2026: Spain Rising Stage 1",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-01-16T12:00:00",
+      "id": 2791,
+      "last_date": "2026-02-02T11:00:00",
+      "matches": 101,
+      "name": "Challengers 2026: NORTH//EAST Kickoff",
+      "region": "emea"
+    },
+    {
+      "first_date": "2026-01-05T16:00:00",
+      "id": 2796,
+      "last_date": "2026-01-10T16:00:00",
+      "matches": 129,
+      "name": "Challengers 2026: North America ACE Qualifier",
+      "region": "americas"
+    },
+    {
+      "first_date": "2026-01-02T11:00:00",
+      "id": 2794,
+      "last_date": "2026-01-04T09:00:00",
+      "matches": 63,
+      "name": "Challengers 2026: NORTH//EAST Kickoff - East Open Qualifier",
+      "region": "emea"
+    },
+    {
+      "first_date": "2025-12-15T12:00:00",
+      "id": 2773,
+      "last_date": "2025-12-20T11:00:00",
+      "matches": 9,
+      "name": "Challengers 2025: DACH Evolution Stage 3 Relegation",
+      "region": "emea"
+    },
+    {
+      "first_date": "2025-12-13T11:00:00",
+      "id": 2802,
+      "last_date": "2025-12-17T11:00:00",
+      "matches": 14,
+      "name": "Challengers 2025: MENA Resilience Promotion/Relegation",
+      "region": "emea"
+    },
+    {
+      "first_date": "2025-11-30T23:00:00",
+      "id": 2750,
+      "last_date": "2025-12-13T06:00:00",
+      "matches": 15,
+      "name": "Challengers 2025: Korea & Japan Showdown",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2025-11-22T03:00:00",
+      "id": 2738,
+      "last_date": "2025-11-22T03:00:00",
+      "matches": 1,
+      "name": "China National Tournament 2025 Split Alpha: Pro Division",
+      "region": "china"
+    },
+    {
+      "first_date": "2025-11-07T09:30:00",
+      "id": 2717,
+      "last_date": "2025-11-09T10:00:00",
+      "matches": 5,
+      "name": "Challengers 2025: T\u00fcrkiye Birlik Promotion/Relegation",
+      "region": "emea"
+    },
+    {
+      "first_date": "2025-11-03T12:00:00",
+      "id": 2714,
+      "last_date": "2025-11-06T14:10:00",
+      "matches": 9,
+      "name": "Challengers 2025: France Revolution Up and Down",
+      "region": "emea"
+    },
+    {
+      "first_date": "2025-10-14T14:00:00",
+      "id": 2534,
+      "last_date": "2025-10-26T16:00:00",
+      "matches": 19,
+      "name": "VCT 2025: Americas Ascension",
+      "region": "americas"
+    },
+    {
+      "first_date": "2025-10-18T11:00:00",
+      "id": 2519,
+      "last_date": "2025-10-26T13:00:00",
+      "matches": 12,
+      "name": "VCT 2025: EMEA Ascension",
+      "region": "emea"
+    },
+    {
+      "first_date": "2025-10-14T03:00:00",
+      "id": 2535,
+      "last_date": "2025-10-26T03:00:00",
+      "matches": 27,
+      "name": "VCT 2025: Pacific Ascension",
+      "region": "pacific"
+    },
+    {
+      "first_date": "2025-10-11T05:00:00",
+      "id": 2648,
+      "last_date": "2025-10-19T05:00:00",
+      "matches": 16,
+      "name": "VCT 2025: China Ascension",
+      "region": "china"
+    }
+  ],
+  "files": {
+    "tier2_maps.parquet": {
+      "bytes": 43124,
+      "rows": 7452,
+      "sha256": "d5ef8c53736ab1b3db2025dbc40c31093415e0f8409c43595140fe70a71b2e85"
+    },
+    "tier2_matches.parquet": {
+      "bytes": 96430,
+      "rows": 3306,
+      "sha256": "fa0e3768984807ed036478ec531f6ccabe5f8a7fb242f6e906965ae75d4f9066"
+    },
+    "tier2_rosters.parquet": {
+      "bytes": 215973,
+      "rows": 31914,
+      "sha256": "258d88b6052fe78368cdf7a1a1b7308b5e08f050e23981e6401bd9ad65462a47"
+    }
+  },
+  "schema_version": 1,
+  "scope": "tier2",
+  "scrape": {
+    "cached": 0,
+    "disallowed": 0,
+    "events": 73,
+    "failed": 164,
+    "fetched": 3348,
+    "listed": 3512,
+    "parsed_from_cache": 0,
+    "pending": 0,
+    "state": "complete",
+    "unparseable_cards": 0
+  },
+  "window": {
+    "max_date": "2026-09-13T05:00:00",
+    "min_date": "2025-10-11T05:00:00"
+  }
+}
