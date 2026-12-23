@@ -1190,10 +1190,10 @@ def test_error_event_scope_bad_exclude_showmatches(tmp_path, bad):
 
 
 def test_real_config_world_multi_scope():
-    # M47a: the shipped world_multi scope holds 45 verified events
-    # (2024-2026, 9 per region), is static (no registry policy), opts
-    # into showmatch exclusion, and reuses the world events and the
-    # four EMEA history URLs verbatim.
+    # M47a/M47c: the shipped world_multi scope holds 55 verified events
+    # (10 new 2023 VCT events prepended on the 45 2024-2026 events), is
+    # static (no registry policy), opts into showmatch exclusion, and
+    # reuses the world events and the four EMEA history URLs verbatim.
     cfg = load_config()
     scope = cfg.event_scopes["world_multi"]
     assert scope.name == "world_multi"
@@ -1202,21 +1202,27 @@ def test_real_config_world_multi_scope():
     )
     assert scope.tracked_events_version is None
     assert scope.exclude_showmatches is True
-    assert len(scope.events) == 45
-    assert len({event.id for event in scope.events}) == 45
+    assert len(scope.events) == 55
+    assert len({event.id for event in scope.events}) == 55
     counts = {}
     for event in scope.events:
         counts[event.region] = counts.get(event.region, 0) + 1
     assert counts == {
-        "emea": 9,
-        "americas": 9,
-        "pacific": 9,
-        "china": 9,
-        "international": 9,
+        "emea": 11,
+        "americas": 11,
+        "pacific": 11,
+        "china": 10,
+        "international": 12,
     }
     world_events = cfg.event_scopes["world"].events
     assert scope.events[-11:] == world_events
-    assert [e.id for e in scope.events[:34]] == [
+    assert [e.id for e in scope.events[:10]] == [
+        1188, 1191, 1190, 1189, 1664, 1494, 1658, 1660, 1659, 1657,
+    ]
+    assert scope.events[0].name == (
+        "Champions Tour 2023: LOCK//IN S\u00e3o Paulo"
+    )
+    assert [e.id for e in scope.events[10:44]] == [
         1925, 1923, 1924, 1926, 1921, 1998, 2004, 2002, 2006, 1999, 2094,
         2095, 2005, 2096, 2097, 2276, 2274, 2277, 2275, 2281, 2380, 2347,
         2379, 2359, 2282, 2498, 2501, 2500, 2499, 2283, 2684, 2682, 2683,
