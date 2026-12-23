@@ -249,12 +249,16 @@ class EventScope:
         tracked_events_version: Optional event-registry policy version
             whose selected events are added to this scope (P37). When
             ``None`` the scope is seed-only (e.g. ``world2026``).
+        exclude_showmatches: When ``True``, materialising this scope
+            drops completed matches whose ``series_stage`` starts with
+            ``"showmatch"`` (M47a). Defaults to ``False``.
     """
 
     name: str
     cache_db: Path
     events: tuple[ScopeEvent, ...]
     tracked_events_version: str | None = None
+    exclude_showmatches: bool = False
 
     def event_urls(self) -> tuple[str, ...]:
         """Return the event-matches URLs of this scope in config order.
@@ -506,7 +510,8 @@ def _normalize_event_scopes(raw, dataset_scopes) -> dict[str, EventScope]:
             with ``cache_db`` (a non-empty relative path string) and
             ``events`` (a non-empty list of objects with exactly the
             keys ``id``, ``name``, ``region`` and ``url``), and
-            optionally a non-empty string ``tracked_events_version``.
+            optionally a non-empty string ``tracked_events_version`` and
+            a boolean ``exclude_showmatches`` (default ``False``).
         dataset_scopes: The already-normalised ``dataset_scopes``
             mapping of version-name floors; a scope name may not
             collide with one of those keys (D9).
@@ -523,8 +528,10 @@ def _normalize_event_scopes(raw, dataset_scopes) -> dict[str, EventScope]:
             if ``cache_db`` is missing, not a relative path string,
             resolves to the default scrape cache, or is shared by two
             scopes; if a scope object has an unknown key, or
-            ``tracked_events_version`` is not a non-empty string; or if
-            ``events`` is empty/malformed, has missing or extra keys, a
+            ``tracked_events_version`` is not a non-empty string, or
+            ``exclude_showmatches`` is present but not a JSON boolean;
+            or if ``events`` is empty/malformed, has missing or extra
+            keys, a
             non-positive/bool id, a blank name, an unknown region, a
             URL that fails the event-URL rule or lacks
             ``/event/matches/<id>/``, or a duplicate id, name or URL
@@ -567,6 +574,7 @@ def _normalize_event_scopes(raw, dataset_scopes) -> dict[str, EventScope]:
             )
         allowed_scope_keys = {
             "cache_db", "events", "tracked_events_version",
+            "exclude_showmatches",
         }
         unknown_scope_keys = set(entry) - allowed_scope_keys
         if unknown_scope_keys:
@@ -585,6 +593,12 @@ def _normalize_event_scopes(raw, dataset_scopes) -> dict[str, EventScope]:
         tracked_version = (
             tracked_raw.strip() if tracked_raw is not None else None
         )
+        exclude_raw = entry.get("exclude_showmatches", False)
+        if not isinstance(exclude_raw, bool):
+            raise ConfigError(
+                f"{prefix}.exclude_showmatches must be a JSON boolean "
+                f"(true/false), got {exclude_raw!r}"
+            )
         cache_raw = entry.get("cache_db")
         if not isinstance(cache_raw, str) or not cache_raw.strip():
             raise ConfigError(
@@ -696,6 +710,7 @@ def _normalize_event_scopes(raw, dataset_scopes) -> dict[str, EventScope]:
             cache_db=cache_db,
             events=tuple(events),
             tracked_events_version=tracked_version,
+            exclude_showmatches=exclude_raw,
         )
     return scopes
 

@@ -1128,3 +1128,32 @@ def test_error_event_scopes_not_object(tmp_path):
     data["event_scopes"] = []
     with pytest.raises(ConfigError, match="event_scopes"):
         load_config(write_json(tmp_path, data))
+
+
+def test_event_scope_exclude_showmatches_defaults_false(tmp_path):
+    # Absent exclude_showmatches means False, and the shipped scopes
+    # all keep the default.
+    data = _config_with_scope(_valid_scope())
+    cfg = load_config(write_json(tmp_path, data))
+    assert cfg.event_scopes["world2026"].exclude_showmatches is False
+    real = load_config()
+    for name in ("world2026", "world", "tier2"):
+        assert real.event_scopes[name].exclude_showmatches is False
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_event_scope_exclude_showmatches_accepted(tmp_path, value):
+    # A JSON boolean is accepted and stored as-is.
+    scope = _valid_scope()
+    scope["exclude_showmatches"] = value
+    cfg = load_config(write_json(tmp_path, _config_with_scope(scope)))
+    assert cfg.event_scopes["world2026"].exclude_showmatches is value
+
+
+@pytest.mark.parametrize("bad", [1, 0, "true", "false", None])
+def test_error_event_scope_bad_exclude_showmatches(tmp_path, bad):
+    # Non-boolean values (ints, strings, null) raise ConfigError.
+    scope = _valid_scope()
+    scope["exclude_showmatches"] = bad
+    with pytest.raises(ConfigError, match="exclude_showmatches"):
+        load_config(write_json(tmp_path, _config_with_scope(scope)))
