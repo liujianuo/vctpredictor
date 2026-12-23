@@ -744,3 +744,39 @@ def test_tier2_compact_files_not_gitignored():
             check=False,
         )
         assert result.returncode == 0, path
+
+
+# The committed tier-2 compact artifact loads, validates, covers all four
+# regions, and contains the 2026 Stage 2 debut teams (except Fluxo W7M
+# 23141, which played no tier-2 event in the window; see report.md).
+def test_real_tier2_compact_artifact():
+    compact = load_tier2_compact(REPO_ROOT / "data" / "tier2")
+    assert compact.manifest["scope"] == "tier2"
+    assert len(compact.matches) >= 1000
+    assert set(compact.matches["region"]) == {
+        "emea",
+        "americas",
+        "pacific",
+        "china",
+    }
+    teams = set(compact.matches["team1_id"]) | set(
+        compact.matches["team2_id"]
+    )
+    backtest_ids = {
+        "20603",
+        "12784",
+        "14478",
+        "11232",
+        "20085",
+        "876",
+        "19189",
+        "623",
+        "18299",
+        "17167",
+        "22142",
+        "11001",
+        "15072",
+        "23141",
+    }
+    assert backtest_ids - teams == {"23141"}
+    assert (backtest_ids - {"23141"}) <= teams
