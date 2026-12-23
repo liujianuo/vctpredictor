@@ -721,7 +721,7 @@ def test_tier2_compact_files_not_gitignored():
     )
     for path in not_ignored:
         result = subprocess.run(
-            ["git", "check-ignore", path],
+            ["git", "check-ignore", "--no-index", path],
             cwd=str(REPO_ROOT),
             text=True,
             capture_output=True,
