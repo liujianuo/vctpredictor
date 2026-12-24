@@ -2831,7 +2831,11 @@ constants are also in `drivers.shadow_era.PREREGISTERED_READ`.
    `pipeline: WARNING: shadow step`. The job summary shows
    `shadow era_d00 train: trained` and a forecast line with parity
    `k/k`.
-3. The bot commit adds the five `data/shadow_era_d00/` files.
+3. The bot commit adds the four `data/shadow_era_d00/` files
+   (`shadow_provenance.json` and the three model JSONs), plus
+   `shadow_log.jsonl` once at least one fixture is listed; with no
+   fixtures the forecast line reads `parity 0/0` and no log file is
+   created.
 4. The next refresh with unchanged live probabilities appends 0 shadow
    entries, and the shadow files are not re-committed.
 

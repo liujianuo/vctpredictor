@@ -6,7 +6,8 @@ A pure in-memory library producing four features from the materialised
 - :func:`team_pair_h2h` — a Bayesian-shrunk head-to-head win rate for a
   pair of teams, overall or restricted to one map;
 - :func:`event_stage` / :func:`match_event_stage` — the stage number
-  parsed out of a match's ``event_name``: the neutral
+  parsed out of a match's ``event_name``: an ordinal int ``N`` for
+  names with a ``Stage N`` token; the neutral
   :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``) for Masters / Champions
   / LOCK//IN names, :data:`LEAGUE_2023_EVENT_STAGE` (``1``) for M47c's
   2023 partnered-league names, and

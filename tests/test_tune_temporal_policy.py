@@ -3089,7 +3089,6 @@ def test_churn_elo_followup_params_rerun_and_sha(
     assert calls["count"] == 1
 
 
-
 def test_churn_elo_run_tune_refuses_non_base_152_choice(
     tmp_path, monkeypatch
 ):
