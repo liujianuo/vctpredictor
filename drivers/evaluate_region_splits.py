@@ -58,7 +58,7 @@ import pandas as pd
 
 from drivers import evaluate
 from evaluation import harness, region_splits
-from features import elo
+from features import elo, map_win_rate
 from models import _shared
 from utils import asof, series_paths, splits
 
@@ -1029,6 +1029,7 @@ def make_model_form_config(
     initial_ratings: Mapping[str, float] | None = None,
     season_policy: elo.SeasonPolicy | None = None,
     half_life_days: float | None = None,
+    map_scope_policy: map_win_rate.MapScopePolicy | None = None,
 ) -> region_splits.ModelConfig:
     """Build one M48c model-form config preset.
 
@@ -1059,6 +1060,13 @@ def make_model_form_config(
             the returned :class:`evaluation.region_splits.ModelConfig`
             and added to ``meta`` when not ``None``; ``None`` leaves
             behaviour and ``meta`` exactly as before.
+        map_scope_policy: Optional
+            :class:`features.map_win_rate.MapScopePolicy` (M43.5b,
+            keyword-only; default ``None``). Closed over and passed to
+            ``models._shared.build_region_feature_matrix`` only when
+            not ``None``. When not ``None`` the config's ``meta`` gains
+            a ``map_scope_policy`` dict; ``None`` leaves behaviour and
+            ``meta`` exactly as before.
 
     Returns:
         A :class:`evaluation.region_splits.ModelConfig` whose
@@ -1070,14 +1078,18 @@ def make_model_form_config(
         region spec's ``fold_prior_sd``, ``tau_all`` and
         ``tau_season`` (plus ``cold_start_prior`` when
         ``initial_ratings`` is given, ``season_policy`` when a policy
-        is given and ``half_life_days`` when a half-life is given).
+        is given, ``half_life_days`` when a half-life is given and
+        ``map_scope_policy`` when a map-scope policy is given).
 
     Raises:
         ValueError: If the form's penalty weights name an unknown
             feature or are invalid (propagated from
-            :func:`models._shared.model_form_penalty_vector`); or if
+            :func:`models._shared.model_form_penalty_vector`); if
             ``season_policy`` is not a ``SeasonPolicy`` or ``None``
-            (propagated from ``features.elo._validate_season_policy``).
+            (propagated from ``features.elo._validate_season_policy``);
+            or if ``map_scope_policy`` is not a ``MapScopePolicy`` or
+            ``None`` (propagated from
+            ``features.map_win_rate._validate_map_scope_policy``).
         KeyError: If ``form.feature_set`` is not a key of
             ``models._shared.M48_FEATURE_SPECS``.
     """
@@ -1092,12 +1104,15 @@ def make_model_form_config(
         else tuple(float(value) for value in penalty_vector)
     )
     policy = elo._validate_season_policy(season_policy)
+    scope_policy = map_win_rate._validate_map_scope_policy(
+        map_scope_policy
+    )
 
     def feature_fn(rows: pd.DataFrame) -> np.ndarray:
         """Build the extended as-of design matrix for ``rows``.
 
         Passes the closed-over ``initial_ratings`` and, when given,
-        ``season_policy`` to
+        ``season_policy`` and ``map_scope_policy`` to
         ``models._shared.build_region_feature_matrix``.
 
         Args:
@@ -1113,6 +1128,8 @@ def make_model_form_config(
         kwargs: dict[str, object] = {}
         if policy is not None:
             kwargs["season_policy"] = policy
+        if scope_policy is not None:
+            kwargs["map_scope_policy"] = scope_policy
         return _shared.build_region_feature_matrix(
             rows,
             matches_df,
@@ -1141,6 +1158,11 @@ def make_model_form_config(
         }
     if half_life_days is not None:
         meta["half_life_days"] = float(half_life_days)
+    if scope_policy is not None:
+        meta["map_scope_policy"] = {
+            "scope": scope_policy.scope,
+            "discount": float(scope_policy.discount),
+        }
     return region_splits.ModelConfig(
         name=name,
         feature_fn=feature_fn,

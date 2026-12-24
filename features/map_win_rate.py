@@ -58,10 +58,22 @@ fold machinery rather than reimplementing it. That dependency is
 genuine ``utils/`` utilities; both modules are pure in-memory libraries
 with no CLI entry point and no file I/O at import time), so it no
 longer inverts the established ``drivers`` -> ``utils`` layering rule.
+
+**M43.5b era-aware shrinkage (task 150).** :func:`team_map_win_rate_scoped`
+and :func:`batched_scoped_map_win_rate_diff` add an opt-in
+:class:`MapScopePolicy` discount on the map-specific history only: an
+event in the same scope as the query keeps weight 1, while every
+out-of-scope event gets weight ``discount`` (lambda). The scopes are
+``era`` (same map-pool era) and ``stint`` (the map is in the pool of
+every era from the event's era through the query's era). The prior is
+still the unweighted overall as-of rate, and ``None`` keeps the legacy
+path completely untouched.
 """
 
 from __future__ import annotations
 
+import math
+import numbers
 from dataclasses import dataclass
 
 import numpy as np
@@ -783,3 +795,655 @@ def batched_map_win_rate_diff(
 
     return (_shrunk_mean(games_a, wins_a, map_games_a, map_wins_a) -
             _shrunk_mean(games_b, wins_b, map_games_b, map_wins_b))
+
+
+# ---------------------------------------------------------------------------
+# M43.5b era- and stint-scoped lambda discount on the map-specific history.
+# ---------------------------------------------------------------------------
+
+MAP_SCOPES = ("era", "stint")
+
+
+@dataclass(frozen=True)
+class MapScopePolicy:
+    """Opt-in era- or stint-scoped discount on the map-specific history.
+
+    The M43.5b policy value: strictly-prior map events in the query's
+    scope keep weight 1, while out-of-scope events get weight
+    ``discount``. The prior ``p0`` is never discounted.
+
+    Args:
+        scope: The scope name, one of :data:`MAP_SCOPES` (``"era"`` or
+            ``"stint"``).
+        discount: The out-of-scope weight lambda. Must be a real,
+            non-bool, finite number in ``[0, 1]``; normalised to
+            ``float``.
+
+    Attributes:
+        scope: The validated scope string.
+        discount: The validated lambda as a ``float``.
+
+    Returns:
+        Nothing (a frozen dataclass constructed by callers).
+
+    Raises:
+        ValueError: If ``scope`` is not in :data:`MAP_SCOPES`, or
+            ``discount`` is a bool, not a real number, non-finite, or
+            outside ``[0, 1]``.
+    """
+
+    scope: str
+    discount: float
+
+    def __post_init__(self) -> None:
+        """Validate and normalise the policy fields in place.
+
+        Args:
+            Nothing (reads the two dataclass fields).
+
+        Returns:
+            Nothing (mutates the frozen instance via
+            ``object.__setattr__`` with the coerced ``float``
+            discount).
+
+        Raises:
+            ValueError: If ``scope`` is not one of :data:`MAP_SCOPES`, or
+                ``discount`` is a bool, not a real number, non-finite,
+                or outside ``[0, 1]``.
+        """
+        if not isinstance(self.scope, str) or self.scope not in MAP_SCOPES:
+            raise ValueError(
+                f"map scope must be one of {MAP_SCOPES}, "
+                f"got {self.scope!r}"
+            )
+        value = self.discount
+        if isinstance(value, (bool, np.bool_)) or not isinstance(
+            value, numbers.Real
+        ):
+            raise ValueError(  # noqa: TRY004 — ValueError contract
+                f"discount must be a real in [0, 1], got {value!r}"
+            )
+        result = float(value)
+        if not math.isfinite(result) or result < 0.0 or result > 1.0:
+            raise ValueError(
+                f"discount must be a finite real in [0, 1], "
+                f"got {value!r}"
+            )
+        object.__setattr__(self, "discount", result)
+
+
+def _validate_map_scope_policy(policy):
+    """Validate an optional :class:`MapScopePolicy` argument.
+
+    ``None`` is passed through unchanged (the unmodified legacy path);
+    a :class:`MapScopePolicy` instance is returned as-is (it was
+    validated at construction); anything else is rejected.
+
+    Args:
+        policy: ``None`` or a :class:`MapScopePolicy` instance.
+
+    Returns:
+        ``None`` or the validated :class:`MapScopePolicy`.
+
+    Raises:
+        ValueError: If ``policy`` is neither ``None`` nor a
+            :class:`MapScopePolicy`.
+    """
+    if policy is None:
+        return None
+    if not isinstance(policy, MapScopePolicy):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            "map_scope_policy must be a MapScopePolicy or None, got "
+            f"{policy!r}"
+        )
+    return policy
+
+
+def _era_indices(parsed_dates, cfg) -> np.ndarray:
+    """Map parsed timestamps to their configured era indices.
+
+    Calls :meth:`utils.config.Config.era_as_of` once per unique
+    timestamp and maps the returned era to its index in ``cfg.eras``.
+    An uncovered timestamp propagates the fail-loud ``ConfigError``.
+
+    Args:
+        parsed_dates: An iterable or Series of parsed naive timestamps
+            (normally from ``utils.asof.parse_date_column`` or
+            ``parse_query_date``).
+        cfg: The :class:`utils.config.Config` whose eras are resolved.
+
+    Returns:
+        An integer numpy array aligned positionally to
+        ``parsed_dates`` holding the index of each timestamp's era in
+        ``cfg.eras``.
+
+    Raises:
+        utils.config.ConfigError: If any timestamp is outside every
+            configured era (propagated from ``era_as_of``), or if
+            ``era_as_of`` returns an era not present in ``cfg.eras``.
+        TypeError: If a timestamp is not a date/datetime (propagated
+            from ``era_as_of``).
+    """
+    if isinstance(parsed_dates, pd.Series):
+        values = parsed_dates.tolist()
+    else:
+        values = list(parsed_dates)
+    eras = tuple(cfg.eras)
+    index_by_era = {era: idx for idx, era in enumerate(eras)}
+    lookup: dict = {}
+    indices = []
+    for timestamp in values:
+        if timestamp not in lookup:
+            era = cfg.era_as_of(timestamp)
+            if era not in index_by_era:
+                raise config.ConfigError(
+                    f"era {era!r} returned by era_as_of is not in "
+                    "cfg.eras"
+                )
+            lookup[timestamp] = index_by_era[era]
+        indices.append(lookup[timestamp])
+    return np.asarray(indices, dtype=int)
+
+
+def _stint_ids(cfg) -> dict[str, tuple[int | None, ...]]:
+    """Build each map's stint id for every configured era index.
+
+    A stint is a maximal run of consecutive eras whose pools all
+    contain the map. For map m and era index j, the stint id is the
+    index of the first era of that run, or ``None`` when m is not in
+    era j's pool.
+
+    Args:
+        cfg: The :class:`utils.config.Config` whose era pools define
+            the stints.
+
+    Returns:
+        A dict mapping each normalised map name appearing in any pool
+        to a tuple (one entry per era index) of stint ids or ``None``.
+
+    Raises:
+        Nothing.
+    """
+    eras = tuple(cfg.eras)
+    pools = [set(era.map_pool) for era in eras]
+    maps: set[str] = set()
+    for pool in pools:
+        maps.update(pool)
+    result: dict[str, tuple[int | None, ...]] = {}
+    for map_name in sorted(maps):
+        present = [map_name in pool for pool in pools]
+        ids: list[int | None] = []
+        for era_idx in range(len(eras)):
+            if not present[era_idx]:
+                ids.append(None)
+                continue
+            start = era_idx
+            while start > 0 and present[start - 1]:
+                start -= 1
+            ids.append(start)
+        result[map_name] = tuple(ids)
+    return result
+
+
+def _scope_keys(
+    cfg,
+    map_names,
+    era_indices,
+    policy: MapScopePolicy,
+    *,
+    query: bool,
+) -> np.ndarray:
+    """Return the integer scope key for each event or query row.
+
+    Under the ``era`` scope the key is simply the era index. Under the
+    ``stint`` scope it is the map's stint id at that era; an out-of-pool
+    event uses sentinel ``-1`` and an out-of-pool query uses sentinel
+    ``-2`` so the two can never match each other or a real stint id.
+
+    Args:
+        cfg: The :class:`utils.config.Config` providing eras/pools.
+        map_names: Normalised map names, aligned positionally with
+            ``era_indices``.
+        era_indices: Integer numpy array/sequence of era indices aligned
+            with ``map_names``.
+        policy: The validated :class:`MapScopePolicy`.
+        query: Whether these keys belong to queries (sentinel ``-2``)
+            rather than events (sentinel ``-1``) under the ``stint``
+            scope. Ignored for the ``era`` scope.
+
+    Returns:
+        An integer numpy array of scope keys aligned with the inputs.
+
+    Raises:
+        Nothing.
+    """
+    era_arr = np.asarray(era_indices, dtype=int)
+    if policy.scope == "era":
+        return era_arr
+    stints = _stint_ids(cfg)
+    sentinel = -2 if query else -1
+    keys = []
+    for map_name, era_idx in zip(map_names, era_arr.tolist()):
+        ids = stints.get(map_name)
+        stint_id = None if ids is None else ids[int(era_idx)]
+        keys.append(sentinel if stint_id is None else int(stint_id))
+    return np.asarray(keys, dtype=int)
+
+
+@dataclass(frozen=True)
+class ScopedWinRate:
+    """A scoped Beta-posterior map win-rate estimate and its counts.
+
+    Args:
+        same_games: Same-scope strictly-prior map games.
+        same_wins: Same-scope strictly-prior map wins.
+        other_games: Out-of-scope strictly-prior map games.
+        other_wins: Out-of-scope strictly-prior map wins.
+        prior: Overall unweighted all-map as-of win rate (0.5 with no
+            games).
+        weight_sum: Effective weighted map game count
+            ``same_games + lambda * other_games``.
+        weighted_wins: Effective weighted map win count
+            ``same_wins + lambda * other_wins``.
+        mean: The posterior mean ``alpha / (alpha + beta)``.
+
+    Attributes:
+        same_games: Same-scope strictly-prior map games.
+        same_wins: Same-scope strictly-prior map wins.
+        other_games: Out-of-scope strictly-prior map games.
+        other_wins: Out-of-scope strictly-prior map wins.
+        prior: Overall unweighted all-map as-of win rate.
+        weight_sum: Effective weighted map game count.
+        weighted_wins: Effective weighted map win count.
+        mean: The posterior mean.
+
+    Returns:
+        Nothing (a frozen dataclass constructed by callers).
+
+    Raises:
+        Nothing.
+    """
+
+    same_games: int
+    same_wins: int
+    other_games: int
+    other_wins: int
+    prior: float
+    weight_sum: float
+    weighted_wins: float
+    mean: float
+
+
+def team_map_win_rate_scoped(
+    team_id: str,
+    map_name: str,
+    date: str,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    k,
+    policy: MapScopePolicy,
+    *,
+    cfg=None,
+) -> ScopedWinRate:
+    """Compute a scoped, discounted map win-rate posterior for one team.
+
+    The single-row sibling of
+    :func:`batched_scoped_map_win_rate_diff`. Fetches the team's as-of
+    maps through :func:`utils.asof.maps_as_of` (strict ``<``), computes
+    the unweighted overall all-map prior exactly as
+    :func:`team_map_win_rate` does, splits the queried map's prior
+    events into same-scope and out-of-scope counts using the validated
+    :class:`MapScopePolicy`, and applies the D8 weighted Beta formula in
+    the exact stated operand order.
+
+    Args:
+        team_id: The queried team's stable id.
+        map_name: The map to estimate for; normalised via
+            :func:`utils.config.normalize_map_name`.
+        date: The as-of cutoff (strict ``<``).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        k: The shrinkage strength (positive finite real).
+        policy: A non-``None`` :class:`MapScopePolicy`.
+        cfg: Optional :class:`utils.config.Config` (keyword-only);
+            ``None`` loads the tracked ``config.json``.
+
+    Returns:
+        A :class:`ScopedWinRate` carrying the same/out-of-scope counts,
+        the unweighted ``prior``, the weighted sums and the posterior
+        ``mean``.
+
+    Raises:
+        ValueError: If ``policy`` is ``None`` or not a
+            :class:`MapScopePolicy`; if ``k`` is invalid (propagated
+            from :func:`features._shared._validate_k`); if an as-of map
+            has null/tied scores; or if a date is unparseable (all
+            propagated from ``utils.asof``).
+        KeyError: If either table lacks a required column (propagated).
+        TypeError: If ``date`` is list-like (propagated from
+            ``utils.asof.parse_query_date``).
+        ConfigError: If the query date or any matching map event date
+            is not covered by a configured era (propagated from
+            ``utils.config.Config.era_as_of``), or if a map name is not
+            a string (propagated from ``normalize_map_name``).
+    """
+    checked = _validate_map_scope_policy(policy)
+    if checked is None:
+        raise ValueError("policy must be a MapScopePolicy, not None")
+    k_value = _validate_k(k)
+    if cfg is None:
+        cfg = config.load_config()
+    maps = asof.maps_as_of(team_id, date, matches_df, maps_df)
+    overall_wins = _wins_from_oriented_maps(maps)
+    overall_games = len(maps)
+    prior = overall_wins / overall_games if overall_games else 0.5
+
+    normalized_map = config.normalize_map_name(map_name)
+    query_parsed = asof.parse_query_date(date)
+    query_era = int(_era_indices([query_parsed], cfg)[0])
+    names = maps[MAP_NAME_COL].map(config.normalize_map_name)
+    map_rows = maps[names == normalized_map]
+    map_games = len(map_rows)
+    map_wins = _wins_from_oriented_maps(map_rows)
+    if map_games:
+        map_parsed = asof.parse_date_column(map_rows[asof.DATE_COL])
+        map_eras = _era_indices(map_parsed, cfg)
+        event_keys = _scope_keys(
+            cfg,
+            map_rows[MAP_NAME_COL].map(config.normalize_map_name).tolist(),
+            map_eras,
+            checked,
+            query=False,
+        )
+        query_key = int(
+            _scope_keys(
+                cfg,
+                [normalized_map],
+                [query_era],
+                checked,
+                query=True,
+            )[0]
+        )
+        same_mask = event_keys == query_key
+        same_games = int(same_mask.sum())
+        if same_games:
+            same_wins = _wins_from_oriented_maps(
+                map_rows.iloc[np.flatnonzero(same_mask)]
+            )
+        else:
+            same_wins = 0
+    else:
+        same_games = 0
+        same_wins = 0
+    other_games = map_games - same_games
+    other_wins = map_wins - same_wins
+    lam = float(checked.discount)
+    weight_sum = same_games + lam * other_games
+    weighted_wins = same_wins + lam * other_wins
+    alpha = weighted_wins + k_value * prior
+    beta = (weight_sum - weighted_wins) + k_value * (1.0 - prior)
+    mean = alpha / (alpha + beta)
+    return ScopedWinRate(
+        same_games=same_games,
+        same_wins=same_wins,
+        other_games=other_games,
+        other_wins=other_wins,
+        prior=prior,
+        weight_sum=weight_sum,
+        weighted_wins=weighted_wins,
+        mean=mean,
+    )
+
+
+def batched_scoped_map_win_rate_diff(
+    rows_df: pd.DataFrame,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    policy: MapScopePolicy,
+    k=DEFAULT_K,
+    *,
+    cfg=None,
+) -> np.ndarray:
+    """Return per-row scoped shrunk map win-rate differentials A minus B.
+
+    The batched sibling of :func:`team_map_win_rate_scoped`. Builds the
+    league-wide event frame via :func:`_two_sided_map_events`, resolves
+    every event's era and scope key (calling ``cfg.era_as_of`` for
+    **every** league event, inherited from the module's documented
+    whole-league difference, so an uncovered event anywhere in the
+    league raises ``ConfigError``), records running overall, per-map
+    and same-scope totals over the same chronological sort as
+    :func:`batched_map_win_rate_diff`, and resolves each row side via
+    :func:`utils.asof.merge_asof_lookup` on the three ledgers using the
+    query's own scope key. Applies the D8 weighted Beta formula in the
+    same operand order as the single-row path, so the output is
+    bit-for-bit identical to looping :func:`team_map_win_rate_scoped`.
+
+    Args:
+        rows_df: The row table; needs ``team1_id``, ``team2_id``,
+            ``map_name`` and ``date`` columns. Row order is preserved.
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        policy: A non-``None`` :class:`MapScopePolicy`.
+        k: The shrinkage strength (positive finite real).
+        cfg: Optional :class:`utils.config.Config` (keyword-only);
+            ``None`` loads the tracked ``config.json``.
+
+    Returns:
+        A ``(n,)`` float numpy array: the scoped posterior mean for
+        team1 minus that for team2 per row.
+
+    Raises:
+        ValueError: If ``policy`` is ``None`` or not a
+            :class:`MapScopePolicy`; if ``k`` is invalid; if any league
+            map has null/tied scores (propagated from
+            :func:`_two_sided_map_events`); or if a date is unparseable
+            (propagated from ``utils.asof``).
+        KeyError: If a table lacks a required column (propagated).
+        ConfigError: If any league event date or query row date is not
+            covered by a configured era (propagated from
+            ``utils.config.Config.era_as_of``), or if a map name is not
+            a string (propagated from ``normalize_map_name``).
+    """
+    checked = _validate_map_scope_policy(policy)
+    if checked is None:
+        raise ValueError("policy must be a MapScopePolicy, not None")
+    k_value = _validate_k(k)
+    if cfg is None:
+        cfg = config.load_config()
+    events = _two_sided_map_events(matches_df, maps_df)
+    parsed = asof.parse_date_column(events[asof.DATE_COL])
+    events = (
+        events.assign(_parsed_date=parsed)
+        .sort_values(
+            ["_parsed_date", asof.MATCH_ID_COL, "map_index", "team_id"],
+            kind="stable",
+        )
+        .reset_index(drop=True)
+    )
+    event_eras = _era_indices(events["_parsed_date"], cfg)
+    events["scope_key"] = _scope_keys(
+        cfg,
+        events["map_name"].tolist(),
+        event_eras,
+        checked,
+        query=False,
+    )
+    events = events.drop(columns=["_parsed_date"])
+    events["games_after"] = events.groupby("team_id").cumcount() + 1
+    events["wins_after"] = events.groupby("team_id")["won"].cumsum()
+    events["map_games_after"] = (
+        events.groupby(["team_id", "map_name"]).cumcount() + 1
+    )
+    events["map_wins_after"] = (
+        events.groupby(["team_id", "map_name"])["won"].cumsum()
+    )
+    events["same_games_after"] = (
+        events.groupby(["team_id", "map_name", "scope_key"]).cumcount()
+        + 1
+    )
+    events["same_wins_after"] = (
+        events.groupby(["team_id", "map_name", "scope_key"])["won"]
+        .cumsum()
+    )
+
+    query_parsed = asof.parse_date_column(rows_df[asof.DATE_COL])
+    query_eras = _era_indices(query_parsed, cfg)
+    normalized_query_maps = rows_df[MAP_NAME_COL].map(
+        config.normalize_map_name
+    )
+    query_scope_keys = _scope_keys(
+        cfg,
+        normalized_query_maps.tolist(),
+        query_eras,
+        checked,
+        query=True,
+    )
+
+    def _side_result(
+        team_col: str,
+    ) -> tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+    ]:
+        """Resolve one side's overall, per-map and same-scope totals.
+
+        Args:
+            team_col: The row-table team id column to resolve
+                (``"team1_id"`` or ``"team2_id"``).
+
+        Returns:
+            A six-tuple of float numpy arrays aligned to ``rows_df``:
+            ``(games_overall, wins_overall, map_games, map_wins,
+            same_games, same_wins)``, with ``NaN`` where the side has
+            no strictly-prior event for that ledger.
+
+        Raises:
+            Nothing (validation propagated from the lookups).
+        """
+        queries_overall = rows_df[
+            [team_col, asof.DATE_COL]
+        ].reset_index(drop=True)
+        overall = asof.merge_asof_lookup(
+            events,
+            ("team_id",),
+            asof.DATE_COL,
+            ("games_after", "wins_after"),
+            queries_overall,
+            (team_col,),
+            asof.DATE_COL,
+        )
+        query_map = rows_df[
+            [team_col, MAP_NAME_COL, asof.DATE_COL]
+        ].copy()
+        query_map[MAP_NAME_COL] = query_map[MAP_NAME_COL].map(
+            config.normalize_map_name
+        )
+        query_map = query_map.reset_index(drop=True)
+        query_map["scope_key"] = query_scope_keys
+        per_map = asof.merge_asof_lookup(
+            events,
+            ("team_id", "map_name"),
+            asof.DATE_COL,
+            ("map_games_after", "map_wins_after"),
+            query_map,
+            (team_col, MAP_NAME_COL),
+            asof.DATE_COL,
+        )
+        same_scope = asof.merge_asof_lookup(
+            events,
+            ("team_id", "map_name", "scope_key"),
+            asof.DATE_COL,
+            ("same_games_after", "same_wins_after"),
+            query_map,
+            (team_col, MAP_NAME_COL, "scope_key"),
+            asof.DATE_COL,
+        )
+        return (
+            overall["games_after"].to_numpy(dtype=float),
+            overall["wins_after"].to_numpy(dtype=float),
+            per_map["map_games_after"].to_numpy(dtype=float),
+            per_map["map_wins_after"].to_numpy(dtype=float),
+            same_scope["same_games_after"].to_numpy(dtype=float),
+            same_scope["same_wins_after"].to_numpy(dtype=float),
+        )
+
+    def _shrunk_mean(
+        games_o,
+        wins_o,
+        map_games,
+        map_wins,
+        same_games,
+        same_wins,
+    ):
+        """Apply the D8 weighted Beta formula vectorized for one side.
+
+        Args:
+            games_o: Overall as-of games (float array, NaN = none).
+            wins_o: Overall as-of wins (float array, NaN = none).
+            map_games: Per-map as-of games (float array, NaN = none).
+            map_wins: Per-map as-of wins (float array, NaN = none).
+            same_games: Same-scope as-of games (float array, NaN =
+                none).
+            same_wins: Same-scope as-of wins (float array, NaN =
+                none).
+
+        Returns:
+            The per-row scoped posterior mean array.
+
+        Raises:
+            Nothing.
+        """
+        games_o = np.where(np.isnan(games_o), 0.0, games_o)
+        wins_o = np.where(np.isnan(wins_o), 0.0, wins_o)
+        map_games = np.where(np.isnan(map_games), 0.0, map_games)
+        map_wins = np.where(np.isnan(map_wins), 0.0, map_wins)
+        same_games = np.where(np.isnan(same_games), 0.0, same_games)
+        same_wins = np.where(np.isnan(same_wins), 0.0, same_wins)
+        prior = np.full(len(games_o), 0.5)
+        has_games = games_o > 0.0
+        prior[has_games] = wins_o[has_games] / games_o[has_games]
+        lam = float(checked.discount)
+        g_other = map_games - same_games
+        w_other = map_wins - same_wins
+        weight_sum = same_games + lam * g_other
+        weighted_wins = same_wins + lam * w_other
+        alpha = weighted_wins + k_value * prior
+        beta = (weight_sum - weighted_wins) + k_value * (1.0 - prior)
+        return alpha / (alpha + beta)
+
+    (
+        games_a,
+        wins_a,
+        map_games_a,
+        map_wins_a,
+        same_games_a,
+        same_wins_a,
+    ) = _side_result(asof.TEAM1_ID_COL)
+    (
+        games_b,
+        wins_b,
+        map_games_b,
+        map_wins_b,
+        same_games_b,
+        same_wins_b,
+    ) = _side_result(asof.TEAM2_ID_COL)
+    return _shrunk_mean(
+        games_a,
+        wins_a,
+        map_games_a,
+        map_wins_a,
+        same_games_a,
+        same_wins_a,
+    ) - _shrunk_mean(
+        games_b,
+        wins_b,
+        map_games_b,
+        map_wins_b,
+        same_games_b,
+        same_wins_b,
+    )

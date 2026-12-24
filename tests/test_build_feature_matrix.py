@@ -18,6 +18,7 @@ import pandas as pd
 import pytest
 
 from features import elo
+from features.map_win_rate import MapScopePolicy
 from models import _shared
 from tests._shared import _real_v1_available
 
@@ -764,4 +765,142 @@ def test_season_policy_requires_zero_fold_prior_sd():
             rows_df, matches_df, maps_df, pms_df,
             region_offset_prior_sd=0.0,
             season_policy="r50",
+        )
+
+
+def test_map_scope_policy_none_and_identity_byte_identical():
+    # None and the identity policy (lambda 1) give byte-identical base
+    # and region matrices on the existing synthetic fixtures.
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    for builder in (_synthetic_league, _cross_region_league):
+        rows_df, matches_df, maps_df, pms_df = builder()
+        base = _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=0.0,
+        )
+        none_base = _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=0.0,
+            map_scope_policy=None,
+        )
+        assert none_base.tobytes() == base.tobytes()
+        base_region = _shared.build_region_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df, spec
+        )
+        none_region = _shared.build_region_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df, spec,
+            map_scope_policy=None,
+        )
+        assert none_region.tobytes() == base_region.tobytes()
+        for scope in ("era", "stint"):
+            policy = MapScopePolicy(scope, 1.0)
+            ident_base = _shared.build_feature_matrix(
+                rows_df, matches_df, maps_df, pms_df,
+                region_offset_prior_sd=0.0,
+                map_scope_policy=policy,
+            )
+            assert ident_base.tobytes() == base.tobytes()
+            ident_region = _shared.build_region_feature_matrix(
+                rows_df, matches_df, maps_df, pms_df, spec,
+                map_scope_policy=policy,
+            )
+            assert ident_region.tobytes() == base_region.tobytes()
+
+
+def _era_boundary_league():
+    """Build a small league with events across a map-pool era change.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A ``(rows_df, matches_df, maps_df, pms_df)`` tuple where team A
+        has a Sunset event in the 2025-offseason era and the row table
+        queries Sunset in the 2026-s1-pre era (a different era and an
+        out-of-pool query), so a non-identity map scope changes column
+        0.
+
+    Raises:
+        Nothing.
+    """
+    rows_df, matches_df, maps_df, pms_df = _synthetic_league()
+    new_dates = {
+        "m1": "2025-12-01T10:00:00",
+        "m2": "2025-12-03T10:00:00",
+        "m3": "2026-01-15T10:00:00",
+        "m4": "2026-01-17T10:00:00",
+    }
+    matches_df = matches_df.copy()
+    matches_df["date"] = matches_df["match_id"].map(new_dates)
+    rows_df = rows_df.copy()
+    rows_df["date"] = rows_df["match_id"].map(new_dates)
+    maps_df = maps_df.copy()
+    maps_df.loc[maps_df["match_id"] == "m1", "map_name"] = "Sunset"
+    extra = pd.DataFrame(
+        [
+            {
+                "team1_id": "A",
+                "team2_id": "C",
+                "map_name": "Sunset",
+                "date": new_dates["m3"],
+                "match_id": "m3",
+            }
+        ]
+    )
+    rows_df = pd.concat([rows_df, extra], ignore_index=True)
+    return rows_df, matches_df, maps_df, pms_df
+
+
+def test_map_scope_policy_changes_only_column_zero():
+    # A non-identity policy changes only map_win_rate_diff (column 0);
+    # every other base and region column stays byte-identical.
+    rows_df, matches_df, maps_df, pms_df = _era_boundary_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    base = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+    )
+    base_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec
+    )
+    names = list(_shared.region_feature_names(spec))
+    for scope in ("era", "stint"):
+        policy = MapScopePolicy(scope, 0.5)
+        got = _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=0.0,
+            map_scope_policy=policy,
+        )
+        assert got[:, 1:].tobytes() == base[:, 1:].tobytes()
+        assert got[:, 0].tobytes() != base[:, 0].tobytes()
+        got_region = _shared.build_region_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df, spec,
+            map_scope_policy=policy,
+        )
+        for index, name in enumerate(names):
+            if index == 0:
+                assert (
+                    got_region[:, index].tobytes()
+                    != base_region[:, index].tobytes()
+                )
+                continue
+            assert got_region[:, index].tobytes() == (
+                base_region[:, index].tobytes()
+            ), f"column {name!r} must not change with map scope"
+
+
+def test_map_scope_policy_invalid_policy_raises():
+    # A non-MapScopePolicy value is rejected by both builders.
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    with pytest.raises(ValueError):
+        _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=0.0,
+            map_scope_policy={"scope": "era"},
+        )
+    with pytest.raises(ValueError):
+        _shared.build_region_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df, spec,
+            map_scope_policy="era",
         )

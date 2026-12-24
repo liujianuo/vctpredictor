@@ -1157,6 +1157,7 @@ def build_feature_matrix(
     region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
     initial_ratings: Mapping[str, float] | None = None,
     season_policy: elo.SeasonPolicy | None = None,
+    map_scope_policy: map_win_rate.MapScopePolicy | None = None,
 ) -> np.ndarray:
     """Build the 13-feature design matrix for a whole row table at once.
 
@@ -1229,6 +1230,14 @@ def build_feature_matrix(
             unmodified path and the identity policy is bit-identical
             to it. Must be combined with
             ``region_offset_prior_sd == 0.0``.
+        map_scope_policy: Optional
+            :class:`features.map_win_rate.MapScopePolicy` (M43.5b,
+            keyword-only; default ``None``). Threaded to
+            ``features.map_win_rate.batched_scoped_map_win_rate_diff``
+            only when non-``None``; ``None`` runs the unmodified
+            ``batched_map_win_rate_diff`` path and the identity policy
+            (discount 1.0) is bit-identical to it. Independent of
+            ``region_offset_prior_sd`` (no restriction).
 
     Returns:
         An ``(n, 13)`` numpy array of ``float`` in
@@ -1246,14 +1255,17 @@ def build_feature_matrix(
             individual feature modules, which validate the whole league
             once up front on the batched path); if a non-empty
             ``initial_ratings`` mapping is combined with a non-zero
-            ``region_offset_prior_sd``; or if a non-``None``
+            ``region_offset_prior_sd``; if a non-``None``
             ``season_policy`` is combined with a non-zero
             ``region_offset_prior_sd`` or is not a
-            :class:`features.elo.SeasonPolicy`.
+            :class:`features.elo.SeasonPolicy`; or if
+            ``map_scope_policy`` is neither ``None`` nor a
+            :class:`features.map_win_rate.MapScopePolicy`.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
-        ConfigError: If a map name is not a string (propagated from
+        ConfigError: If a map name is not a string or an event/query
+            date has no configured era (propagated from
             :func:`utils.config.normalize_map_name` via the feature
             modules).
     """
@@ -1267,6 +1279,9 @@ def build_feature_matrix(
     asof.require_columns(rows_df, required, "rows_df")
     overrides = elo._validate_initial_ratings(initial_ratings)
     policy = elo._validate_season_policy(season_policy)
+    map_scope = map_win_rate._validate_map_scope_policy(
+        map_scope_policy
+    )
     if overrides and region_offset_prior_sd != 0.0:
         raise ValueError(
             "initial_ratings requires region_offset_prior_sd == 0 "
@@ -1279,9 +1294,20 @@ def build_feature_matrix(
         )
 
     # 1. map_win_rate_diff — shrunk per-map win rate, A minus B.
-    map_win_rate_diff = map_win_rate.batched_map_win_rate_diff(
-        rows_df, matches_df, maps_df, k=map_win_rate.DEFAULT_K
-    )
+    if map_scope is None:
+        map_win_rate_diff = map_win_rate.batched_map_win_rate_diff(
+            rows_df, matches_df, maps_df, k=map_win_rate.DEFAULT_K
+        )
+    else:
+        map_win_rate_diff = (
+            map_win_rate.batched_scoped_map_win_rate_diff(
+                rows_df,
+                matches_df,
+                maps_df,
+                map_scope,
+                k=map_win_rate.DEFAULT_K,
+            )
+        )
     # 2. elo_differential — signed A-minus-B from one shared league
     #    replay (the ledger path replays once for the whole table).
     #    M47.1b adds the as-of region offset into the existing Elo
@@ -1474,6 +1500,7 @@ def build_region_feature_matrix(
     *,
     initial_ratings: Mapping[str, float] | None = None,
     season_policy: elo.SeasonPolicy | None = None,
+    map_scope_policy: map_win_rate.MapScopePolicy | None = None,
 ) -> np.ndarray:
     """Build an extended region-strength design matrix for a row table.
 
@@ -1506,6 +1533,12 @@ def build_region_feature_matrix(
             runs the unmodified path and the identity policy is
             bit-identical to it. Requires ``spec.fold_prior_sd == 0.0``
             when non-``None``.
+        map_scope_policy: Optional
+            :class:`features.map_win_rate.MapScopePolicy` (M43.5b,
+            keyword-only; default ``None``). Forwarded to
+            :func:`build_feature_matrix` only when not ``None`` (the
+            kwarg-free ``None`` path); ``None`` leaves behaviour and
+            output byte-identical.
 
     Returns:
         An ``(n, p)`` float numpy array with ``p`` equal to
@@ -1519,17 +1552,23 @@ def build_region_feature_matrix(
             scores, invalid hyperparameters, an invalid prior SD/fit,
             an unparseable date — all propagated); if a non-empty
             ``initial_ratings`` mapping is combined with a non-zero
-            ``spec.fold_prior_sd``; or if a non-``None``
+            ``spec.fold_prior_sd``; if a non-``None``
             ``season_policy`` is combined with a non-zero
-            ``spec.fold_prior_sd`` or is invalid.
+            ``spec.fold_prior_sd`` or is invalid; or if
+            ``map_scope_policy`` is neither ``None`` nor a
+            :class:`features.map_win_rate.MapScopePolicy`.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
-        ConfigError: If a map name is not a string (propagated from
+        ConfigError: If a map name is not a string or an event/query
+            date has no configured era (propagated from
             :func:`build_feature_matrix`).
     """
     elo._validate_initial_ratings(initial_ratings)
     policy = elo._validate_season_policy(season_policy)
+    map_scope = map_win_rate._validate_map_scope_policy(
+        map_scope_policy
+    )
     if policy is not None and spec.fold_prior_sd != 0.0:
         raise ValueError(
             "season_policy requires region_offset_prior_sd == 0 "
@@ -1538,6 +1577,9 @@ def build_region_feature_matrix(
     policy_kwargs: dict[str, object] = {}
     if policy is not None:
         policy_kwargs["season_policy"] = policy
+    scope_kwargs: dict[str, object] = {}
+    if map_scope is not None:
+        scope_kwargs["map_scope_policy"] = map_scope
     base = build_feature_matrix(
         rows_df,
         matches_df,
@@ -1546,6 +1588,7 @@ def build_region_feature_matrix(
         region_offset_prior_sd=spec.fold_prior_sd,
         initial_ratings=initial_ratings,
         **policy_kwargs,
+        **scope_kwargs,
     )
     region_diff = elo.batched_region_strength_diff(
         rows_df,

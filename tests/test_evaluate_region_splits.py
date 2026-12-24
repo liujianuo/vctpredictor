@@ -15,6 +15,7 @@ from drivers import evaluate_cross_region, training_data
 from drivers import evaluate_region_splits as driver
 from evaluation import harness, region_splits
 from features import elo
+from features.map_win_rate import MapScopePolicy
 from models import _shared, ordinal_logit, temperature_scaling
 from utils import asof, splits
 
@@ -2148,3 +2149,98 @@ def test_make_model_form_config_season_policy_and_half_life(
             None,
             season_policy={"regress_fraction": 0.1},
         )
+
+
+def test_make_model_form_config_map_scope_policy(monkeypatch):
+    # None leaves meta and the call kwarg-free; a policy is closed over
+    # into build_region_feature_matrix and recorded in meta; invalid
+    # policies raise ValueError.
+    calls = []
+
+    def fake_build(
+        rows,
+        matches,
+        maps,
+        pms,
+        spec,
+        *,
+        initial_ratings=None,
+        season_policy=None,
+        map_scope_policy=None,
+    ):
+        """Record closed-over kwargs and return a dummy matrix.
+
+        Args:
+            rows: Unused row table.
+            matches: Unused matches table.
+            maps: Unused maps table.
+            pms: Unused player-map-stats table.
+            spec: The region spec (used for output width).
+            initial_ratings: Recorded cold-start mapping.
+            season_policy: Recorded Elo season policy.
+            map_scope_policy: Recorded map-scope policy.
+
+        Returns:
+            A ``(len(rows), p)`` zero matrix.
+
+        Raises:
+            Nothing.
+        """
+        calls.append(
+            {
+                "initial_ratings": initial_ratings,
+                "season_policy": season_policy,
+                "map_scope_policy": map_scope_policy,
+            }
+        )
+        width = len(_shared.region_feature_names(spec))
+        return np.zeros((len(rows), width), dtype=float)
+
+    monkeypatch.setattr(
+        _shared, "build_region_feature_matrix", fake_build
+    )
+    form = _shared.MODEL_FORM_SPECS["m48_sep_wide"]
+    rows = pd.DataFrame({"x": [1, 2]})
+    plain = driver.make_model_form_config(
+        "m48_sep_wide", form, None, None, None
+    )
+    none_policy = driver.make_model_form_config(
+        "m48_sep_wide",
+        form,
+        None,
+        None,
+        None,
+        map_scope_policy=None,
+    )
+    assert none_policy.meta == plain.meta
+    assert "map_scope_policy" not in none_policy.meta
+    none_policy.feature_fn(rows)
+    assert calls[-1]["map_scope_policy"] is None
+    policy = MapScopePolicy("stint", 0.25)
+    with_policy = driver.make_model_form_config(
+        "m48_sep_wide",
+        form,
+        None,
+        None,
+        None,
+        map_scope_policy=policy,
+    )
+    assert with_policy.meta["map_scope_policy"] == {
+        "scope": "stint",
+        "discount": 0.25,
+    }
+    assert set(with_policy.meta) == set(plain.meta) | {
+        "map_scope_policy"
+    }
+    with_policy.feature_fn(rows)
+    assert calls[-1]["map_scope_policy"] == policy
+    for bad in ("era", {"scope": "era"}):
+        with pytest.raises(ValueError):
+            driver.make_model_form_config(
+                "m48_sep_wide",
+                form,
+                None,
+                None,
+                None,
+                map_scope_policy=bad,
+            )
