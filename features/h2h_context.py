@@ -9,10 +9,10 @@ A pure in-memory library producing four features from the materialised
   parsed out of a match's ``event_name``: an ordinal int ``N`` for
   names with a ``Stage N`` token; the neutral
   :data:`INTERNATIONAL_EVENT_STAGE` (``1.5``) for Masters / Champions
-  / LOCK//IN names, :data:`LEAGUE_2023_EVENT_STAGE` (``1``) for M47c's
-  2023 partnered-league names, and
-  :data:`QUALIFIER_2023_EVENT_STAGE` (``2``) for its 2023 LCQ /
-  China-qualifier names;
+  / LOCK//IN names; :data:`LEAGUE_2023_EVENT_STAGE` (``1``) for M47c's
+  2023 partnered-league names; :data:`QUALIFIER_2023_EVENT_STAGE`
+  (``2``) for its 2023 LCQ / China-qualifier names; and
+  :data:`KICKOFF_EVENT_STAGE` (``1``) for ``Kickoff`` names;
 - :func:`days_since_last_match` — a team's rest gap (days since its most
   recent strictly-prior match);
 - :func:`team_roster_change` — a roster-change flag (Jaccard similarity
@@ -86,7 +86,9 @@ league stage, qualifying for Masters) and a ``Champions Tour YYYY:
 <Americas|EMEA|Pacific> Last Chance Qualifier`` or ``Champions
 Tour YYYY: Champions China Qualifier`` name returns
 :data:`QUALIFIER_2023_EVENT_STAGE` (``2``, the late-season regional
-stage qualifying for Champions). Anything else raises ``ValueError``
+stage qualifying for Champions). After those, a name containing the
+word ``Kickoff`` returns :data:`KICKOFF_EVENT_STAGE` (``1``, the
+earliest league stage). Anything else raises ``ValueError``
 rather than emitting a sentinel/default stage.
 **Known limitation, intentionally brittle:** the day a differently-named
 event or region appears in ``event_name`` (a playoffs finale, another
