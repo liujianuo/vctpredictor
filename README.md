@@ -2429,6 +2429,89 @@ reference per D5: status `reference`, reference config
 The live model, `data/world`, the export and the site are unchanged;
 serving wiring (`build_feature_vector`) is deferred to M45 adoption.
 
+### 14.3d Cross-season temporal holdout (M45, task 151)
+
+Task 151 pre-registers and runs the one-shot 2026 season holdout on
+`world_multi`. The protocol was pre-registered in task 151's plan before any
+2026 result existed, and **the live model is unchanged**. **D1**:
+`utils/splits.py` is not extended — `splits.split_matches_before(matches,
+"2026-01-01")` is already an exact whole-season holdout and the weekly windows
+already walk across season boundaries; the new driver asserts its frozen
+training match ids equal `split_matches_before`'s train ids. Keeping `utils/`
+untouched is itself a live-invariance property (G4).
+
+Protocol in brief (P1-P7): corpus `world_multi` truncated to matches dated
+before 2027-01-01; H26 is every played 2026 map row (1588 maps / 622 matches).
+Three arms in fixed order with form `m48_sep_wide` and flat priors: `base`
+(current live form, half-life `inf`), `era_d00` (BASE plus
+`MapScopePolicy("era", 0.0)`, the M43.5-selected config) and `hl730` (BASE plus
+`half_life_days=730.0`, the best finite half-life, reference only and never
+selected). Three modes: walk-forward weekly refit 7 (decision mode, 33 windows,
+2026-01-15 .. 2026-10-15), frozen cross-season (one window, trained on
+everything before 2026), and the within-season tail (one window from the
+pre-registered 2026-08-19, 256 maps / 98 matches). Primary metric is
+temperature-arm four-way map log loss; the paired match-cluster bootstrap uses
+10 000 draws, seed 2026, one shared draw matrix per H26 subset. PASS for
+`era_d00` requires H1 (WF delta point < 0 and CI95 high < 0), H2 (WF RPS delta
+<= 0) and H3 (frozen delta <= 0).
+
+Exact command:
+
+```bash
+python -m drivers.evaluate_season_holdout --version world_multi \
+  --output-dir data \
+  --report-path data/world_multi/season_holdout_2026.json
+```
+
+Report: `data/world_multi/season_holdout_2026.json` (checkpoints `...json.d/`,
+9 files). Rows: H26 1588/622 maps/matches; tail 256/98; subsets `all` 1588/622,
+`cross_region` 173/68, `early_2026` 379/144, `first_n` 250/112, `international`
+210/82, `rest_2026` 1209/478, `tail` 256/98, `within_region` 1378/540. Windows:
+WF 33, frozen 1, within_tail 1; n_train WF 1263..1881.
+
+Arm x mode loss table (temperature `map_log_loss`):
+
+| arm | WF log loss | frozen log loss | WT log loss | WF RPS |
+|---|---|---|---|---|
+| `base` | 1.012841 | 1.016166 | 0.950191 | 0.723969 |
+| `era_d00` | 1.012115 | 1.015605 | 0.950854 | 0.722974 |
+| `hl730` | 1.012739 | 1.016218 | 0.950384 | 0.723749 |
+
+**Decision (pre-registered P6): verdict `pass`, grade `pass`,
+`protocol_is_preregistered = True`.** H1: Delta_WF(map_log_loss) point
+-0.000726, CI95 high -0.000076 -> pass. H2: Delta_WF(map_rps) point -0.000995
+-> pass. H3: Delta_FZ(map_log_loss) point -0.000561 -> pass.
+
+Gap table (temperature `map_log_loss`, point [CI95] SE; positive = not training
+on the season costs log loss):
+
+| arm | gap_tail (FZ - WT) | gap_walk (FZ - WF) |
+|---|---|---|
+| `base` | +0.002149 [-0.006685, +0.010746] SE 0.004447 p<0 0.3105 | +0.003325 [-0.000511, +0.007184] SE 0.001963 p<0 0.0465 |
+| `era_d00` | +0.001677 [-0.007249, +0.010397] SE 0.004501 p<0 0.3491 | +0.003490 [-0.000414, +0.007393] SE 0.001992 p<0 0.0388 |
+| `hl730` | +0.002138 [-0.007795, +0.011706] SE 0.004975 p<0 0.3329 | +0.003479 [-0.000816, +0.007784] SE 0.002194 p<0 0.0578 |
+
+Weighting deltas (temperature `map_log_loss` and `map_rps`, point [CI95] SE):
+
+| mode | subset | delta | map_log_loss | map_rps |
+|---|---|---|---|---|
+| walk_forward | all | hl730 - base | -0.000102 [-0.000686, +0.000484] SE 0.000298 p<0 0.6300 | -0.000220 [-0.000918, +0.000487] SE 0.000358 p<0 0.7289 |
+| walk_forward | all | era_d00 - base | -0.000726 [-0.001385, -0.000076] SE 0.000334 p<0 0.9856 | -0.000995 [-0.001856, -0.000141] SE 0.000438 p<0 0.9896 |
+| walk_forward | tail | hl730 - base | -0.000133 [-0.001867, +0.001569] SE 0.000876 p<0 0.5545 | -0.000065 [-0.002321, +0.002178] SE 0.001148 p<0 0.5199 |
+| walk_forward | tail | era_d00 - base | +0.000609 [-0.001203, +0.002312] SE 0.000897 p<0 0.2525 | +0.000723 [-0.001668, +0.002988] SE 0.001188 p<0 0.2757 |
+| frozen | all | hl730 - base | +0.000052 [-0.000089, +0.000195] SE 0.000072 p<0 0.2368 | +0.000096 [-0.000090, +0.000286] SE 0.000096 p<0 0.1591 |
+| frozen | all | era_d00 - base | -0.000561 [-0.000921, -0.000204] SE 0.000183 p<0 0.9987 | -0.000755 [-0.001230, -0.000284] SE 0.000241 p<0 0.9986 |
+| frozen | tail | hl730 - base | +0.000181 [-0.000073, +0.000446] SE 0.000132 p<0 0.0824 | +0.000331 [-0.000006, +0.000680] SE 0.000175 p<0 0.0276 |
+| frozen | tail | era_d00 - base | +0.000191 [-0.000750, +0.001097] SE 0.000471 p<0 0.3471 | +0.000221 [-0.001049, +0.001425] SE 0.000631 p<0 0.3641 |
+| within_tail | all | hl730 - base | +0.000193 [-0.001430, +0.001811] SE 0.000827 p<0 0.3999 | +0.000154 [-0.001929, +0.002252] SE 0.001066 p<0 0.4395 |
+| within_tail | all | era_d00 - base | +0.000663 [-0.001202, +0.002424] SE 0.000925 p<0 0.2407 | +0.000796 [-0.001648, +0.003115] SE 0.001215 p<0 0.2594 |
+| within_tail | tail | hl730 - base | +0.000193 [-0.001430, +0.001811] SE 0.000827 p<0 0.3999 | +0.000154 [-0.001929, +0.002252] SE 0.001066 p<0 0.4395 |
+| within_tail | tail | era_d00 - base | +0.000663 [-0.001202, +0.002424] SE 0.000925 p<0 0.2407 | +0.000796 [-0.001648, +0.003115] SE 0.001215 p<0 0.2594 |
+
+The live model, `data/world`, the export and the site are unchanged. 2026 is
+spent as a holdout either way; adoption, if wanted, is a separate task (see
+task 151 `report.md`).
+
 ### 14.4 The no-skill reference floors of section 4.4
 
 These are not produced by any driver. After running the pipeline of section
