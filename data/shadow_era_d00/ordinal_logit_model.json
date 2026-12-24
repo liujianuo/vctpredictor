@@ -1,0 +1,148 @@
+{
+  "coefficient_report": [
+    {
+      "coefficient": 0.04895848666678414,
+      "direction": "favors A",
+      "feature": "first_blood_diff"
+    },
+    {
+      "coefficient": 0.03944511333114176,
+      "direction": "favors A",
+      "feature": "acs_form_diff"
+    },
+    {
+      "coefficient": 0.03796508454473272,
+      "direction": "favors A",
+      "feature": "rating_form_diff"
+    },
+    {
+      "coefficient": 0.033543109728931195,
+      "direction": "favors A",
+      "feature": "days_since_diff"
+    },
+    {
+      "coefficient": 0.022087484849647,
+      "direction": "favors A",
+      "feature": "elo_differential"
+    },
+    {
+      "coefficient": 0.021290948558125675,
+      "direction": "favors A",
+      "feature": "attack_side_win_rate_diff"
+    },
+    {
+      "coefficient": 0.021132259000954192,
+      "direction": "favors A",
+      "feature": "signed_margin_diff"
+    },
+    {
+      "coefficient": 0.015671890922965698,
+      "direction": "favors A",
+      "feature": "region_strength_diff"
+    },
+    {
+      "coefficient": 0.015611072258017803,
+      "direction": "favors A",
+      "feature": "map_win_rate_diff"
+    },
+    {
+      "coefficient": 0.006472458314510652,
+      "direction": "favors A",
+      "feature": "ot_rate_diff"
+    },
+    {
+      "coefficient": -0.006248887253440566,
+      "direction": "favors B",
+      "feature": "event_stage"
+    },
+    {
+      "coefficient": 0.004931982401686797,
+      "direction": "favors A",
+      "feature": "map_round_margin_variance"
+    },
+    {
+      "coefficient": 0.0029674049864653338,
+      "direction": "favors A",
+      "feature": "h2h_win_rate_centered"
+    },
+    {
+      "coefficient": 0.0,
+      "direction": "favors neither",
+      "feature": "roster_decay_diff"
+    }
+  ],
+  "coefficients": [
+    0.015611072258017803,
+    0.022087484849647,
+    0.006472458314510652,
+    0.004931982401686797,
+    0.03944511333114176,
+    0.03796508454473272,
+    0.0029674049864653338,
+    -0.006248887253440566,
+    0.033543109728931195,
+    0.0,
+    0.021290948558125675,
+    0.021132259000954192,
+    0.04895848666678414,
+    0.015671890922965698
+  ],
+  "converged": true,
+  "feature_names": [
+    "map_win_rate_diff",
+    "elo_differential",
+    "ot_rate_diff",
+    "map_round_margin_variance",
+    "acs_form_diff",
+    "rating_form_diff",
+    "h2h_win_rate_centered",
+    "event_stage",
+    "days_since_diff",
+    "roster_decay_diff",
+    "attack_side_win_rate_diff",
+    "signed_margin_diff",
+    "first_blood_diff",
+    "region_strength_diff"
+  ],
+  "final_loss": 1.0330421421904956,
+  "l2_lambda": 1.0,
+  "n_iter": 84,
+  "n_train": 1071,
+  "standardizer_means": [
+    0.01119288759701469,
+    7.366661789721836,
+    6.91976258345782e-06,
+    7.486340204097033,
+    -0.30519562873143014,
+    -0.002484881975992127,
+    0.0028016714825411294,
+    1.5294117647058822,
+    1.061624649859944,
+    0.0,
+    -0.0005188538733972584,
+    0.023182844187182743,
+    0.0007571607628255425,
+    0.12419645816492453
+  ],
+  "standardizer_stds": [
+    0.2337567733376248,
+    71.58858677839571,
+    0.001925788745442606,
+    2.5194963380203848,
+    12.819762643752513,
+    0.10822965334220398,
+    0.02118768796243226,
+    0.46924411216234785,
+    10.726022388444548,
+    1.0,
+    0.05407859088489455,
+    1.9685955159578203,
+    0.035973204394230913,
+    41.53301465498749
+  ],
+  "thresholds": [
+    -0.24290139372667857,
+    -0.04506766523081698,
+    0.2096148360774618
+  ]
+}

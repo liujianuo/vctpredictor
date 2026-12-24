@@ -1,0 +1,23 @@
+{
+  "arm": "era_d00",
+  "artifact": "shadow_provenance",
+  "cold_start_priors_count": 15,
+  "converged": true,
+  "era_config_sha256": "869870f3fb9ec41940e36f2b064bab8c79e782f0db49abf7336b52672fc27136",
+  "live_model_form_sha256": "a2bd1c7ba345188459c653f961c629816697d4d018ca445552a4f9ca95f32d33",
+  "live_model_version": "5d72ef35fdbea8f2a38ad5228c143e5aa5bec3a5",
+  "live_ordinal_sha256": "bcbbc4af22f812b6130bb181477da109d7ff02ef4502e635637f18bbba82869f",
+  "live_temperature_sha256": "2320ebdff8993dcda5210883560aae51c176cdc3f3b122276ded75b1c558f3c8",
+  "live_training_set_sha256": "cc2a71fb2d78598a92e7d322c7e585f3b5c4a573ba42cfdfe7765fa5c123d8da",
+  "map_scope_policy": {
+    "discount": 0.0,
+    "scope": "era"
+  },
+  "model_form": "m48_sep_wide",
+  "n_train": 1071,
+  "schema": 1,
+  "shadow_model_form_sha256": "6410749ea7585043a874eaf370fa627a0e42a11a878b794f625dee4b9967cfa2",
+  "shadow_ordinal_sha256": "be9931b675678b09bcda95c8209ccdf58625908e98c15433a29e0fd49689d991",
+  "shadow_temperature_sha256": "6b049cd1faf51934fcf52413906200695b2f21fcde051b6ae43dfed3f2e51bf8",
+  "trained_at": "2026-12-24T20:35:50"
+}
