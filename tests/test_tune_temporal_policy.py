@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -1095,6 +1096,55 @@ def test_holdout_cost_caveat_lists_scored_boundaries(
     )
 
 
+def test_family_scoped_caveats_and_winners_curse(
+    tmp_path, monkeypatch
+):
+    # Caveats are scoped to the families that ran and winners_curse
+    # is computed from actual candidate counts.
+    _install_toy(monkeypatch)
+    default_report = driver.run_tune(
+        _toy_tables(),
+        **_small_run_kwargs(tmp_path, "caveats_def"),
+    )
+    assert set(default_report["caveats"]) == {
+        "flat_priors",
+        "winners_curse",
+        "bo5_gf_exceptions",
+        "holdout_cost",
+        "boost_not_zero_sum",
+        "region_offset_not_threaded",
+        "m43_5a_comparison",
+    }
+    winners = default_report["caveats"]["winners_curse"]
+    for family, family_report in (
+        default_report["families"].items()
+    ):
+        count = sum(
+            1
+            for entry in family_report["curve"]
+            if entry["config"] != "base"
+        )
+        assert f"{family} {count}" in winners
+    assert "eight" not in winners
+    with pytest.raises(ValueError):
+        driver._winners_curse_caveat({})
+    map_kwargs = _small_run_kwargs(tmp_path, "caveats_map")
+    map_kwargs["families"] = ("map_scope",)
+    map_kwargs["map_scope_grid"] = (
+        ("era_d00", MapScopePolicy("era", 0.0)),
+        ("stint_d50", MapScopePolicy("stint", 0.5)),
+    )
+    map_report = driver.run_tune(_toy_tables(), **map_kwargs)
+    for key in (
+        "boost_not_zero_sum",
+        "region_offset_not_threaded",
+        "m43_5a_comparison",
+    ):
+        assert key not in map_report["caveats"]
+    assert "Elo" not in map_report["caveats"]["holdout_cost"]
+    assert "map_scope 2" in map_report["caveats"]["winners_curse"]
+
+
 def test_changed_inputs_hash_forces_recompute(tmp_path, monkeypatch):
     # Identical input hashes skip every config; a changed hash
     # invalidates the fingerprint and reruns.
@@ -1404,6 +1454,21 @@ def test_map_scope_tie_break_order():
     assert driver.decide_family_choice(
         [no_base, era75, era25], "map_scope"
     )["raw_argmin"]["config"] == "era_d75"
+
+
+def test_tie_key_requires_map_scope_discount():
+    # A map_scope candidate missing discount raises KeyError.
+    with pytest.raises(KeyError):
+        driver._tie_key(
+            {
+                "config": "era_d00",
+                "label": "era_d00",
+                "params": {
+                    "map_scope_policy": {"scope": "era"}
+                },
+            },
+            "map_scope",
+        )
 
 
 def test_map_scope_candidates_rebuild_their_own_matrix(
@@ -3024,6 +3089,39 @@ def test_churn_elo_followup_params_rerun_and_sha(
     assert calls["count"] == 1
 
 
+
+def test_churn_elo_run_tune_refuses_non_base_152_choice(
+    tmp_path, monkeypatch
+):
+    # A task-152 roster report choosing a non-BASE config raises in
+    # run_tune before any fit.
+    _install_toy(monkeypatch)
+    kwargs = _churn_elo_run_kwargs(
+        tmp_path, "ce_nonbase", choose="churn_h014"
+    )
+
+    def fail_fit(*args, **kwargs):
+        """Fail if any fit is attempted.
+
+        Args:
+            *args: Positional args (unused).
+            **kwargs: Keyword args (unused).
+
+        Returns:
+            Never returns.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("fit must not run")
+
+    monkeypatch.setattr(
+        region_splits, "run_rolling_evaluation", fail_fit
+    )
+    with pytest.raises(ValueError, match="152-chosen"):
+        driver.run_tune(_toy_tables(), **kwargs)
+
+
 def test_roster_churn_report_validation_and_choice():
     # Matching reports pass; git_head is ignored; every protocol/window/
     # V/input mismatch and a missing family raise ValueError.
@@ -3177,7 +3275,9 @@ def test_churn_elo_main_cli_safety(monkeypatch, tmp_path):
         "--identity-overrides",
         str(overrides_path),
     ]
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match="churn_elo must be the only requested family"
+    ):
         driver.main(
             [
                 "--families",
@@ -3192,7 +3292,10 @@ def test_churn_elo_main_cli_safety(monkeypatch, tmp_path):
                 str(overrides_path),
             ]
         )
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match="churn_elo requires an explicit --report-path",
+    ):
         driver.main(
             [
                 "--families",
@@ -3205,7 +3308,7 @@ def test_churn_elo_main_cli_safety(monkeypatch, tmp_path):
                 str(overrides_path),
             ]
         )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="already exists"):
         driver.main(
             [
                 "--families",
@@ -3228,7 +3331,10 @@ def test_churn_elo_main_cli_safety(monkeypatch, tmp_path):
         trimmed = list(base_args)
         idx = trimmed.index(flag)
         del trimmed[idx : idx + 2]
-        with pytest.raises(ValueError):
+        with pytest.raises(
+            ValueError,
+            match=re.escape(f"churn_elo requires {flag}"),
+        ):
             driver.main(trimmed)
     for flag, key in (
         ("--map-scope-report", "map_scope"),
@@ -3240,7 +3346,10 @@ def test_churn_elo_main_cli_safety(monkeypatch, tmp_path):
         missing_args[idx + 1] = str(
             tmp_path / f"missing_{key}.json"
         )
-        with pytest.raises(ValueError):
+        with pytest.raises(
+            ValueError,
+            match=f"{re.escape(flag)} .*does not exist",
+        ):
             driver.main(missing_args)
     nonbase_args = list(base_args)
     nonbase_args[
@@ -3248,17 +3357,24 @@ def test_churn_elo_main_cli_safety(monkeypatch, tmp_path):
     ] = str(nonbase_path)
     with pytest.raises(ValueError, match="152-chosen"):
         driver.main(nonbase_args)
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match=re.escape("<map-scope-report>.d")
+    ):
         driver.main(
             base_args
             + ["--checkpoint-dir", str(map_scope_path) + ".d"]
         )
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match=re.escape("<roster-churn-report>.d")
+    ):
         driver.main(
             base_args
             + ["--checkpoint-dir", str(roster_path) + ".d"]
         )
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match="--roster-churn-report requires --families churn_elo",
+    ):
         driver.main(
             [
                 "--families",
@@ -3269,7 +3385,10 @@ def test_churn_elo_main_cli_safety(monkeypatch, tmp_path):
                 str(roster_path),
             ]
         )
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match="--map-scope-report requires --families",
+    ):
         driver.main(
             [
                 "--families",

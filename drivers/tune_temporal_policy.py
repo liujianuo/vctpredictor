@@ -269,18 +269,22 @@ PLAYER_CONTINUITY_GRID = (
     ("pc_all", "all"),
 )
 
+# Caveats shared by every family run.
 CAVEATS = {
     "flat_priors": (
         "Tuning uses flat cold-start priors (initial_ratings=None); the "
         "live form trains with in-corpus priors and tier-2 data is never "
         "loaded."
     ),
-    "winners_curse": (
-        "About eight candidates per family are compared against one SE; "
-        "a chosen value is a tuned hyperparameter, not an adoption "
-        "decision. Adoption happens only through M45 plus the promotion "
-        "gate."
+    "bo5_gf_exceptions": (
+        "The 7 Bo5 Grand-Final veto-order exceptions only matter at "
+        "series level; this task is map-level only, so they have no "
+        "effect."
     ),
+}
+
+# Caveats included only when the elo_season family ran.
+ELO_SEASON_CAVEATS = {
     "boost_not_zero_sum": (
         "A boosted Elo update uses each side's own K (Glicko-like), so "
         "it is not zero-sum while a boost is active."
@@ -289,11 +293,10 @@ CAVEATS = {
         "The region-offset path (fold_prior_sd > 0) is not threaded "
         "with SeasonPolicy and is out of scope for this tuning."
     ),
-    "bo5_gf_exceptions": (
-        "The 7 Bo5 Grand-Final veto-order exceptions only matter at "
-        "series level; this task is map-level only, so they have no "
-        "effect."
-    ),
+}
+
+# Caveats included only when the half_life family ran.
+HALF_LIFE_CAVEATS = {
     "m43_5a_comparison": (
         "The M43.5a v2 result (raw argmin 730 d, SE rule chose inf) is "
         "quoted for comparison only; this re-tune uses world_multi and "
@@ -364,8 +367,7 @@ CHURN_ELO_CAVEATS = {
         "or statistic in this task."
     ),
     "churn_elo_three_candidates": (
-        "three candidates against one SE; the inherited winners_curse "
-        "text says about eight."
+        "Three candidates against one SE (see winners_curse)."
     ),
 }
 
@@ -420,8 +422,7 @@ PLAYER_CONTINUITY_CAVEATS = {
         "in this task."
     ),
     "player_continuity_two_candidates": (
-        "two candidates against one SE; the inherited "
-        "winners_curse text says about eight."
+        "Two candidates against one SE (see winners_curse)."
     ),
 }
 
@@ -1576,6 +1577,8 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
 
     Raises:
         ValueError: If ``family`` or the map scope is unknown.
+        KeyError: If a map_scope candidate's ``params.map_scope_policy``
+            lacks ``discount``.
     """
     if family == "half_life":
         label = entry["label"]
@@ -1590,12 +1593,12 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
             return (0, 0.0)
         policy = entry["params"].get("map_scope_policy") or {}
         scope = policy.get("scope")
-        discount = float(policy.get("discount", 0.0))
+        if scope not in ("stint", "era"):
+            raise ValueError(f"unknown map scope {scope!r}")
+        discount = float(policy["discount"])
         if scope == "stint":
             return (1, -discount)
-        if scope == "era":
-            return (2, -discount)
-        raise ValueError(f"unknown map scope {scope!r}")
+        return (2, -discount)
     if family == "roster_churn":
         if entry["config"] == "base":
             return (0, 0.0)
@@ -2361,11 +2364,44 @@ def _guard_record(
     }
 
 
+def _winners_curse_caveat(
+    candidate_counts: Mapping[str, int],
+) -> str:
+    """Build the computed winners-curse caveat from candidate counts.
+
+    Args:
+        candidate_counts: Family name -> number of non-BASE candidate
+            configs compared in that family's curve.
+
+    Returns:
+        A caveat string naming each family with its candidate count
+        (families sorted by name), followed by the tuned-hyperparameter
+        and adoption-rule text.
+
+    Raises:
+        ValueError: If ``candidate_counts`` is empty.
+    """
+    if not candidate_counts:
+        raise ValueError(
+            "candidate_counts must be non-empty"
+        )
+    parts = ", ".join(
+        f"{family} {int(candidate_counts[family])}"
+        for family in sorted(candidate_counts)
+    )
+    return (
+        f"Candidates compared against one SE per family: {parts}; "
+        "a chosen value is a tuned hyperparameter, not an adoption "
+        "decision. Adoption happens only through M45 plus the "
+        "promotion gate."
+    )
+
+
 def _holdout_cost_caveat(
     scored_seasons: Sequence[int],
     warmup_seasons: Sequence[int],
 ) -> str:
-    """Build the computed holdout-power caveat for the Elo policy.
+    """Build the computed holdout-power caveat for the tuned policies.
 
     Args:
         scored_seasons: Calendar years present in the validation set
@@ -2408,10 +2444,11 @@ def _holdout_cost_caveat(
         power = "power is low"
     verb = "informs" if len(boundaries) == 1 else "inform"
     return (
-        f"{count_text.capitalize()} ({boundary_text}) {verb} the Elo "
-        f"policy over {len(scored)} scored season(s) with "
-        f"{len(warmup)} warm-up season(s) before eval_start, so "
-        f"{power} and 'not supported by CV' is a likely Elo outcome."
+        f"{count_text.capitalize()} ({boundary_text}) {verb} the "
+        f"season-boundary effects tuned here over {len(scored)} "
+        f"scored season(s) with {len(warmup)} warm-up season(s) "
+        f"before eval_start, so {power} and 'not supported by CV' is "
+        "a likely outcome."
     )
 
 
@@ -3318,6 +3355,7 @@ def run_tune(
             mismatches the current protocol/windows/V/inputs, a
             roster-churn run lacks ``map_scope_report``, a churn-Elo
             run lacks ``map_scope_report`` or ``roster_churn_report``,
+            a churn-Elo run's task-152 report chose a non-BASE config,
             a player-continuity run lacks ``map_scope_report``,
             truncation or a fit fails, or the V row sets disagree.
         KeyError: If a table/column is missing (propagated).
@@ -3580,6 +3618,11 @@ def run_tune(
                 "roster-churn report is missing the chosen config: "
                 f"{exc}"
             ) from exc
+        if "churn_elo" in families and chosen_config != "base":
+            raise ValueError(
+                "pre-registered \u00d7 152-chosen follow-up not "
+                "implemented; stop"
+            )
         roster_churn_data = {
             "path": roster_churn_report.get("path"),
             "sha256": roster_churn_report.get("sha256"),
@@ -4504,9 +4547,23 @@ def run_tune(
             }
     window_count = len(windows)
     caveats = dict(CAVEATS)
+    caveats["winners_curse"] = _winners_curse_caveat(
+        {
+            family: sum(
+                1
+                for entry in family_report["curve"]
+                if entry["config"] != "base"
+            )
+            for family, family_report in family_reports.items()
+        }
+    )
     caveats["holdout_cost"] = _holdout_cost_caveat(
         scored_years, warmup_years
     )
+    if "elo_season" in family_reports:
+        caveats.update(ELO_SEASON_CAVEATS)
+    if "half_life" in family_reports:
+        caveats.update(HALF_LIFE_CAVEATS)
     if "map_scope" in family_reports:
         caveats.update(MAP_SCOPE_CAVEATS)
     if "roster_churn" in family_reports:
