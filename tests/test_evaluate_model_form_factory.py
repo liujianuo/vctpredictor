@@ -862,3 +862,139 @@ def test_model_form_initial_ratings_threading_none_empty_and_mapping(
         [base], temp_model, pms, form_artifact, initial_ratings={}
     )(*query)
     assert rows_empty[0] == single_none
+
+
+def _write_form_with_scope(version_dir: Path, raw_value) -> None:
+    """Write a valid 14-feature model dir whose sidecar carries a policy.
+
+    Args:
+        version_dir: The version directory to create/write into.
+        raw_value: The raw JSON value written under
+            ``map_scope_policy`` (or the string ``"__omit__"`` to omit
+            the key).
+
+    Returns:
+        Nothing.
+
+    Raises:
+        Nothing (validation is the reader's job).
+    """
+    _write_model(version_dir, 14)
+    sidecar = train_model_form.model_form_artifact("m48_sep_wide")
+    if raw_value != "__omit__":
+        sidecar["map_scope_policy"] = raw_value
+    (version_dir / "model_form.json").write_text(
+        json.dumps(sidecar, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+# load_model_form_artifact accepts a valid map_scope_policy and rejects
+# malformed values; model_form_map_scope_policy returns None when absent.
+def test_map_scope_policy_artifact_validation(tmp_path):
+    version_dir = tmp_path / "scope"
+    valid = {"scope": "era", "discount": 0.0}
+    _write_form_with_scope(version_dir, valid)
+    artifact = evaluate.load_model_form_artifact(tmp_path, "scope")
+    assert evaluate.model_form_map_scope_policy(artifact) == (
+        _shared.map_win_rate.MapScopePolicy("era", 0.0)
+    )
+    assert evaluate.model_form_map_scope_policy(
+        train_model_form.model_form_artifact("m48_sep_wide")
+    ) is None
+    bad_values = [
+        {"scope": "nope", "discount": 0.0},
+        {"scope": "era", "discount": 1.5},
+        {"scope": "era", "discount": True},
+        {"scope": "era", "discount": 0.0, "extra": 1},
+        ["era", 0.0],
+    ]
+    for bad in bad_values:
+        _write_form_with_scope(version_dir, bad)
+        with pytest.raises(ValueError, match="map_scope_policy"):
+            evaluate.load_model_form_artifact(tmp_path, "scope")
+
+
+# A policy-bearing sidecar's model fn equals the batched scoped matrix
+# computation (standardise, eta, temperature) exactly.
+def test_policy_bearing_model_fn_equals_batched_scoped_matrix(
+    tmp_path,
+):
+    from tests.test_map_scope_serving import _league
+
+    rows_df, matches_df, maps_df, pms_df = _league()
+    version_dir = tmp_path / "scoped"
+    _write_form_with_scope(
+        version_dir, {"scope": "era", "discount": 0.0}
+    )
+    model_fn = evaluate.model_form_model_fn_from_dir(
+        version_dir, pms_df
+    )
+    policy = _shared.map_win_rate.MapScopePolicy("era", 0.0)
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    batched = _shared.build_region_feature_matrix(
+        rows_df,
+        matches_df,
+        maps_df,
+        pms_df,
+        spec,
+        map_scope_policy=policy,
+    )
+    for idx, row in rows_df.iterrows():
+        got = model_fn(
+            row["team1_id"],
+            row["team2_id"],
+            row["map_name"],
+            row["date"],
+            matches_df,
+            maps_df,
+        )
+        x = batched[idx]
+        xs = (x - np.linspace(-1.0, 1.0, 14)) / np.linspace(1.0, 2.0, 14)
+        eta = float(np.dot(xs, np.linspace(-0.3, 0.4, 14)))
+        expected = temperature_scaling.predict_proba_with_temperature(
+            eta, _THRESHOLDS, 0.5
+        )
+        assert got == expected
+
+
+# The model-form replicate path refuses a map-scoped artifact loudly.
+def test_replicate_rows_fn_rejects_map_scoped_form(tmp_path):
+    import pandas as pd
+
+    version_dir = tmp_path / "scopedrep"
+    _write_form_with_scope(
+        version_dir, {"scope": "era", "discount": 0.0}
+    )
+    artifact = evaluate.load_model_form_artifact(tmp_path, "scopedrep")
+    temp_model = temperature_scaling.TemperatureScaledModel(
+        temperature=0.5,
+        thresholds=_THRESHOLDS,
+        n_calibration=2,
+        oof_coverage={},
+        t_grid_min=0.05,
+        t_grid_max=20.0,
+        calibration_nll_at_t1=1.0,
+        calibration_nll_at_t_star=0.9,
+    )
+    model = ordinal_logit.OrdinalLogitModel(
+        coefficients=_COEFS_14,
+        thresholds=_THRESHOLDS,
+        standardizer_means=_MEANS_14,
+        standardizer_stds=_STDS_14,
+        feature_names=_shared.region_feature_names(
+            _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+        ),
+        converged=True,
+        n_iter=1,
+        final_loss=1.0,
+        n_train=10,
+        l2_lambda=1.0,
+    )
+    with pytest.raises(
+        ValueError,
+        match="map-scoped model forms do not support bootstrap replicates",
+    ):
+        evaluate.model_form_replicate_rows_fn(
+            [model], temp_model, pd.DataFrame(), artifact
+        )

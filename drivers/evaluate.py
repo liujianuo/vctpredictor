@@ -55,7 +55,7 @@ import pandas as pd
 
 from drivers import identity_keys
 from evaluation import harness
-from features import elo
+from features import elo, map_win_rate
 from models import _shared, multinomial_logit, ordinal_logit, temperature_scaling
 from utils.table_io import DEFAULT_OUTPUT_DIR, write_parquet
 
@@ -74,6 +74,11 @@ ModelFactory = Callable[[Path, str], harness.ModelFn]
 # temperature factory to the extended-feature serving path; its absence
 # keeps the historical 13-feature path (v1 has no such file).
 MODEL_FORM_FILENAME = "model_form.json"
+
+# Optional model_form.json key carrying a MapScopePolicy dict
+# ({"scope": str, "discount": float}); written only for a
+# policy-bearing form so the live artifact bytes are unchanged (M45).
+MODEL_FORM_MAP_SCOPE_KEY = "map_scope_policy"
 
 # The model-form bootstrap-replicates artifact filename (M52, task 135):
 # written by ``drivers/train_bootstrap_replicates.py`` in model-form
@@ -384,10 +389,12 @@ def model_form_replicate_rows_fn(
         with one probability 4-tuple per replicate in input order.
 
     Raises:
-        ValueError: If ``replicate_models`` is empty, if the sidecar's
-            feature names do not match its region spec, if any
-            replicate's feature names differ from the sidecar's, or if
-            an ``initial_ratings`` value is invalid (propagated from
+        ValueError: If ``replicate_models`` is empty, if the sidecar
+            carries a ``map_scope_policy`` (map-scoped model forms do
+            not support bootstrap replicates), if the sidecar's feature
+            names do not match its region spec, if any replicate's
+            feature names differ from the sidecar's, or if an
+            ``initial_ratings`` value is invalid (propagated from
             ``features.elo._validate_initial_ratings``).
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
@@ -400,6 +407,10 @@ def model_form_replicate_rows_fn(
         raise ValueError(
             "model_form_replicate_rows_fn requires at least one "
             "replicate model"
+        )
+    if model_form_map_scope_policy(form_artifact) is not None:
+        raise ValueError(
+            "map-scoped model forms do not support bootstrap replicates"
         )
     overrides = elo._validate_initial_ratings(initial_ratings)
     region = _shared.region_spec_from_dict(form_artifact["region_spec"])
@@ -603,6 +614,70 @@ def _multinomial_logit_factory(output_dir: Path, version: str) -> harness.ModelF
     return multinomial_logit.make_model_fn(model, player_map_stats_df)
 
 
+def _validate_model_form_map_scope(raw) -> map_win_rate.MapScopePolicy:
+    """Validate the ``map_scope_policy`` artifact value.
+
+    The stored value must be a dict with exactly the keys ``scope`` and
+    ``discount``; the pair is validated by constructing a
+    :class:`features.map_win_rate.MapScopePolicy` (which enforces a
+    known scope and a finite non-bool discount in ``[0, 1]``).
+
+    Args:
+        raw: The raw JSON value stored under
+            ``MODEL_FORM_MAP_SCOPE_KEY``.
+
+    Returns:
+        The validated :class:`features.map_win_rate.MapScopePolicy`.
+
+    Raises:
+        ValueError: If ``raw`` is not a dict with exactly the two keys
+            ``scope`` and ``discount``, or if ``MapScopePolicy`` rejects
+            the pair.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError(  # noqa: TRY004 - ValueError contract
+            "map_scope_policy must be a JSON object with keys "
+            f"'scope' and 'discount', got {type(raw).__name__}"
+        )
+    if set(raw.keys()) != {"scope", "discount"}:
+        raise ValueError(
+            "map_scope_policy must carry exactly the keys 'scope' and "
+            f"'discount', got {sorted(raw.keys())}"
+        )
+    return map_win_rate.MapScopePolicy(raw["scope"], raw["discount"])
+
+
+def model_form_map_scope_policy(
+    form_artifact: dict,
+) -> map_win_rate.MapScopePolicy | None:
+    """Return the MapScopePolicy stored in a model_form.json artifact.
+
+    Args:
+        form_artifact: The validated ``model_form.json`` dict (from
+            :func:`load_model_form_artifact`).
+
+    Returns:
+        The validated
+        :class:`features.map_win_rate.MapScopePolicy` when the optional
+        ``map_scope_policy`` key is present, else ``None``.
+
+    Raises:
+        ValueError: If ``form_artifact`` is not a dict, or if the
+            ``map_scope_policy`` value fails validation (not a dict with
+            exactly ``scope``/``discount``, or an invalid policy).
+    """
+    if not isinstance(form_artifact, dict):
+        raise ValueError(  # noqa: TRY004 - ValueError contract
+            "model_form artifact must be a dict, got "
+            f"{type(form_artifact).__name__}"
+        )
+    if MODEL_FORM_MAP_SCOPE_KEY not in form_artifact:
+        return None
+    return _validate_model_form_map_scope(
+        form_artifact[MODEL_FORM_MAP_SCOPE_KEY]
+    )
+
+
 def load_model_form_artifact(
     output_dir: Path, version: str
 ) -> dict | None:
@@ -615,7 +690,10 @@ def load_model_form_artifact(
     JSON is validated: it must be a dict with ``artifact ==
     "model_form"``, ``schema == 1`` (a non-bool int), ``feature_names``
     a list of strings, ``region_spec`` a dict and ``model_form`` a dict
-    carrying a string ``name``.
+    carrying a string ``name``. The optional ``map_scope_policy`` key,
+    when present, must be a JSON object with exactly ``scope`` and
+    ``discount`` forming a valid
+    :class:`features.map_win_rate.MapScopePolicy`.
 
     Args:
         output_dir: The parent directory the version subdirectory
@@ -630,7 +708,8 @@ def load_model_form_artifact(
         OSError: On a file-access failure other than the missing file
             (propagated from the file read).
         ValueError: If the file exists but is not valid JSON, or fails
-            any of the schema-1 validation checks above.
+            any of the schema-1 validation checks above (including a
+            malformed or invalid ``map_scope_policy``).
     """
     path = Path(output_dir) / version / MODEL_FORM_FILENAME
     if not path.exists():
@@ -671,6 +750,15 @@ def load_model_form_artifact(
             f"{path}: 'model_form' must be a JSON object with a string "
             "'name'"
         )
+    if MODEL_FORM_MAP_SCOPE_KEY in artifact:
+        try:
+            _validate_model_form_map_scope(
+                artifact[MODEL_FORM_MAP_SCOPE_KEY]
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"{path}: invalid '{MODEL_FORM_MAP_SCOPE_KEY}': {exc}"
+            ) from exc
     return artifact
 
 
@@ -844,9 +932,13 @@ def _model_form_model_fn(
     :func:`_ordinal_logit_temperature_factory`. Rebuilds the
     :class:`models._shared.RegionFeatureSpec` from the artifact's own
     stored ``region_spec`` (so an artifact keeps serving as it was
-    trained even if a preset changes later), verifies that the stored
-    feature names match both the spec and the base model, and returns a
-    closure that computes the extended vector with
+    trained even if a preset changes later), resolves the optional
+    ``map_scope_policy`` via :func:`model_form_map_scope_policy`,
+    verifies that the stored feature names match both the spec and the
+    base model, and returns a closure that computes the extended vector
+    (passing ``map_scope_policy=`` to
+    :func:`models._shared.build_region_feature_vector` only when the
+    policy is set) with
     :func:`models._shared.build_region_feature_vector`, standardizes it
     with the base model's means/stds, computes ``eta = dot(xs,
     coefficients)`` and applies the temperature selected by
@@ -883,8 +975,10 @@ def _model_form_model_fn(
             match ``region_feature_names(region)`` or
             ``base_model.feature_names``, if
             :func:`models._shared.region_spec_from_dict` rejects the
-            region spec (propagated), or if an ``initial_ratings``
-            value is invalid (propagated from
+            region spec (propagated), if the optional
+            ``map_scope_policy`` fails validation (propagated from
+            :func:`model_form_map_scope_policy`), or if an
+            ``initial_ratings`` value is invalid (propagated from
             ``features.elo._validate_initial_ratings``).
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
@@ -894,6 +988,7 @@ def _model_form_model_fn(
             key (propagated).
     """
     overrides = elo._validate_initial_ratings(initial_ratings)
+    scope_policy = model_form_map_scope_policy(form_artifact)
     region = _shared.region_spec_from_dict(form_artifact["region_spec"])
     names = tuple(form_artifact["feature_names"])
     expected = tuple(_shared.region_feature_names(region))
@@ -947,17 +1042,31 @@ def _model_form_model_fn(
                 from :func:`models._shared.build_region_feature_vector`
                 / ``features.elo.cross_region_pair_mask``).
         """
-        x = _shared.build_region_feature_vector(
-            team1_id,
-            team2_id,
-            map_name,
-            date,
-            matches_df,
-            maps_df,
-            player_map_stats_df,
-            region,
-            initial_ratings=overrides or None,
-        )
+        if scope_policy is None:
+            x = _shared.build_region_feature_vector(
+                team1_id,
+                team2_id,
+                map_name,
+                date,
+                matches_df,
+                maps_df,
+                player_map_stats_df,
+                region,
+                initial_ratings=overrides or None,
+            )
+        else:
+            x = _shared.build_region_feature_vector(
+                team1_id,
+                team2_id,
+                map_name,
+                date,
+                matches_df,
+                maps_df,
+                player_map_stats_df,
+                region,
+                initial_ratings=overrides or None,
+                map_scope_policy=scope_policy,
+            )
         xs = ordinal_logit.apply_standardizer(
             x.reshape(1, -1),
             base_model.standardizer_means,

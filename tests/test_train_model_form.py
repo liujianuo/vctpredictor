@@ -874,3 +874,169 @@ def test_main_no_cold_start_prior_equals_default_no_d2_keys(
         ).read_text(encoding="utf-8") == (
             out_flat / "world" / name
         ).read_text(encoding="utf-8")
+
+
+# --map-scope parses SCOPE:LAMBDA into a MapScopePolicy; malformed
+# values are argparse errors.
+def test_parse_map_scope_accepts_and_rejects():
+    from features.map_win_rate import MapScopePolicy
+
+    args = train_model_form.parse_args(
+        ["--version", "world", "--map-scope", "era:0"]
+    )
+    assert args.map_scope == MapScopePolicy("era", 0.0)
+    assert args.artifact_dir is None
+    for bad in ("era:x", "foo:0", "era:2", "era", "era:0:1"):
+        with pytest.raises(SystemExit):
+            train_model_form.parse_args(
+                ["--version", "world", "--map-scope", bad]
+            )
+
+
+# With a policy model_form_artifact adds only the map_scope_policy key.
+def test_model_form_artifact_with_policy_adds_only_key():
+    from features.map_win_rate import MapScopePolicy
+
+    base = train_model_form.model_form_artifact("m48_sep_wide")
+    with_policy = train_model_form.model_form_artifact(
+        "m48_sep_wide",
+        map_scope_policy=MapScopePolicy("era", 0.0),
+    )
+    assert with_policy == {
+        **base,
+        "map_scope_policy": {"scope": "era", "discount": 0.0},
+    }
+    assert set(with_policy) - set(base) == {"map_scope_policy"}
+
+
+# --artifact-dir writes the three artifacts there and never into
+# <output>/<version>; --map-scope reaches fit_model_form and the
+# sidecar.
+def test_main_artifact_dir_and_map_scope(tmp_path, monkeypatch):
+    capture = {}
+
+    def fake_fit(*args, **kwargs):
+        """Capture map_scope_policy and return a stub WindowFit.
+
+        Args:
+            *args: Unused positional arguments.
+            **kwargs: Forwarded keyword arguments.
+
+        Returns:
+            A stub :class:`WindowFit`.
+
+        Raises:
+            Nothing.
+        """
+        capture.update(kwargs)
+        return region_splits.WindowFit(
+            model=_tiny_model(14),
+            temperature=0.5,
+            calibration_nll_at_t1=10.0,
+            calibration_nll_at_t_star=9.0,
+            oof_coverage={"covered_matches": 2},
+            cross_temperature=None,
+            n_calibration=2,
+            t_grid_min=0.05,
+            t_grid_max=20.0,
+        )
+
+    def fake_load(*args, **kwargs):
+        """Return an empty placeholder table for any loader call.
+
+        Args:
+            *args: Unused loader arguments.
+            **kwargs: Unused loader keyword arguments.
+
+        Returns:
+            An empty ``pandas.DataFrame``.
+
+        Raises:
+            Nothing.
+        """
+        return pd.DataFrame()
+
+    for name in (
+        "load_feature_matches_table",
+        "load_maps_table",
+        "load_labels_table",
+        "load_splits_table",
+        "load_player_map_stats_table",
+    ):
+        monkeypatch.setattr(
+            train_model_form.evaluate, name, fake_load
+        )
+    monkeypatch.setattr(train_model_form, "fit_model_form", fake_fit)
+    out = tmp_path / "out"
+    art = tmp_path / "artifacts" / "flat"
+    rc = train_model_form.main(
+        [
+            "--version",
+            "world",
+            "--output-dir",
+            str(out),
+            "--artifact-dir",
+            str(art),
+            "--map-scope",
+            "era:0",
+        ]
+    )
+    assert rc == 0
+    for name in (
+        "ordinal_logit_model.json",
+        "temperature_scaling_model.json",
+        "model_form.json",
+    ):
+        assert (art / name).exists()
+        assert not (out / "world" / name).exists()
+    artifact = json.loads(
+        (art / "model_form.json").read_text(encoding="utf-8")
+    )
+    assert artifact["map_scope_policy"] == {
+        "scope": "era",
+        "discount": 0.0,
+    }
+    assert capture["map_scope_policy"].scope == "era"
+    assert capture["map_scope_policy"].discount == 0.0
+
+
+# A synthetic design built with a policy differs from the no-policy
+# design only in column 0.
+def test_model_form_design_policy_changes_only_column_zero(monkeypatch):
+    from features.map_win_rate import MapScopePolicy
+    from tests.test_map_scope_serving import _league
+
+    rows_df, matches_df, maps_df, pms_df = _league()
+    design_rows = rows_df.copy()
+    design_rows["outcome_ordinal"] = 0
+    splits_df = pd.DataFrame(
+        {
+            "match_id": design_rows["match_id"].tolist(),
+            "split": ["train"] * len(design_rows),
+        }
+    )
+    monkeypatch.setattr(
+        train_model_form.harness,
+        "build_held_out_maps",
+        lambda *args, **kwargs: design_rows,
+    )
+    base = train_model_form.build_model_form_design(
+        "m48_sep_wide",
+        matches_df,
+        maps_df,
+        pd.DataFrame(),
+        splits_df,
+        pms_df,
+    )
+    scoped = train_model_form.build_model_form_design(
+        "m48_sep_wide",
+        matches_df,
+        maps_df,
+        pd.DataFrame(),
+        splits_df,
+        pms_df,
+        map_scope_policy=MapScopePolicy("era", 0.0),
+    )
+    assert base.X.shape == scoped.X.shape
+    assert np.array_equal(base.X[:, 1:], scoped.X[:, 1:])
+    assert not np.array_equal(base.X[:, 0], scoped.X[:, 0])

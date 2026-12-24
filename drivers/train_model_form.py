@@ -49,7 +49,7 @@ import numpy as np
 from drivers import cold_start_priors, evaluate
 from drivers.evaluate import MODEL_FORM_FILENAME
 from evaluation import bootstrap_intervals, harness, region_splits
-from features import elo
+from features import elo, map_win_rate
 from models import _shared, ordinal_logit, temperature_scaling
 from utils.table_io import DEFAULT_OUTPUT_DIR
 
@@ -106,6 +106,7 @@ def build_model_form_design(
     player_map_stats_df,
     *,
     initial_ratings=None,
+    map_scope_policy: map_win_rate.MapScopePolicy | None = None,
 ) -> ModelFormDesign:
     """Build the shared extended design matrix for one model form.
 
@@ -130,6 +131,12 @@ def build_model_form_design(
             ``None``), forwarded to
             :func:`models._shared.build_region_feature_matrix`.
             ``None`` or empty is bit-identical to today.
+        map_scope_policy: Optional
+            :class:`features.map_win_rate.MapScopePolicy` (keyword-only;
+            default ``None``). Forwarded to
+            :func:`models._shared.build_region_feature_matrix` only when
+            not ``None``; ``None`` runs the unmodified path and leaves
+            output byte-identical.
 
     Returns:
         The :class:`ModelFormDesign` for the resolved form.
@@ -138,7 +145,9 @@ def build_model_form_design(
         ValueError: If ``name`` is unknown (propagated from
             :func:`resolve_model_form`), the train split is empty
             (propagated from :func:`evaluation.harness
-            .build_held_out_maps`), a feature computation fails, or a
+            .build_held_out_maps`), a feature computation fails, if
+            ``map_scope_policy`` is neither ``None`` nor a
+            :class:`features.map_win_rate.MapScopePolicy`, or if a
             non-empty ``initial_ratings`` mapping is combined with a
             non-zero fold prior SD (propagated from
             :func:`models._shared.build_region_feature_matrix`).
@@ -148,6 +157,9 @@ def build_model_form_design(
             :func:`models._shared.build_region_feature_matrix`).
     """
     resolved = resolve_model_form(name)
+    scope_policy = map_win_rate._validate_map_scope_policy(
+        map_scope_policy
+    )
     form = _shared.MODEL_FORM_SPECS[resolved]
     region = _shared.M48_FEATURE_SPECS[form.feature_set]
     names = _shared.region_feature_names(region)
@@ -155,14 +167,19 @@ def build_model_form_design(
     rows = harness.build_held_out_maps(
         matches_df, maps_df, labels_df, splits_df, split="train"
     )
+    scope_kwargs: dict[str, object] = {}
+    if scope_policy is not None:
+        scope_kwargs["map_scope_policy"] = scope_policy
     if initial_ratings:
         X = _shared.build_region_feature_matrix(
             rows, matches_df, maps_df, player_map_stats_df, region,
             initial_ratings=initial_ratings,
+            **scope_kwargs,
         )
     else:
         X = _shared.build_region_feature_matrix(
-            rows, matches_df, maps_df, player_map_stats_df, region
+            rows, matches_df, maps_df, player_map_stats_df, region,
+            **scope_kwargs,
         )
     y = rows["outcome_ordinal"].to_numpy(dtype=int)
     train_ids = set(
@@ -285,7 +302,11 @@ def resolve_model_form(name: str) -> str:
     )
 
 
-def model_form_artifact(name: str) -> dict:
+def model_form_artifact(
+    name: str,
+    *,
+    map_scope_policy: map_win_rate.MapScopePolicy | None = None,
+) -> dict:
     """Build the deterministic ``model_form.json`` dict for one form (D2).
 
     Resolves ``name`` via :func:`resolve_model_form`, then emits the
@@ -294,26 +315,38 @@ def model_form_artifact(name: str) -> dict:
     ``region_spec`` (the four region-spec fields) and ``feature_names``
     (the ordered :func:`models._shared.region_feature_names` list). It
     describes the form only (no fitted numbers), so it is deterministic
-    per form.
+    per form, plus the optional ``map_scope_policy`` key (with exactly
+    ``scope`` and ``discount``) only when a policy is supplied.
 
     Args:
         name: The model-form key or ``"adopted"``.
+        map_scope_policy: Optional
+            :class:`features.map_win_rate.MapScopePolicy` (keyword-only;
+            default ``None``). When set, ``map_scope_policy`` is added
+            to the sidecar; ``None`` leaves the dict byte-identical to
+            today.
 
     Returns:
         A plain JSON-serializable dict with keys ``artifact``,
         ``schema``, ``model_form``, ``region_spec`` and
-        ``feature_names``.
+        ``feature_names``, plus ``map_scope_policy`` when a policy is
+        supplied.
 
     Raises:
         ValueError: If ``name`` is not a known form or ``adopted``
-            (propagated from :func:`resolve_model_form`).
+            (propagated from :func:`resolve_model_form`), or if
+            ``map_scope_policy`` is neither ``None`` nor a
+            :class:`features.map_win_rate.MapScopePolicy`.
         KeyError: If the form's ``feature_set`` is not a key of
             :data:`models._shared.M48_FEATURE_SPECS`.
     """
     resolved = resolve_model_form(name)
+    scope_policy = map_win_rate._validate_map_scope_policy(
+        map_scope_policy
+    )
     form = _shared.MODEL_FORM_SPECS[resolved]
     region = _shared.M48_FEATURE_SPECS[form.feature_set]
-    return {
+    artifact = {
         "artifact": "model_form",
         "schema": MODEL_FORM_ARTIFACT_SCHEMA,
         "model_form": _shared.model_form_to_dict(resolved),
@@ -325,6 +358,12 @@ def model_form_artifact(name: str) -> dict:
         },
         "feature_names": list(_shared.region_feature_names(region)),
     }
+    if scope_policy is not None:
+        artifact[evaluate.MODEL_FORM_MAP_SCOPE_KEY] = {
+            "scope": scope_policy.scope,
+            "discount": float(scope_policy.discount),
+        }
+    return artifact
 
 
 def fit_model_form(
@@ -336,6 +375,7 @@ def fit_model_form(
     player_map_stats_df,
     *,
     initial_ratings=None,
+    map_scope_policy: map_win_rate.MapScopePolicy | None = None,
 ) -> region_splits.WindowFit:
     """Fit one model form's final model and OOF temperature.
 
@@ -360,6 +400,11 @@ def fit_model_form(
             cold-start starting Elo (M55c2, keyword-only; default
             ``None``), forwarded to :func:`build_model_form_design`.
             ``None`` or empty is bit-identical to today.
+        map_scope_policy: Optional
+            :class:`features.map_win_rate.MapScopePolicy` (keyword-only;
+            default ``None``), forwarded to
+            :func:`build_model_form_design`. ``None`` leaves output
+            byte-identical.
 
     Returns:
         The :class:`evaluation.region_splits.WindowFit` holding the
@@ -385,6 +430,7 @@ def fit_model_form(
         splits_df,
         player_map_stats_df,
         initial_ratings=initial_ratings,
+        map_scope_policy=map_scope_policy,
     )
     return region_splits.fit_window(
         design.X,
@@ -400,6 +446,36 @@ def fit_model_form(
     )
 
 
+def _parse_map_scope(value: str) -> map_win_rate.MapScopePolicy:
+    """Parse a ``SCOPE:LAMBDA`` CLI value into a MapScopePolicy.
+
+    Args:
+        value: The raw ``--map-scope`` value, e.g. ``"era:0"`` or
+            ``"stint:0.5"``.
+
+    Returns:
+        The validated :class:`features.map_win_rate.MapScopePolicy`.
+
+    Raises:
+        argparse.ArgumentTypeError: If the value is not exactly
+            ``SCOPE:LAMBDA`` with a parseable float lambda accepted by
+            :class:`features.map_win_rate.MapScopePolicy`.
+    """
+    parts = value.split(":")
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError(
+            f"--map-scope must be SCOPE:LAMBDA, got {value!r}"
+        )
+    scope, raw_lambda = parts
+    try:
+        discount = float(raw_lambda)
+        return map_win_rate.MapScopePolicy(scope, discount)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(
+            f"invalid --map-scope {value!r}: {exc}"
+        ) from exc
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse the train_model_form.py command line.
 
@@ -412,8 +488,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ``output_dir`` (``str``, default
         ``utils.table_io.DEFAULT_OUTPUT_DIR``), ``model_form``
         (``str``, default ``"adopted"``), ``tier2_dir`` (``str | None``,
-        default ``None`` meaning ``<output_dir>/tier2``) and
-        ``no_cold_start_prior`` (``bool`` flag).
+        default ``None`` meaning ``<output_dir>/tier2``),
+        ``no_cold_start_prior`` (``bool`` flag), ``map_scope``
+        (:class:`features.map_win_rate.MapScopePolicy | None`, default
+        ``None``) and ``artifact_dir`` (``str | None``, default
+        ``None`` meaning ``<output_dir>/<version>``).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard
@@ -462,6 +541,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "train flat (skip the M55c2 in-corpus cold-start priors)"
         ),
     )
+    parser.add_argument(
+        "--map-scope",
+        type=_parse_map_scope,
+        default=None,
+        help=(
+            "optional map-scope policy as SCOPE:LAMBDA (e.g. era:0), "
+            "written to model_form.json and used in the design matrix"
+        ),
+    )
+    parser.add_argument(
+        "--artifact-dir",
+        default=None,
+        help=(
+            "directory the three artifacts are written to (default: "
+            "<output-dir>/<version>)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -499,8 +595,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     :func:`resolve_model_form`; :func:`fit_model_form` fits the model;
     and ``ordinal_logit_model.json``,
     ``temperature_scaling_model.json`` and ``model_form.json`` are
-    written under ``<output_dir>/<version>/``. One summary line is
-    logged.
+    written under ``<output_dir>/<version>/`` (or ``--artifact-dir``
+    when given). One summary line is logged.
 
     Args:
         argv: The argument list to parse (see :func:`parse_args`);
@@ -559,8 +655,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         splits_df,
         player_map_stats_df,
         initial_ratings=initial_ratings,
+        map_scope_policy=args.map_scope,
     )
-    version_dir = output_dir / args.version
+    if args.artifact_dir is None:
+        version_dir = output_dir / args.version
+    else:
+        version_dir = Path(args.artifact_dir)
     _write_json(
         version_dir / "ordinal_logit_model.json",
         ordinal_logit.to_dict(fit.model),
@@ -582,7 +682,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     _write_json(
         version_dir / MODEL_FORM_FILENAME,
-        model_form_artifact(name),
+        model_form_artifact(name, map_scope_policy=args.map_scope),
     )
     logger.info(
         "trained model form %s on %d maps: converged=%s T=%.6f T_c=%s "
