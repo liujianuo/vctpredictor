@@ -1,15 +1,15 @@
 {
-  "built_at": "2026-12-23T04:01:22.936608",
+  "built_at": "2026-12-24T16:09:21.918348",
   "counts": {
-    "dropped_missing_team_id": 26,
+    "dropped_missing_team_id": 28,
     "dropped_null_player_id": 4,
     "dropped_roster_rows": 0,
     "events": 73,
-    "maps": 7452,
-    "matches": 3306,
-    "players": 4667,
-    "roster_rows": 31914,
-    "teams": 935
+    "maps": 7519,
+    "matches": 3399,
+    "players": 4677,
+    "roster_rows": 32321,
+    "teams": 942
   },
   "events": [
     {
@@ -128,7 +128,7 @@
       "first_date": "2026-05-15T07:00:00",
       "id": 2825,
       "last_date": "2026-07-05T04:00:00",
-      "matches": 44,
+      "matches": 45,
       "name": "Challengers 2026: Southeast Asia Split 2",
       "region": "pacific"
     },
@@ -136,7 +136,7 @@
       "first_date": "2026-05-05T05:30:00",
       "id": 2968,
       "last_date": "2026-06-28T02:30:00",
-      "matches": 54,
+      "matches": 55,
       "name": "Challengers 2026: South Asia Split 2",
       "region": "pacific"
     },
@@ -224,7 +224,7 @@
       "first_date": "2026-04-14T07:00:00",
       "id": 2828,
       "last_date": "2026-05-12T07:00:00",
-      "matches": 65,
+      "matches": 66,
       "name": "Challengers 2026: SEA Split 2 - Thailand Qualifier",
       "region": "pacific"
     },
@@ -232,7 +232,7 @@
       "first_date": "2026-04-14T05:00:00",
       "id": 2826,
       "last_date": "2026-05-12T07:00:00",
-      "matches": 149,
+      "matches": 150,
       "name": "Challengers 2026: SEA Split 2 - Philippines Qualifier",
       "region": "pacific"
     },
@@ -240,7 +240,7 @@
       "first_date": "2026-04-14T07:00:00",
       "id": 2827,
       "last_date": "2026-05-12T07:00:00",
-      "matches": 112,
+      "matches": 117,
       "name": "Challengers 2026: SEA Split 2 - Rest of SEA Qualifier",
       "region": "pacific"
     },
@@ -264,7 +264,7 @@
       "first_date": "2026-04-01T02:00:00",
       "id": 2934,
       "last_date": "2026-05-04T01:00:00",
-      "matches": 54,
+      "matches": 56,
       "name": "China National Tournament 2026 Split Alpha: Pro Division",
       "region": "china"
     },
@@ -304,7 +304,7 @@
       "first_date": "2026-01-28T15:00:00",
       "id": 2787,
       "last_date": "2026-04-09T16:00:00",
-      "matches": 74,
+      "matches": 75,
       "name": "Challengers 2026: Brazil Gamers Club Stage 1",
       "region": "americas"
     },
@@ -312,7 +312,7 @@
       "first_date": "2026-03-07T02:30:00",
       "id": 2880,
       "last_date": "2026-04-09T05:30:00",
-      "matches": 112,
+      "matches": 116,
       "name": "Challengers 2026: South Asia Split 1",
       "region": "pacific"
     },
@@ -440,7 +440,7 @@
       "first_date": "2026-01-29T06:00:00",
       "id": 2822,
       "last_date": "2026-02-27T06:00:00",
-      "matches": 80,
+      "matches": 82,
       "name": "Challengers 2026: SEA Split 1 - Vietnam Qualifier",
       "region": "pacific"
     },
@@ -448,7 +448,7 @@
       "first_date": "2026-01-29T06:00:00",
       "id": 2818,
       "last_date": "2026-02-22T06:00:00",
-      "matches": 74,
+      "matches": 76,
       "name": "Challengers 2026: SEA Split 1 - Indonesia Qualifier",
       "region": "pacific"
     },
@@ -464,7 +464,7 @@
       "first_date": "2026-01-29T06:00:00",
       "id": 2820,
       "last_date": "2026-02-22T06:00:00",
-      "matches": 84,
+      "matches": 87,
       "name": "Challengers 2026: SEA Split 1 - Rest of SEA Qualifier",
       "region": "pacific"
     },
@@ -472,7 +472,7 @@
       "first_date": "2026-01-29T06:00:00",
       "id": 2819,
       "last_date": "2026-02-22T06:00:00",
-      "matches": 109,
+      "matches": 112,
       "name": "Challengers 2026: SEA Split 1 - Philippines Qualifier",
       "region": "pacific"
     },
@@ -485,10 +485,10 @@
       "region": "emea"
     },
     {
-      "first_date": "2026-01-11T13:00:00",
+      "first_date": "2026-01-11T11:00:00",
       "id": 2792,
       "last_date": "2026-02-08T11:00:00",
-      "matches": 16,
+      "matches": 31,
       "name": "Challengers 2026: Spain Rising Stage 1",
       "region": "emea"
     },
@@ -496,7 +496,7 @@
       "first_date": "2026-01-16T12:00:00",
       "id": 2791,
       "last_date": "2026-02-02T11:00:00",
-      "matches": 101,
+      "matches": 102,
       "name": "Challengers 2026: NORTH//EAST Kickoff",
       "region": "emea"
     },
@@ -504,7 +504,7 @@
       "first_date": "2026-01-05T16:00:00",
       "id": 2796,
       "last_date": "2026-01-10T16:00:00",
-      "matches": 129,
+      "matches": 131,
       "name": "Challengers 2026: North America ACE Qualifier",
       "region": "americas"
     },
@@ -541,10 +541,10 @@
       "region": "pacific"
     },
     {
-      "first_date": "2025-11-22T03:00:00",
+      "first_date": "2025-11-04T01:00:00",
       "id": 2738,
-      "last_date": "2025-11-22T03:00:00",
-      "matches": 1,
+      "last_date": "2025-11-23T00:00:00",
+      "matches": 50,
       "name": "China National Tournament 2025 Split Alpha: Pro Division",
       "region": "china"
     },
@@ -599,19 +599,19 @@
   ],
   "files": {
     "tier2_maps.parquet": {
-      "bytes": 43124,
-      "rows": 7452,
-      "sha256": "d5ef8c53736ab1b3db2025dbc40c31093415e0f8409c43595140fe70a71b2e85"
+      "bytes": 43520,
+      "rows": 7519,
+      "sha256": "4ff69b4d2f17294090700475838bd2a245fb1480fe7676a75fad13f1e92fa9b3"
     },
     "tier2_matches.parquet": {
-      "bytes": 96430,
-      "rows": 3306,
-      "sha256": "fa0e3768984807ed036478ec531f6ccabe5f8a7fb242f6e906965ae75d4f9066"
+      "bytes": 98004,
+      "rows": 3399,
+      "sha256": "3e2028d04b1d3b11b1705b14af499cfc840efdd5658534a142c307d6a57823ec"
     },
     "tier2_rosters.parquet": {
-      "bytes": 215973,
-      "rows": 31914,
-      "sha256": "258d88b6052fe78368cdf7a1a1b7308b5e08f050e23981e6401bd9ad65462a47"
+      "bytes": 216856,
+      "rows": 32321,
+      "sha256": "5a159780ea741a46f3d3513f5456e319a4d483f6198accc098f60ea0ebbbeb12"
     }
   },
   "schema_version": 1,
