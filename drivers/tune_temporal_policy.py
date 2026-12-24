@@ -74,6 +74,22 @@ the pre-registered rule (>=2 non-BASE families run ``combined3``;
 exactly one is reported by reference; none is null). ``--prior-report``
 supplies task 149's parsed report and sha256; it is validated on
 protocol, windows, V counts and inputs (git HEAD is ignored).
+
+**M46a (task 152) off-season roster-churn family.** An additive family
+``roster_churn`` replaces column 9 (``roster_decay_diff``) with the
+opt-in off-season churn estimator (``features.roster_churn``) for the
+five-candidate grid :data:`ROSTER_CHURN_GRID` (half-lives 14, 30, 60,
+120 and ``inf`` days) plus BASE (``roster_decay``, the existing
+column untouched). Ties prefer BASE then the longer half-life. The
+shared-matrix reuse condition excludes any spec with a churn policy so
+every candidate builds its own X. When BASE is not chosen, two
+reported-only follow-ups run: the chosen half-life with
+``strict_opener=True`` and the chosen churn policy combined with task
+150's chosen map scope (read from and validated against the supplied
+``--map-scope-report``; ``git_head`` is ignored). ``--identity-overrides``
+supplies the roster overrides (entries carrying ``player_ids``); the
+report records its path/sha256 and the fingerprint records the sha256.
+2026 is never used and nothing live changes.
 """
 
 from __future__ import annotations
@@ -100,10 +116,12 @@ from drivers.evaluate_region_splits import (
     load_tables,
     make_model_form_config,
 )
+from drivers.resolve_identities import load_overrides
 from drivers.select_half_life import (
     _exclude_maps_with_null_first_blood,
 )
 from evaluation import region_splits
+from features import roster_churn
 from features.elo import SeasonPolicy
 from features.map_win_rate import MapScopePolicy
 from models import _shared
@@ -129,7 +147,7 @@ Z_975 = 1.959964
 FIRST_N_MAPS = 6
 EARLY_SEASON_CUTOFFS = {2024: "2024-04-01", 2025: "2025-03-03"}
 FAMILIES = ("half_life", "elo_season")
-KNOWN_FAMILIES = FAMILIES + ("map_scope",)
+KNOWN_FAMILIES = FAMILIES + ("map_scope", "roster_churn")
 TABLE_NAMES = (
     "matches",
     "maps",
@@ -192,6 +210,15 @@ MAP_SCOPE_GRID = (
     ("stint_d75", MapScopePolicy("stint", 0.75)),
 )
 
+# Pre-registered M46a roster-churn grid: (name, half_life_days).
+ROSTER_CHURN_GRID = (
+    ("churn_h014", 14.0),
+    ("churn_h030", 30.0),
+    ("churn_h060", 60.0),
+    ("churn_h120", 120.0),
+    ("churn_hinf", math.inf),
+)
+
 CAVEATS = {
     "flat_priors": (
         "Tuning uses flat cold-start priors (initial_ratings=None); the "
@@ -245,6 +272,31 @@ MAP_SCOPE_CAVEATS = {
     ),
 }
 
+ROSTER_CHURN_CAVEATS = {
+    "roster_churn_own_match_opener": (
+        "With strict_opener=False the first match of a season uses its "
+        "own first-map lineup as the opener; this is the same "
+        "information the identity key already consumes, contains no "
+        "outcome data, and its effect is measured by the strict-opener "
+        "follow-up."
+    ),
+    "roster_churn_new_identity_zero": (
+        "Churn is defined only within a continued identity; a rebuilt "
+        "roster below the three-player rule is a new identity with no "
+        "prior roster, so its churn is zero and M55's cold-start prior "
+        "covers it."
+    ),
+    "roster_churn_serving_not_wired": (
+        "build_feature_vector and the serving/prediction path are not "
+        "threaded with RosterChurnPolicy; this tuning covers the "
+        "batched feature-matrix path only."
+    ),
+    "roster_churn_2026_unused": (
+        "2026 is spent as the M45 holdout; no 2026 row enters any churn "
+        "computation, loss, statistic or diagnostic in this task."
+    ),
+}
+
 
 @dataclass(frozen=True)
 class ConfigSpec:
@@ -262,6 +314,8 @@ class ConfigSpec:
         season_policy: ``SeasonPolicy`` instance, or ``None`` (BASE and
             the half-life family).
         map_scope_policy: Optional ``MapScopePolicy`` instance (M43.5b).
+        roster_churn_policy: Optional ``RosterChurnPolicy`` instance
+            (M46a).
 
     Attributes:
         name: Unique config name.
@@ -270,6 +324,7 @@ class ConfigSpec:
         half_life_days: Decay half-life in days or ``None``.
         season_policy: Optional Elo season policy.
         map_scope_policy: Optional map-scope policy.
+        roster_churn_policy: Optional off-season roster-churn policy.
 
     Returns:
         Nothing (a frozen dataclass constructed by callers).
@@ -284,6 +339,7 @@ class ConfigSpec:
     half_life_days: float | None
     season_policy: SeasonPolicy | None
     map_scope_policy: MapScopePolicy | None = None
+    roster_churn_policy: roster_churn.RosterChurnPolicy | None = None
 
 
 def _half_life_label(half_life: float) -> str | float:
@@ -389,6 +445,54 @@ def _map_scope_grid_list(grid) -> list[dict]:
     ]
 
 
+def _roster_churn_policy_dict(
+    policy: roster_churn.RosterChurnPolicy | None,
+) -> dict | None:
+    """Serialise an optional roster-churn policy into a plain dict.
+
+    Args:
+        policy: ``None`` or a :class:`features.roster_churn.
+            RosterChurnPolicy`.
+
+    Returns:
+        ``None`` for ``None``; otherwise a dict with ``half_life_days``
+        (a float or the string ``"inf"``), ``strict_opener`` and
+        ``n_roster_overrides``.
+
+    Raises:
+        Nothing.
+    """
+    if policy is None:
+        return None
+    return {
+        "half_life_days": _half_life_label(policy.half_life_days),
+        "strict_opener": bool(policy.strict_opener),
+        "n_roster_overrides": len(policy.roster_overrides),
+    }
+
+
+def _roster_churn_grid_list(grid) -> list[dict]:
+    """Serialise a roster-churn grid for fingerprints and protocol.
+
+    Args:
+        grid: Sequence of ``(name, half_life_days)`` pairs.
+
+    Returns:
+        A list of dicts with ``name`` and ``half_life_days`` (float or
+        ``"inf"``) in grid order.
+
+    Raises:
+        Nothing.
+    """
+    return [
+        {
+            "name": str(name),
+            "half_life_days": _half_life_label(half_life),
+        }
+        for name, half_life in grid
+    ]
+
+
 def _params_dict(spec: ConfigSpec) -> dict:
     """Return the JSON-serialisable params block for a config spec.
 
@@ -398,7 +502,8 @@ def _params_dict(spec: ConfigSpec) -> dict:
     Returns:
         A dict with ``half_life_days`` (``None`` for BASE and Elo
         configs, else a float), ``season_policy`` (``None`` or a policy
-        dict) and ``map_scope_policy`` (``None`` or a map-scope dict).
+        dict), ``map_scope_policy`` (``None`` or a map-scope dict) and
+        ``roster_churn_policy`` (``None`` or the D13 policy dict).
 
     Raises:
         Nothing.
@@ -413,6 +518,9 @@ def _params_dict(spec: ConfigSpec) -> dict:
         "map_scope_policy": _map_scope_policy_dict(
             spec.map_scope_policy
         ),
+        "roster_churn_policy": _roster_churn_policy_dict(
+            spec.roster_churn_policy
+        ),
     }
 
 
@@ -423,6 +531,10 @@ def build_config_specs(
     map_scope_grid: Sequence[tuple[str, MapScopePolicy]] = (
         MAP_SCOPE_GRID
     ),
+    roster_churn_grid: Sequence[tuple[str, float]] = (
+        ROSTER_CHURN_GRID
+    ),
+    roster_overrides: Sequence[tuple] = (),
 ) -> tuple[dict[str, ConfigSpec], dict[str, list[ConfigSpec]]]:
     """Build the unique config specs and ordered per-family curves.
 
@@ -437,20 +549,25 @@ def build_config_specs(
             ``map_scope`` family (default :data:`MAP_SCOPE_GRID`); a
             discount of 1.0 is rejected because BASE is the ``None``
             policy.
+        roster_churn_grid: Pairs ``(name, half_life_days)`` for the
+            ``roster_churn`` family (default :data:`ROSTER_CHURN_GRID`).
+        roster_overrides: Roster overrides attached to every
+            roster-churn candidate policy (default empty).
 
     Returns:
         A ``(specs, family_entries)`` tuple: ``specs`` maps config name
         to :class:`ConfigSpec` (BASE first, then non-base half-life
-        configs, then non-base Elo configs and map-scope configs);
-        ``family_entries`` maps each requested family name to its
-        ordered list of config specs (BASE included under its family
-        label).
+        configs, then non-base Elo, map-scope and roster-churn
+        configs); ``family_entries`` maps each requested family name to
+        its ordered list of config specs (BASE included under its
+        family label).
 
     Raises:
         ValueError: If ``families`` is empty or names an unknown
-            family; either grid lacks its BASE entry; or a map-scope
-            grid entry is not a ``MapScopePolicy`` or has discount
-            1.0.
+            family; either grid lacks its BASE entry; a map-scope grid
+            entry is not a ``MapScopePolicy`` or has discount 1.0; or
+            a roster-churn half-life is non-positive, NaN, bool or not
+            a real number.
     """
     family_list = tuple(families)
     if not family_list:
@@ -534,6 +651,26 @@ def build_config_specs(
             specs[name] = spec
             entries.append(spec)
         family_entries["map_scope"] = entries
+    if "roster_churn" in family_list:
+        entries = [base]
+        for raw_name, half_life in roster_churn_grid:
+            policy = roster_churn.RosterChurnPolicy(
+                half_life_days=half_life,
+                strict_opener=False,
+                roster_overrides=roster_overrides,
+            )
+            name = str(raw_name)
+            spec = ConfigSpec(
+                name=name,
+                family="roster_churn",
+                label=name,
+                half_life_days=None,
+                season_policy=None,
+                roster_churn_policy=policy,
+            )
+            specs[name] = spec
+            entries.append(spec)
+        family_entries["roster_churn"] = entries
     return specs, family_entries
 
 
@@ -703,6 +840,10 @@ def _protocol_fingerprint(
     map_scope_grid: Sequence[tuple[str, MapScopePolicy]] = (
         MAP_SCOPE_GRID
     ),
+    roster_churn_grid: Sequence[tuple[str, float]] = (
+        ROSTER_CHURN_GRID
+    ),
+    identity_overrides_sha256: str | None = None,
 ) -> dict:
     """Build the checkpoint protocol fingerprint.
 
@@ -725,6 +866,10 @@ def _protocol_fingerprint(
             hex digest, recorded as given (``None`` when unknown).
         map_scope_grid: The map-scope candidate grid, recorded as a
             list of ``name``/``scope``/``discount`` dicts.
+        roster_churn_grid: The roster-churn candidate grid, recorded as
+            a list of ``name``/``half_life_days`` dicts.
+        identity_overrides_sha256: The sha256 hex digest of the
+            identity-overrides file, or ``None``.
 
     Returns:
         A JSON-serialisable plain dict fingerprint.
@@ -744,6 +889,14 @@ def _protocol_fingerprint(
             for name, policy in elo_policy_grid
         ],
         "map_scope_grid": _map_scope_grid_list(map_scope_grid),
+        "roster_churn_grid": _roster_churn_grid_list(
+            roster_churn_grid
+        ),
+        "identity_overrides_sha256": (
+            None
+            if identity_overrides_sha256 is None
+            else str(identity_overrides_sha256)
+        ),
         "tune_end": tune_end,
         "windows": [
             {
@@ -1075,14 +1228,16 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
 
     Args:
         entry: A curve entry with ``config``, ``label`` and ``params``.
-        family: ``"half_life"``, ``"elo_season"`` or ``"map_scope"``.
+        family: ``"half_life"``, ``"elo_season"``, ``"map_scope"`` or
+            ``"roster_churn"``.
 
     Returns:
         A tuple ordered so the preferred candidate sorts first: for
         half-life the longer half-life wins (BASE is ``inf``); for Elo,
         BASE then regress then boost, with smaller magnitude first; for
         map_scope, BASE then ``stint`` before ``era`` and then larger
-        discount first.
+        discount first; for roster_churn, BASE then the longer
+        half-life first.
 
     Raises:
         ValueError: If ``family`` or the map scope is unknown.
@@ -1106,6 +1261,13 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
         if scope == "era":
             return (2, -discount)
         raise ValueError(f"unknown map scope {scope!r}")
+    if family == "roster_churn":
+        if entry["config"] == "base":
+            return (0, 0.0)
+        policy = entry["params"].get("roster_churn_policy") or {}
+        raw = policy.get("half_life_days")
+        half_life = math.inf if raw == "inf" else float(raw)
+        return (1, -half_life)
     if family != "elo_season":
         raise ValueError(f"unknown family {family!r}")
     if entry["config"] == "base":
@@ -1331,6 +1493,10 @@ def _evaluate_config(
     config_kwargs: dict[str, object] = {}
     if spec.map_scope_policy is not None:
         config_kwargs["map_scope_policy"] = spec.map_scope_policy
+    if spec.roster_churn_policy is not None:
+        config_kwargs["roster_churn_policy"] = (
+            spec.roster_churn_policy
+        )
     config = make_model_form_config(
         form_name,
         form,
@@ -1663,6 +1829,7 @@ def _family_report(
         "half_life": "inf",
         "elo_season": "elo_fixed",
         "map_scope": "lambda_1",
+        "roster_churn": "roster_decay",
     }.get(family, "elo_fixed")
     for spec in entries:
         report = config_reports[spec.name]
@@ -1872,6 +2039,9 @@ def _protocol_block(
     map_scope_grid: Sequence[tuple[str, MapScopePolicy]] = (
         MAP_SCOPE_GRID
     ),
+    roster_churn_grid: Sequence[tuple[str, float]] = (
+        ROSTER_CHURN_GRID
+    ),
 ) -> dict:
     """Build the report's protocol block with every pre-registered input.
 
@@ -1891,6 +2061,7 @@ def _protocol_block(
         subset_seed_offsets: Subset name -> bootstrap seed offset.
         subset_descriptions: Subset name -> one-line description.
         map_scope_grid: The map-scope candidate grid.
+        roster_churn_grid: The roster-churn candidate grid.
 
     Returns:
         A JSON-safe protocol dict.
@@ -1925,6 +2096,9 @@ def _protocol_block(
             for name, policy in elo_policy_grid
         ],
         "map_scope_grid": _map_scope_grid_list(map_scope_grid),
+        "roster_churn_grid": _roster_churn_grid_list(
+            roster_churn_grid
+        ),
         "primary": {
             "kind": PRIMARY_KIND,
             "metric": PRIMARY_METRIC,
@@ -1961,6 +2135,9 @@ def _protocol_block(
         ),
         "tie_break_map_scope": (
             "BASE, then stint before era, then larger discount"
+        ),
+        "tie_break_roster_churn": (
+            "BASE, then longer half-life"
         ),
         "subsets": dict(subset_descriptions),
     }
@@ -2173,6 +2350,170 @@ def validate_prior_report(
         )
 
 
+def validate_map_scope_report(
+    report: Mapping[str, object],
+    *,
+    eval_start: str,
+    tune_end: str,
+    refit_days: int,
+    runtime_guard_enabled: bool,
+    windows: Sequence[region_splits.EvalWindow],
+    eval_row_count: int,
+    eval_match_count: int,
+    inputs_sha256: Mapping[str, str] | None,
+) -> None:
+    """Validate task 150's map-scope report against this protocol.
+
+    Runs the same protocol/window/validation/inputs checks as
+    :func:`validate_prior_report` but requires the ``map_scope`` family
+    instead of ``half_life``/``elo_season``. ``git_head`` is ignored.
+
+    Args:
+        report: The parsed task-150 map-scope report.
+        eval_start: Current first-window start string.
+        tune_end: Current exclusive tuning cutoff string.
+        refit_days: Current window length in days.
+        runtime_guard_enabled: Current runtime-guard switch.
+        windows: Current evaluation windows.
+        eval_row_count: Current validation-set row count.
+        eval_match_count: Current validation-set match count.
+        inputs_sha256: Current input file hash mapping, or ``None``.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        ValueError: If a required section/field is missing, any
+            protocol/window/V/input value differs, or the
+            ``families.map_scope`` block is absent.
+    """
+    try:
+        protocol = report["protocol"]
+        prior_windows = report["windows"]
+        validation = report["validation_set"]
+        families = report["families"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            f"map-scope report is missing a required section: {exc}"
+        ) from exc
+    checks = (
+        ("eval_start", protocol.get("eval_start"), eval_start),
+        ("tune_end", protocol.get("tune_end"), tune_end),
+        (
+            "runtime_guard_enabled",
+            protocol.get("runtime_guard_enabled"),
+            bool(runtime_guard_enabled),
+        ),
+        ("refit_days", prior_windows.get("refit_days"), int(refit_days)),
+    )
+    for name, got, expected in checks:
+        if got != expected:
+            raise ValueError(
+                f"map-scope report {name} {got!r} differs from current "
+                f"{expected!r}"
+            )
+    expected_starts = [
+        window.start.strftime("%Y-%m-%d") for window in windows
+    ]
+    expected_ends = [
+        window.end.strftime("%Y-%m-%d") for window in windows
+    ]
+    if prior_windows.get("starts") != expected_starts:
+        raise ValueError(
+            "map-scope report window starts differ from current windows"
+        )
+    if prior_windows.get("ends") != expected_ends:
+        raise ValueError(
+            "map-scope report window ends differ from current windows"
+        )
+    if validation.get("n_rows") != int(eval_row_count):
+        raise ValueError(
+            "map-scope report validation_set.n_rows differs from "
+            f"current {validation.get('n_rows')!r} vs "
+            f"{int(eval_row_count)!r}"
+        )
+    if validation.get("n_matches") != int(eval_match_count):
+        raise ValueError(
+            "map-scope report validation_set.n_matches differs from "
+            f"current {validation.get('n_matches')!r} vs "
+            f"{int(eval_match_count)!r}"
+        )
+    if inputs_sha256 is not None and report.get("inputs") is not None:
+        current_inputs = {
+            str(key): str(value)
+            for key, value in inputs_sha256.items()
+        }
+        if dict(report["inputs"]) != current_inputs:
+            raise ValueError(
+                "map-scope report inputs differ from current hashes"
+            )
+    if not isinstance(families, Mapping) or (
+        "map_scope" not in families
+    ):
+        raise ValueError(
+            "map-scope report must contain the map_scope family"
+        )
+
+
+def load_map_scope_choice(
+    report: Mapping[str, object],
+) -> tuple[str, MapScopePolicy | None, bool]:
+    """Rebuild task 150's chosen map-scope config from its report.
+
+    Args:
+        report: The parsed task-150 map-scope report. Needs
+            ``families.map_scope.chosen`` and the matching
+            ``configs[chosen]["params"]["map_scope_policy"]``.
+
+    Returns:
+        A ``(config_name, policy, supported_by_cv)`` tuple where
+        ``policy`` is ``None`` for BASE or a rebuilt
+        :class:`features.map_win_rate.MapScopePolicy`.
+
+    Raises:
+        ValueError: If the chosen block or chosen config params are
+            missing/malformed, or the policy fields are invalid.
+    """
+    try:
+        families = report["families"]
+        configs = report["configs"]
+        chosen = families["map_scope"]["chosen"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            f"map-scope report is missing family choice: {exc}"
+        ) from exc
+    for key in ("config", "label", "supported_by_cv"):
+        if key not in chosen:
+            raise ValueError(
+                f"map-scope chosen block is missing {key!r}"
+            )
+    config_name = str(chosen["config"])
+    try:
+        params = configs[config_name]["params"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            f"map-scope report is missing chosen config params: {exc}"
+        ) from exc
+    raw_policy = params.get("map_scope_policy")
+    if raw_policy is None:
+        policy = None
+    else:
+        try:
+            policy = MapScopePolicy(
+                scope=raw_policy["scope"],
+                discount=raw_policy["discount"],
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"map-scope chosen policy is malformed: {exc}"
+            ) from exc
+    return (
+        config_name,
+        policy,
+        bool(chosen["supported_by_cv"]),
+    )
+
+
 def combined_three_family_plan(
     prior_choices: Mapping[str, object],
     map_scope_choice: Mapping[str, object],
@@ -2290,6 +2631,13 @@ def run_tune(
         MAP_SCOPE_GRID
     ),
     prior_report: Mapping[str, object] | None = None,
+    roster_churn_grid: Sequence[tuple[str, float]] = (
+        ROSTER_CHURN_GRID
+    ),
+    roster_overrides: Sequence[tuple] = (),
+    identity_overrides_sha256: str | None = None,
+    identity_overrides_path: str | None = None,
+    map_scope_report: Mapping[str, object] | None = None,
     tune_end: str = TUNE_END,
     eval_start: str = EVAL_START,
     refit_days: int = DEFAULT_REFIT_DAYS,
@@ -2318,6 +2666,18 @@ def run_tune(
             parsed ``report`` of the prior (task 149) run, used to
             validate protocol agreement and compute the three-family
             combined config.
+        roster_churn_grid: Candidate ``(name, half_life_days)`` pairs
+            for the ``roster_churn`` family.
+        roster_overrides: Roster overrides attached to every
+            roster-churn candidate policy.
+        identity_overrides_sha256: The identity-overrides file sha256
+            recorded in the fingerprint, or ``None``.
+        identity_overrides_path: The identity-overrides file path for
+            the report, or ``None``.
+        map_scope_report: Optional dict with ``path``, ``sha256`` and
+            the parsed ``report`` of task 150; validated before any
+            config is evaluated and used for the roster-churn era_d00
+            follow-up. Required when ``roster_churn`` runs.
         tune_end: Exclusive cutoff date string.
         eval_start: First evaluation window start string.
         refit_days: Initial window length in days.
@@ -2342,11 +2702,12 @@ def run_tune(
 
     Raises:
         ValueError: If ``form_name`` is not ``m48_sep_wide``, a grid
-            lacks BASE or a map-scope entry is invalid,
+            lacks BASE or a map-scope/roster-churn entry is invalid,
             ``bootstrap_draws`` is not positive, a scored season has no
-            early-season cutoff, the prior report mismatches the
-            current protocol/windows/V/inputs, truncation or a fit
-            fails, or the V row sets disagree.
+            early-season cutoff, the prior or map-scope report
+            mismatches the current protocol/windows/V/inputs, a
+            roster-churn run lacks ``map_scope_report``, truncation or
+            a fit fails, or the V row sets disagree.
         KeyError: If a table/column is missing (propagated).
     """
     total_start = time.perf_counter()
@@ -2374,6 +2735,8 @@ def run_tune(
         elo_policy_grid,
         families,
         map_scope_grid=map_scope_grid,
+        roster_churn_grid=roster_churn_grid,
+        roster_overrides=roster_overrides,
     )
     checkpoint_path = Path(checkpoint_dir)
     truncated, truncation_counts = truncate_tables(
@@ -2495,6 +2858,8 @@ def run_tune(
             runtime_guard_enabled=bool(runtime_guard_enabled),
             inputs_sha256=normalized_inputs,
             map_scope_grid=map_scope_grid,
+            roster_churn_grid=roster_churn_grid,
+            identity_overrides_sha256=identity_overrides_sha256,
         )
         return windows, eval_rows, fingerprint
 
@@ -2512,6 +2877,41 @@ def run_tune(
     existing_base = _load_checkpoint(base_path)
 
     windows, eval_rows, fingerprint = _setup_windows(refit_days)
+    map_scope_choice_data = None
+    if map_scope_report is not None:
+        if not isinstance(map_scope_report, Mapping):
+            raise ValueError("map_scope_report must be a mapping")
+        map_parsed = map_scope_report.get("report")
+        if map_parsed is None:
+            raise ValueError(
+                "map_scope_report must carry a parsed 'report'"
+            )
+        validate_map_scope_report(
+            map_parsed,
+            eval_start=eval_start,
+            tune_end=tune_end,
+            refit_days=int(fingerprint["refit_days"]),
+            runtime_guard_enabled=bool(runtime_guard_enabled),
+            windows=windows,
+            eval_row_count=len(eval_rows),
+            eval_match_count=int(
+                eval_rows[asof.MATCH_ID_COL].nunique()
+            ),
+            inputs_sha256=normalized_inputs,
+        )
+        map_config, map_policy, _map_supported = (
+            load_map_scope_choice(map_parsed)
+        )
+        map_scope_choice_data = {
+            "path": map_scope_report.get("path"),
+            "sha256": map_scope_report.get("sha256"),
+            "chosen_config": map_config,
+            "chosen_policy": map_policy,
+        }
+    if "roster_churn" in families and map_scope_report is None:
+        raise ValueError(
+            "roster_churn requires map_scope_report"
+        )
     if prior_report is not None:
         if not isinstance(prior_report, Mapping):
             raise ValueError("prior_report must be a mapping")
@@ -2661,6 +3061,7 @@ def run_tune(
         if (
             spec.season_policy is None
             and spec.map_scope_policy is None
+            and spec.roster_churn_policy is None
         ):
             X_override = _get_x_base()
         _ensure_checkpoint(
@@ -2947,6 +3348,173 @@ def run_tune(
             "primary": primary,
             "note": note,
         }
+    roster_followups = None
+    if "roster_churn" in family_reports:
+        chosen_block = family_reports["roster_churn"]["chosen"]
+        chosen_name = str(chosen_block["config"])
+        map_scope_block = {
+            "path": (
+                None
+                if map_scope_choice_data is None
+                else map_scope_choice_data["path"]
+            ),
+            "sha256": (
+                None
+                if map_scope_choice_data is None
+                else map_scope_choice_data["sha256"]
+            ),
+            "chosen_config": (
+                None
+                if map_scope_choice_data is None
+                else map_scope_choice_data["chosen_config"]
+            ),
+            "chosen_policy": (
+                None
+                if map_scope_choice_data is None
+                else _map_scope_policy_dict(
+                    map_scope_choice_data["chosen_policy"]
+                )
+            ),
+        }
+        if chosen_name == "base":
+            roster_followups = {
+                "status": "not_run",
+                "reason": "roster_churn chose BASE",
+                "chosen": chosen_name,
+                "map_scope_report": map_scope_block,
+                "configs": {},
+                "strict_reading": None,
+            }
+        else:
+            chosen_policy = specs[chosen_name].roster_churn_policy
+            strict_name = f"{chosen_name}_strict"
+            strict_spec = ConfigSpec(
+                name=strict_name,
+                family="roster_churn_followup",
+                label=strict_name,
+                half_life_days=None,
+                season_policy=None,
+                map_scope_policy=None,
+                roster_churn_policy=roster_churn.RosterChurnPolicy(
+                    chosen_policy.half_life_days,
+                    strict_opener=True,
+                    roster_overrides=chosen_policy.roster_overrides,
+                ),
+            )
+            combo_name = f"{chosen_name}_x_era_d00"
+            era_policy = (
+                None
+                if map_scope_choice_data is None
+                else map_scope_choice_data["chosen_policy"]
+            )
+            followup_specs = [strict_spec]
+            if era_policy is not None:
+                followup_specs.append(
+                    ConfigSpec(
+                        name=combo_name,
+                        family="roster_churn_followup",
+                        label=combo_name,
+                        half_life_days=None,
+                        season_policy=None,
+                        map_scope_policy=era_policy,
+                        roster_churn_policy=chosen_policy,
+                    )
+                )
+            followup_configs: dict[str, dict] = {}
+            strict_delta = None
+            map_scope_sha = (
+                None
+                if map_scope_report is None
+                else map_scope_report.get("sha256")
+            )
+            for followup_spec in followup_specs:
+                followup_fp = dict(fingerprint)
+                followup_fp["followup_params"] = _params_dict(
+                    followup_spec
+                )
+                followup_fp["map_scope_report_sha256"] = (
+                    map_scope_sha
+                )
+                _ensure_checkpoint(
+                    followup_spec,
+                    checkpoint_dir=checkpoint_path,
+                    fingerprint=followup_fp,
+                    windows=windows,
+                    eval_rows=eval_rows,
+                    **shared_kwargs,
+                )
+                followup_ckpt = _load_checkpoint(
+                    _checkpoint_path(
+                        checkpoint_path, followup_spec.name
+                    )
+                )
+                if followup_ckpt is None:
+                    raise ValueError(
+                        "missing checkpoint for config "
+                        f"{followup_spec.name!r}"
+                    )
+                _assert_same_v_rows(
+                    _checkpoint_keys(checkpoints["base"]),
+                    _checkpoint_keys(followup_ckpt),
+                    followup_spec.name,
+                )
+                checkpoints[followup_spec.name] = followup_ckpt
+                vs_base = _config_metrics_report(
+                    followup_ckpt,
+                    base_checkpoint,
+                    subset_masks,
+                    draws_by_subset,
+                    windows,
+                )
+                vs_chosen = _config_metrics_report(
+                    followup_ckpt,
+                    checkpoints[chosen_name],
+                    subset_masks,
+                    draws_by_subset,
+                    windows,
+                )
+                followup_configs[followup_spec.name] = {
+                    "params": dict(followup_ckpt["params"]),
+                    "primary": vs_base["primary"],
+                    "delta_vs_base": vs_base["primary"][
+                        "delta_vs_base"
+                    ],
+                    "delta_vs_chosen": vs_chosen["primary"][
+                        "delta_vs_base"
+                    ],
+                    "metrics": vs_base["metrics"],
+                }
+                if followup_spec.name == strict_name:
+                    strict_delta = vs_base["primary"][
+                        "delta_vs_base"
+                    ]
+            if era_policy is None:
+                followup_configs[combo_name] = {
+                    "status": "not_run",
+                    "reason": "map scope chose BASE",
+                }
+            chosen_delta = config_reports[chosen_name][
+                "primary"
+            ]["delta_vs_base"]
+            neg_delta_strict = -float(strict_delta["point"])
+            neg_delta_chosen = -float(chosen_delta["point"])
+            if neg_delta_strict >= 0.5 * neg_delta_chosen:
+                strict_reading = (
+                    "own-match roster does not drive the gain"
+                )
+            else:
+                strict_reading = (
+                    "gain depends on the opener lineup; adoption "
+                    "must source the roster ex-ante"
+                )
+            roster_followups = {
+                "status": "run",
+                "reason": None,
+                "chosen": chosen_name,
+                "map_scope_report": map_scope_block,
+                "configs": followup_configs,
+                "strict_reading": strict_reading,
+            }
     window_count = len(windows)
     caveats = dict(CAVEATS)
     caveats["holdout_cost"] = _holdout_cost_caveat(
@@ -2954,6 +3522,8 @@ def run_tune(
     )
     if "map_scope" in family_reports:
         caveats.update(MAP_SCOPE_CAVEATS)
+    if "roster_churn" in family_reports:
+        caveats.update(ROSTER_CHURN_CAVEATS)
     report = {
         "schema_version": SCHEMA_VERSION,
         "git_head": str(git_head),
@@ -2975,6 +3545,7 @@ def run_tune(
             subset_offsets,
             subset_descriptions,
             map_scope_grid=map_scope_grid,
+            roster_churn_grid=roster_churn_grid,
         ),
         "truncation": {
             **truncation_counts,
@@ -3009,11 +3580,18 @@ def run_tune(
         "families": family_reports,
         "combined": combined_report,
         "combined_three_family": combined_three_report,
+        "roster_churn_followups": roster_followups,
         "caveats": caveats,
         "total_runtime_seconds": float(
             time.perf_counter() - total_start
         ),
     }
+    if "roster_churn" in family_reports:
+        report["identity_overrides"] = {
+            "path": identity_overrides_path,
+            "sha256": identity_overrides_sha256,
+            "n_player_id_overrides": len(roster_overrides),
+        }
     return report
 
 
@@ -3111,9 +3689,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ``half_life,elo_season``), ``bootstrap_draws`` (default 10000),
         ``seed`` (default 2026), ``checkpoint_dir`` (default ``None``),
         ``eval_start`` (default :data:`EVAL_START`), ``pin_refit_days``
-        (``False`` unless ``--pin-refit-days`` is passed) and
+        (``False`` unless ``--pin-refit-days`` is passed),
         ``prior_report`` (default ``None`` unless ``--prior-report`` is
-        passed).
+        passed), ``map_scope_report`` (default ``None`` unless
+        ``--map-scope-report`` is passed) and ``identity_overrides``
+        (default ``None`` unless ``--identity-overrides`` is passed).
 
     Raises:
         SystemExit: On invalid arguments (argparse's behavior).
@@ -3144,6 +3724,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--checkpoint-dir", default=None)
     parser.add_argument("--prior-report", default=None)
+    parser.add_argument("--map-scope-report", default=None)
+    parser.add_argument("--identity-overrides", default=None)
     return parser.parse_args(argv)
 
 
@@ -3292,8 +3874,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             safety rule (a non-default ``--eval-start`` without an
             explicit ``--report-path``), the map-scope CLI safety rules
             (explicit report path, existing prior report, new report
-            path, distinct checkpoint dir) or the adopted form are
-            invalid.
+            path, distinct checkpoint dir), the roster-churn CLI safety
+            rules (exactly that family, explicit non-existing report
+            path, existing map-scope report and identity-overrides
+            file, distinct checkpoint dir, and no new flags without
+            roster_churn) or the adopted form are invalid.
         FileNotFoundError / KeyError / ValueError: On missing or
             malformed tables or a failed run (propagated).
     """
@@ -3318,6 +3903,75 @@ def main(argv: Sequence[str] | None = None) -> int:
     checkpoint_dir = resolve_checkpoint_dir(
         args.checkpoint_dir, report_path
     )
+    if (
+        args.map_scope_report is not None
+        or args.identity_overrides is not None
+    ) and "roster_churn" not in families:
+        raise ValueError(
+            "--map-scope-report and --identity-overrides require "
+            "--families roster_churn"
+        )
+    map_scope_report_data = None
+    roster_overrides = ()
+    identity_overrides_sha256 = None
+    identity_overrides_path = None
+    if "roster_churn" in families:
+        if families != ("roster_churn",):
+            raise ValueError(
+                "roster_churn must be the only requested family"
+            )
+        if args.report_path is None:
+            raise ValueError(
+                "roster_churn requires an explicit --report-path"
+            )
+        if report_path.exists():
+            raise ValueError(
+                f"report path {str(report_path)!r} already exists; "
+                "refusing to overwrite a prior report"
+            )
+        if args.map_scope_report is None:
+            raise ValueError(
+                "roster_churn requires --map-scope-report"
+            )
+        if args.identity_overrides is None:
+            raise ValueError(
+                "roster_churn requires --identity-overrides"
+            )
+        map_scope_path = Path(args.map_scope_report)
+        if not map_scope_path.exists():
+            raise ValueError(
+                f"--map-scope-report {str(map_scope_path)!r} does "
+                "not exist"
+            )
+        identity_path = Path(args.identity_overrides)
+        if not identity_path.exists():
+            raise ValueError(
+                f"--identity-overrides {str(identity_path)!r} does "
+                "not exist"
+            )
+        map_scope_checkpoint = Path(str(map_scope_path) + ".d")
+        if (
+            checkpoint_dir.resolve()
+            == map_scope_checkpoint.resolve()
+        ):
+            raise ValueError(
+                "roster_churn checkpoint dir must differ from "
+                "<map-scope-report>.d "
+                f"({str(map_scope_checkpoint)!r})"
+            )
+        map_scope_report_data = {
+            "path": str(map_scope_path),
+            "sha256": _sha256_file(map_scope_path),
+            "report": json.loads(map_scope_path.read_text()),
+        }
+        loaded_overrides = load_overrides(identity_path)
+        roster_overrides = tuple(
+            (key[0], key[1], tuple(entry["player_ids"]))
+            for key, entry in sorted(loaded_overrides.items())
+            if entry.get("player_ids") is not None
+        )
+        identity_overrides_sha256 = _sha256_file(identity_path)
+        identity_overrides_path = str(identity_path)
     if "map_scope" in families:
         if args.report_path is None:
             raise ValueError(
@@ -3370,6 +4024,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         checkpoint_dir=checkpoint_dir,
         git_head=_git_head(),
         prior_report=prior_report_data,
+        roster_churn_grid=ROSTER_CHURN_GRID,
+        roster_overrides=roster_overrides,
+        identity_overrides_sha256=identity_overrides_sha256,
+        identity_overrides_path=identity_overrides_path,
+        map_scope_report=map_scope_report_data,
     )
     safe_report = _sanitize_json(report)
     report_path.parent.mkdir(parents=True, exist_ok=True)
