@@ -21,6 +21,7 @@ from utils import asof
 # Policies passed to the toy feature_fn by the most recent toy run.
 _FAKE_FEATURE_CALLS: list = []
 _FAKE_ROSTER_CHURN_CALLS: list = []
+_FAKE_CHURN_ELO_CALLS: list = []
 
 
 def _toy_tables(
@@ -65,8 +66,11 @@ def _toy_tables(
             {
                 "match_id": match_id,
                 "date": date.strftime("%Y-%m-%d"),
+                "season": int(date.year),
                 "team1_id": team1,
                 "team2_id": team2,
+                "team1_name": team1,
+                "team2_name": team2,
                 "status": "completed",
                 "region": "emea",
             }
@@ -98,6 +102,8 @@ def _toy_tables(
         columns=[
             "match_id",
             "map_index",
+            "player_id",
+            "team_name",
             "first_kills",
             "first_deaths",
         ]
@@ -157,6 +163,7 @@ def _toy_feature_matrix(
     season_policy: SeasonPolicy | None = None,
     map_scope_policy: MapScopePolicy | None = None,
     roster_churn_policy=None,
+    churn_elo_policy=None,
 ) -> np.ndarray:
     """Return a deterministic 13-column design matrix for toy rows.
 
@@ -170,6 +177,9 @@ def _toy_feature_matrix(
         roster_churn_policy: Optional roster-churn policy whose
             half-life, strict flag and override count perturb column 9
             so different churn configs see different matrices.
+        churn_elo_policy: Optional churn-Elo policy whose rho perturbs
+            column 1 so different churn-Elo configs see different
+            matrices.
 
     Returns:
         An ``(n, 13)`` float numpy array.
@@ -221,6 +231,10 @@ def _toy_feature_matrix(
             + strict_shift
             + 0.05 * len(roster_churn_policy.roster_overrides)
         ) * ((positions % 4.0) - 1.5)
+    if churn_elo_policy is not None:
+        matrix[:, 1] += (
+            1.0 + float(churn_elo_policy.rho)
+        ) * ((positions % 5.0) - 2.0)
     return matrix
 
 
@@ -236,6 +250,7 @@ def _fake_make_model_form_config(
     half_life_days=None,
     map_scope_policy=None,
     roster_churn_policy=None,
+    churn_elo_policy=None,
 ):
     """Return a lightweight config with the toy feature builder.
 
@@ -251,6 +266,8 @@ def _fake_make_model_form_config(
         map_scope_policy: Optional map-scope policy closed over.
         roster_churn_policy: Optional roster-churn policy closed over
             and perturbing column 9 of the toy matrix.
+        churn_elo_policy: Optional churn-Elo policy closed over and
+            perturbing column 1 of the toy matrix.
 
     Returns:
         A ``region_splits.ModelConfig`` using the toy feature matrix.
@@ -273,11 +290,13 @@ def _fake_make_model_form_config(
         """
         _FAKE_FEATURE_CALLS.append(map_scope_policy)
         _FAKE_ROSTER_CHURN_CALLS.append(roster_churn_policy)
+        _FAKE_CHURN_ELO_CALLS.append(churn_elo_policy)
         return _toy_feature_matrix(
             rows,
             season_policy,
             map_scope_policy,
             roster_churn_policy,
+            churn_elo_policy,
         )
 
     return region_splits.ModelConfig(
@@ -2553,4 +2572,770 @@ def test_roster_churn_fingerprint_protocol_and_caveats(
     )
     assert legacy_saved["fingerprint"][
         "identity_overrides_sha256"
+    ] is None
+
+
+def _force_churn_elo_decision(
+    monkeypatch, chosen_config="churn_elo_r025"
+):
+    """Force the churn_elo family decision for follow-up tests.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        chosen_config: ``"base"`` or a candidate config name.
+
+    Returns:
+        Nothing (patches ``driver.decide_family_choice``).
+
+    Raises:
+        Nothing.
+    """
+    real = driver.decide_family_choice
+
+    def forced(curve, family):
+        """Force only the churn_elo chosen block.
+
+        Args:
+            curve: Family curve entries.
+            family: Family name.
+
+        Returns:
+            The real decision with the churn_elo chosen block
+            overridden.
+
+        Raises:
+            StopIteration: If ``chosen_config`` is absent from
+                ``curve``.
+        """
+        result = real(curve, family)
+        if family != "churn_elo":
+            return result
+        if chosen_config == "base":
+            base_entry = next(
+                entry
+                for entry in curve
+                if entry["config"] == "base"
+            )
+            result["chosen"] = {
+                "config": "base",
+                "label": base_entry["label"],
+                "supported_by_cv": False,
+                "note": "not supported by CV",
+            }
+            result["rule"]["threshold_met"] = False
+        else:
+            candidate = next(
+                entry
+                for entry in curve
+                if entry["config"] == chosen_config
+            )
+            result["raw_argmin"] = {
+                "config": candidate["config"],
+                "label": candidate["label"],
+                "point_loss": float(candidate["point_loss"]),
+            }
+            result["chosen"] = {
+                "config": candidate["config"],
+                "label": candidate["label"],
+                "supported_by_cv": True,
+                "note": "selected",
+            }
+            result["rule"]["threshold_met"] = True
+        return result
+
+    monkeypatch.setattr(driver, "decide_family_choice", forced)
+
+
+def _toy_roster_churn_report(
+    tmp_path, name="rc_fixture", choose="base"
+):
+    """Build a validated task-152-style roster-churn report.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        name: Checkpoint subdirectory stem for the fixture run.
+        choose: ``"base"`` or a candidate config name override.
+
+    Returns:
+        A dict with ``path``, ``sha256`` and the parsed ``report``.
+
+    Raises:
+        Nothing (toy runs propagate any driver error).
+    """
+    kwargs = _small_run_kwargs(tmp_path, name)
+    kwargs["families"] = ("roster_churn",)
+    kwargs["map_scope_report"] = _toy_map_scope_report(
+        tmp_path, f"{name}_ms", choose="era_d00"
+    )
+    report = copy.deepcopy(driver.run_tune(_toy_tables(), **kwargs))
+    if choose == "base":
+        report["families"]["roster_churn"]["chosen"] = {
+            "config": "base",
+            "label": "roster_decay",
+            "supported_by_cv": False,
+            "note": "not supported by CV",
+        }
+    else:
+        report["families"]["roster_churn"]["chosen"] = {
+            "config": choose,
+            "label": choose,
+            "supported_by_cv": True,
+            "note": "selected",
+        }
+    return {
+        "path": f"{name}.json",
+        "sha256": "e" * 64,
+        "report": report,
+    }
+
+
+def _churn_elo_run_kwargs(
+    tmp_path, name="ce", choose="base"
+):
+    """Return toy run_tune kwargs for a churn_elo family run.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        name: Checkpoint subdirectory name.
+        choose: Task-152 report chosen config (``"base"`` or other).
+
+    Returns:
+        A dict of keyword arguments for ``driver.run_tune``.
+
+    Raises:
+        Nothing (toy report helpers propagate errors).
+    """
+    kwargs = _small_run_kwargs(tmp_path, name)
+    kwargs["families"] = ("churn_elo",)
+    kwargs["map_scope_report"] = _toy_map_scope_report(
+        tmp_path, f"{name}_ms", choose="era_d00"
+    )
+    kwargs["roster_churn_report"] = _toy_roster_churn_report(
+        tmp_path, f"{name}_rc", choose=choose
+    )
+    return kwargs
+
+
+def test_churn_elo_constants_grid_and_defaults():
+    # Default families and CLI default are unchanged; churn_elo is
+    # opt-in with BASE plus the three pre-registered rhos in order; a
+    # bad rho raises ValueError.
+    assert driver.FAMILIES == ("half_life", "elo_season")
+    assert driver.parse_args([]).families == "half_life,elo_season"
+    assert "churn_elo" in driver.KNOWN_FAMILIES
+    assert driver.parse_families("churn_elo") == ("churn_elo",)
+    assert driver.CHURN_ELO_GRID == (
+        ("churn_elo_r025", 0.25),
+        ("churn_elo_r050", 0.5),
+        ("churn_elo_r100", 1.0),
+    )
+    overrides = (("m1", 1, ("p1", "p2", "p3", "p4", "p5")),)
+    specs, entries = driver.build_config_specs(
+        driver.HALF_LIFE_GRID,
+        driver.ELO_POLICY_GRID,
+        ("churn_elo",),
+        roster_overrides=overrides,
+    )
+    expected = [
+        "churn_elo_r025",
+        "churn_elo_r050",
+        "churn_elo_r100",
+    ]
+    assert list(specs) == ["base"] + expected
+    curve = entries["churn_elo"]
+    assert [spec.name for spec in curve] == ["base"] + expected
+    assert curve[0] is specs["base"]
+    for (name, rho), spec in zip(
+        driver.CHURN_ELO_GRID, curve[1:]
+    ):
+        assert spec.family == "churn_elo"
+        assert spec.label == name
+        assert spec.churn_elo_policy is not None
+        assert spec.churn_elo_policy.rho == rho
+        assert spec.churn_elo_policy.roster_overrides == (
+            ("m1", 1, ("p1", "p2", "p3", "p4", "p5")),
+        )
+    for bad_grid in (
+        (("bad", 0.0),),
+        (("bad", -0.25),),
+        (("bad", 1.5),),
+        (("bad", float("nan")),),
+        (("bad", True),),
+    ):
+        with pytest.raises(ValueError):
+            driver.build_config_specs(
+                driver.HALF_LIFE_GRID,
+                driver.ELO_POLICY_GRID,
+                ("churn_elo",),
+                churn_elo_grid=bad_grid,
+            )
+
+
+def test_churn_elo_tie_break_order():
+    # BASE beats all on ties; then smaller rho wins.
+    zero = {"point": 0.0, "ci95_low": 0.0, "ci95_high": 0.0}
+
+    def entry(config, rho, point):
+        """Build one churn_elo curve entry for tie tests.
+
+        Args:
+            config: Config name.
+            rho: Rho value or ``None`` for BASE.
+            point: Point loss.
+
+        Returns:
+            A curve-entry dict with churn_elo params.
+
+        Raises:
+            Nothing.
+        """
+        return {
+            "config": config,
+            "label": (
+                "no_churn_regression" if rho is None else config
+            ),
+            "params": {
+                "half_life_days": None,
+                "season_policy": None,
+                "map_scope_policy": None,
+                "roster_churn_policy": None,
+                "churn_elo_policy": (
+                    None
+                    if rho is None
+                    else {"rho": rho, "n_roster_overrides": 0}
+                ),
+            },
+            "point_loss": point,
+            "delta": zero,
+        }
+
+    base = entry("base", None, 0.5)
+    r025 = entry("churn_elo_r025", 0.25, 0.5)
+    r050 = entry("churn_elo_r050", 0.5, 0.5)
+    r100 = entry("churn_elo_r100", 1.0, 0.5)
+    assert driver.decide_family_choice(
+        [base, r025, r050, r100], "churn_elo"
+    )["raw_argmin"]["config"] == "base"
+    no_base = copy.deepcopy(base)
+    no_base["point_loss"] = 0.6
+    assert driver.decide_family_choice(
+        [no_base, r100, r050, r025], "churn_elo"
+    )["raw_argmin"]["config"] == "churn_elo_r025"
+    assert driver.decide_family_choice(
+        [no_base, r100, r050], "churn_elo"
+    )["raw_argmin"]["config"] == "churn_elo_r050"
+    assert driver.decide_family_choice(
+        [no_base, r100], "churn_elo"
+    )["raw_argmin"]["config"] == "churn_elo_r100"
+
+
+def test_churn_elo_candidates_rebuild_own_matrix(
+    tmp_path, monkeypatch
+):
+    # Each churn-Elo candidate builds its own X (no BASE reuse) and has
+    # losses different from BASE.
+    _install_toy(monkeypatch)
+    _force_churn_elo_decision(monkeypatch, "base")
+    _FAKE_CHURN_ELO_CALLS.clear()
+    _FAKE_FEATURE_CALLS.clear()
+    kwargs = _churn_elo_run_kwargs(tmp_path, "ce_xreuse")
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    non_none = [
+        policy
+        for policy in _FAKE_CHURN_ELO_CALLS
+        if policy is not None
+    ]
+    assert [policy.rho for policy in non_none] == [
+        rho for _name, rho in driver.CHURN_ELO_GRID
+    ]
+    base_loss = report["configs"]["base"]["primary"]["point"]
+    for name, _rho in driver.CHURN_ELO_GRID:
+        point = report["configs"][name]["primary"]["point"]
+        assert point != base_loss
+    assert report["families"]["churn_elo"]["grid"] == [
+        {"config": "base", "label": "no_churn_regression"}
+    ] + [
+        {"config": name, "label": name}
+        for name, _rho in driver.CHURN_ELO_GRID
+    ]
+    assert report["churn_elo_followups"]["status"] == "not_run"
+
+
+def test_churn_elo_base_choice_followups_not_run(
+    tmp_path, monkeypatch
+):
+    # Forcing BASE yields not_run, no follow-up checkpoint or calls.
+    _install_toy(monkeypatch)
+    _force_churn_elo_decision(monkeypatch, "base")
+    original = region_splits.run_rolling_evaluation
+    calls = {"count": 0}
+
+    def counting_run(*args, **kwargs):
+        """Count rolling-evaluation calls and delegate to the real one.
+
+        Args:
+            *args: Positional args for run_rolling_evaluation.
+            **kwargs: Keyword args for run_rolling_evaluation.
+
+        Returns:
+            The real function's result.
+
+        Raises:
+            Nothing (errors propagate).
+        """
+        calls["count"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        region_splits, "run_rolling_evaluation", counting_run
+    )
+    kwargs = _churn_elo_run_kwargs(tmp_path, "ce_base_choice")
+    calls["count"] = 0
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    followups = report["churn_elo_followups"]
+    assert followups["status"] == "not_run"
+    assert followups["reason"] == "churn_elo chose BASE"
+    assert followups["configs"] == {}
+    assert followups["roster_churn_followup"] == {
+        "status": "not_applicable",
+        "reason": "task 152 roster_churn chose BASE",
+        "report_sha256": "e" * 64,
+    }
+    assert calls["count"] == 4
+    ckpt_dir = Path(kwargs["checkpoint_dir"])
+    assert not (
+        ckpt_dir / "churn_elo_r025_x_era_d00.json"
+    ).exists()
+
+
+def test_churn_elo_followup_params_rerun_and_sha(
+    tmp_path, monkeypatch
+):
+    # A non-BASE choice runs one chosen x era_d00 follow-up with
+    # checkpoints; reruns skip it; a changed map-scope report sha
+    # recomputes only the follow-up.
+    _install_toy(monkeypatch)
+    _force_churn_elo_decision(monkeypatch, "churn_elo_r025")
+    original = region_splits.run_rolling_evaluation
+    calls = {"count": 0}
+
+    def counting_run(*args, **kwargs):
+        """Count rolling-evaluation calls and delegate to the real one.
+
+        Args:
+            *args: Positional args for run_rolling_evaluation.
+            **kwargs: Keyword args for run_rolling_evaluation.
+
+        Returns:
+            The real function's result.
+
+        Raises:
+            Nothing (errors propagate).
+        """
+        calls["count"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        region_splits, "run_rolling_evaluation", counting_run
+    )
+    overrides = (("m000", 1, ("p1", "p2", "p3", "p4", "p5")),)
+    kwargs = _churn_elo_run_kwargs(tmp_path, "ce_followup")
+    kwargs["roster_overrides"] = overrides
+    kwargs["identity_overrides_sha256"] = "b" * 64
+    kwargs["identity_overrides_path"] = "overrides.json"
+    calls["count"] = 0
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    assert calls["count"] == 5
+    followups = report["churn_elo_followups"]
+    assert followups["status"] == "run"
+    assert followups["chosen"] == "churn_elo_r025"
+    combo_name = "churn_elo_r025_x_era_d00"
+    assert list(followups["configs"]) == [combo_name]
+    combo = followups["configs"][combo_name]
+    assert combo["params"]["churn_elo_policy"] == {
+        "rho": 0.25,
+        "n_roster_overrides": 1,
+    }
+    assert combo["params"]["map_scope_policy"] == {
+        "scope": "era",
+        "discount": 0.0,
+    }
+    assert "delta_vs_base" in combo
+    assert "delta_vs_chosen" in combo
+    assert combo["primary"]["metric"] == "map_log_loss"
+    assert followups["map_scope_report"]["chosen_config"] == (
+        "era_d00"
+    )
+    assert followups["map_scope_report"]["chosen_policy"] == {
+        "scope": "era",
+        "discount": 0.0,
+    }
+    assert followups["roster_churn_followup"]["status"] == (
+        "not_applicable"
+    )
+    assert report["identity_overrides"] == {
+        "path": "overrides.json",
+        "sha256": "b" * 64,
+        "n_player_id_overrides": 1,
+    }
+    ckpt_dir = Path(kwargs["checkpoint_dir"])
+    assert (ckpt_dir / f"{combo_name}.json").exists()
+    calls["count"] = 0
+    driver.run_tune(_toy_tables(), **kwargs)
+    assert calls["count"] == 0
+    changed = dict(kwargs)
+    changed["map_scope_report"] = dict(
+        kwargs["map_scope_report"]
+    )
+    changed["map_scope_report"]["sha256"] = "c" * 64
+    driver.run_tune(_toy_tables(), **changed)
+    assert calls["count"] == 1
+
+
+def test_roster_churn_report_validation_and_choice():
+    # Matching reports pass; git_head is ignored; every protocol/window/
+    # V/input mismatch and a missing family raise ValueError.
+    report = copy.deepcopy(_synthetic_prior_report())
+    report["families"] = {
+        "roster_churn": {
+            "chosen": {
+                "config": "base",
+                "label": "roster_decay",
+                "supported_by_cv": False,
+                "note": "not supported by CV",
+            }
+        }
+    }
+    common = {
+        "eval_start": "2025-12-01",
+        "tune_end": driver.TUNE_END,
+        "refit_days": 7,
+        "runtime_guard_enabled": True,
+        "windows": _prior_windows(),
+        "eval_row_count": 10,
+        "eval_match_count": 5,
+        "inputs_sha256": {"matches": "h1"},
+    }
+    driver.validate_roster_churn_report(report, **common)
+    changed = copy.deepcopy(report)
+    changed["git_head"] = "different-head"
+    driver.validate_roster_churn_report(changed, **common)
+    changed = copy.deepcopy(report)
+    changed["protocol"]["eval_start"] = "2024-01-01"
+    with pytest.raises(ValueError):
+        driver.validate_roster_churn_report(changed, **common)
+    changed = copy.deepcopy(report)
+    changed["windows"]["refit_days"] = 14
+    with pytest.raises(ValueError):
+        driver.validate_roster_churn_report(changed, **common)
+    changed = copy.deepcopy(report)
+    changed["protocol"]["runtime_guard_enabled"] = False
+    with pytest.raises(ValueError):
+        driver.validate_roster_churn_report(changed, **common)
+    for key, value in (
+        ("starts", ["2025-12-02"]),
+        ("ends", ["2025-12-09"]),
+    ):
+        changed = copy.deepcopy(report)
+        changed["windows"][key] = value
+        with pytest.raises(ValueError):
+            driver.validate_roster_churn_report(changed, **common)
+    for key, value in (("n_rows", 11), ("n_matches", 6)):
+        changed = copy.deepcopy(report)
+        changed["validation_set"][key] = value
+        with pytest.raises(ValueError):
+            driver.validate_roster_churn_report(changed, **common)
+    changed = copy.deepcopy(report)
+    changed["inputs"] = {"matches": "other"}
+    with pytest.raises(ValueError):
+        driver.validate_roster_churn_report(changed, **common)
+    changed = copy.deepcopy(report)
+    del changed["families"]["roster_churn"]
+    with pytest.raises(ValueError):
+        driver.validate_roster_churn_report(changed, **common)
+    missing = copy.deepcopy(report)
+    del missing["families"]
+    with pytest.raises(ValueError):
+        driver.validate_roster_churn_report(missing, **common)
+
+
+def test_churn_elo_main_cli_safety(monkeypatch, tmp_path):
+    # Every churn_elo CLI violation raises ValueError before inputs are
+    # hashed or tables are loaded.
+    def fail_load(*args, **kwargs):
+        """Fail the test if load_tables is ever called.
+
+        Args:
+            *args: Positional args (ignored).
+            **kwargs: Keyword args (ignored).
+
+        Returns:
+            Nothing; always raises.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("load_tables must not be called")
+
+    def fail_hash(*args, **kwargs):
+        """Fail the test if compute_inputs_sha256 is ever called.
+
+        Args:
+            *args: Positional args (ignored).
+            **kwargs: Keyword args (ignored).
+
+        Returns:
+            Nothing; always raises.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError(
+            "compute_inputs_sha256 must not be called"
+        )
+
+    monkeypatch.setattr(driver, "load_tables", fail_load)
+    monkeypatch.setattr(
+        driver, "compute_inputs_sha256", fail_hash
+    )
+    map_scope_path = tmp_path / "map_scope.json"
+    map_scope_path.write_text("{}\n")
+    roster_path = tmp_path / "roster.json"
+    roster_path.write_text(
+        json.dumps(
+            {
+                "families": {
+                    "roster_churn": {
+                        "chosen": {"config": "base"}
+                    }
+                }
+            }
+        )
+        + "\n"
+    )
+    nonbase_path = tmp_path / "roster_nonbase.json"
+    nonbase_path.write_text(
+        json.dumps(
+            {
+                "families": {
+                    "roster_churn": {
+                        "chosen": {"config": "churn_h014"}
+                    }
+                }
+            }
+        )
+        + "\n"
+    )
+    overrides_path = tmp_path / "overrides.json"
+    overrides_path.write_text(
+        '{"schema_version": 1, "overrides": []}\n'
+    )
+    existing_report = tmp_path / "existing.json"
+    existing_report.write_text("{}\n")
+    new_report = tmp_path / "new_churn_elo.json"
+    base_args = [
+        "--families",
+        "churn_elo",
+        "--report-path",
+        str(new_report),
+        "--map-scope-report",
+        str(map_scope_path),
+        "--roster-churn-report",
+        str(roster_path),
+        "--identity-overrides",
+        str(overrides_path),
+    ]
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "churn_elo,map_scope",
+                "--report-path",
+                str(new_report),
+                "--map-scope-report",
+                str(map_scope_path),
+                "--roster-churn-report",
+                str(roster_path),
+                "--identity-overrides",
+                str(overrides_path),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "churn_elo",
+                "--map-scope-report",
+                str(map_scope_path),
+                "--roster-churn-report",
+                str(roster_path),
+                "--identity-overrides",
+                str(overrides_path),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "churn_elo",
+                "--report-path",
+                str(existing_report),
+                "--map-scope-report",
+                str(map_scope_path),
+                "--roster-churn-report",
+                str(roster_path),
+                "--identity-overrides",
+                str(overrides_path),
+            ]
+        )
+    for flag in (
+        "--map-scope-report",
+        "--roster-churn-report",
+        "--identity-overrides",
+    ):
+        trimmed = list(base_args)
+        idx = trimmed.index(flag)
+        del trimmed[idx : idx + 2]
+        with pytest.raises(ValueError):
+            driver.main(trimmed)
+    for flag, key in (
+        ("--map-scope-report", "map_scope"),
+        ("--roster-churn-report", "roster"),
+        ("--identity-overrides", "overrides"),
+    ):
+        missing_args = list(base_args)
+        idx = missing_args.index(flag)
+        missing_args[idx + 1] = str(
+            tmp_path / f"missing_{key}.json"
+        )
+        with pytest.raises(ValueError):
+            driver.main(missing_args)
+    nonbase_args = list(base_args)
+    nonbase_args[
+        nonbase_args.index("--roster-churn-report") + 1
+    ] = str(nonbase_path)
+    with pytest.raises(ValueError, match="152-chosen"):
+        driver.main(nonbase_args)
+    with pytest.raises(ValueError):
+        driver.main(
+            base_args
+            + ["--checkpoint-dir", str(map_scope_path) + ".d"]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            base_args
+            + ["--checkpoint-dir", str(roster_path) + ".d"]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "half_life",
+                "--report-path",
+                str(new_report),
+                "--roster-churn-report",
+                str(roster_path),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "half_life",
+                "--report-path",
+                str(new_report),
+                "--map-scope-report",
+                str(map_scope_path),
+            ]
+        )
+
+
+def test_churn_elo_fingerprint_protocol_and_caveats(
+    tmp_path, monkeypatch
+):
+    # Fingerprint/protocol carry churn_elo_grid and the tie-break;
+    # roster_churn_report sha is in the fingerprint; churn-Elo caveats
+    # and report keys appear only when the family ran.
+    _install_toy(monkeypatch)
+    _force_churn_elo_decision(monkeypatch, "base")
+    overrides = (("m000", 1, ("p1", "p2", "p3", "p4", "p5")),)
+    kwargs = _churn_elo_run_kwargs(tmp_path, "ce_meta")
+    kwargs["roster_overrides"] = overrides
+    kwargs["identity_overrides_sha256"] = "d" * 64
+    kwargs["identity_overrides_path"] = "overrides.json"
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    expected_grid = [
+        {"name": name, "rho": float(rho)}
+        for name, rho in driver.CHURN_ELO_GRID
+    ]
+    assert report["protocol"]["churn_elo_grid"] == expected_grid
+    assert report["protocol"]["tie_break_churn_elo"] == (
+        "BASE, then smaller rho"
+    )
+    saved = json.loads(
+        (
+            Path(kwargs["checkpoint_dir"]) / "base.json"
+        ).read_text()
+    )
+    assert saved["fingerprint"]["churn_elo_grid"] == (
+        expected_grid
+    )
+    assert saved["fingerprint"][
+        "roster_churn_report_sha256"
+    ] == "e" * 64
+    assert saved["fingerprint"][
+        "identity_overrides_sha256"
+    ] == "d" * 64
+    assert report["roster_churn_report"] == {
+        "path": kwargs["roster_churn_report"]["path"],
+        "sha256": "e" * 64,
+        "chosen_config": "base",
+    }
+    assert report["identity_overrides"] == {
+        "path": "overrides.json",
+        "sha256": "d" * 64,
+        "n_player_id_overrides": 1,
+    }
+    for key in (
+        "n_events_by_season",
+        "n_nonzero_by_season",
+        "churn_value_counts_by_season",
+    ):
+        assert key in report["churn_elo_events"]
+    for key in (
+        "churn_elo_own_match_opener",
+        "churn_elo_new_identity_none",
+        "churn_elo_event_definition",
+        "churn_elo_target_global_initial",
+        "churn_elo_exclusive_with_season_policy",
+        "churn_elo_serving_not_wired",
+        "churn_elo_2026_unused",
+        "churn_elo_three_candidates",
+    ):
+        assert key in report["caveats"]
+    legacy_kwargs = _small_run_kwargs(tmp_path, "ce_meta_legacy")
+    legacy_kwargs["families"] = ("half_life",)
+    legacy_report = driver.run_tune(
+        _toy_tables(), **legacy_kwargs
+    )
+    assert "churn_elo_own_match_opener" not in (
+        legacy_report["caveats"]
+    )
+    assert "churn_elo_three_candidates" not in (
+        legacy_report["caveats"]
+    )
+    assert "roster_churn_report" not in legacy_report
+    assert "churn_elo_events" not in legacy_report
+    assert "identity_overrides" not in legacy_report
+    assert legacy_report["churn_elo_followups"] is None
+    assert legacy_report["protocol"]["churn_elo_grid"] == (
+        expected_grid
+    )
+    legacy_saved = json.loads(
+        (
+            Path(legacy_kwargs["checkpoint_dir"]) / "base.json"
+        ).read_text()
+    )
+    assert legacy_saved["fingerprint"][
+        "roster_churn_report_sha256"
     ] is None
