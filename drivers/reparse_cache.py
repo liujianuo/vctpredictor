@@ -11,13 +11,19 @@ single request to vlr.gg.
 Runbook: ``python -m drivers.reparse_cache``, then
 ``scripts/pipeline.sh retrain`` (materialise then emits ``player_id``
 and ``series_stage``; ``report.json`` gains
-``player_rows_missing_id``).
+``player_rows_missing_id``). For a cache with match pages that never
+produced a ``matches`` row (e.g. the tier-2 cache after the M55b2
+parser fixes), run ``python -m drivers.reparse_cache --scope tier2
+--include-unmatched`` before materialise: it walks cached page URLs
+that are match pages but have no row, writes the newly parseable ones
+and skips the rest; still zero HTTP.
 
 Exit codes:
 
 - ``0`` — no re-parse failed. A nonzero ``missing_page`` count is only
   a warning (those rows keep ``player_id=None`` and M43b surfaces
-  them).
+  them). Unmatched-page failures with ``--include-unmatched`` never
+  change the exit code (they were never rows).
 - ``1`` — at least one re-parse failed (a corrupt cached row or an
   unparseable page); those rows are left untouched.
 - ``2`` — the cache contains zero matches, which is almost certainly a
@@ -46,9 +52,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     Returns:
         An ``argparse.Namespace`` with ``db_path`` (``str | None``, the
         cache database path; ``None`` means ``scraper.cache``'s own
-        default) and ``scope`` (``str | None``, a
+        default), ``scope`` (``str | None``, a
         ``config.event_scopes`` name whose configured ``cache_db`` is
-        used; mutually exclusive with ``--db-path``).
+        used; mutually exclusive with ``--db-path``), and
+        ``include_unmatched`` (``bool``, ``True`` when
+        ``--include-unmatched`` was passed: also recover cached
+        match-page URLs that have no ``matches`` row).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behaviour,
@@ -79,6 +88,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "--db-path"
         ),
     )
+    parser.add_argument(
+        "--include-unmatched",
+        action="store_true",
+        help=(
+            "also parse cached match-page URLs that have no matches "
+            "row yet and write the ones that now parse"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -92,8 +109,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             ``cache_db`` of that ``config.event_scopes`` entry.
 
     Returns:
-        ``0`` on success (``missing_page`` alone is a warning), ``1``
-        when any re-parse failed, ``2`` when the cache is empty or
+        ``0`` on success (``missing_page`` alone is a warning; unmatched
+        failures never change the exit code), ``1`` when any existing
+        row re-parse failed, ``2`` when the cache is empty or
         ``--scope`` names an unknown scope (nothing was reparsed).
 
     Raises:
@@ -118,16 +136,36 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 2
         db_path = str(scope.cache_db)
-    summary = vlr.reparse_cached_matches(db_path=db_path)
-    logger.info(
-        "reparse summary: reparsed=%d missing_page=%d failed=%d",
-        summary.reparsed,
-        summary.missing_page,
-        summary.failed,
+    summary = vlr.reparse_cached_matches(
+        db_path=db_path,
+        include_unmatched=args.include_unmatched,
     )
+    if args.include_unmatched:
+        logger.info(
+            "reparse summary: reparsed=%d missing_page=%d failed=%d "
+            "recovered=%d unmatched_failed=%d skipped_non_match=%d",
+            summary.reparsed,
+            summary.missing_page,
+            summary.failed,
+            summary.recovered,
+            summary.unmatched_failed,
+            summary.skipped_non_match,
+        )
+    else:
+        logger.info(
+            "reparse summary: reparsed=%d missing_page=%d failed=%d",
+            summary.reparsed,
+            summary.missing_page,
+            summary.failed,
+        )
     if summary.failed_ids:
         logger.warning(
             "failed match ids: %s", ", ".join(summary.failed_ids)
+        )
+    if summary.unmatched_failed_ids:
+        logger.warning(
+            "unmatched failed page urls: %s",
+            ", ".join(summary.unmatched_failed_ids),
         )
     if summary.missing_page:
         logger.warning(
@@ -136,7 +174,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             summary.missing_page,
         )
 
-    total = summary.reparsed + summary.missing_page + summary.failed
+    total = (
+        summary.reparsed
+        + summary.missing_page
+        + summary.failed
+        + summary.recovered
+    )
     if total == 0:
         logger.error(
             "cache contains zero matches; is --db-path correct? "

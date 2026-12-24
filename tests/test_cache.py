@@ -423,3 +423,22 @@ def test_get_cached_page_with_time_miss_returns_none(tmp_path):
         )
         is None
     )
+
+
+def test_list_cached_page_urls_empty_db(tmp_path):
+    # A fresh cache has no pages: the bulk URL listing returns [].
+    db = tmp_path / "c.sqlite3"
+    assert cache.list_cached_page_urls(db_path=db) == []
+
+
+def test_list_cached_page_urls_sorted_ascending(tmp_path):
+    # Every stored page URL is returned, sorted ascending.
+    db = tmp_path / "c.sqlite3"
+    urls = [
+        "https://www.vlr.gg/3/c",
+        "https://www.vlr.gg/1/a",
+        "https://www.vlr.gg/2/b",
+    ]
+    for url in urls:
+        cache.set_cached_page(url, "<html></html>", db_path=db)
+    assert cache.list_cached_page_urls(db_path=db) == sorted(urls)

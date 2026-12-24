@@ -340,6 +340,34 @@ def list_cached_match_ids(db_path: _DB_PATH_T = None) -> list[str]:
     return [row[0] for row in rows]
 
 
+def list_cached_page_urls(db_path: _DB_PATH_T = None) -> list[str]:
+    """Return every cached page URL currently stored, sorted ascending.
+
+    Companion to :func:`list_cached_match_ids` for the offline reparse
+    of pages that never produced a ``matches`` row (task 156). Returns
+    the ``url`` values of the ``pages`` table only; the HTML itself is
+    still fetched one URL at a time via :func:`get_cached_page`.
+
+    Args:
+        db_path: Path to the SQLite database file, forwarded to
+            :func:`get_connection`. ``None`` uses the default path.
+
+    Returns:
+        A list of every cached page URL string, sorted ascending
+        (possibly empty).
+
+    Raises:
+        sqlite3.OperationalError: If the database cannot be opened or
+            queried.
+    """
+    conn = get_connection(db_path)
+    try:
+        rows = conn.execute("SELECT url FROM pages").fetchall()
+    finally:
+        conn.close()
+    return sorted(row[0] for row in rows)
+
+
 def get_upcoming_state(
     keys: Sequence[str] | None = None,
     *,
