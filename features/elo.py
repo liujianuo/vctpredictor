@@ -2077,9 +2077,10 @@ def _replay_full_ledger(
         that team's map, in full replay order — pre-sorted so
         same-date as-of ties resolve to the chronologically-last map),
         plus ``season`` (an ``int`` calendar year per row) when
-        ``season_policy`` is not ``None``, or ``churn_applied`` (an
-        ``int`` applied-event pointer) when ``churn_regression`` is not
-        ``None``.
+        ``season_policy`` is not ``None``.
+        When ``churn_regression`` is not ``None`` the frame also
+        carries an ``int`` applied-event pointer column named
+        ``churn_applied``.
 
     Raises:
         KeyError: If either table lacks a required column (propagated
