@@ -384,11 +384,36 @@ def side_roster_entries(
     parsed_dates = asof.parse_date_column(matches_df["date"])
     date_ns_values = _to_ns_int64(parsed_dates)
     pms = player_map_stats_df
-    pms_match_ids = pms["match_id"].astype(str)
-    pms_groups = {
-        str(mid): group
-        for mid, group in pms.groupby(pms_match_ids, sort=False)
-    }
+    pms_mid_arr = pms["match_id"].astype(str).to_numpy()
+    pms_map_arr = pms["map_index"].to_numpy()
+    pms_team_arr = pms["team_name"].to_numpy()
+    pms_id_null = pms["player_id"].isna().to_numpy()
+    pms_id_str = pms["player_id"].astype(str).to_numpy()
+    team_not_null = pms["team_name"].notna().to_numpy()
+    first_map_by_match: dict[str, object] = {}
+    for idx in range(len(pms_mid_arr)):
+        mid = pms_mid_arr[idx]
+        map_index = pms_map_arr[idx]
+        prev = first_map_by_match.get(mid)
+        if prev is None or map_index < prev:
+            first_map_by_match[mid] = map_index
+    side_rosters: dict[tuple, list] = {}
+    for idx in range(len(pms_mid_arr)):
+        mid = pms_mid_arr[idx]
+        first_map = first_map_by_match.get(mid)
+        if first_map is None or pms_map_arr[idx] != first_map:
+            continue
+        if not team_not_null[idx]:
+            continue
+        key = (mid, pms_team_arr[idx])
+        entry = side_rosters.get(key)
+        if entry is None:
+            entry = [set(), 0]
+            side_rosters[key] = entry
+        if pms_id_null[idx]:
+            entry[1] += 1
+        else:
+            entry[0].add(pms_id_str[idx])
     rows = []
     for index, row in enumerate(
         matches_df.itertuples(index=False)
@@ -405,12 +430,7 @@ def side_roster_entries(
         match_id = str(row.match_id)
         date_ns = int(date_ns_values[index])
         same_names = row.team1_name == row.team2_name
-        match_rows = pms_groups.get(match_id)
-        first_map = (
-            None
-            if match_rows is None or match_rows.empty
-            else match_rows["map_index"].min()
-        )
+        first_map = first_map_by_match.get(match_id)
         for side_num, team_id, team_name in (
             (1, row.team1_id, row.team1_name),
             (2, row.team2_id, row.team2_name),
@@ -421,17 +441,15 @@ def side_roster_entries(
             elif same_names or first_map is None:
                 roster = None
             else:
-                side_rows = match_rows[
-                    (match_rows["map_index"] == first_map)
-                    & (match_rows["team_name"] == team_name)
-                ]
-                ids = side_rows["player_id"]
-                null_count = int(ids.isna().sum())
-                roster = frozenset(
-                    ids.dropna().astype(str).unique()
-                )
-                if len(roster) != 5 or null_count != 0:
+                entry = side_rosters.get((match_id, team_name))
+                if entry is None:
                     roster = None
+                else:
+                    ids_set, null_count = entry
+                    if len(ids_set) == 5 and null_count == 0:
+                        roster = frozenset(ids_set)
+                    else:
+                        roster = None
             if roster is None:
                 continue
             rows.append(
