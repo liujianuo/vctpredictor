@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from pathlib import Path
@@ -13,8 +14,12 @@ import pytest
 from drivers import tune_temporal_policy as driver
 from evaluation import region_splits
 from features.elo import SeasonPolicy
+from features.map_win_rate import MapScopePolicy
 from models import _shared
 from utils import asof
+
+# Policies passed to the toy feature_fn by the most recent toy run.
+_FAKE_FEATURE_CALLS: list = []
 
 
 def _toy_tables(
@@ -147,7 +152,9 @@ def _fake_build_feature_rows(
 
 
 def _toy_feature_matrix(
-    rows, season_policy: SeasonPolicy | None = None
+    rows,
+    season_policy: SeasonPolicy | None = None,
+    map_scope_policy: MapScopePolicy | None = None,
 ) -> np.ndarray:
     """Return a deterministic 13-column design matrix for toy rows.
 
@@ -155,6 +162,9 @@ def _toy_feature_matrix(
         rows: The toy feature rows.
         season_policy: Optional policy whose parameters perturb column 0
             so different Elo configs see different matrices.
+        map_scope_policy: Optional map-scope policy whose scope and
+            discount perturb column 0 so different map-scope configs
+            see different matrices.
 
     Returns:
         An ``(n, 13)`` float numpy array.
@@ -187,6 +197,13 @@ def _toy_feature_matrix(
             + season_policy.boost_maps * 0.01
             + season_policy.boost_k_multiplier * 0.02
         )
+    if map_scope_policy is not None:
+        scope_shift = 1.7 if map_scope_policy.scope == "stint" else 0.6
+        matrix[:, 0] += (
+            scope_shift
+            * (1.0 + float(map_scope_policy.discount))
+            * ((positions % 3.0) - 1.0)
+        )
     return matrix
 
 
@@ -200,6 +217,7 @@ def _fake_make_model_form_config(
     initial_ratings=None,
     season_policy=None,
     half_life_days=None,
+    map_scope_policy=None,
 ):
     """Return a lightweight config with the toy feature builder.
 
@@ -212,6 +230,7 @@ def _fake_make_model_form_config(
         initial_ratings: Unused priors.
         season_policy: Optional season policy closed over.
         half_life_days: Optional decay half-life stored on the config.
+        map_scope_policy: Optional map-scope policy closed over.
 
     Returns:
         A ``region_splits.ModelConfig`` using the toy feature matrix.
@@ -232,7 +251,10 @@ def _fake_make_model_form_config(
         Raises:
             Nothing.
         """
-        return _toy_feature_matrix(rows, season_policy)
+        _FAKE_FEATURE_CALLS.append(map_scope_policy)
+        return _toy_feature_matrix(
+            rows, season_policy, map_scope_policy
+        )
 
     return region_splits.ModelConfig(
         name=name,
@@ -1079,3 +1101,676 @@ def test_report_contains_inputs_eval_start_and_guard_switch(
     )
     assert default["inputs"] is None
     assert default["protocol"]["runtime_guard_enabled"] is True
+
+
+def _synthetic_prior_report():
+    """Build a minimal parsed prior report for validation/choices tests.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A dict with protocol, windows, validation_set, inputs, families
+        (both BASE choices) and configs for ``base``, ``hl300`` and
+        ``elo_r50``.
+
+    Raises:
+        Nothing.
+    """
+    return {
+        "git_head": "old-head",
+        "protocol": {
+            "eval_start": "2025-12-01",
+            "tune_end": driver.TUNE_END,
+            "runtime_guard_enabled": True,
+        },
+        "windows": {
+            "starts": ["2025-12-01"],
+            "ends": ["2025-12-08"],
+            "refit_days": 7,
+        },
+        "validation_set": {"n_rows": 10, "n_matches": 5},
+        "inputs": {"matches": "h1"},
+        "families": {
+            "half_life": {
+                "chosen": {
+                    "config": "base",
+                    "label": "inf",
+                    "supported_by_cv": False,
+                    "note": "not supported by CV",
+                }
+            },
+            "elo_season": {
+                "chosen": {
+                    "config": "base",
+                    "label": "elo_fixed",
+                    "supported_by_cv": False,
+                    "note": "not supported by CV",
+                }
+            },
+        },
+        "configs": {
+            "base": {
+                "params": {
+                    "half_life_days": None,
+                    "season_policy": None,
+                    "map_scope_policy": None,
+                },
+                "primary": {
+                    "point": 1.0,
+                    "delta_vs_base": {
+                        "point": 0.0,
+                        "ci95_low": 0.0,
+                        "ci95_high": 0.0,
+                    },
+                },
+            },
+            "hl300": {
+                "params": {
+                    "half_life_days": 300.0,
+                    "season_policy": None,
+                    "map_scope_policy": None,
+                },
+                "primary": {
+                    "point": 0.99,
+                    "delta_vs_base": {
+                        "point": -0.01,
+                        "ci95_low": -0.02,
+                        "ci95_high": 0.0,
+                    },
+                },
+            },
+            "elo_r50": {
+                "params": {
+                    "half_life_days": None,
+                    "season_policy": {
+                        "regress_fraction": 0.5,
+                        "boost_k_multiplier": 1.0,
+                        "boost_maps": 0,
+                    },
+                    "map_scope_policy": None,
+                },
+                "primary": {
+                    "point": 0.995,
+                    "delta_vs_base": {
+                        "point": -0.005,
+                        "ci95_low": -0.01,
+                        "ci95_high": 0.0,
+                    },
+                },
+            },
+        },
+    }
+
+
+def _prior_windows():
+    """Build the one synthetic EvalWindow matching the prior fixture.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A list with one :class:`evaluation.region_splits.EvalWindow`.
+
+    Raises:
+        Nothing.
+    """
+    return [
+        region_splits.EvalWindow(
+            index=0,
+            start=pd.Timestamp("2025-12-01"),
+            end=pd.Timestamp("2025-12-08"),
+            n_train_matches=4,
+            n_eval_matches=1,
+        )
+    ]
+
+
+def test_map_scope_constants_grid_and_family_defaults():
+    # Default families are unchanged; map_scope is opt-in; the grid
+    # order and discount-1.0 rejection match the pre-registration.
+    assert driver.FAMILIES == ("half_life", "elo_season")
+    assert driver.parse_args([]).families == "half_life,elo_season"
+    assert "map_scope" in driver.KNOWN_FAMILIES
+    assert driver.parse_families("map_scope") == ("map_scope",)
+    with pytest.raises(ValueError):
+        driver.parse_families("unknown")
+    specs, entries = driver.build_config_specs(
+        driver.HALF_LIFE_GRID,
+        driver.ELO_POLICY_GRID,
+        ("map_scope",),
+    )
+    expected_names = [
+        "era_d00",
+        "era_d25",
+        "era_d50",
+        "era_d75",
+        "stint_d00",
+        "stint_d25",
+        "stint_d50",
+        "stint_d75",
+    ]
+    assert list(specs) == ["base"] + expected_names
+    curve = entries["map_scope"]
+    assert [spec.name for spec in curve] == ["base"] + expected_names
+    assert curve[0] is specs["base"]
+    for (name, policy), spec in zip(
+        driver.MAP_SCOPE_GRID, curve[1:]
+    ):
+        assert spec.name == name
+        assert spec.family == "map_scope"
+        assert spec.label == name
+        assert spec.map_scope_policy == policy
+    with pytest.raises(ValueError):
+        driver.build_config_specs(
+            driver.HALF_LIFE_GRID,
+            driver.ELO_POLICY_GRID,
+            ("map_scope",),
+            map_scope_grid=(
+                ("era_d100", MapScopePolicy("era", 1.0)),
+            ),
+        )
+    with pytest.raises(ValueError):
+        driver.build_config_specs(
+            driver.HALF_LIFE_GRID,
+            driver.ELO_POLICY_GRID,
+            ("unknown",),
+        )
+
+
+def test_map_scope_tie_break_order():
+    # BASE beats every candidate; stint beats era; larger lambda wins.
+    zero = {"point": 0.0, "ci95_low": 0.0, "ci95_high": 0.0}
+
+    def entry(config, label, scope, discount, point):
+        """Build one map-scope curve entry for tie-break tests.
+
+        Args:
+            config: Config name.
+            label: Display label.
+            scope: Policy scope name.
+            discount: Policy discount value.
+            point: Point loss value.
+
+        Returns:
+            A curve-entry dict with the map-scope params.
+
+        Raises:
+            Nothing.
+        """
+        return {
+            "config": config,
+            "label": label,
+            "params": {
+                "half_life_days": None,
+                "season_policy": None,
+                "map_scope_policy": {
+                    "scope": scope,
+                    "discount": discount,
+                },
+            },
+            "point_loss": point,
+            "delta": zero,
+        }
+
+    base = entry("base", "lambda_1", None, None, 0.5)  # type: ignore
+    base["params"]["map_scope_policy"] = None
+    era75 = entry("era_d75", "era_d75", "era", 0.75, 0.5)
+    era25 = entry("era_d25", "era_d25", "era", 0.25, 0.5)
+    stint25 = entry("stint_d25", "stint_d25", "stint", 0.25, 0.5)
+    assert driver.decide_family_choice(
+        [base, era75, era25, stint25], "map_scope"
+    )["raw_argmin"]["config"] == "base"
+    no_base = entry("base", "lambda_1", None, None, 0.6)
+    no_base["params"]["map_scope_policy"] = None
+    assert driver.decide_family_choice(
+        [no_base, era75, era25, stint25], "map_scope"
+    )["raw_argmin"]["config"] == "stint_d25"
+    assert driver.decide_family_choice(
+        [no_base, era75, era25], "map_scope"
+    )["raw_argmin"]["config"] == "era_d75"
+
+
+def test_map_scope_candidates_rebuild_their_own_matrix(
+    tmp_path, monkeypatch
+):
+    # Every map-scope candidate calls the feature builder with its own
+    # policy (no shared BASE matrix reuse), and its losses differ from
+    # BASE.
+    _install_toy(monkeypatch)
+    _FAKE_FEATURE_CALLS.clear()
+    grid = (
+        ("era_d00", MapScopePolicy("era", 0.0)),
+        ("stint_d50", MapScopePolicy("stint", 0.5)),
+    )
+    kwargs = _small_run_kwargs(tmp_path, "scope_x")
+    kwargs["families"] = ("map_scope",)
+    kwargs["map_scope_grid"] = grid
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    non_none_calls = [
+        call for call in _FAKE_FEATURE_CALLS if call is not None
+    ]
+    assert [call for call in non_none_calls] == [
+        policy for _name, policy in grid
+    ]
+    assert list(report["families"]["map_scope"]["grid"]) == [
+        {"config": "base", "label": "lambda_1"},
+        {"config": "era_d00", "label": "era_d00"},
+        {"config": "stint_d50", "label": "stint_d50"},
+    ]
+    base_loss = report["configs"]["base"]["primary"]["point"]
+    for config_name in ("era_d00", "stint_d50"):
+        point = report["configs"][config_name]["primary"]["point"]
+        assert point != base_loss
+    assert report["families"]["map_scope"]["chosen"][
+        "config"
+    ] in ("base", "era_d00", "stint_d50")
+
+
+def test_legacy_families_never_receive_map_scope_kwarg(
+    tmp_path, monkeypatch
+):
+    # Existing half-life/Elo toy runs still pass and never send a
+    # map_scope_policy keyword to the config builder.
+    _install_toy(monkeypatch)
+    original = _fake_make_model_form_config
+    received = []
+
+    def spy(*args, **kwargs):
+        """Record whether map_scope_policy appeared, then delegate.
+
+        Args:
+            *args: Positional args for the toy config builder.
+            **kwargs: Keyword args for the toy config builder.
+
+        Returns:
+            The toy config returned by the original builder.
+
+        Raises:
+            Nothing (errors propagate).
+        """
+        received.append("map_scope_policy" in kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(driver, "make_model_form_config", spy)
+    kwargs = _small_run_kwargs(tmp_path, "legacy_no_scope")
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    assert report["families"].keys() == {
+        "half_life",
+        "elo_season",
+    }
+    assert received and not any(received)
+    assert report["combined_three_family"] is None
+
+
+def test_validate_prior_report_and_load_prior_choices():
+    # Protocol/windows/V/inputs mismatches raise; git_head is ignored;
+    # base choices map to None and non-base choices rebuild values.
+    report = _synthetic_prior_report()
+    windows = _prior_windows()
+    common = {
+        "eval_start": "2025-12-01",
+        "tune_end": driver.TUNE_END,
+        "refit_days": 7,
+        "runtime_guard_enabled": True,
+        "windows": windows,
+        "eval_row_count": 10,
+        "eval_match_count": 5,
+        "inputs_sha256": {"matches": "h1"},
+    }
+    driver.validate_prior_report(report, **common)
+    changed = copy.deepcopy(report)
+    changed["git_head"] = "new-head"
+    driver.validate_prior_report(changed, **common)
+    changed = copy.deepcopy(report)
+    changed["protocol"]["eval_start"] = "2024-01-01"
+    with pytest.raises(ValueError):
+        driver.validate_prior_report(changed, **common)
+    changed = copy.deepcopy(report)
+    changed["windows"]["refit_days"] = 14
+    with pytest.raises(ValueError):
+        driver.validate_prior_report(changed, **common)
+    changed = copy.deepcopy(report)
+    changed["protocol"]["runtime_guard_enabled"] = False
+    with pytest.raises(ValueError):
+        driver.validate_prior_report(changed, **common)
+    for key, value in (
+        ("starts", ["2025-12-02"]),
+        ("ends", ["2025-12-09"]),
+    ):
+        changed = copy.deepcopy(report)
+        changed["windows"][key] = value
+        with pytest.raises(ValueError):
+            driver.validate_prior_report(changed, **common)
+    for key, value in (("n_rows", 11), ("n_matches", 6)):
+        changed = copy.deepcopy(report)
+        changed["validation_set"][key] = value
+        with pytest.raises(ValueError):
+            driver.validate_prior_report(changed, **common)
+    changed = copy.deepcopy(report)
+    changed["inputs"] = {"matches": "other"}
+    with pytest.raises(ValueError):
+        driver.validate_prior_report(changed, **common)
+    changed = copy.deepcopy(report)
+    del changed["families"]["half_life"]
+    with pytest.raises(ValueError):
+        driver.validate_prior_report(changed, **common)
+    base_choices = driver.load_prior_choices(report)
+    assert base_choices["half_life"]["config"] == "base"
+    assert base_choices["half_life"]["half_life_days"] is None
+    assert base_choices["elo_season"]["config"] == "base"
+    assert base_choices["elo_season"]["season_policy"] is None
+    assert base_choices["half_life"]["supported_by_cv"] is False
+    non_base = copy.deepcopy(report)
+    non_base["families"]["half_life"]["chosen"] = {
+        "config": "hl300",
+        "label": 300.0,
+        "supported_by_cv": True,
+        "note": "selected",
+    }
+    non_base["families"]["elo_season"]["chosen"] = {
+        "config": "elo_r50",
+        "label": "elo_r50",
+        "supported_by_cv": True,
+        "note": "selected",
+    }
+    choices = driver.load_prior_choices(non_base)
+    assert choices["half_life"]["half_life_days"] == 300.0
+    policy = choices["elo_season"]["season_policy"]
+    assert isinstance(policy, SeasonPolicy)
+    assert policy.regress_fraction == 0.5
+    assert choices["elo_season"]["supported_by_cv"] is True
+
+
+def test_combined_three_family_plan_cases():
+    # 0 -> none, 1 -> reference, >=2 -> run with a combined3 spec.
+    report = _synthetic_prior_report()
+    base_choices = driver.load_prior_choices(report)
+    base_map = {
+        "config": "base",
+        "label": "lambda_1",
+        "supported_by_cv": False,
+        "map_scope_policy": None,
+    }
+    none_plan = driver.combined_three_family_plan(
+        base_choices, base_map
+    )
+    assert none_plan["status"] == "none"
+    assert none_plan["non_base_families"] == []
+    assert none_plan["config_spec"] is None
+    hl_only_choices = copy.deepcopy(base_choices)
+    hl_only_choices["half_life"]["config"] = "hl300"
+    hl_only_choices["half_life"]["half_life_days"] = 300.0
+    ref_hl = driver.combined_three_family_plan(
+        hl_only_choices, base_map
+    )
+    assert ref_hl["status"] == "reference"
+    assert ref_hl["reference_config"] == "hl300"
+    assert ref_hl["non_base_families"] == ["half_life"]
+    map_policy = MapScopePolicy("stint", 0.5)
+    map_only = {
+        "config": "stint_d50",
+        "label": "stint_d50",
+        "supported_by_cv": True,
+        "map_scope_policy": map_policy,
+    }
+    ref_map = driver.combined_three_family_plan(
+        base_choices, map_only
+    )
+    assert ref_map["status"] == "reference"
+    assert ref_map["reference_config"] == "stint_d50"
+    both_choices = copy.deepcopy(hl_only_choices)
+    both_choices["elo_season"]["config"] = "elo_r50"
+    both_choices["elo_season"]["season_policy"] = SeasonPolicy(
+        regress_fraction=0.5
+    )
+    run_plan = driver.combined_three_family_plan(
+        both_choices, map_only
+    )
+    assert run_plan["status"] == "run"
+    assert run_plan["non_base_families"] == [
+        "half_life",
+        "elo_season",
+        "map_scope",
+    ]
+    spec = run_plan["config_spec"]
+    assert spec.name == "combined3"
+    assert spec.family == "combined3"
+    assert spec.half_life_days == 300.0
+    assert spec.season_policy.regress_fraction == 0.5
+    assert spec.map_scope_policy == map_policy
+
+
+def test_combined3_end_to_end_resume_and_prior_sha(
+    tmp_path, monkeypatch
+):
+    # A prior report with non-BASE half-life and Elo builds a combined3
+    # checkpoint carrying all params; a rerun skips it and a changed
+    # prior sha forces a recompute.
+    _install_toy(monkeypatch)
+    prior_kwargs = _small_run_kwargs(tmp_path, "prior_ckpt")
+    prior_kwargs["inputs_sha256"] = {"matches": "h1"}
+    prior_report = driver.run_tune(_toy_tables(), **prior_kwargs)
+    chosen_prior = copy.deepcopy(prior_report)
+    chosen_prior["families"]["half_life"]["chosen"] = {
+        "config": "hl300",
+        "label": 300.0,
+        "supported_by_cv": True,
+        "note": "selected",
+    }
+    chosen_prior["families"]["elo_season"]["chosen"] = {
+        "config": "elo_r50",
+        "label": "elo_r50",
+        "supported_by_cv": True,
+        "note": "selected",
+    }
+    map_kwargs = _small_run_kwargs(tmp_path, "map_ckpt")
+    map_kwargs["families"] = ("map_scope",)
+    map_kwargs["map_scope_grid"] = (
+        ("era_d00", MapScopePolicy("era", 0.0)),
+        ("stint_d50", MapScopePolicy("stint", 0.5)),
+    )
+    map_kwargs["inputs_sha256"] = {"matches": "h1"}
+    map_kwargs["prior_report"] = {
+        "path": "synthetic_prior.json",
+        "sha256": "a" * 64,
+        "report": chosen_prior,
+    }
+    original = region_splits.run_rolling_evaluation
+    calls = {"count": 0}
+
+    def counting_run(*args, **kwargs):
+        """Count rolling-evaluation calls and delegate to the real one.
+
+        Args:
+            *args: Positional args for run_rolling_evaluation.
+            **kwargs: Keyword args for run_rolling_evaluation.
+
+        Returns:
+            The real function's result.
+
+        Raises:
+            Nothing (errors propagate).
+        """
+        calls["count"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        region_splits, "run_rolling_evaluation", counting_run
+    )
+    report = driver.run_tune(_toy_tables(), **map_kwargs)
+    assert calls["count"] == 4
+    combined = report["combined_three_family"]
+    assert combined["status"] == "run"
+    assert combined["non_base_families"][:2] == [
+        "half_life",
+        "elo_season",
+    ]
+    assert combined["prior_report"]["path"] == (
+        "synthetic_prior.json"
+    )
+    assert combined["prior_report"]["sha256"] == "a" * 64
+    assert combined["primary"]["point"] is not None
+    combined_path = (
+        Path(map_kwargs["checkpoint_dir"]) / "combined3.json"
+    )
+    saved = json.loads(combined_path.read_text())
+    assert saved["params"]["half_life_days"] == 300.0
+    assert saved["params"]["season_policy"]["regress_fraction"] == 0.5
+    chosen_map_name = report["families"]["map_scope"]["chosen"][
+        "config"
+    ]
+    assert saved["params"]["map_scope_policy"] == (
+        report["configs"][chosen_map_name]["params"][
+            "map_scope_policy"
+        ]
+    )
+    assert saved["fingerprint"]["prior_report_sha256"] == "a" * 64
+    assert "combined_params" in saved["fingerprint"]
+    calls["count"] = 0
+    driver.run_tune(_toy_tables(), **map_kwargs)
+    assert calls["count"] == 0
+    changed = copy.deepcopy(map_kwargs)
+    changed["prior_report"] = dict(map_kwargs["prior_report"])
+    changed["prior_report"]["sha256"] = "b" * 64
+    driver.run_tune(_toy_tables(), **changed)
+    assert calls["count"] == 1
+
+
+def test_map_scope_main_cli_safety(monkeypatch, tmp_path):
+    # Every CLI safety check raises ValueError before inputs are hashed
+    # or tables are loaded.
+    def fail_load(*args, **kwargs):
+        """Fail the test if load_tables is ever called.
+
+        Args:
+            *args: Expected match_id values (ignored).
+            **kwargs: Number of maps (ignored).
+
+        Returns:
+            Nothing; always raises.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("load_tables must not be called")
+
+    def fail_hash(*args, **kwargs):
+        """Fail the test if compute_inputs_sha256 is ever called.
+
+        Args:
+            *args: Positional args (ignored).
+            **kwargs: Keyword args (ignored).
+
+        Returns:
+            Nothing; always raises.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError(
+            "compute_inputs_sha256 must not be called"
+        )
+
+    monkeypatch.setattr(driver, "load_tables", fail_load)
+    monkeypatch.setattr(
+        driver, "compute_inputs_sha256", fail_hash
+    )
+    prior_path = tmp_path / "prior.json"
+    prior_path.write_text("{}\n")
+    existing_report = tmp_path / "existing.json"
+    existing_report.write_text("{}\n")
+    new_report = tmp_path / "new.json"
+    with pytest.raises(ValueError):
+        driver.main(["--families", "map_scope"])
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "map_scope",
+                "--report-path",
+                str(new_report),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "map_scope",
+                "--report-path",
+                str(new_report),
+                "--prior-report",
+                str(tmp_path / "missing.json"),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "map_scope",
+                "--report-path",
+                str(existing_report),
+                "--prior-report",
+                str(prior_path),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "map_scope",
+                "--report-path",
+                str(new_report),
+                "--prior-report",
+                str(prior_path),
+                "--checkpoint-dir",
+                str(prior_path) + ".d",
+            ]
+        )
+
+
+def test_map_scope_fingerprint_protocol_and_caveats(
+    tmp_path, monkeypatch
+):
+    # Fingerprint/protocol carry map_scope_grid and the tie-break; the
+    # map-scope caveats appear only when the family ran.
+    _install_toy(monkeypatch)
+    grid = (
+        ("era_d00", MapScopePolicy("era", 0.0)),
+        ("stint_d50", MapScopePolicy("stint", 0.5)),
+    )
+    map_kwargs = _small_run_kwargs(tmp_path, "scope_meta")
+    map_kwargs["families"] = ("map_scope",)
+    map_kwargs["map_scope_grid"] = grid
+    map_report = driver.run_tune(_toy_tables(), **map_kwargs)
+    assert map_report["protocol"]["map_scope_grid"] == [
+        {"name": "era_d00", "scope": "era", "discount": 0.0},
+        {"name": "stint_d50", "scope": "stint", "discount": 0.5},
+    ]
+    assert map_report["protocol"]["tie_break_map_scope"] == (
+        "BASE, then stint before era, then larger discount"
+    )
+    for key in (
+        "map_scope_p0_unweighted",
+        "map_scope_out_of_pool_events",
+        "map_scope_serving_not_wired",
+    ):
+        assert key in map_report["caveats"]
+    saved = json.loads(
+        (
+            Path(map_kwargs["checkpoint_dir"]) / "base.json"
+        ).read_text()
+    )
+    assert saved["fingerprint"]["map_scope_grid"] == (
+        map_report["protocol"]["map_scope_grid"]
+    )
+    legacy_kwargs = _small_run_kwargs(tmp_path, "legacy_meta")
+    legacy_kwargs["families"] = ("half_life",)
+    legacy_report = driver.run_tune(
+        _toy_tables(), **legacy_kwargs
+    )
+    assert "map_scope_grid" in legacy_report["protocol"]
+    assert "map_scope_p0_unweighted" not in legacy_report["caveats"]
+    assert "map_scope_out_of_pool_events" not in (
+        legacy_report["caveats"]
+    )

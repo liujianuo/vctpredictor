@@ -61,6 +61,19 @@ recorded protocol fingerprint matches (grids, ``TUNE_END``, windows,
 file hashes). Selection, bootstrap and report
 assembly read only from the checkpoints. Outputs go under the
 gitignored ``data/<version>/`` directory; nothing live changes.
+
+**M43.5b (task 150) era-aware map-scope family.** An additive family
+``map_scope`` discounts strictly-prior events on ``map_win_rate_diff``
+by an era- or stint-scoped lambda (``features.map_win_rate.MapScopePolicy``).
+Its 8-candidate grid is :data:`MAP_SCOPE_GRID` (era/stint times lambda
+0, 0.25, 0.5, 0.75) plus BASE (``lambda = 1``, the existing ``None``
+path). Ties within ``1e-12`` prefer BASE, then ``stint`` before
+``era``, then the larger lambda. BASE must equal task 149's decisive
+BASE bit-for-bit. The three-family combined config is reported using
+the pre-registered rule (>=2 non-BASE families run ``combined3``;
+exactly one is reported by reference; none is null). ``--prior-report``
+supplies task 149's parsed report and sha256; it is validated on
+protocol, windows, V counts and inputs (git HEAD is ignored).
 """
 
 from __future__ import annotations
@@ -92,6 +105,7 @@ from drivers.select_half_life import (
 )
 from evaluation import region_splits
 from features.elo import SeasonPolicy
+from features.map_win_rate import MapScopePolicy
 from models import _shared
 from utils import asof
 
@@ -115,6 +129,7 @@ Z_975 = 1.959964
 FIRST_N_MAPS = 6
 EARLY_SEASON_CUTOFFS = {2024: "2024-04-01", 2025: "2025-03-03"}
 FAMILIES = ("half_life", "elo_season")
+KNOWN_FAMILIES = FAMILIES + ("map_scope",)
 TABLE_NAMES = (
     "matches",
     "maps",
@@ -166,6 +181,17 @@ ELO_POLICY_GRID = (
     ),
 )
 
+MAP_SCOPE_GRID = (
+    ("era_d00", MapScopePolicy("era", 0.0)),
+    ("era_d25", MapScopePolicy("era", 0.25)),
+    ("era_d50", MapScopePolicy("era", 0.5)),
+    ("era_d75", MapScopePolicy("era", 0.75)),
+    ("stint_d00", MapScopePolicy("stint", 0.0)),
+    ("stint_d25", MapScopePolicy("stint", 0.25)),
+    ("stint_d50", MapScopePolicy("stint", 0.5)),
+    ("stint_d75", MapScopePolicy("stint", 0.75)),
+)
+
 CAVEATS = {
     "flat_priors": (
         "Tuning uses flat cold-start priors (initial_ratings=None); the "
@@ -198,6 +224,27 @@ CAVEATS = {
     ),
 }
 
+MAP_SCOPE_CAVEATS = {
+    "map_scope_p0_unweighted": (
+        "The prior p0 is the team's overall all-map, all-era, unweighted "
+        "as-of win rate; only the map-specific history is discounted "
+        "by lambda."
+    ),
+    "map_scope_out_of_pool_events": (
+        "Literal stint edge cases are applied as pre-registered: an "
+        "event whose map is not in its own era's pool is never "
+        "same-stint (it always gets lambda), and a query whose map is "
+        "not in its era's pool has no same-stint events (every event "
+        "gets lambda; at lambda 0 the mean equals p0). world_multi "
+        "before 2026 has 8 such boundary-week out-of-pool maps."
+    ),
+    "map_scope_serving_not_wired": (
+        "build_feature_vector and the serving/prediction path are not "
+        "threaded with MapScopePolicy; this tuning covers the batched "
+        "feature-matrix path only."
+    ),
+}
+
 
 @dataclass(frozen=True)
 class ConfigSpec:
@@ -205,13 +252,16 @@ class ConfigSpec:
 
     Args:
         name: Unique config name used as the checkpoint file stem.
-        family: ``"half_life"``, ``"elo_season"`` or ``None`` for the
-            shared BASE config.
+        family: ``"half_life"``, ``"elo_season"``, ``"map_scope"``,
+            ``"combined"``/``"combined3"`` or ``None`` for the shared
+            BASE config.
         label: The family-grid label (``"inf"``/float for half-life, the
-            Elo grid name for the Elo family, ``None`` for BASE).
+            Elo grid name for the Elo family, the map-scope grid name
+            for map_scope, ``None`` for BASE).
         half_life_days: Finite decay half-life in days, or ``None``.
         season_policy: ``SeasonPolicy`` instance, or ``None`` (BASE and
             the half-life family).
+        map_scope_policy: Optional ``MapScopePolicy`` instance (M43.5b).
 
     Attributes:
         name: Unique config name.
@@ -219,6 +269,7 @@ class ConfigSpec:
         label: Family-grid label or ``None``.
         half_life_days: Decay half-life in days or ``None``.
         season_policy: Optional Elo season policy.
+        map_scope_policy: Optional map-scope policy.
 
     Returns:
         Nothing (a frozen dataclass constructed by callers).
@@ -232,6 +283,7 @@ class ConfigSpec:
     label: object
     half_life_days: float | None
     season_policy: SeasonPolicy | None
+    map_scope_policy: MapScopePolicy | None = None
 
 
 def _half_life_label(half_life: float) -> str | float:
@@ -291,6 +343,52 @@ def _season_policy_dict(policy: SeasonPolicy | None) -> dict | None:
     }
 
 
+def _map_scope_policy_dict(
+    policy: MapScopePolicy | None,
+) -> dict | None:
+    """Serialise an optional map-scope policy into a plain dict.
+
+    Args:
+        policy: ``None`` or a ``MapScopePolicy``.
+
+    Returns:
+        ``None`` for ``None``; otherwise a dict with ``scope`` and
+        ``discount``.
+
+    Raises:
+        Nothing.
+    """
+    if policy is None:
+        return None
+    return {
+        "scope": str(policy.scope),
+        "discount": float(policy.discount),
+    }
+
+
+def _map_scope_grid_list(grid) -> list[dict]:
+    """Serialise a map-scope grid for fingerprints and protocol blocks.
+
+    Args:
+        grid: Sequence of ``(name, MapScopePolicy)`` pairs.
+
+    Returns:
+        A list of dicts with ``name``, ``scope`` and ``discount`` in
+        grid order.
+
+    Raises:
+        Nothing.
+    """
+    return [
+        {
+            "name": str(name),
+            "scope": str(policy.scope),
+            "discount": float(policy.discount),
+        }
+        for name, policy in grid
+    ]
+
+
 def _params_dict(spec: ConfigSpec) -> dict:
     """Return the JSON-serialisable params block for a config spec.
 
@@ -299,8 +397,8 @@ def _params_dict(spec: ConfigSpec) -> dict:
 
     Returns:
         A dict with ``half_life_days`` (``None`` for BASE and Elo
-        configs, else a float) and ``season_policy`` (``None`` or a
-        policy dict).
+        configs, else a float), ``season_policy`` (``None`` or a policy
+        dict) and ``map_scope_policy`` (``None`` or a map-scope dict).
 
     Raises:
         Nothing.
@@ -312,6 +410,9 @@ def _params_dict(spec: ConfigSpec) -> dict:
             else float(spec.half_life_days)
         ),
         "season_policy": _season_policy_dict(spec.season_policy),
+        "map_scope_policy": _map_scope_policy_dict(
+            spec.map_scope_policy
+        ),
     }
 
 
@@ -319,6 +420,9 @@ def build_config_specs(
     half_life_grid: Sequence[float],
     elo_policy_grid: Sequence[tuple[str, SeasonPolicy]],
     families: Sequence[str],
+    map_scope_grid: Sequence[tuple[str, MapScopePolicy]] = (
+        MAP_SCOPE_GRID
+    ),
 ) -> tuple[dict[str, ConfigSpec], dict[str, list[ConfigSpec]]]:
     """Build the unique config specs and ordered per-family curves.
 
@@ -327,25 +431,32 @@ def build_config_specs(
             for BASE).
         elo_policy_grid: Pairs ``(name, SeasonPolicy)`` (must include
             ``"elo_fixed"`` for BASE).
-        families: Requested family names (subset of :data:`FAMILIES`,
-            non-empty).
+        families: Requested family names (subset of
+            :data:`KNOWN_FAMILIES`, non-empty).
+        map_scope_grid: Pairs ``(name, MapScopePolicy)`` for the
+            ``map_scope`` family (default :data:`MAP_SCOPE_GRID`); a
+            discount of 1.0 is rejected because BASE is the ``None``
+            policy.
 
     Returns:
         A ``(specs, family_entries)`` tuple: ``specs`` maps config name
         to :class:`ConfigSpec` (BASE first, then non-base half-life
-        configs, then non-base Elo configs); ``family_entries`` maps
-        each requested family name to its ordered list of config specs
-        (BASE included under its family label).
+        configs, then non-base Elo configs and map-scope configs);
+        ``family_entries`` maps each requested family name to its
+        ordered list of config specs (BASE included under its family
+        label).
 
     Raises:
-        ValueError: If ``families`` is empty or names an unknown family,
-            or either grid lacks its BASE entry.
+        ValueError: If ``families`` is empty or names an unknown
+            family; either grid lacks its BASE entry; or a map-scope
+            grid entry is not a ``MapScopePolicy`` or has discount
+            1.0.
     """
     family_list = tuple(families)
     if not family_list:
         raise ValueError("families must be non-empty")
     for family in family_list:
-        if family not in FAMILIES:
+        if family not in KNOWN_FAMILIES:
             raise ValueError(f"unknown family {family!r}")
     half_life_values = [float(value) for value in half_life_grid]
     if not any(math.isinf(value) for value in half_life_values):
@@ -397,6 +508,32 @@ def build_config_specs(
             specs[name] = spec
             entries.append(spec)
         family_entries["elo_season"] = entries
+    if "map_scope" in family_list:
+        entries = [base]
+        for raw_name, policy in map_scope_grid:
+            if not isinstance(policy, MapScopePolicy):
+                raise ValueError(  # noqa: TRY004 — ValueError contract
+                    "map_scope_grid entries must be "
+                    f"(name, MapScopePolicy), got {policy!r}"
+                )
+            if float(policy.discount) == 1.0:
+                raise ValueError(
+                    "map_scope_grid discount 1.0 is BASE and must "
+                    "not be a candidate: "
+                    f"{raw_name!r}"
+                )
+            name = str(raw_name)
+            spec = ConfigSpec(
+                name=name,
+                family="map_scope",
+                label=name,
+                half_life_days=None,
+                season_policy=None,
+                map_scope_policy=policy,
+            )
+            specs[name] = spec
+            entries.append(spec)
+        family_entries["map_scope"] = entries
     return specs, family_entries
 
 
@@ -563,6 +700,9 @@ def _protocol_fingerprint(
     tune_end: str,
     runtime_guard_enabled: bool = True,
     inputs_sha256: Mapping[str, str] | None = None,
+    map_scope_grid: Sequence[tuple[str, MapScopePolicy]] = (
+        MAP_SCOPE_GRID
+    ),
 ) -> dict:
     """Build the checkpoint protocol fingerprint.
 
@@ -583,6 +723,8 @@ def _protocol_fingerprint(
             window length; ``False`` records that refit is pinned.
         inputs_sha256: Optional mapping of input path to its sha256
             hex digest, recorded as given (``None`` when unknown).
+        map_scope_grid: The map-scope candidate grid, recorded as a
+            list of ``name``/``scope``/``discount`` dicts.
 
     Returns:
         A JSON-serialisable plain dict fingerprint.
@@ -601,6 +743,7 @@ def _protocol_fingerprint(
             }
             for name, policy in elo_policy_grid
         ],
+        "map_scope_grid": _map_scope_grid_list(map_scope_grid),
         "tune_end": tune_end,
         "windows": [
             {
@@ -932,15 +1075,17 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
 
     Args:
         entry: A curve entry with ``config``, ``label`` and ``params``.
-        family: ``"half_life"`` or ``"elo_season"``.
+        family: ``"half_life"``, ``"elo_season"`` or ``"map_scope"``.
 
     Returns:
         A tuple ordered so the preferred candidate sorts first: for
         half-life the longer half-life wins (BASE is ``inf``); for Elo,
-        BASE then regress then boost, with smaller magnitude first.
+        BASE then regress then boost, with smaller magnitude first; for
+        map_scope, BASE then ``stint`` before ``era`` and then larger
+        discount first.
 
     Raises:
-        ValueError: If ``family`` is unknown.
+        ValueError: If ``family`` or the map scope is unknown.
     """
     if family == "half_life":
         label = entry["label"]
@@ -950,6 +1095,17 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
             else float(entry["params"]["half_life_days"])
         )
         return (-length,)
+    if family == "map_scope":
+        if entry["config"] == "base":
+            return (0, 0.0)
+        policy = entry["params"].get("map_scope_policy") or {}
+        scope = policy.get("scope")
+        discount = float(policy.get("discount", 0.0))
+        if scope == "stint":
+            return (1, -discount)
+        if scope == "era":
+            return (2, -discount)
+        raise ValueError(f"unknown map scope {scope!r}")
     if family != "elo_season":
         raise ValueError(f"unknown family {family!r}")
     if entry["config"] == "base":
@@ -972,7 +1128,7 @@ def decide_family_choice(
         curve: Ordered curve entries, each with ``config``, ``label``,
             ``params``, ``point_loss`` and a ``delta`` bootstrap dict
             (candidate minus BASE on the primary metric).
-        family: ``"half_life"`` or ``"elo_season"``.
+        family: ``"half_life"``, ``"elo_season"`` or ``"map_scope"``.
 
     Returns:
         A dict with ``raw_argmin`` (``config``/``label``/``point_loss``),
@@ -1172,6 +1328,9 @@ def _evaluate_config(
         KeyError: If a required column is missing (propagated).
     """
     start = time.perf_counter()
+    config_kwargs: dict[str, object] = {}
+    if spec.map_scope_policy is not None:
+        config_kwargs["map_scope_policy"] = spec.map_scope_policy
     config = make_model_form_config(
         form_name,
         form,
@@ -1180,6 +1339,7 @@ def _evaluate_config(
         pms_df,
         season_policy=spec.season_policy,
         half_life_days=spec.half_life_days,
+        **config_kwargs,
     )
     pre_feature_seconds = float(feature_seconds)
     built_feature_seconds = 0.0
@@ -1499,7 +1659,11 @@ def _family_report(
             (propagated from :func:`decide_family_choice`).
     """
     curve = []
-    base_label = "inf" if family == "half_life" else "elo_fixed"
+    base_label = {
+        "half_life": "inf",
+        "elo_season": "elo_fixed",
+        "map_scope": "lambda_1",
+    }.get(family, "elo_fixed")
     for spec in entries:
         report = config_reports[spec.name]
         primary = report["primary"]
@@ -1705,6 +1869,9 @@ def _protocol_block(
     seed: int,
     subset_seed_offsets: Mapping[str, int],
     subset_descriptions: Mapping[str, str],
+    map_scope_grid: Sequence[tuple[str, MapScopePolicy]] = (
+        MAP_SCOPE_GRID
+    ),
 ) -> dict:
     """Build the report's protocol block with every pre-registered input.
 
@@ -1723,6 +1890,7 @@ def _protocol_block(
         seed: The bootstrap base seed.
         subset_seed_offsets: Subset name -> bootstrap seed offset.
         subset_descriptions: Subset name -> one-line description.
+        map_scope_grid: The map-scope candidate grid.
 
     Returns:
         A JSON-safe protocol dict.
@@ -1756,6 +1924,7 @@ def _protocol_block(
             }
             for name, policy in elo_policy_grid
         ],
+        "map_scope_grid": _map_scope_grid_list(map_scope_grid),
         "primary": {
             "kind": PRIMARY_KIND,
             "metric": PRIMARY_METRIC,
@@ -1790,7 +1959,321 @@ def _protocol_block(
             "BASE, then regress, then boost; smaller magnitude within "
             "a kind; for half-life the longer value wins"
         ),
+        "tie_break_map_scope": (
+            "BASE, then stint before era, then larger discount"
+        ),
         "subsets": dict(subset_descriptions),
+    }
+
+
+def load_prior_choices(report: Mapping[str, object]) -> dict:
+    """Extract the chosen half-life and Elo choices from a prior report.
+
+    Args:
+        report: A parsed prior tuning report (for example task 149's
+            decisive JSON). Must carry ``families.half_life``,
+            ``families.elo_season`` and the matching ``configs``
+            entries.
+
+    Returns:
+        A dict with nested ``half_life`` and ``elo_season`` entries.
+        Each has ``config`` (chosen config name), ``label`` (chosen
+        label) and ``supported_by_cv`` (bool). ``half_life`` also has
+        ``half_life_days`` (``None`` for BASE/``inf``, else float) and
+        ``elo_season`` has ``season_policy`` (``None`` or a rebuilt
+        :class:`features.elo.SeasonPolicy`).
+
+    Raises:
+        ValueError: If a required family, chosen block, config or
+            params field is missing or malformed.
+    """
+    try:
+        families = report["families"]
+        configs = report["configs"]
+        half_life_chosen = families["half_life"]["chosen"]
+        elo_chosen = families["elo_season"]["chosen"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            f"prior report is missing family choices: {exc}"
+        ) from exc
+    for family_name, chosen in (
+        ("half_life", half_life_chosen),
+        ("elo_season", elo_chosen),
+    ):
+        for key in ("config", "label", "supported_by_cv"):
+            if key not in chosen:
+                raise ValueError(
+                    f"prior {family_name} chosen block is missing "
+                    f"{key!r}"
+                )
+    half_life_config = str(half_life_chosen["config"])
+    elo_config = str(elo_chosen["config"])
+    try:
+        half_life_params = configs[half_life_config]["params"]
+        elo_params = configs[elo_config]["params"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            f"prior report is missing chosen config params: {exc}"
+        ) from exc
+    raw_half_life = half_life_params.get("half_life_days")
+    if raw_half_life is None:
+        half_life_days = None
+    else:
+        try:
+            half_life_days = float(raw_half_life)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "prior half-life_days is not numeric: "
+                f"{raw_half_life!r}"
+            ) from exc
+        if not math.isfinite(half_life_days):
+            half_life_days = None
+    raw_policy = elo_params.get("season_policy")
+    if raw_policy is None:
+        season_policy = None
+    else:
+        try:
+            season_policy = SeasonPolicy(
+                regress_fraction=raw_policy["regress_fraction"],
+                boost_k_multiplier=raw_policy[
+                    "boost_k_multiplier"
+                ],
+                boost_maps=raw_policy["boost_maps"],
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"prior Elo season_policy is malformed: {exc}"
+            ) from exc
+    return {
+        "half_life": {
+            "config": half_life_config,
+            "label": half_life_chosen["label"],
+            "supported_by_cv": bool(
+                half_life_chosen["supported_by_cv"]
+            ),
+            "half_life_days": half_life_days,
+        },
+        "elo_season": {
+            "config": elo_config,
+            "label": elo_chosen["label"],
+            "supported_by_cv": bool(
+                elo_chosen["supported_by_cv"]
+            ),
+            "season_policy": season_policy,
+        },
+    }
+
+
+def validate_prior_report(
+    report: Mapping[str, object],
+    *,
+    eval_start: str,
+    tune_end: str,
+    refit_days: int,
+    runtime_guard_enabled: bool,
+    windows: Sequence[region_splits.EvalWindow],
+    eval_row_count: int,
+    eval_match_count: int,
+    inputs_sha256: Mapping[str, str] | None,
+) -> None:
+    """Validate a prior report against the current protocol inputs.
+
+    Checks protocol ``eval_start``/``tune_end``/guard switch, window
+    ``refit_days`` and starts/ends, validation-set row/match counts,
+    input hashes (when both sides are non-``None``) and the presence of
+    both prior families. ``git_head`` is deliberately ignored because
+    the repository rebase after task 149 changed it without changing
+    values.
+
+    Args:
+        report: The parsed prior report to validate.
+        eval_start: Current first-window start string.
+        tune_end: Current exclusive tuning cutoff string.
+        refit_days: Current window length in days.
+        runtime_guard_enabled: Current runtime-guard switch.
+        windows: Current evaluation windows.
+        eval_row_count: Current validation-set row count.
+        eval_match_count: Current validation-set match count.
+        inputs_sha256: Current input file hash mapping, or ``None``.
+
+    Returns:
+        Nothing.
+
+    Raises:
+        ValueError: If any required prior field is missing or differs
+            from the current protocol/windows/V/inputs, or either prior
+            family is absent.
+    """
+    try:
+        protocol = report["protocol"]
+        prior_windows = report["windows"]
+        validation = report["validation_set"]
+        families = report["families"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            f"prior report is missing a required section: {exc}"
+        ) from exc
+    checks = (
+        ("eval_start", protocol.get("eval_start"), eval_start),
+        ("tune_end", protocol.get("tune_end"), tune_end),
+        (
+            "runtime_guard_enabled",
+            protocol.get("runtime_guard_enabled"),
+            bool(runtime_guard_enabled),
+        ),
+        ("refit_days", prior_windows.get("refit_days"), int(refit_days)),
+    )
+    for name, got, expected in checks:
+        if got != expected:
+            raise ValueError(
+                f"prior report {name} {got!r} differs from current "
+                f"{expected!r}"
+            )
+    expected_starts = [
+        window.start.strftime("%Y-%m-%d") for window in windows
+    ]
+    expected_ends = [
+        window.end.strftime("%Y-%m-%d") for window in windows
+    ]
+    if prior_windows.get("starts") != expected_starts:
+        raise ValueError(
+            "prior report window starts differ from current windows"
+        )
+    if prior_windows.get("ends") != expected_ends:
+        raise ValueError(
+            "prior report window ends differ from current windows"
+        )
+    if validation.get("n_rows") != int(eval_row_count):
+        raise ValueError(
+            "prior report validation_set.n_rows differs from current "
+            f"{validation.get('n_rows')!r} vs {int(eval_row_count)!r}"
+        )
+    if validation.get("n_matches") != int(eval_match_count):
+        raise ValueError(
+            "prior report validation_set.n_matches differs from "
+            f"current {validation.get('n_matches')!r} vs "
+            f"{int(eval_match_count)!r}"
+        )
+    if inputs_sha256 is not None and report.get("inputs") is not None:
+        current_inputs = {
+            str(key): str(value)
+            for key, value in inputs_sha256.items()
+        }
+        if dict(report["inputs"]) != current_inputs:
+            raise ValueError(
+                "prior report inputs differ from current input hashes"
+            )
+    if not isinstance(families, Mapping) or (
+        "half_life" not in families
+        or "elo_season" not in families
+    ):
+        raise ValueError(
+            "prior report must contain both half_life and elo_season "
+            "families"
+        )
+
+
+def combined_three_family_plan(
+    prior_choices: Mapping[str, object],
+    map_scope_choice: Mapping[str, object],
+) -> dict:
+    """Apply the pre-registered three-family combined-config rule.
+
+    Args:
+        prior_choices: The dict returned by :func:`load_prior_choices`
+            for the prior (task 149) report.
+        map_scope_choice: A dict for the current map-scope family with
+            ``config``, ``label``, ``supported_by_cv`` and
+            ``map_scope_policy`` (``None`` for BASE).
+
+    Returns:
+        A dict with ``status`` (``"none"``, ``"reference"`` or
+        ``"run"``), ``non_base_families`` (ordered family names),
+        ``reference_config`` (config name or ``None``),
+        ``reference_family`` (family name or ``None``) and
+        ``config_spec`` (a ``combined3`` :class:`ConfigSpec` for
+        ``"run"``, else ``None``).
+
+    Raises:
+        ValueError: If the choices are missing fields or carry invalid
+            policy objects.
+    """
+    if not isinstance(prior_choices, Mapping) or not isinstance(
+        map_scope_choice, Mapping
+    ):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            "prior_choices and map_scope_choice must be mappings"
+        )
+    try:
+        half_life = prior_choices["half_life"]
+        elo_season = prior_choices["elo_season"]
+    except KeyError as exc:
+        raise ValueError(
+            f"prior choices are missing {exc}"
+        ) from exc
+    half_life_days = half_life.get("half_life_days")
+    season_policy = elo_season.get("season_policy")
+    map_policy = map_scope_choice.get("map_scope_policy")
+    if season_policy is not None and not isinstance(
+        season_policy, SeasonPolicy
+    ):
+        raise ValueError(
+            "prior Elo choice must be a SeasonPolicy or None"
+        )
+    if map_policy is not None and not isinstance(
+        map_policy, MapScopePolicy
+    ):
+        raise ValueError(
+            "map_scope choice must be a MapScopePolicy or None"
+        )
+    non_base: list[str] = []
+    if half_life_days is not None:
+        non_base.append("half_life")
+    if season_policy is not None:
+        non_base.append("elo_season")
+    if map_policy is not None:
+        non_base.append("map_scope")
+    if not non_base:
+        return {
+            "status": "none",
+            "non_base_families": [],
+            "reference_config": None,
+            "reference_family": None,
+            "config_spec": None,
+        }
+    if len(non_base) == 1:
+        family = non_base[0]
+        if family == "half_life":
+            reference_config = str(half_life["config"])
+        elif family == "elo_season":
+            reference_config = str(elo_season["config"])
+        else:
+            reference_config = str(map_scope_choice["config"])
+        return {
+            "status": "reference",
+            "non_base_families": non_base,
+            "reference_config": reference_config,
+            "reference_family": family,
+            "config_spec": None,
+        }
+    combined_spec = ConfigSpec(
+        name="combined3",
+        family="combined3",
+        label="combined3",
+        half_life_days=(
+            None
+            if half_life_days is None
+            else float(half_life_days)
+        ),
+        season_policy=season_policy,
+        map_scope_policy=map_policy,
+    )
+    return {
+        "status": "run",
+        "non_base_families": non_base,
+        "reference_config": "combined3",
+        "reference_family": "combined3",
+        "config_spec": combined_spec,
     }
 
 
@@ -1803,6 +2286,10 @@ def run_tune(
         ELO_POLICY_GRID
     ),
     families: Sequence[str] = FAMILIES,
+    map_scope_grid: Sequence[tuple[str, MapScopePolicy]] = (
+        MAP_SCOPE_GRID
+    ),
+    prior_report: Mapping[str, object] | None = None,
     tune_end: str = TUNE_END,
     eval_start: str = EVAL_START,
     refit_days: int = DEFAULT_REFIT_DAYS,
@@ -1823,7 +2310,14 @@ def run_tune(
         form_name: The model form name (must be ``m48_sep_wide``).
         half_life_grid: Candidate half-lives (must include ``inf``).
         elo_policy_grid: Candidate ``(name, SeasonPolicy)`` pairs.
-        families: Families to tune (subset of :data:`FAMILIES`).
+        families: Families to tune (subset of
+            :data:`KNOWN_FAMILIES`).
+        map_scope_grid: Candidate ``(name, MapScopePolicy)`` pairs for
+            the ``map_scope`` family.
+        prior_report: Optional dict with ``path``, ``sha256`` and the
+            parsed ``report`` of the prior (task 149) run, used to
+            validate protocol agreement and compute the three-family
+            combined config.
         tune_end: Exclusive cutoff date string.
         eval_start: First evaluation window start string.
         refit_days: Initial window length in days.
@@ -1848,8 +2342,10 @@ def run_tune(
 
     Raises:
         ValueError: If ``form_name`` is not ``m48_sep_wide``, a grid
-            lacks BASE, ``bootstrap_draws`` is not positive, a scored
-            season has no early-season cutoff, truncation or a fit
+            lacks BASE or a map-scope entry is invalid,
+            ``bootstrap_draws`` is not positive, a scored season has no
+            early-season cutoff, the prior report mismatches the
+            current protocol/windows/V/inputs, truncation or a fit
             fails, or the V row sets disagree.
         KeyError: If a table/column is missing (propagated).
     """
@@ -1874,7 +2370,10 @@ def run_tune(
     )
     form = _shared.MODEL_FORM_SPECS[form_name]
     specs, family_entries = build_config_specs(
-        half_life_grid, elo_policy_grid, families
+        half_life_grid,
+        elo_policy_grid,
+        families,
+        map_scope_grid=map_scope_grid,
     )
     checkpoint_path = Path(checkpoint_dir)
     truncated, truncation_counts = truncate_tables(
@@ -1995,6 +2494,7 @@ def run_tune(
             tune_end,
             runtime_guard_enabled=bool(runtime_guard_enabled),
             inputs_sha256=normalized_inputs,
+            map_scope_grid=map_scope_grid,
         )
         return windows, eval_rows, fingerprint
 
@@ -2012,6 +2512,27 @@ def run_tune(
     existing_base = _load_checkpoint(base_path)
 
     windows, eval_rows, fingerprint = _setup_windows(refit_days)
+    if prior_report is not None:
+        if not isinstance(prior_report, Mapping):
+            raise ValueError("prior_report must be a mapping")
+        prior_parsed = prior_report.get("report")
+        if prior_parsed is None:
+            raise ValueError(
+                "prior_report must carry a parsed 'report'"
+            )
+        validate_prior_report(
+            prior_parsed,
+            eval_start=eval_start,
+            tune_end=tune_end,
+            refit_days=int(fingerprint["refit_days"]),
+            runtime_guard_enabled=bool(runtime_guard_enabled),
+            windows=windows,
+            eval_row_count=len(eval_rows),
+            eval_match_count=int(
+                eval_rows[asof.MATCH_ID_COL].nunique()
+            ),
+            inputs_sha256=normalized_inputs,
+        )
     guard = None
     if (
         runtime_guard_enabled
@@ -2137,7 +2658,10 @@ def run_tune(
         if name == "base":
             continue
         X_override = None
-        if spec.season_policy is None:
+        if (
+            spec.season_policy is None
+            and spec.map_scope_policy is None
+        ):
             X_override = _get_x_base()
         _ensure_checkpoint(
             spec,
@@ -2283,11 +2807,153 @@ def run_tune(
         }
     else:
         combined_report = None
+    combined_three_report = None
+    if "map_scope" in family_reports and prior_report is not None:
+        prior_path = str(prior_report.get("path"))
+        prior_sha = str(prior_report.get("sha256"))
+        prior_parsed = prior_report["report"]
+        prior_choices = load_prior_choices(prior_parsed)
+        map_chosen = family_reports["map_scope"]["chosen"]
+        map_spec = specs[map_chosen["config"]]
+        map_scope_choice = {
+            "config": map_chosen["config"],
+            "label": map_chosen["label"],
+            "supported_by_cv": bool(
+                map_chosen["supported_by_cv"]
+            ),
+            "map_scope_policy": map_spec.map_scope_policy,
+        }
+        plan = combined_three_family_plan(
+            prior_choices, map_scope_choice
+        )
+        status = plan["status"]
+        ref_config = plan["reference_config"]
+        primary = None
+        if status == "run":
+            combined_spec = plan["config_spec"]
+            combined_fp = dict(fingerprint)
+            combined_fp["combined_params"] = _params_dict(
+                combined_spec
+            )
+            combined_fp["prior_report_sha256"] = prior_sha
+            _ensure_checkpoint(
+                combined_spec,
+                checkpoint_dir=checkpoint_path,
+                fingerprint=combined_fp,
+                windows=windows,
+                eval_rows=eval_rows,
+                **shared_kwargs,
+            )
+            combined_checkpoint = _load_checkpoint(
+                _checkpoint_path(checkpoint_path, "combined3")
+            )
+            if combined_checkpoint is None:
+                raise ValueError(
+                    "missing checkpoint for config 'combined3'"
+                )
+            _assert_same_v_rows(
+                _checkpoint_keys(checkpoints["base"]),
+                _checkpoint_keys(combined_checkpoint),
+                "combined3",
+            )
+            checkpoints["combined3"] = combined_checkpoint
+            config_reports["combined3"] = _config_metrics_report(
+                combined_checkpoint,
+                base_checkpoint,
+                subset_masks,
+                draws_by_subset,
+                windows,
+            )
+            combined_primary = config_reports["combined3"][
+                "primary"
+            ]
+            primary = {
+                "point": combined_primary["point"],
+                "delta_vs_base": combined_primary[
+                    "delta_vs_base"
+                ],
+            }
+        elif status == "reference":
+            if ref_config in config_reports:
+                ref_primary = config_reports[ref_config][
+                    "primary"
+                ]
+                primary = {
+                    "point": ref_primary["point"],
+                    "delta_vs_base": ref_primary[
+                        "delta_vs_base"
+                    ],
+                }
+            else:
+                prior_configs = prior_parsed.get("configs", {})
+                if ref_config not in prior_configs:
+                    raise ValueError(
+                        f"referenced config {ref_config!r} missing "
+                        "from prior report configs"
+                    )
+                prior_primary = prior_configs[ref_config][
+                    "primary"
+                ]
+                primary = {
+                    "point": prior_primary["point"],
+                    "delta_vs_base": prior_primary[
+                        "delta_vs_base"
+                    ],
+                    "source": "prior_report",
+                }
+        if status == "none":
+            note = (
+                "0 non-BASE families (149 half-life BASE, 149 Elo "
+                "BASE, 150 map_scope BASE); nothing is combined"
+            )
+        elif status == "reference":
+            source = (
+                "prior_report"
+                if "prior_report" in (primary or {})
+                else "this run"
+            )
+            note = (
+                "exactly 1 non-BASE family; combined config is the "
+                f"chosen {plan['reference_family']} candidate "
+                f"{ref_config!r}, reported by reference ({source})"
+            )
+        else:
+            note = (
+                "at least 2 non-BASE families; combined3 config run "
+                "and reported, never selected"
+            )
+        combined_three_report = {
+            "rule": (
+                "combined config uses the chosen non-BASE values of "
+                "all three families (149 half-life, 149 Elo, 150 map "
+                "scope); run only when at least two families are "
+                "non-BASE, otherwise reported by reference for exactly "
+                "one non-BASE family and null when none is non-BASE"
+            ),
+            "prior_report": {
+                "path": prior_path,
+                "sha256": prior_sha,
+                "half_life_chosen": prior_choices["half_life"][
+                    "label"
+                ],
+                "elo_chosen": prior_choices["elo_season"][
+                    "label"
+                ],
+            },
+            "map_scope_chosen": map_chosen["label"],
+            "non_base_families": list(plan["non_base_families"]),
+            "status": status,
+            "reference_config": ref_config,
+            "primary": primary,
+            "note": note,
+        }
     window_count = len(windows)
     caveats = dict(CAVEATS)
     caveats["holdout_cost"] = _holdout_cost_caveat(
         scored_years, warmup_years
     )
+    if "map_scope" in family_reports:
+        caveats.update(MAP_SCOPE_CAVEATS)
     report = {
         "schema_version": SCHEMA_VERSION,
         "git_head": str(git_head),
@@ -2308,6 +2974,7 @@ def run_tune(
             seed,
             subset_offsets,
             subset_descriptions,
+            map_scope_grid=map_scope_grid,
         ),
         "truncation": {
             **truncation_counts,
@@ -2341,6 +3008,7 @@ def run_tune(
         "configs": config_reports,
         "families": family_reports,
         "combined": combined_report,
+        "combined_three_family": combined_three_report,
         "caveats": caveats,
         "total_runtime_seconds": float(
             time.perf_counter() - total_start
@@ -2442,8 +3110,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ``report_path`` (default ``None``), ``families`` (default
         ``half_life,elo_season``), ``bootstrap_draws`` (default 10000),
         ``seed`` (default 2026), ``checkpoint_dir`` (default ``None``),
-        ``eval_start`` (default :data:`EVAL_START`) and
-        ``pin_refit_days`` (``False`` unless ``--pin-refit-days`` is
+        ``eval_start`` (default :data:`EVAL_START`), ``pin_refit_days``
+        (``False`` unless ``--pin-refit-days`` is passed) and
+        ``prior_report`` (default ``None`` unless ``--prior-report`` is
         passed).
 
     Raises:
@@ -2474,6 +3143,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--seed", type=int, default=DEFAULT_SEED
     )
     parser.add_argument("--checkpoint-dir", default=None)
+    parser.add_argument("--prior-report", default=None)
     return parser.parse_args(argv)
 
 
@@ -2495,9 +3165,10 @@ def parse_families(text: str) -> tuple[str, ...]:
     if not names:
         raise ValueError("--families must be non-empty")
     for name in names:
-        if name not in FAMILIES:
+        if name not in KNOWN_FAMILIES:
             raise ValueError(
-                f"unknown family {name!r}; expected one of {FAMILIES}"
+                f"unknown family {name!r}; expected one of "
+                f"{KNOWN_FAMILIES}"
             )
     return names
 
@@ -2619,7 +3290,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         ValueError: If arguments, ``--eval-start`` (invalid or not
             before ``TUNE_END``), the report path, the A4 report-path
             safety rule (a non-default ``--eval-start`` without an
-            explicit ``--report-path``) or the adopted form are
+            explicit ``--report-path``), the map-scope CLI safety rules
+            (explicit report path, existing prior report, new report
+            path, distinct checkpoint dir) or the adopted form are
             invalid.
         FileNotFoundError / KeyError / ValueError: On missing or
             malformed tables or a failed run (propagated).
@@ -2645,6 +3318,41 @@ def main(argv: Sequence[str] | None = None) -> int:
     checkpoint_dir = resolve_checkpoint_dir(
         args.checkpoint_dir, report_path
     )
+    if "map_scope" in families:
+        if args.report_path is None:
+            raise ValueError(
+                "map_scope requires an explicit --report-path"
+            )
+        if args.prior_report is None:
+            raise ValueError("map_scope requires --prior-report")
+        prior_path = Path(args.prior_report)
+        if not prior_path.exists():
+            raise ValueError(
+                f"--prior-report {str(prior_path)!r} does not exist"
+            )
+        if report_path.exists():
+            raise ValueError(
+                f"report path {str(report_path)!r} already exists; "
+                "refusing to overwrite a prior report"
+            )
+        prior_checkpoint = Path(str(prior_path) + ".d")
+        if checkpoint_dir.resolve() == prior_checkpoint.resolve():
+            raise ValueError(
+                "map_scope checkpoint dir must differ from "
+                f"<prior-report>.d ({str(prior_checkpoint)!r})"
+            )
+    prior_report_data = None
+    if args.prior_report is not None:
+        prior_path = Path(args.prior_report)
+        if not prior_path.exists():
+            raise ValueError(
+                f"--prior-report {str(prior_path)!r} does not exist"
+            )
+        prior_report_data = {
+            "path": str(prior_path),
+            "sha256": _sha256_file(prior_path),
+            "report": json.loads(prior_path.read_text()),
+        }
     form_name = resolve_adopted_form_name()
     inputs_sha256 = compute_inputs_sha256(
         output_dir, args.version
@@ -2661,6 +3369,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         inputs_sha256=inputs_sha256,
         checkpoint_dir=checkpoint_dir,
         git_head=_git_head(),
+        prior_report=prior_report_data,
     )
     safe_report = _sanitize_json(report)
     report_path.parent.mkdir(parents=True, exist_ok=True)
