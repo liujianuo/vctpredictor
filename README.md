@@ -2382,6 +2382,53 @@ live model, `data/world`, the export and the site are unchanged; the
 chosen values are tuned hyperparameters for M45, not an adoption
 decision.
 
+### 14.3c Era-aware map win-rate shrinkage (M43.5b, task 150)
+
+The opt-in M43.5b estimator discounts only the M13 per-map history
+(`map_win_rate_diff`) by an era- or stint-scoped lambda while leaving the
+prior `p0` as the team's unweighted all-map, all-era as-of win rate. For
+a strictly-prior event in the query's scope the weight is 1, otherwise
+lambda; `mean = (sum(w*won) + k*p0) / (sum(w) + k)` with `k = 10`.
+Scope `era` means the event's map-pool era equals the query date's era
+(`utils.config.load_config().era_as_of`). Scope `stint` means the map is
+in the pool of every era from the event's era through the query's era
+inclusive; an out-of-pool event is never same-stint and an out-of-pool
+query has no same-stint events (the literal edge cases: 8 boundary-week
+maps in `world_multi` before 2026). BASE is lambda 1 = the existing
+`None` path, byte-identical in both single-row and batched feature
+builders. The pre-registered grid is the 8 candidates `era_d00`,
+`era_d25`, `era_d50`, `era_d75`, `stint_d00`, `stint_d25`, `stint_d50`,
+`stint_d75`; ties prefer BASE, then `stint` before `era`, then the larger
+lambda.
+
+Exact command (decisive 2023-2025 protocol as task 149, with world_multi
+truncated before `2026-01-01`, `--eval-start 2024-01-01`,
+`--pin-refit-days` fixing `refit_days = 7`, 56 non-empty weekly windows,
+2376 validation maps / 932 matches = 1104 in 2024 + 1272 in 2025,
+10 000-draw paired match-cluster bootstrap seed 2026, one-SE rule):
+
+```bash
+python -m drivers.tune_temporal_policy --version world_multi \
+  --output-dir data --families map_scope \
+  --eval-start 2024-01-01 --pin-refit-days \
+  --prior-report data/world_multi/temporal_policy_selection_2023_2025.json \
+  --report-path data/world_multi/temporal_policy_selection_m43_5b_2023_2025.json
+```
+
+Curve (temperature four-way map log loss on V: point, delta vs BASE,
+SE): `lambda_1` 1.024248 (+0.000000, SE 0.000000), `era_d00` 1.024053 (-0.000195, SE 0.000111), `era_d25` 1.024113 (-0.000135, SE 0.000067), `era_d50` 1.024166 (-0.000082, SE 0.000039), `era_d75` 1.024202 (-0.000046, SE 0.000018), `stint_d00` 1.024222 (-0.000026, SE 0.000058), `stint_d25` 1.024225 (-0.000023, SE 0.000037), `stint_d50` 1.024234 (-0.000014, SE 0.000021), `stint_d75` 1.024240 (-0.000008, SE 0.000010). `raw_argmin` is `era_d00`
+(point 1.024053); the one-SE rule chooses
+`era_d00` (selected, delta
+-0.000195, SE 0.000111,
+-delta_point = 0.000195 > SE). BASE equals
+the 149 decisive BASE bit-for-bit (all per-row loss arrays exact).
+Task 149 chose BASE for both half-life and Elo, so the three-family
+combined config has exactly one non-BASE family and is reported by
+reference per D5: status `reference`, reference config
+`era_d00` (no extra combined run; `combined` is null).
+The live model, `data/world`, the export and the site are unchanged;
+serving wiring (`build_feature_vector`) is deferred to M45 adoption.
+
 ### 14.4 The no-skill reference floors of section 4.4
 
 These are not produced by any driver. After running the pipeline of section
