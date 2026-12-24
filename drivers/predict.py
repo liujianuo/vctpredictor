@@ -2184,6 +2184,214 @@ def make_predictor(
     return predict
 
 
+def make_map_scorer(
+    output_dir,
+    version: str,
+    model_dirs: Mapping[str, Path],
+    *,
+    pre_debut_entries: (
+        Mapping[str, identity_keys.PreDebutEntry] | None
+    ) = None,
+    cold_start_priors: Mapping[str, float] | None = None,
+):
+    """Build a per-arm, per-pool-map probability scorer for M45.
+
+    Additive M45 helper used by the era_d00 shadow driver. It loads the
+    three materialised tables once (via the ``drivers.evaluate``
+    loaders), builds the page-id -> identity-key lookup and the
+    applicable pre-debut keys exactly as :func:`make_predictor` does,
+    validates ``cold_start_priors`` the same way, and for every named
+    flat model directory builds
+    :func:`drivers.evaluate.model_form_model_fn_from_dir` over the
+    **same** ``player_map_stats`` table object so the feature-vector
+    cache is shared across arms. Every arm directory must carry a
+    ``model_form.json`` sidecar; a directory without one raises
+    ``ValueError``. No existing predictor path is changed.
+
+    Args:
+        output_dir: The parent directory the version subdirectory
+            lives under (e.g. ``Path("data")`` or ``"data"``); coerced
+            to a ``Path``.
+        version: The dataset version subdirectory name (e.g.
+            ``"world"``).
+        model_dirs: An ordered mapping from arm name to the flat model
+            directory holding ``ordinal_logit_model.json``,
+            ``temperature_scaling_model.json`` and ``model_form.json``.
+        pre_debut_entries: Optional M55a pre-debut identity artifact
+            entries keyed by page id (keyword-only; default ``None``).
+            ``None`` is byte-identical to the pre-M55a behaviour.
+        cold_start_priors: Optional mapping from feature key to a
+            cold-start starting Elo (M55c2, keyword-only; default
+            ``None``). Validated with
+            ``features.elo._validate_initial_ratings`` and passed as
+            ``initial_ratings=`` to each arm's model-fn builder.
+
+    Returns:
+        A ``score(team_a, team_b, best_of, map_names, as_of_date, *,
+        event_name=None)`` callable. One call maps the two page ids to
+        feature keys, builds the pending-fixture matches table when
+        ``event_name`` is given, opens one
+        :func:`models._shared.feature_vector_cache_scope` for all arms
+        and maps, and returns an ordered ``dict`` mapping each arm name
+        (input order) to a tuple of ``(map_name, (p0, p1, p2, p3))``
+        pairs in the given ``map_names`` order.
+
+    Raises:
+        FileNotFoundError: If any required table or arm artifact is
+            missing for the requested version (propagated from the
+            loaders / ``from_dict``).
+        ValueError: If an arm directory lacks ``model_form.json``, if
+            ``cold_start_priors`` is invalid (propagated from
+            ``features.elo._validate_initial_ratings``), if an arm's
+            artifact fails validation or the staleness guard
+            (propagated from
+            ``drivers.evaluate.model_form_model_fn_from_dir``), or if
+            ``score`` receives a blank/non-string ``event_name`` or a
+            feature computation fails.
+        KeyError: If any table or artifact lacks a required column or
+            key (propagated).
+        TypeError: If ``cold_start_priors`` is not a mapping or has a
+            non-string key (propagated from
+            ``features.elo._validate_initial_ratings``), or if a query
+            date is list-like (propagated from ``utils.asof``).
+        ConfigError: If a map name is invalid or a scoped query's date
+            has no configured era (propagated from the feature
+            modules).
+    """
+    overrides = elo._validate_initial_ratings(cold_start_priors)
+    output_dir = Path(output_dir)
+    matches_df = evaluate.load_feature_matches_table(output_dir, version)
+    maps_df = evaluate.load_maps_table(output_dir, version)
+    player_map_stats_df = evaluate.load_player_map_stats_table(
+        output_dir, version
+    )
+    raw_matches_df = evaluate.load_matches_table(output_dir, version)
+    identities_df = evaluate.load_identities_table(output_dir, version)
+    page_key_lookup = identity_keys.build_page_key_lookup(
+        raw_matches_df, identities_df
+    )
+    if pre_debut_entries is None:
+        pre_debut_keys = None
+    else:
+        known_keys = set(
+            identity_keys.identity_feature_keys(identities_df).values()
+        )
+        pre_debut_keys = identity_keys.applicable_pre_debut_keys(
+            pre_debut_entries, page_key_lookup, known_keys
+        )
+    arm_fns: dict[str, object] = {}
+    for arm, model_dir in model_dirs.items():
+        model_dir = Path(model_dir)
+        artifact = evaluate.load_model_form_artifact(
+            model_dir.parent, model_dir.name
+        )
+        if artifact is None:
+            raise ValueError(
+                f"arm {arm!r} model directory {model_dir} lacks "
+                "model_form.json"
+            )
+        if overrides:
+            model_fn = evaluate.model_form_model_fn_from_dir(
+                model_dir,
+                player_map_stats_df,
+                initial_ratings=overrides,
+            )
+        else:
+            model_fn = evaluate.model_form_model_fn_from_dir(
+                model_dir, player_map_stats_df
+            )
+        if model_fn is None:
+            raise ValueError(
+                f"arm {arm!r} model directory {model_dir} lacks "
+                "model_form.json"
+            )
+        arm_fns[arm] = model_fn
+
+    def score(
+        team_a: str,
+        team_b: str,
+        best_of: str,
+        map_names,
+        as_of_date: str,
+        *,
+        event_name: str | None = None,
+    ) -> dict[str, tuple[tuple[str, tuple[float, ...]], ...]]:
+        """Score every arm on every requested map for one fixture.
+
+        Args:
+            team_a: The queried team A's vlr.gg page id.
+            team_b: The queried team B's vlr.gg page id.
+            best_of: The series length as a ``"Bo<N>"`` string, used
+                only for the pending-fixture placeholder row.
+            map_names: Iterable of pool map names to score, in the
+                desired output order.
+            as_of_date: The shared naive UTC as-of cutoff.
+            event_name: Optional future-fixture event name; when given,
+                a pending placeholder matches row is appended exactly
+                as in :func:`make_predictor`'s ``predict``.
+
+        Returns:
+            An ordered ``dict`` mapping each arm name to a tuple of
+            ``(map_name, probabilities)`` pairs in ``map_names`` order.
+
+        Raises:
+            ValueError: If ``event_name`` is blank or not a string, or
+                if a model/feature computation fails (propagated).
+            KeyError: If a table lacks a required column (propagated).
+            TypeError: If a query date is list-like (propagated).
+            ConfigError: If a map name or date is rejected by the
+                feature modules (propagated).
+        """
+        if event_name is not None and (
+            not isinstance(event_name, str) or not event_name.strip()
+        ):
+            raise ValueError(
+                "event_name must be a non-blank string or None, "
+                f"got {event_name!r}"
+            )
+        key_a = identity_keys.feature_key_for_page(
+            team_a, as_of_date, page_key_lookup,
+            pre_debut=pre_debut_keys,
+        )
+        key_b = identity_keys.feature_key_for_page(
+            team_b, as_of_date, page_key_lookup,
+            pre_debut=pre_debut_keys,
+        )
+        if event_name is None:
+            call_matches_df = matches_df
+        else:
+            call_matches_df = _matches_with_pending_fixture(
+                matches_df,
+                key_a,
+                key_b,
+                best_of,
+                as_of_date,
+                event_name,
+            )
+        names = tuple(map_names)
+        results: dict[str, tuple[tuple[str, tuple[float, ...]], ...]] = {}
+        with _shared.feature_vector_cache_scope():
+            for arm, model_fn in arm_fns.items():
+                rows = []
+                for map_name in names:
+                    probs = tuple(
+                        float(value)
+                        for value in model_fn(
+                            key_a,
+                            key_b,
+                            map_name,
+                            as_of_date,
+                            call_matches_df,
+                            maps_df,
+                        )
+                    )
+                    rows.append((map_name, probs))
+                results[arm] = tuple(rows)
+        return results
+
+    return score
+
+
 def _to_simulated_veto_action(
     action: ancestral_veto_sampler.SampledVetoAction,
 ) -> SimulatedVetoAction:

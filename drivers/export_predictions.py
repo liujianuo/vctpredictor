@@ -2307,6 +2307,70 @@ def _feature_max_date_soft(
         return None
 
 
+def predictor_inputs(
+    output_dir, version: str
+) -> tuple[
+    dict[str, identity_keys.PreDebutEntry] | None,
+    dict[str, float] | None,
+]:
+    """Load the default Predictor inputs fail-soft for one version.
+
+    M45 additive helper for the era_d00 shadow driver. It reproduces
+    ``main``'s default-path calls exactly: the pre-debut identities
+    artifact at ``<output_dir>/<version>/pre_debut_identities.json``
+    via :func:`load_pre_debut_entries_soft`, and the cold-start priors
+    artifact at
+    ``<output_dir>/<version>/cold_start_priors.json`` via
+    :func:`load_cold_start_priors_soft` with ``version``, the current
+    feature tables' max date from :func:`_feature_max_date_soft` over
+    :func:`drivers.evaluate.load_matches_table`, and
+    ``is_model_form`` = whether ``<output_dir>/<version>/model_form.json``
+    exists. ``main`` itself is not refactored.
+
+    Args:
+        output_dir: The parent directory the version subdirectory
+            lives under (e.g. ``Path("data")`` or ``"data"``).
+        version: The dataset version subdirectory name (e.g.
+            ``"world"``).
+
+    Returns:
+        A ``(pre_debut_entries, cold_start_priors_map)`` pair; either
+        element is ``None`` when its artifact is absent, malformed,
+        stale or otherwise unusable under the soft loaders' rules.
+
+    Raises:
+        FileNotFoundError: If ``matches.parquet`` is missing for the
+            version (propagated from
+            :func:`drivers.evaluate.load_matches_table`).
+        OSError: On another matches-table read failure (propagated).
+        KeyError: If the matches table lacks a required column
+            (propagated from :func:`_feature_max_date_soft` or the
+            soft loaders).
+    """
+    output_dir = Path(output_dir)
+    pre_debut_path = (
+        output_dir / version / PRE_DEBUT_IDENTITIES_FILENAME
+    )
+    cold_start_path = (
+        output_dir / version / COLD_START_PRIORS_FILENAME
+    )
+    pre_debut_entries = load_pre_debut_entries_soft(pre_debut_path)
+    matches_df = evaluate.load_matches_table(output_dir, version)
+    is_model_form = (
+        output_dir / version / "model_form.json"
+    ).exists()
+    dataset_max_date = _feature_max_date_soft(
+        matches_df, version=version
+    )
+    cold_start_priors_map = load_cold_start_priors_soft(
+        cold_start_path,
+        version=version,
+        dataset_max_date=dataset_max_date,
+        is_model_form=is_model_form,
+    )
+    return pre_debut_entries, cold_start_priors_map
+
+
 def _load_pre_debut_retained(path: Path) -> dict[str, int | None]:
     """Read each artifact entry's ``retained`` count fail-soft.
 

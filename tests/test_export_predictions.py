@@ -4842,3 +4842,55 @@ def test_main_predictor_failure_with_priors_falls_back_flat(
         if r.getMessage().startswith("exported ")
     ]
     assert summary_lines[-1].endswith("cold_start_priors=0")
+
+
+# predictor_inputs reproduces main's default-path soft loads: a tmp
+# version with pre-debut and cold-start artifacts returns the exact
+# objects main passes to predict.Predictor.
+def test_predictor_inputs_matches_main_default_paths(
+    tmp_path, monkeypatch
+):
+    fixtures, cold_path = _cold_start_export_setup(
+        tmp_path, monkeypatch
+    )
+    _write_cold_start_artifact(
+        tmp_path / "v1" / "cold_start_priors.json"
+    )
+    pre_path = tmp_path / "v1" / "pre_debut_identities.json"
+    pre_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "dataset_version": "v1",
+                "entries": [
+                    {
+                        "page_id": "200",
+                        "decision": "continue",
+                        "key": "100",
+                        "page_last_side": None,
+                        "retained": 3,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    expected_pre, expected_cold = ep.predictor_inputs(tmp_path, "v1")
+    assert expected_pre is not None
+    assert expected_cold == {"999": 1510.0}
+
+    stub = _StubPredictor(results=[_pre_debut_result()])
+    monkeypatch.setattr(ep.predict, "Predictor", stub)
+    argv = [
+        "--output-dir", str(tmp_path),
+        "--version", "v1",
+        "--fixtures", str(fixtures),
+        "--as-of-date", "2026-12-01T00:00:00",
+        "--tracked-events", str(tmp_path / "no_events.json"),
+        "--branding-overrides", str(tmp_path / "no_branding.json"),
+        "--logo-root", str(tmp_path / "no_logo_root"),
+    ]
+    ep.main(argv)
+    kwargs = stub.construction_kwargs[0]
+    assert kwargs["pre_debut_entries"] == expected_pre
+    assert kwargs["cold_start_priors"] == expected_cold
