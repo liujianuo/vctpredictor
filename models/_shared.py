@@ -140,6 +140,7 @@ from features import (
     map_win_rate,
     opponent_adjusted,
     player_form,
+    roster_churn,
     side_win_rate,
     signed_margin,
 )
@@ -154,6 +155,8 @@ from utils import asof
 # for the exact per-feature recipe and the missing-value fallbacks.
 # (M38.7: pruned ``close_map_freq_diff`` and ``defense_side_win_rate_diff``
 # down from the M38.5 15-feature tuple to these 13.)
+# Under a roster_churn_policy, column 9 carries the off-season churn
+# diff (opt-in, evaluation only).
 FEATURE_NAMES = (
     "map_win_rate_diff",
     "elo_differential",
@@ -1158,6 +1161,7 @@ def build_feature_matrix(
     initial_ratings: Mapping[str, float] | None = None,
     season_policy: elo.SeasonPolicy | None = None,
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
+    roster_churn_policy: roster_churn.RosterChurnPolicy | None = None,
 ) -> np.ndarray:
     """Build the 13-feature design matrix for a whole row table at once.
 
@@ -1238,6 +1242,13 @@ def build_feature_matrix(
             ``batched_map_win_rate_diff`` path and the identity policy
             (discount 1.0) is bit-identical to it. Independent of
             ``region_offset_prior_sd`` (no restriction).
+        roster_churn_policy: Optional
+            :class:`features.roster_churn.RosterChurnPolicy` (M46a,
+            keyword-only; default ``None``). When given, replaces
+            column 9 (``roster_decay_diff``) with
+            ``features.roster_churn.batched_offseason_churn_diff``;
+            ``None`` runs the existing ``batched_roster_decay_diff``
+            call unchanged. Independent of ``region_offset_prior_sd``.
 
     Returns:
         An ``(n, 13)`` numpy array of ``float`` in
@@ -1258,9 +1269,11 @@ def build_feature_matrix(
             ``region_offset_prior_sd``; if a non-``None``
             ``season_policy`` is combined with a non-zero
             ``region_offset_prior_sd`` or is not a
-            :class:`features.elo.SeasonPolicy`; or if
+            :class:`features.elo.SeasonPolicy`; if
             ``map_scope_policy`` is neither ``None`` nor a
-            :class:`features.map_win_rate.MapScopePolicy`.
+            :class:`features.map_win_rate.MapScopePolicy`; or if
+            ``roster_churn_policy`` is neither ``None`` nor a
+            :class:`features.roster_churn.RosterChurnPolicy`.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
@@ -1281,6 +1294,9 @@ def build_feature_matrix(
     policy = elo._validate_season_policy(season_policy)
     map_scope = map_win_rate._validate_map_scope_policy(
         map_scope_policy
+    )
+    churn_policy = roster_churn._validate_roster_churn_policy(
+        roster_churn_policy
     )
     if overrides and region_offset_prior_sd != 0.0:
         raise ValueError(
@@ -1376,6 +1392,15 @@ def build_feature_matrix(
         jaccard_threshold=h2h_context.DEFAULT_JACCARD_THRESHOLD,
         half_life_days=h2h_context.DEFAULT_HALF_LIFE_DAYS,
     )
+    if churn_policy is not None:
+        roster_decay_diff = (
+            roster_churn.batched_offseason_churn_diff(
+                rows_df,
+                matches_df,
+                player_map_stats_df,
+                churn_policy,
+            )
+        )
     # 11. attack_side_win_rate_diff — two-level shrunk per-map attack
     #     phase rate (M38.2), A minus B, CV-chosen outer k.
     attack_side_win_rate_diff = side_win_rate.batched_attack_side_win_rate_diff(
@@ -1501,6 +1526,7 @@ def build_region_feature_matrix(
     initial_ratings: Mapping[str, float] | None = None,
     season_policy: elo.SeasonPolicy | None = None,
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
+    roster_churn_policy: roster_churn.RosterChurnPolicy | None = None,
 ) -> np.ndarray:
     """Build an extended region-strength design matrix for a row table.
 
@@ -1539,6 +1565,11 @@ def build_region_feature_matrix(
             :func:`build_feature_matrix` only when not ``None`` (the
             kwarg-free ``None`` path); ``None`` leaves behaviour and
             output byte-identical.
+        roster_churn_policy: Optional
+            :class:`features.roster_churn.RosterChurnPolicy` (M46a,
+            keyword-only; default ``None``). Forwarded to
+            :func:`build_feature_matrix` only when not ``None``;
+            ``None`` leaves behaviour and output byte-identical.
 
     Returns:
         An ``(n, p)`` float numpy array with ``p`` equal to
@@ -1554,9 +1585,11 @@ def build_region_feature_matrix(
             ``initial_ratings`` mapping is combined with a non-zero
             ``spec.fold_prior_sd``; if a non-``None``
             ``season_policy`` is combined with a non-zero
-            ``spec.fold_prior_sd`` or is invalid; or if
+            ``spec.fold_prior_sd`` or is invalid; if
             ``map_scope_policy`` is neither ``None`` nor a
-            :class:`features.map_win_rate.MapScopePolicy`.
+            :class:`features.map_win_rate.MapScopePolicy`; or if
+            ``roster_churn_policy`` is neither ``None`` nor a
+            :class:`features.roster_churn.RosterChurnPolicy`.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
@@ -1569,6 +1602,9 @@ def build_region_feature_matrix(
     map_scope = map_win_rate._validate_map_scope_policy(
         map_scope_policy
     )
+    churn_policy = roster_churn._validate_roster_churn_policy(
+        roster_churn_policy
+    )
     if policy is not None and spec.fold_prior_sd != 0.0:
         raise ValueError(
             "season_policy requires region_offset_prior_sd == 0 "
@@ -1580,6 +1616,9 @@ def build_region_feature_matrix(
     scope_kwargs: dict[str, object] = {}
     if map_scope is not None:
         scope_kwargs["map_scope_policy"] = map_scope
+    churn_kwargs: dict[str, object] = {}
+    if churn_policy is not None:
+        churn_kwargs["roster_churn_policy"] = churn_policy
     base = build_feature_matrix(
         rows_df,
         matches_df,
@@ -1589,6 +1628,7 @@ def build_region_feature_matrix(
         initial_ratings=initial_ratings,
         **policy_kwargs,
         **scope_kwargs,
+        **churn_kwargs,
     )
     region_diff = elo.batched_region_strength_diff(
         rows_df,

@@ -58,7 +58,7 @@ import pandas as pd
 
 from drivers import evaluate
 from evaluation import harness, region_splits
-from features import elo, map_win_rate
+from features import elo, map_win_rate, roster_churn
 from models import _shared
 from utils import asof, series_paths, splits
 
@@ -1030,6 +1030,7 @@ def make_model_form_config(
     season_policy: elo.SeasonPolicy | None = None,
     half_life_days: float | None = None,
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
+    roster_churn_policy: roster_churn.RosterChurnPolicy | None = None,
 ) -> region_splits.ModelConfig:
     """Build one M48c model-form config preset.
 
@@ -1067,6 +1068,15 @@ def make_model_form_config(
             not ``None``. When not ``None`` the config's ``meta`` gains
             a ``map_scope_policy`` dict; ``None`` leaves behaviour and
             ``meta`` exactly as before.
+        roster_churn_policy: Optional
+            :class:`features.roster_churn.RosterChurnPolicy` (M46a,
+            keyword-only; default ``None``). Closed over and passed to
+            ``models._shared.build_region_feature_matrix`` only when
+            not ``None``. When not ``None`` the config's ``meta`` gains
+            a ``roster_churn_policy`` dict with ``half_life_days``
+            (float or ``"inf"``), ``strict_opener`` and
+            ``n_roster_overrides``; ``None`` leaves behaviour and
+            ``meta`` exactly as before.
 
     Returns:
         A :class:`evaluation.region_splits.ModelConfig` whose
@@ -1079,7 +1089,8 @@ def make_model_form_config(
         ``tau_season`` (plus ``cold_start_prior`` when
         ``initial_ratings`` is given, ``season_policy`` when a policy
         is given, ``half_life_days`` when a half-life is given and
-        ``map_scope_policy`` when a map-scope policy is given).
+        ``map_scope_policy`` when a map-scope policy is given and
+        ``roster_churn_policy`` when a churn policy is given).
 
     Raises:
         ValueError: If the form's penalty weights name an unknown
@@ -1087,9 +1098,12 @@ def make_model_form_config(
             :func:`models._shared.model_form_penalty_vector`); if
             ``season_policy`` is not a ``SeasonPolicy`` or ``None``
             (propagated from ``features.elo._validate_season_policy``);
-            or if ``map_scope_policy`` is not a ``MapScopePolicy`` or
+            if ``map_scope_policy`` is not a ``MapScopePolicy`` or
             ``None`` (propagated from
-            ``features.map_win_rate._validate_map_scope_policy``).
+            ``features.map_win_rate._validate_map_scope_policy``); or
+            if ``roster_churn_policy`` is not a
+            ``RosterChurnPolicy`` or ``None`` (propagated from
+            ``features.roster_churn._validate_roster_churn_policy``).
         KeyError: If ``form.feature_set`` is not a key of
             ``models._shared.M48_FEATURE_SPECS``.
     """
@@ -1106,6 +1120,9 @@ def make_model_form_config(
     policy = elo._validate_season_policy(season_policy)
     scope_policy = map_win_rate._validate_map_scope_policy(
         map_scope_policy
+    )
+    churn_policy = roster_churn._validate_roster_churn_policy(
+        roster_churn_policy
     )
 
     def feature_fn(rows: pd.DataFrame) -> np.ndarray:
@@ -1130,6 +1147,8 @@ def make_model_form_config(
             kwargs["season_policy"] = policy
         if scope_policy is not None:
             kwargs["map_scope_policy"] = scope_policy
+        if churn_policy is not None:
+            kwargs["roster_churn_policy"] = churn_policy
         return _shared.build_region_feature_matrix(
             rows,
             matches_df,
@@ -1162,6 +1181,18 @@ def make_model_form_config(
         meta["map_scope_policy"] = {
             "scope": scope_policy.scope,
             "discount": float(scope_policy.discount),
+        }
+    if churn_policy is not None:
+        meta["roster_churn_policy"] = {
+            "half_life_days": (
+                "inf"
+                if math.isinf(float(churn_policy.half_life_days))
+                else float(churn_policy.half_life_days)
+            ),
+            "strict_opener": bool(churn_policy.strict_opener),
+            "n_roster_overrides": len(
+                churn_policy.roster_overrides
+            ),
         }
     return region_splits.ModelConfig(
         name=name,

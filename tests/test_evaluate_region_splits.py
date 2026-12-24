@@ -16,6 +16,7 @@ from drivers import evaluate_region_splits as driver
 from evaluation import harness, region_splits
 from features import elo
 from features.map_win_rate import MapScopePolicy
+from features.roster_churn import RosterChurnPolicy
 from models import _shared, ordinal_logit, temperature_scaling
 from utils import asof, splits
 
@@ -2243,4 +2244,120 @@ def test_make_model_form_config_map_scope_policy(monkeypatch):
                 None,
                 None,
                 map_scope_policy=bad,
+            )
+
+
+def test_make_model_form_config_roster_churn_policy(monkeypatch):
+    # None leaves meta and the call kwarg-free; a policy is closed over
+    # into build_region_feature_matrix and recorded in meta; invalid
+    # policies raise ValueError.
+    calls = []
+
+    def fake_build(
+        rows,
+        matches,
+        maps,
+        pms,
+        spec,
+        *,
+        initial_ratings=None,
+        season_policy=None,
+        map_scope_policy=None,
+        roster_churn_policy=None,
+    ):
+        """Record closed-over kwargs and return a dummy matrix.
+
+        Args:
+            rows: Unused row table.
+            matches: Unused matches table.
+            maps: Unused maps table.
+            pms: Unused player-map-stats table.
+            spec: The region spec (used for output width).
+            initial_ratings: Recorded cold-start mapping.
+            season_policy: Recorded Elo season policy.
+            map_scope_policy: Recorded map-scope policy.
+            roster_churn_policy: Recorded roster-churn policy.
+
+        Returns:
+            A ``(len(rows), p)`` zero matrix.
+
+        Raises:
+            Nothing.
+        """
+        calls.append(
+            {
+                "initial_ratings": initial_ratings,
+                "season_policy": season_policy,
+                "map_scope_policy": map_scope_policy,
+                "roster_churn_policy": roster_churn_policy,
+            }
+        )
+        width = len(_shared.region_feature_names(spec))
+        return np.zeros((len(rows), width), dtype=float)
+
+    monkeypatch.setattr(
+        _shared, "build_region_feature_matrix", fake_build
+    )
+    form = _shared.MODEL_FORM_SPECS["m48_sep_wide"]
+    rows = pd.DataFrame({"x": [1, 2]})
+    plain = driver.make_model_form_config(
+        "m48_sep_wide", form, None, None, None
+    )
+    none_policy = driver.make_model_form_config(
+        "m48_sep_wide",
+        form,
+        None,
+        None,
+        None,
+        roster_churn_policy=None,
+    )
+    assert none_policy.meta == plain.meta
+    assert "roster_churn_policy" not in none_policy.meta
+    none_policy.feature_fn(rows)
+    assert calls[-1]["roster_churn_policy"] is None
+    policy = RosterChurnPolicy(
+        30.0,
+        roster_overrides=(("m1", 1, ("a", "b", "c", "d", "e")),),
+    )
+    with_policy = driver.make_model_form_config(
+        "m48_sep_wide",
+        form,
+        None,
+        None,
+        None,
+        roster_churn_policy=policy,
+    )
+    assert with_policy.meta["roster_churn_policy"] == {
+        "half_life_days": 30.0,
+        "strict_opener": False,
+        "n_roster_overrides": 1,
+    }
+    assert set(with_policy.meta) == set(plain.meta) | {
+        "roster_churn_policy"
+    }
+    with_policy.feature_fn(rows)
+    assert calls[-1]["roster_churn_policy"] == policy
+    inf_policy = RosterChurnPolicy(math.inf, strict_opener=True)
+    with_inf = driver.make_model_form_config(
+        "m48_sep_wide",
+        form,
+        None,
+        None,
+        None,
+        roster_churn_policy=inf_policy,
+    )
+    assert with_inf.meta["roster_churn_policy"] == {
+        "half_life_days": "inf",
+        "strict_opener": True,
+        "n_roster_overrides": 0,
+    }
+    for bad in ("churn", {"half_life_days": 30.0}):
+        with pytest.raises(ValueError):
+            driver.make_model_form_config(
+                "m48_sep_wide",
+                form,
+                None,
+                None,
+                None,
+                roster_churn_policy=bad,
             )

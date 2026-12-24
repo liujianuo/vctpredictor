@@ -93,6 +93,7 @@ FEATURE_MODULES = (
     "map_win_rate.py",
     "opponent_adjusted.py",
     "player_form.py",
+    "roster_churn.py",
     "side_win_rate.py",
     "signed_margin.py",
 )

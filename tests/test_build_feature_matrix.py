@@ -19,6 +19,7 @@ import pytest
 
 from features import elo
 from features.map_win_rate import MapScopePolicy
+from features.roster_churn import RosterChurnPolicy
 from models import _shared
 from tests._shared import _real_v1_available
 
@@ -903,4 +904,126 @@ def test_map_scope_policy_invalid_policy_raises():
         _shared.build_region_feature_matrix(
             rows_df, matches_df, maps_df, pms_df, spec,
             map_scope_policy="era",
+        )
+
+
+def _roster_churn_league():
+    """Build a synthetic league with seasons and valid 5-player rosters.
+
+    Takes the existing four-match synthetic league, moves ``m1``/``m2``
+    into 2025 and ``m3``/``m4`` into 2026, and expands every side's
+    player rows to five distinct ``player_id`` values. Alpha's ``m3``
+    roster retains four of its ``m2`` players, so a churn policy gives
+    a non-zero column 9 while every other feature column stays intact.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A ``(rows_df, matches_df, maps_df, pms_df)`` tuple with a
+        ``season`` column on ``matches_df`` and ``player_id`` on
+        ``pms_df``.
+
+    Raises:
+        Nothing.
+    """
+    rows_df, matches_df, maps_df, pms_df = _synthetic_league()
+    dates = {
+        "m1": "2025-12-01T10:00:00",
+        "m2": "2025-12-03T10:00:00",
+        "m3": "2026-01-05T10:00:00",
+        "m4": "2026-01-07T10:00:00",
+    }
+    seasons = {"m1": 2025, "m2": 2025, "m3": 2026, "m4": 2026}
+    matches_df = matches_df.copy()
+    matches_df["date"] = matches_df["match_id"].map(dates)
+    matches_df["season"] = matches_df["match_id"].map(seasons)
+    rows_df = rows_df.copy()
+    rows_df["date"] = rows_df["match_id"].map(dates)
+    rosters = {
+        ("m1", "Alpha"): ["a1", "a2", "a3", "a4", "a5"],
+        ("m1", "Beta"): ["b1", "b2", "b3", "b4", "b5"],
+        ("m2", "Beta"): ["b1", "b2", "b3", "b4", "b5"],
+        ("m2", "Alpha"): ["a1", "a2", "a3", "a4", "a5"],
+        ("m3", "Alpha"): ["a1", "a2", "a3", "a4", "a6"],
+        ("m3", "Gamma"): ["g1", "g2", "g3", "g4", "g5"],
+        ("m4", "Gamma"): ["g1", "g2", "g3", "g4", "g5"],
+        ("m4", "Beta"): ["b1", "b2", "b3", "b4", "b5"],
+    }
+    expanded = []
+    for row in pms_df.to_dict("records"):
+        roster = rosters[(row["match_id"], row["team_name"])]
+        for k, player_id in enumerate(roster):
+            copy = dict(row)
+            copy["player_id"] = player_id
+            copy["player_name"] = f"{row['player_name']}_{k}"
+            if k > 0:
+                copy["first_kills"] = 0
+                copy["first_deaths"] = 0
+            expanded.append(copy)
+    pms_df = _pms_df(expanded).assign(
+        player_id=[item["player_id"] for item in expanded]
+    )
+    return rows_df, matches_df, maps_df, pms_df
+
+
+def test_roster_churn_policy_none_and_only_column_nine_changes():
+    # None is byte-identical to no keyword for base and region matrices;
+    # a policy changes only roster_decay_diff (column 9); an invalid
+    # policy raises ValueError in both builders.
+    rows_df, matches_df, maps_df, pms_df = _roster_churn_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    base = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+    )
+    none_base = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+        roster_churn_policy=None,
+    )
+    assert none_base.tobytes() == base.tobytes()
+    base_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec
+    )
+    none_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec,
+        roster_churn_policy=None,
+    )
+    assert none_region.tobytes() == base_region.tobytes()
+    policy = RosterChurnPolicy(30.0)
+    got = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+        roster_churn_policy=policy,
+    )
+    assert got[:, 9].tobytes() != base[:, 9].tobytes()
+    assert got[:, :9].tobytes() == base[:, :9].tobytes()
+    assert got[:, 10:].tobytes() == base[:, 10:].tobytes()
+    got_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec,
+        roster_churn_policy=policy,
+    )
+    names = list(_shared.region_feature_names(spec))
+    assert names.index("roster_decay_diff") == 9
+    for index, name in enumerate(names):
+        if index == 9:
+            assert (
+                got_region[:, index].tobytes()
+                != base_region[:, index].tobytes()
+            )
+            continue
+        assert got_region[:, index].tobytes() == (
+            base_region[:, index].tobytes()
+        ), f"column {name!r} must not change with roster churn"
+    with pytest.raises(ValueError):
+        _shared.build_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df,
+            region_offset_prior_sd=0.0,
+            roster_churn_policy={"half_life_days": 30.0},
+        )
+    with pytest.raises(ValueError):
+        _shared.build_region_feature_matrix(
+            rows_df, matches_df, maps_df, pms_df, spec,
+            roster_churn_policy="churn",
         )
