@@ -1231,7 +1231,7 @@ def _per_era_block(
         ValueError: If a loss array length disagrees with its mode's
             row table.
         ConfigError: If a date is not covered by config eras
-            (propagated from ``utility.config.Config.era_as_of``).
+            (propagated from ``utils.config.Config.era_as_of``).
     """
     config = config_module.load_config()
     parsed_h26 = asof.parse_date_column(h26_rows[asof.DATE_COL])
@@ -1477,7 +1477,9 @@ def run_holdout(
     Prepares inputs, builds and evaluates every requested mode (with
     checkpoint resume), computes the shared-draw comparisons, gaps,
     decision, window curve and per-era table, and returns the report
-    dict (not yet written).
+    dict (not yet written). Every structural assertion (V-row checks,
+    the frozen split against ``split_matches_before`` and the
+    walk-forward/frozen same-V check) runs before any fit.
 
     Args:
         tables: The ``(matches, maps, labels, player_map_stats,
@@ -1580,6 +1582,23 @@ def run_holdout(
                 _v_row_keys(eval_rows),
                 mode,
             )
+        windows_by_mode[mode] = windows
+        eval_rows_by_mode[mode] = eval_rows
+    if "frozen" in mode_list:
+        assert_frozen_matches_season_split(
+            inputs.match_dates,
+            windows_by_mode["frozen"],
+            holdout_start,
+        )
+    if "walk_forward" in mode_list and "frozen" in mode_list:
+        _assert_same_v_rows(
+            _v_row_keys(eval_rows_by_mode["walk_forward"]),
+            _v_row_keys(eval_rows_by_mode["frozen"]),
+            "frozen",
+        )
+    for mode in mode_list:
+        windows = windows_by_mode[mode]
+        eval_rows = eval_rows_by_mode[mode]
         fingerprint = mode_fingerprint(
             mode,
             arms=arm_list,
@@ -1602,21 +1621,7 @@ def run_holdout(
             fingerprint=fingerprint,
             x_cache=x_cache,
         )
-        windows_by_mode[mode] = windows
-        eval_rows_by_mode[mode] = eval_rows
         checkpoints_by_mode[mode] = checkpoints
-    if "frozen" in mode_list:
-        assert_frozen_matches_season_split(
-            inputs.match_dates,
-            windows_by_mode["frozen"],
-            holdout_start,
-        )
-    if "walk_forward" in mode_list and "frozen" in mode_list:
-        _assert_same_v_rows(
-            _v_row_keys(eval_rows_by_mode["walk_forward"]),
-            _v_row_keys(eval_rows_by_mode["frozen"]),
-            "frozen",
-        )
     h26_rows = inputs.h26_rows
     masks = subset_masks(h26_rows, tail_start, early_cutoff)
     draws = draw_matrices(

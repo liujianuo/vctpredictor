@@ -1073,3 +1073,56 @@ def test_tail_start_mismatch_raises(tmp_path, monkeypatch):
     assert report["gaps"] is None
     assert report["decision"] is not None
     assert "within_tail" not in report["windows"]
+
+
+def test_frozen_split_assertion_runs_before_any_fit(
+    tmp_path, monkeypatch
+):
+    # A frozen split mismatch raises before any run_mode fit call.
+    _install_toy(monkeypatch)
+    calls = []
+
+    def forced_assert(*args, **kwargs):
+        """Raise a forced frozen mismatch.
+
+        Args:
+            *args: Positional args (unused).
+            **kwargs: Keyword args (unused).
+
+        Returns:
+            Never returns.
+
+        Raises:
+            ValueError: Always, with the forced message.
+        """
+        raise ValueError("forced frozen mismatch")
+
+    def record_run_mode(*args, **kwargs):
+        """Record a fit call that must not happen.
+
+        Args:
+            *args: Positional args (unused).
+            **kwargs: Keyword args (unused).
+
+        Returns:
+            An empty checkpoint mapping.
+
+        Raises:
+            Nothing.
+        """
+        calls.append((args, kwargs))
+        return {}
+
+    monkeypatch.setattr(
+        driver,
+        "assert_frozen_matches_season_split",
+        forced_assert,
+    )
+    monkeypatch.setattr(driver, "run_mode", record_run_mode)
+    kwargs = _run_kwargs(tmp_path, "preassert")
+    kwargs["modes"] = ("walk_forward", "frozen")
+    with pytest.raises(
+        ValueError, match="forced frozen mismatch"
+    ):
+        driver.run_holdout(_toy_tables(), **kwargs)
+    assert calls == []
