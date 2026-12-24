@@ -97,6 +97,12 @@ LEAGUE_REGIONS = frozenset(
 # The cold_start_priors.json artifact schema version.
 COLD_START_PRIORS_SCHEMA = 1
 
+# Inclusive sane range for a prior value in Elo points. Live values sit
+# around 1415-1519; an artifact entry outside this range is rejected as
+# corrupt (task 156 A3), and the export's soft loader then runs flat.
+PRIOR_MIN = 1000.0
+PRIOR_MAX = 2000.0
+
 
 @dataclass(frozen=True)
 class PriorRequest:
@@ -930,7 +936,8 @@ def load_cold_start_priors(
     Rejects (``ValueError``): a missing or non-object root, a
     ``schema_version`` other than 1, a non-list ``entries``, a
     non-object entry, an empty or non-string key, a duplicate key, a
-    non-real/bool/non-finite ``prior``, or a missing
+    non-real/bool/non-finite ``prior``, a finite ``prior`` outside the
+    inclusive range ``[PRIOR_MIN, PRIOR_MAX]``, or a missing
     ``dataset_version`` / ``dataset_max_date``.
 
     Args:
@@ -1010,6 +1017,11 @@ def load_cold_start_priors(
             raise ValueError(
                 f"{path}: entry {key!r} prior must be finite, got "
                 f"{prior!r}"
+            )
+        if not (PRIOR_MIN <= value <= PRIOR_MAX):
+            raise ValueError(
+                f"{path}: entry {key!r} prior {value!r} is outside "
+                f"[{PRIOR_MIN}, {PRIOR_MAX}]"
             )
         mapping[key] = value
         raw_entries.append(entry)

@@ -498,7 +498,20 @@ def test_in_corpus_initial_ratings_returns_empty_without_loading():
     pms = pd.DataFrame(columns=_PMS_COLS)
 
     def fail_loader():
-        """Raise if the loader is called (it must not be)."""
+        """Fail the test if the compact loader is called.
+
+        The D2 key set is empty, so the loader passed to
+        :func:`in_corpus_initial_ratings` must never be invoked.
+
+        Takes no arguments.
+
+        Returns:
+            Never returns.
+
+        Raises:
+            AssertionError: Always, with the message
+                ``"compact_loader must not be called"``.
+        """
         raise AssertionError("compact_loader must not be called")
 
     assert dsp.in_corpus_initial_ratings(
@@ -699,3 +712,62 @@ def test_in_corpus_initial_ratings_deterministic():
     )
     assert first == second
     assert set(first) >= {"n1", "k9@split"}
+
+
+# A3: finite priors outside the inclusive [1000, 2000] range are
+# rejected; the exact bounds load.
+def test_load_cold_start_priors_range_check(tmp_path):
+    def write(value):
+        """Write a one-entry artifact with the given prior value.
+
+        Args:
+            value: The ``prior`` number to put in the single entry.
+
+        Returns:
+            The path written.
+
+        Raises:
+            Nothing.
+        """
+        path = tmp_path / f"prior_{value}.json"
+        payload = {
+            "schema_version": 1,
+            "dataset_version": "world",
+            "dataset_max_date": "2026-12-20",
+            "entries": [{"key": "a", "prior": value}],
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    for value in (1000.0, 2000.0):
+        loaded = dsp.load_cold_start_priors(write(value))
+        assert loaded.mapping == {"a": value}
+    for value in (999.99, 2000.01):
+        with pytest.raises(ValueError):
+            dsp.load_cold_start_priors(write(value))
+
+
+# A3: the export's soft loader warns and runs flat for an out-of-range
+# prior artifact (no change to export_predictions.py).
+def test_export_soft_loader_rejects_out_of_range_prior(
+    tmp_path, caplog
+):
+    from drivers import export_predictions as ep
+
+    path = tmp_path / "out_of_range.json"
+    payload = {
+        "schema_version": 1,
+        "dataset_version": "world",
+        "dataset_max_date": "2026-12-20",
+        "entries": [{"key": "a", "prior": 2000.5}],
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        result = ep.load_cold_start_priors_soft(
+            path,
+            version="world",
+            dataset_max_date="2026-12-20",
+            is_model_form=True,
+        )
+    assert result is None
+    assert any(r.levelname == "WARNING" for r in caplog.records)
