@@ -43,8 +43,14 @@
 #                                 data/v1/tbd_fixtures.json,
 #                                 data/v1/team_branding.json),
 #                                 web/public/logos/<id>.png,
-#                                 tracked_events.json and the nine
-#                                 world model files may change; v1
+#                                 tracked_events.json, the nine
+#                                 world model files and the five
+#                                 era_d00 shadow files
+#                                 (data/shadow_era_d00/{shadow_log.jsonl,
+#                                 shadow_provenance.json,
+#                                 ordinal_logit_model.json,
+#                                 temperature_scaling_model.json,
+#                                 model_form.json}) may change; v1
 #                                 model files may no longer change.
 #               3. delta          drivers/check_artifact_delta.py
 #                                 classifies the old->new site change
@@ -65,7 +71,12 @@
 # temperature_scaling_model.json,model_form.json,
 # model_form_bootstrap_replicates.json,
 # conditional_logit_ban_model.json,conditional_logit_pick_model.json,
-# model_provenance.json,training_set.json,promotion_rejected.json}).
+# model_provenance.json,training_set.json,promotion_rejected.json})
+# plus the five era_d00 shadow files under data/shadow_era_d00/ when
+# present. A commit whose only change is in the shadow files still
+# lands (the no-op skip only matches a predictions.json-only diff), so
+# the first shadow bootstrap or a shadow retrain on an unchanged-live-
+# probability day costs one extra Vercel deploy.
 # The registry file is written only by the bot so a rebase cannot
 # conflict. The push retries up to 3 times (aborting any half-finished
 # rebase and backing off 10/20 s) because bot runs are now frequent.
@@ -139,6 +150,9 @@ env:
   # Rebuilt rosters split into new identities before their first match
   # and get the player-based cold-start prior (M55c).
   PRE_DEBUT_SPLIT: "1"
+  # M45: write era_d00 shadow forecasts after the live tail (never
+  # displayed; any shadow failure is only a pipeline WARNING).
+  SHADOW_ERA_D00: "1"
 
 jobs:
   gate:
@@ -403,6 +417,11 @@ jobs:
             -e "data/${DATASET_VERSION}/model_provenance.json"
             -e "data/${DATASET_VERSION}/training_set.json"
             -e "data/${DATASET_VERSION}/promotion_rejected.json"
+            -e "data/shadow_era_d00/shadow_log.jsonl"
+            -e "data/shadow_era_d00/shadow_provenance.json"
+            -e "data/shadow_era_d00/ordinal_logit_model.json"
+            -e "data/shadow_era_d00/temperature_scaling_model.json"
+            -e "data/shadow_era_d00/model_form.json"
           )
           unexpected="$(git status --porcelain --untracked-files=no \
             | awk '{print $2}' \
@@ -461,8 +480,10 @@ jobs:
 
       # D14/P38/P39a: commit the site files (data/v1/predictions.json,
       # forecast_log.jsonl, team_branding.json), web/public/logos/*.png,
-      # tracked_events.json and the world model files (the .gitignore
-      # negation makes them addable). A no-op when nothing is staged.
+      # tracked_events.json, the world model files and the five M45
+      # shadow files (the .gitignore negation makes them addable). A
+      # no-op when nothing is staged; a shadow-only change still lands
+      # because the predictions-only skip below does not match it.
       - name: Commit the fresh predictions.json
         id: commit
         env:
@@ -517,6 +538,16 @@ jobs:
           if [[ -f tracked_events.json ]]; then
             git add tracked_events.json
           fi
+          for f in \
+            "data/shadow_era_d00/shadow_log.jsonl" \
+            "data/shadow_era_d00/shadow_provenance.json" \
+            "data/shadow_era_d00/ordinal_logit_model.json" \
+            "data/shadow_era_d00/temperature_scaling_model.json" \
+            "data/shadow_era_d00/model_form.json"; do
+            if [[ -f "$f" ]]; then
+              git add "$f"
+            fi
+          done
           if git diff --cached --quiet; then
             echo "committed=false" >> "$GITHUB_OUTPUT"
             echo "no staged changes; skipping commit" >> "$GITHUB_STEP_SUMMARY"

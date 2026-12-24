@@ -75,10 +75,10 @@ def _run(args, tmp_path, **env):
             directory (proving the script still finds ``drivers``).
         **env: Extra environment variables for the script process, e.g.
             ``FAKE_FAIL_MODULE`` and ``FAKE_FAIL_CODE``. An inherited
-            ``PRE_DEBUT_SPLIT`` is dropped from the parent environment
-            first so a developer's shell cannot flip the pinned
-            carry-over default; an explicit ``PRE_DEBUT_SPLIT`` passed
-            here still wins.
+            ``PRE_DEBUT_SPLIT`` and ``SHADOW_ERA_D00`` are dropped
+            from the parent environment first so a developer's shell
+            cannot flip the pinned defaults; explicit values passed
+            here still win.
 
     Returns:
         A ``(CompletedProcess, list_of_logged_argv)`` tuple where the
@@ -91,6 +91,7 @@ def _run(args, tmp_path, **env):
     log_path = tmp_path / "calls.log"
     full_env = dict(os.environ)
     full_env.pop("PRE_DEBUT_SPLIT", None)
+    full_env.pop("SHADOW_ERA_D00", None)
     full_env.update(
         {
             "PYTHON": str(shim),
@@ -1978,3 +1979,215 @@ def test_help_documents_pre_debut_split(tmp_path):
     assert proc.returncode == 0
     assert log == []
     assert "PRE_DEBUT_SPLIT" in proc.stdout
+
+
+# --------------------------------------------------------------------------
+# M45 / task 153: SHADOW_ERA_D00 toggle
+# --------------------------------------------------------------------------
+
+
+def _shadow_calls(log):
+    """Return the shadow_era argv lists from a shim log.
+
+    Args:
+        log: The list of raw shim log lines from one pipeline run.
+
+    Returns:
+        A list of ``[module, sub, ...args]`` lists for every
+        ``drivers.shadow_era`` invocation in order.
+
+    Raises:
+        Nothing.
+    """
+    return [
+        _driver_argv(line) for line in log
+        if _driver_argv(line)[0] == "drivers.shadow_era"
+    ]
+
+
+# SHADOW_ERA_D00=1 in refresh --all-region appends shadow_era forecast
+# after append_forecast_log and reports 14 steps.
+def test_shadow_one_refresh_runs_forecast_last(tmp_path):
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+        SHADOW_ERA_D00="1",
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    assert len(argvs) == 14
+    assert argvs[7:13] == _live_tail_expected("world", "v1", out)
+    assert argvs[-1] == [
+        "drivers.shadow_era",
+        "forecast",
+        "--version", "world",
+        "--site-version", "v1",
+        "--output-dir", str(out),
+    ]
+    assert "refresh ok (14 steps)" in proc.stderr
+    assert "[14/14] shadow_era forecast" in proc.stderr
+
+
+# SHADOW_ERA_D00=1 in daily --all-region --site-version gives 24/16/22
+# steps with shadow train before forecast, both after the live tail.
+def test_shadow_one_daily_all_paths_step_counts_and_order(tmp_path):
+    out = tmp_path / "out"
+    cases = [
+        ("retrained", {}, 24),
+        (
+            "up-to-date",
+            {
+                "FAKE_FAIL_MODULE": "check_training_set",
+                "FAKE_FAIL_CODE": "10",
+            },
+            16,
+        ),
+        (
+            "rejected",
+            {
+                "FAKE_FAIL_MODULE": "check_model_promotion",
+                "FAKE_FAIL_CODE": "4",
+            },
+            22,
+        ),
+    ]
+    for name, env, expected_total in cases:
+        run_dir = tmp_path / name
+        run_dir.mkdir()
+        proc, log = _run(
+            [
+                "daily", "--all-region", "--version", "world",
+                "--site-version", "v1", "--output-dir", str(out),
+            ],
+            run_dir,
+            SHADOW_ERA_D00="1",
+            **env,
+        )
+        assert proc.returncode == 0, (name, proc.stderr)
+        argvs = [_driver_argv(line) for line in log]
+        assert len(argvs) == expected_total, name
+        shadow = [
+            (idx, argv) for idx, argv in enumerate(argvs)
+            if argv[0] == "drivers.shadow_era"
+        ]
+        assert [argv[1] for _idx, argv in shadow] == [
+            "train",
+            "forecast",
+        ], name
+        append_idx = next(
+            idx for idx, argv in enumerate(argvs)
+            if argv[0] == "drivers.append_forecast_log"
+        )
+        assert append_idx < shadow[0][0], name
+        assert shadow[0][0] < shadow[1][0], name
+        assert shadow[0][1] == [
+            "drivers.shadow_era", "train",
+            "--version", "world", "--output-dir", str(out),
+        ]
+        assert shadow[1][1] == [
+            "drivers.shadow_era", "forecast",
+            "--version", "world", "--site-version", "v1",
+            "--output-dir", str(out),
+        ]
+        assert f"daily ok ({expected_total} steps" in proc.stderr
+
+
+# A shadow step failure (exit 1 or 124) still exits 0 with the WARNING
+# and leaves every live step's argv unchanged.
+@pytest.mark.parametrize("code", ["1", "124"])
+def test_shadow_failure_is_warning_only(tmp_path, code):
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+        SHADOW_ERA_D00="1",
+        FAKE_FAIL_MODULE="shadow_era",
+        FAKE_FAIL_CODE=code,
+    )
+    assert proc.returncode == 0
+    argvs = [_driver_argv(line) for line in log]
+    live = [argv for argv in argvs if argv[0] != "drivers.shadow_era"]
+    assert live == [
+        _driver_argv(line) for line in log
+        if _driver_argv(line)[0] != "drivers.shadow_era"
+    ]
+    assert argvs[7:13] == _live_tail_expected("world", "v1", out)
+    assert (
+        f"pipeline: WARNING: shadow step [14/14] shadow_era forecast "
+        f"failed (exit {code}); live outputs unaffected"
+        in proc.stderr
+    )
+    assert "refresh ok (14 steps)" in proc.stderr
+
+
+# SHADOW_ERA_D00=2 is a usage error; 0 and unset give today's exact
+# step lists.
+def test_shadow_toggle_validation_and_off_unchanged(tmp_path):
+    out = tmp_path / "out"
+    proc, log = _run(
+        [
+            "refresh", "--all-region", "--version", "world",
+            "--site-version", "v1", "--output-dir", str(out),
+        ],
+        tmp_path,
+        SHADOW_ERA_D00="2",
+    )
+    assert proc.returncode == 64
+    assert log == []
+    assert "SHADOW_ERA_D00 must be 0 or 1" in proc.stderr
+    for value in (None, "0"):
+        run_dir = tmp_path / f"run-{value}"
+        run_dir.mkdir()
+        kwargs = {} if value is None else {"SHADOW_ERA_D00": value}
+        proc, log = _run(
+            [
+                "refresh", "--all-region", "--version", "world",
+                "--site-version", "v1", "--output-dir", str(out),
+            ],
+            run_dir,
+            **kwargs,
+        )
+        assert proc.returncode == 0
+        argvs = [_driver_argv(line) for line in log]
+        assert len(argvs) == 13
+        assert argvs[7:] == _live_tail_expected("world", "v1", out)
+        assert "refresh ok (13 steps)" in proc.stderr
+        assert not _shadow_calls(log)
+
+
+# The v1 chains (--config-events / non-all-region) and report never run
+# shadow steps even with SHADOW_ERA_D00=1.
+def test_shadow_never_runs_on_v1_or_report_chains(tmp_path):
+    cases = [
+        ["refresh", "--version", "v1", "--output-dir", "out"],
+        ["retrain", "--version", "v1", "--output-dir", "out"],
+        ["daily", "--version", "v1", "--output-dir", "out"],
+        ["refresh", "--config-events", "--version", "v1",
+         "--output-dir", "out"],
+        ["report", "--version", "v1", "--output-dir", "out"],
+        ["daily", "--all-region", "--version", "world",
+         "--output-dir", "out"],
+    ]
+    for index, args in enumerate(cases):
+        run_dir = tmp_path / f"case-{index}"
+        run_dir.mkdir()
+        proc, log = _run(
+            args, run_dir, SHADOW_ERA_D00="1"
+        )
+        assert proc.returncode == 0, (args, proc.stderr)
+        assert not _shadow_calls(log), args
+
+
+# The script text wraps only the shadow path in timeout -k 30.
+def test_shadow_timeout_wrapper_present():
+    text = _SCRIPT.read_text(encoding="utf-8")
+    assert text.count("timeout -k 30") == 1
+    assert 'SHADOW_STEP_TIMEOUT=1200' in text
+    assert 'timeout -k 30 "$SHADOW_STEP_TIMEOUT"' in text

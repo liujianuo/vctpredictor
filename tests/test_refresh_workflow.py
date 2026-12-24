@@ -1715,3 +1715,81 @@ def test_pipeline_command_matches_each_trigger(tmp_path):
         "v1",
     ]
     assert manual["output"] == "rc=0\n"
+
+
+# --------------------------------------------------------------------------
+# M45 / task 153: era_d00 shadow env, guard allowlist and commit staging
+# --------------------------------------------------------------------------
+
+_SHADOW_FILES = (
+    "data/shadow_era_d00/shadow_log.jsonl",
+    "data/shadow_era_d00/shadow_provenance.json",
+    "data/shadow_era_d00/ordinal_logit_model.json",
+    "data/shadow_era_d00/temperature_scaling_model.json",
+    "data/shadow_era_d00/model_form.json",
+)
+
+
+# The workflow env sets SHADOW_ERA_D00 to "1".
+def test_env_sets_shadow_era_d00():
+    text = _load()
+    assert 'SHADOW_ERA_D00: "1"' in text
+    assert "PRE_DEBUT_SPLIT: \"1\"" in text
+
+
+# The tracked-guard allowlist and commit step include exactly the five
+# shadow paths, with every other allowlist entry unchanged.
+def test_guard_and_commit_include_exactly_five_shadow_paths():
+    text = _load()
+    guard = _step_block_by_id(text, "tracked-guard")
+    assert guard.count("data/shadow_era_d00/") == 5
+    for path in _SHADOW_FILES:
+        assert f'-e "{path}"' in guard
+    for old in (
+        '-e "tracked_events.json"',
+        '-e "data/${DATASET_VERSION}/ordinal_logit_model.json"',
+        '-e "data/${DATASET_VERSION}/temperature_scaling_model.json"',
+        '-e "data/${DATASET_VERSION}/model_form.json"',
+        '-e "data/${DATASET_VERSION}/model_form_bootstrap_replicates.json"',
+        '-e "data/${DATASET_VERSION}/conditional_logit_ban_model.json"',
+        '-e "data/${DATASET_VERSION}/conditional_logit_pick_model.json"',
+        '-e "data/${DATASET_VERSION}/model_provenance.json"',
+        '-e "data/${DATASET_VERSION}/training_set.json"',
+        '-e "data/${DATASET_VERSION}/promotion_rejected.json"',
+        '-e "$allowed"',
+        '-e "$allowed_log"',
+        '-e "$allowed_tbd"',
+        '-e "$allowed_branding"',
+    ):
+        assert old in guard
+    commit = _step_block_by_id(text, "commit")
+    assert commit.count("data/shadow_era_d00/") == 5
+    for path in _SHADOW_FILES:
+        assert f'"{path}"' in commit
+    assert "if [[ -f \"$f\" ]]; then" in commit
+    assert 'git add "$f"' in commit
+
+
+# The five shadow paths are not gitignored.
+def test_shadow_paths_not_gitignored():
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git not available")
+    inside = subprocess.run(
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if inside.returncode != 0:
+        pytest.skip("not inside a git work tree")
+    for path in _SHADOW_FILES:
+        proc = subprocess.run(
+            ["git", "check-ignore", path],
+            cwd=str(REPO_ROOT),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == 1, path

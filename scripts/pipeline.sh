@@ -10,9 +10,10 @@
 #            --all-region --site-version S (P38) it runs the world data
 #            head (discover, scoped scrape/reparse, materialize,
 #            identities, labels, map-pool drift check) then the live
-#            tail (13 steps: site fixtures, team branding, pre-debut
-#            identities, cold-start priors, world export to the site
-#            dir, forecast log;
+#            tail (13 steps; 14 with SHADOW_ERA_D00=1, which appends the
+#            optional era_d00 shadow forecast after the live tail: site
+#            fixtures, team branding, pre-debut identities, cold-start
+#            priors, world export to the site dir, forecast log;
 #            the fixture scrape also writes the timestamp-free TBD
 #            sidecar <output-dir>/<site-version>/tbd_fixtures.json for
 #            the event-window gate; team branding, pre-debut
@@ -57,7 +58,9 @@
 #            (site fixtures, team branding, pre-debut identities,
 #            cold-start priors, world export to the site dir, forecast
 #            log), totalling 22/14/20 steps on retrain/up-to-date/
-#            rejected. As in refresh, the
+#            rejected; SHADOW_ERA_D00=1 appends the shadow train then
+#            forecast steps after the live tail, making the totals
+#            24/16/22. As in refresh, the
 #            pre-debut step runs carry-over-only (--no-split) unless
 #            PRE_DEBUT_SPLIT=1.
 #   report   the reproducible-results chain (M42), run after `retrain`:
@@ -94,8 +97,10 @@ Sequence the existing python -m drivers.* CLIs end to end.
 
   refresh  discovery + data head + fixture scrape + export + forecast
            log (9 steps; 8 with --config-events). With --all-region
-           --site-version S: world data head + live tail (13 steps);
-           --all-region requires --site-version here
+           --site-version S: world data head + live tail (13 steps;
+           14 with SHADOW_ERA_D00=1, which adds the shadow forecast
+           after the live tail); --all-region requires --site-version
+           here
   retrain  discovery + data head, splits, the five export-consumed
            trainers, the provenance stamp, then the refresh tail
            (16 steps; 15 with --config-events)
@@ -111,7 +116,10 @@ Sequence the existing python -m drivers.* CLIs end to end.
                    the P37 shadow chain (16 steps, no refresh tail;
                    8/14 when up to date/rejected). daily with
                    --site-version S appends the live tail (22/14/20
-                   steps). refresh requires --site-version S (13 steps)
+                   steps; 24/16/22 with SHADOW_ERA_D00=1, which adds
+                   shadow train then forecast after the live tail).
+                   refresh requires --site-version S (13 steps; 14
+                   with SHADOW_ERA_D00=1)
   report   re-train the two comparison-only models, run every
            evaluation/diagnostic driver, then summarize_metrics
            (19 steps); run after retrain
@@ -141,6 +149,14 @@ Environment:
   PRE_DEBUT_SPLIT  0 (the default) runs resolve_pre_debut_identities
                    carry-over-only (--no-split); 1 enables `new`
                    splits. Any other value is a usage error (exit 64)
+  SHADOW_ERA_D00   0 (the default) runs no shadow steps; 1 appends
+                   the era_d00 shadow forecast after the live tail
+                   (refresh --all-region) and shadow train then
+                   forecast after the live tail (daily --all-region
+                   --site-version). Shadow steps are wrapped in a
+                   1200s timeout; any failure is a WARNING and never
+                   affects live outputs. Any other value is a usage
+                   error (exit 64)
 
 Exit codes:
   0     success
@@ -334,6 +350,16 @@ if [[ "$PRE_DEBUT_SPLIT" != "0" && "$PRE_DEBUT_SPLIT" != "1" ]]; then
   usage >&2
   exit 64
 fi
+# M45 / task 153: opt-in era_d00 shadow steps. Default 0 keeps every
+# step count, argv and message unchanged; refresh.yml sets 1. Any other
+# value is a usage error so a typo cannot silently skip the shadow.
+SHADOW_ERA_D00="${SHADOW_ERA_D00:-0}"
+if [[ "$SHADOW_ERA_D00" != "0" && "$SHADOW_ERA_D00" != "1" ]]; then
+  printf 'pipeline: SHADOW_ERA_D00 must be 0 or 1 (got '\''%s'\'')\n' \
+    "$SHADOW_ERA_D00" >&2
+  usage >&2
+  exit 64
+fi
 
 # D2: `python -m drivers.x` needs the repo root on sys.path, and a
 # relative --output-dir is resolved against the repo root.
@@ -344,6 +370,9 @@ PY="${PYTHON:-python}"
 # fetch_team_branding, resolve_pre_debut_identities,
 # build_cold_start_priors, export_predictions, append_forecast_log).
 LIVE_TAIL_STEPS=6
+# Hard wall-clock cap for each opt-in shadow step (M45 D10); the wrapper
+# sends TERM then KILL 30s later, and a failure is only a WARNING.
+SHADOW_STEP_TIMEOUT=1200
 
 # The daily chain's snapshot state (created lazily in run_daily). These
 # are global so the EXIT trap below can restore the snapshot on any
@@ -427,6 +456,47 @@ run_optional_step() {
     fi
   fi
   return 0
+}
+
+run_shadow_step() {
+  local index="$1"
+  local total="$2"
+  local subcommand="$3"
+  shift 3
+  local -a argv=("$@")
+  local args_label=""
+  if (( ${#argv[@]} > 0 )); then
+    args_label=" ${argv[*]}"
+  fi
+  printf 'pipeline: [%s/%s] shadow_era %s%s\n' \
+    "$index" "$total" "$subcommand" "$args_label" >&2
+  local rc=0
+  timeout -k 30 "$SHADOW_STEP_TIMEOUT" \
+    "$PY" -m drivers.shadow_era "$subcommand" \
+    ${argv[@]+"${argv[@]}"} || rc=$?
+  if (( rc != 0 )); then
+    printf 'pipeline: WARNING: shadow step [%s/%s] shadow_era %s failed (exit %s); live outputs unaffected\n' \
+      "$index" "$total" "$subcommand" "$rc" >&2
+  fi
+  return 0
+}
+
+run_shadow_steps() {
+  local index="$1"
+  local total="$2"
+  local subcommand
+  shift 2
+  for subcommand in "$@"; do
+    index=$((index + 1))
+    if [[ "$subcommand" == "forecast" ]]; then
+      run_shadow_step "$index" "$total" forecast \
+        --version "$VERSION" --site-version "$SITE_VERSION" \
+        --output-dir "$OUTPUT_DIR"
+    else
+      run_shadow_step "$index" "$total" train \
+        --version "$VERSION" --output-dir "$OUTPUT_DIR"
+    fi
+  done
 }
 
 run_tail_step() {
@@ -646,8 +716,13 @@ run_refresh_all_region() {
   )
   local index=0
   local total=13
+  local shadow_on="no"
   local step
   local -a scrape_extra=()
+  if [[ "$SHADOW_ERA_D00" == "1" ]]; then
+    total=14
+    shadow_on="yes"
+  fi
   if [[ "$INCREMENTAL" == "yes" ]]; then
     # Capture the registry before discover_events can flip an event
     # from ongoing to completed; scrape uses the snapshot to cache
@@ -693,6 +768,10 @@ run_refresh_all_region() {
   done
   run_live_tail "$index" "$total"
   index=$((index + LIVE_TAIL_STEPS))
+  if [[ "$shadow_on" == "yes" ]]; then
+    run_shadow_steps "$index" "$total" forecast
+    index=$((index + 1))
+  fi
   printf 'pipeline: refresh ok (%s steps)\n' "$index" >&2
 }
 
@@ -704,9 +783,14 @@ run_daily_all_region() {
   local retrained="no"
   local index=0
   local total=16
+  local shadow_on="no"
   local step
   if [[ -n "$SITE_VERSION" ]]; then
     total=22
+    if [[ "$SHADOW_ERA_D00" == "1" ]]; then
+      total=24
+      shadow_on="yes"
+    fi
   fi
 
   for step in "${head[@]}"; do
@@ -753,6 +837,10 @@ run_daily_all_region() {
     if [[ -n "$SITE_VERSION" ]]; then
       run_live_tail "$index" "$total"
       index=$((index + LIVE_TAIL_STEPS))
+      if [[ "$shadow_on" == "yes" ]]; then
+        run_shadow_steps "$index" "$total" train forecast
+        index=$((index + 2))
+      fi
     fi
     printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
     return 0
@@ -830,6 +918,10 @@ run_daily_all_region() {
     if [[ -n "$SITE_VERSION" ]]; then
       run_live_tail "$index" "$total"
       index=$((index + LIVE_TAIL_STEPS))
+      if [[ "$shadow_on" == "yes" ]]; then
+        run_shadow_steps "$index" "$total" train forecast
+        index=$((index + 2))
+      fi
     fi
     printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
     return 0
@@ -859,6 +951,10 @@ run_daily_all_region() {
   if [[ -n "$SITE_VERSION" ]]; then
     run_live_tail "$index" "$total"
     index=$((index + LIVE_TAIL_STEPS))
+    if [[ "$shadow_on" == "yes" ]]; then
+      run_shadow_steps "$index" "$total" train forecast
+      index=$((index + 2))
+    fi
   fi
   printf 'pipeline: daily ok (%s steps, retrained=%s)\n' "$index" "$retrained" >&2
 }
