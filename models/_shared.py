@@ -1015,6 +1015,7 @@ def build_feature_vector(
     *,
     region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
     initial_ratings: Mapping[str, float] | None = None,
+    map_scope_policy: map_win_rate.MapScopePolicy | None = None,
 ) -> np.ndarray:
     """Build the 13-feature vector for one map, in FEATURE_NAMES order.
 
@@ -1088,6 +1089,17 @@ def build_feature_vector(
             tuple to the cache key. Mapping keys that never appear in
             the tables are inert. Must be empty/absent when
             ``region_offset_prior_sd`` is non-zero.
+        map_scope_policy: Optional
+            :class:`features.map_win_rate.MapScopePolicy` (M45,
+            keyword-only; default ``None``). When ``None`` the
+            historical unscoped path runs unchanged. When set, the
+            unscoped vector is computed through the same cached
+            ``"map"`` call (sharing the live cache entry) and element
+            0 is replaced with the scoped estimator's
+            ``team_map_win_rate_scoped(a).mean -
+            team_map_win_rate_scoped(b).mean`` difference, memoised
+            under the ``"map_scope"`` namespace. Columns 1-12 are
+            unaffected by the policy.
 
     Returns:
         A 13-vector numpy array of ``float`` in :data:`FEATURE_NAMES`
@@ -1095,7 +1107,8 @@ def build_feature_vector(
         map_round_margin_variance, acs_form_diff, rating_form_diff,
         h2h_win_rate_centered, event_stage, days_since_diff,
         roster_decay_diff, attack_side_win_rate_diff,
-        signed_margin_diff, first_blood_diff``.
+        signed_margin_diff, first_blood_diff``. With a
+        ``map_scope_policy`` element 0 is the scoped difference.
 
     Raises:
         ValueError: If a feature's as-of history contains a null/tied
@@ -1108,7 +1121,9 @@ def build_feature_vector(
             region-offset fit is invalid (all propagated from the
             individual feature modules); or if a non-empty
             ``initial_ratings`` mapping is combined with a non-zero
-            ``region_offset_prior_sd``.
+            ``region_offset_prior_sd``; or if ``map_scope_policy`` is
+            neither ``None`` nor a
+            :class:`features.map_win_rate.MapScopePolicy`.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
@@ -1119,8 +1134,12 @@ def build_feature_vector(
         ConfigError: If ``map_name`` or an as-of map's ``map_name`` is
             not a string (propagated from
             :func:`utils.config.normalize_map_name` via the feature
-            modules).
+            modules), or if a scoped query or its as-of map history
+            has a date outside every configured era (propagated from
+            :func:`utils.config.Config.era_as_of` via
+            :func:`features.map_win_rate.team_map_win_rate_scoped`).
     """
+    policy = map_win_rate._validate_map_scope_policy(map_scope_policy)
     overrides = elo._validate_initial_ratings(initial_ratings)
     if overrides and region_offset_prior_sd != 0.0:
         raise ValueError(
@@ -1133,7 +1152,24 @@ def build_feature_vector(
     ratings_key = _initial_ratings_cache_key(overrides)
     if ratings_key is not None:
         scalar_key = scalar_key + (ratings_key,)
-    return cached_feature_vector(
+    if policy is None:
+        return cached_feature_vector(
+            "map",
+            scalar_key,
+            (matches_df, maps_df, player_map_stats_df),
+            lambda: _compute_feature_vector(
+                team1_id,
+                team2_id,
+                map_name,
+                date,
+                matches_df,
+                maps_df,
+                player_map_stats_df,
+                region_offset_prior_sd=region_offset_prior_sd,
+                initial_ratings=overrides or None,
+            ),
+        )
+    vector = cached_feature_vector(
         "map",
         scalar_key,
         (matches_df, maps_df, player_map_stats_df),
@@ -1149,6 +1185,47 @@ def build_feature_vector(
             initial_ratings=overrides or None,
         ),
     )
+    scope_key: tuple = (
+        team1_id,
+        team2_id,
+        map_name,
+        date,
+        policy.scope,
+        policy.discount,
+    )
+    scoped = cached_feature_vector(
+        "map_scope",
+        scope_key,
+        (matches_df, maps_df),
+        lambda: np.asarray(
+            [
+                map_win_rate.team_map_win_rate_scoped(
+                    team1_id,
+                    map_name,
+                    date,
+                    matches_df,
+                    maps_df,
+                    map_win_rate.DEFAULT_K,
+                    policy,
+                    cfg=None,
+                ).mean
+                - map_win_rate.team_map_win_rate_scoped(
+                    team2_id,
+                    map_name,
+                    date,
+                    matches_df,
+                    maps_df,
+                    map_win_rate.DEFAULT_K,
+                    policy,
+                    cfg=None,
+                ).mean
+            ],
+            dtype=float,
+        ),
+    )
+    result = vector.copy()
+    result[0] = scoped[0]
+    return result
 
 
 def build_feature_matrix(
@@ -1723,6 +1800,7 @@ def build_region_feature_vector(
     spec: RegionFeatureSpec,
     *,
     initial_ratings: Mapping[str, float] | None = None,
+    map_scope_policy: map_win_rate.MapScopePolicy | None = None,
 ) -> np.ndarray:
     """Build one extended region-strength feature vector for one map.
 
@@ -1766,12 +1844,19 @@ def build_region_feature_vector(
             key/value tuple to them. Mapping keys that never appear in
             the tables are inert. Must be empty/absent when
             ``spec.fold_prior_sd`` is non-zero.
+        map_scope_policy: Optional
+            :class:`features.map_win_rate.MapScopePolicy` (M45,
+            keyword-only; default ``None``). Forwarded to
+            :func:`build_feature_vector` (which replaces element 0
+            with the scoped difference) only when set; ``None`` runs
+            the unmodified path and leaves output byte-identical.
 
     Returns:
         A float numpy array of length
         ``len(region_feature_names(spec))``: the 13 base features, then
         ``region_strength_diff``, then (only when
-        ``spec.include_cross_elo``) ``cross_elo_differential``.
+        ``spec.include_cross_elo``) ``cross_elo_differential``. With a
+        ``map_scope_policy`` element 0 is the scoped difference.
 
     Raises:
         ValueError: If a base feature fails (see
@@ -1779,8 +1864,11 @@ def build_region_feature_vector(
             a tau is invalid (propagated from
             ``features.elo.batched_region_strength_diff``), if a
             non-empty ``initial_ratings`` mapping is combined with a
-            non-zero ``spec.fold_prior_sd``, or if the assembled
-            length disagrees with :func:`region_feature_names`.
+            non-zero ``spec.fold_prior_sd``, if ``map_scope_policy`` is
+            neither ``None`` nor a
+            :class:`features.map_win_rate.MapScopePolicy`, or if the
+            assembled length disagrees with
+            :func:`region_feature_names`.
         KeyError: If any table lacks a required column (propagated from
             :func:`build_feature_vector`,
             ``features.elo.batched_region_strength_diff`` or
@@ -1791,14 +1879,21 @@ def build_region_feature_vector(
             ``features.elo._validate_initial_ratings``).
         ConfigError: If ``map_name`` is not a string (propagated from
             ``utils.config.normalize_map_name`` via the feature
-            modules).
+            modules), or if a scoped query or its as-of map history
+            has a date outside every configured era (propagated from
+            :func:`utils.config.Config.era_as_of` via
+            :func:`build_feature_vector`).
     """
+    policy = map_win_rate._validate_map_scope_policy(map_scope_policy)
     overrides = elo._validate_initial_ratings(initial_ratings)
     if overrides and spec.fold_prior_sd != 0.0:
         raise ValueError(
             "initial_ratings requires region_offset_prior_sd == 0 "
             f"(got {spec.fold_prior_sd!r})"
         )
+    scope_kwargs: dict[str, object] = {}
+    if policy is not None:
+        scope_kwargs["map_scope_policy"] = policy
     if overrides:
         base = build_feature_vector(
             team1_id,
@@ -1810,6 +1905,7 @@ def build_region_feature_vector(
             player_map_stats_df,
             region_offset_prior_sd=spec.fold_prior_sd,
             initial_ratings=overrides,
+            **scope_kwargs,
         )
     else:
         base = build_feature_vector(
@@ -1821,6 +1917,7 @@ def build_region_feature_vector(
             maps_df,
             player_map_stats_df,
             region_offset_prior_sd=spec.fold_prior_sd,
+            **scope_kwargs,
         )
     one_row = pd.DataFrame(
         {
