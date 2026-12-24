@@ -212,6 +212,28 @@ history. ``None`` or an empty mapping is bit-identical to today. Only
 the Elo path is threaded: the region-offset helpers
 (``region_offsets_as_of`` and its siblings) are not, because the live
 ``m48_sep_wide`` form uses ``fold_prior_sd = 0.0``.
+
+**M46b churn regression (task 154).** An opt-in, one-shot
+churn-scaled regression of a continued identity's rating immediately
+before its season opener: ``r <- r - rho * churn * (r - initial)``
+with the global initial rating as target. Events are one per
+``(identity key T, season S)`` built from 152's opener definition
+(own-match opener, overrides applied, prev strictly earlier in date
+and season); a new identity has no prior entry under its key, so it
+gets no event: it starts at the global mean (or its M55 cold-start
+prior live), so regressing it would double-count that prior and its
+two cases are disjoint per (identity, season). Churn-0 events are
+emitted for counting but skipped by the arithmetic. Events enter the
+fold immediately before T's first map of the opener match (or its
+next map when the opener has no finished map for T), tracked by a
+per-team applied pointer; at query time the opener's own rows see the
+event (same-match opener timing, no outcome data), rows before the
+opener never do, and later rows already carry it in the ledger rating
+exactly once. ``churn_regression`` is exclusive with a non-``None``
+``season_policy`` (ValueError). The None path is byte-identical to
+today, batched and single-row results are bit-identical, and the
+single-row ``region_strength_as_of``/``ratings_as_of``/``elo_rating``
+helpers are not threaded (147 precedent; serving out of scope).
 """
 
 from __future__ import annotations
@@ -649,6 +671,312 @@ def _validate_season_policy(
             f"{season_policy!r}"
         )
     return season_policy
+
+
+def _validate_churn_events(events) -> tuple:
+    """Validate and normalise churn-regression event tuples.
+
+    Args:
+        events: An iterable of 4-sequences ``(team_id, match_id,
+            date_ns, churn)``. ``team_id`` and ``match_id`` must be
+            non-empty strings; ``date_ns`` a non-bool integer; ``churn``
+            a finite non-bool real in ``[0, 1]``.
+
+    Returns:
+        A tuple of ``(team_id, match_id, int date_ns, float churn)``
+        tuples sorted by ``(team_id, date_ns, match_id)``.
+
+    Raises:
+        ValueError: If ``events`` is not iterable, an entry is not a
+            4-sequence, a field fails validation, or a
+            ``(team_id, match_id)`` pair is duplicated.
+    """
+    if isinstance(events, (str, bytes)):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            "churn events must be an iterable of 4-sequences"
+        )
+    try:
+        iterator = iter(events)
+    except TypeError as exc:
+        raise ValueError(
+            "churn events must be an iterable of 4-sequences"
+        ) from exc
+    seen: set[tuple[str, str]] = set()
+    normalized: list[tuple] = []
+    for raw in iterator:
+        if isinstance(raw, (str, bytes)):
+            raise ValueError(  # noqa: TRY004 — ValueError contract
+                f"churn event must be a 4-sequence, got {raw!r}"
+            )
+        try:
+            values = list(raw)
+        except TypeError as exc:
+            raise ValueError(
+                f"churn event must be a 4-sequence, got {raw!r}"
+            ) from exc
+        if len(values) != 4:
+            raise ValueError(
+                f"churn event must be a 4-sequence, got {raw!r}"
+            )
+        team_id, match_id, date_ns, churn = values
+        if not isinstance(team_id, str) or not team_id:
+            raise ValueError(
+                "churn event team_id must be a non-empty str, got "
+                f"{team_id!r}"
+            )
+        if not isinstance(match_id, str) or not match_id:
+            raise ValueError(
+                "churn event match_id must be a non-empty str, got "
+                f"{match_id!r}"
+            )
+        if isinstance(date_ns, (bool, np.bool_)) or not isinstance(
+            date_ns, numbers.Integral
+        ):
+            raise ValueError(  # noqa: TRY004 — ValueError contract
+                "churn event date_ns must be an int, got "
+                f"{date_ns!r}"
+            )
+        if isinstance(churn, (bool, np.bool_)) or not isinstance(
+            churn, numbers.Real
+        ):
+            raise ValueError(  # noqa: TRY004 — ValueError contract
+                "churn event churn must be a real in [0, 1], got "
+                f"{churn!r}"
+            )
+        churn_value = float(churn)
+        if (
+            not math.isfinite(churn_value)
+            or churn_value < 0.0
+            or churn_value > 1.0
+        ):
+            raise ValueError(
+                "churn event churn must be finite and in [0, 1], got "
+                f"{churn!r}"
+            )
+        key = (team_id, match_id)
+        if key in seen:
+            raise ValueError(
+                f"duplicate churn event for {key!r}"
+            )
+        seen.add(key)
+        normalized.append(
+            (team_id, match_id, int(date_ns), churn_value)
+        )
+    normalized.sort(key=lambda item: (item[0], item[2], item[1]))
+    return tuple(normalized)
+
+
+@dataclass(frozen=True)
+class ChurnRegression:
+    """Opt-in churn-scaled Elo season-regression policy.
+
+    Args:
+        rho: Regression strength; must be a finite non-bool real in
+            ``(0, 1]`` and is normalised to ``float``.
+        events: Iterable of ``(team_id, match_id, date_ns, churn)``
+            tuples as validated by :func:`_validate_churn_events`;
+            stored as a sorted tuple of tuples.
+
+    Attributes:
+        rho: The validated regression strength.
+        events: The validated, sorted tuple of event tuples.
+
+    Returns:
+        Nothing (a frozen dataclass constructed by callers).
+
+    Raises:
+        ValueError: If ``rho`` is not a finite real in ``(0, 1]`` or
+            ``events`` fails validation (see
+            :func:`_validate_churn_events`).
+    """
+
+    rho: float
+    events: tuple = ()
+
+    def __post_init__(self) -> None:
+        """Validate and normalise the frozen policy fields.
+
+        Args:
+            Nothing (reads the dataclass fields).
+
+        Returns:
+            Nothing (mutates the frozen instance via
+            ``object.__setattr__``).
+
+        Raises:
+            ValueError: If ``rho`` is a bool, non-real, non-finite,
+                ``<= 0`` or ``> 1``; or if ``events`` fails
+                validation.
+        """
+        value = self.rho
+        if isinstance(value, (bool, np.bool_)) or not isinstance(
+            value, numbers.Real
+        ):
+            raise ValueError(  # noqa: TRY004 — ValueError contract
+                f"rho must be a real in (0, 1], got {value!r}"
+            )
+        rho = float(value)
+        if not math.isfinite(rho) or rho <= 0.0 or rho > 1.0:
+            raise ValueError(
+                f"rho must be a finite real in (0, 1], got {value!r}"
+            )
+        object.__setattr__(self, "rho", rho)
+        object.__setattr__(
+            self, "events", _validate_churn_events(self.events)
+        )
+
+
+def _validate_churn_regression(value):
+    """Validate an optional :class:`ChurnRegression` argument.
+
+    Args:
+        value: ``None``, a :class:`ChurnRegression`, or an invalid
+            value.
+
+    Returns:
+        ``None`` for ``None`` or the validated instance unchanged.
+
+    Raises:
+        ValueError: If ``value`` is neither ``None`` nor a
+            :class:`ChurnRegression`.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, ChurnRegression):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            "churn_regression must be a ChurnRegression or None, "
+            f"got {value!r}"
+        )
+    return value
+
+
+def _reject_policy_combination(season_policy, churn) -> None:
+    """Reject combining a season policy with a churn regression.
+
+    Args:
+        season_policy: Optional :class:`SeasonPolicy` value.
+        churn: Optional :class:`ChurnRegression` value.
+
+    Returns:
+        Nothing when at most one of the two is non-``None``.
+
+    Raises:
+        ValueError: If both ``season_policy`` and ``churn`` are
+            non-``None``.
+    """
+    if season_policy is not None and churn is not None:
+        raise ValueError(
+            "season_policy and churn_regression cannot be combined"
+        )
+
+
+def _dates_to_ns_int64(values) -> np.ndarray:
+    """Convert datetime-like values to int64 nanoseconds.
+
+    A local reimplementation so this module has no sibling-feature
+    import.
+
+    Args:
+        values: A Series, DatetimeIndex, array or sequence of naive
+            datetime64 values in any unit.
+
+    Returns:
+        An ``int64`` numpy array of nanoseconds since the Unix epoch,
+        shaped like ``values``.
+
+    Raises:
+        ValueError: If values cannot be cast to ``datetime64[ns]``.
+        TypeError: If numpy rejects the input type during the cast.
+    """
+    return (
+        np.asarray(values)
+        .astype("datetime64[ns]")
+        .astype(np.int64)
+    )
+
+
+def _churn_events_by_team(churn) -> dict[str, list[tuple]]:
+    """Group validated churn events by team in chronological order.
+
+    Args:
+        churn: The validated :class:`ChurnRegression`.
+
+    Returns:
+        A dict mapping team_id to a list of ``(date_ns, match_id,
+        churn)`` tuples sorted by ``(date_ns, match_id)``.
+
+    Raises:
+        Nothing.
+    """
+    grouped: dict[str, list[tuple]] = {}
+    for team_id, match_id, date_ns, churn_value in churn.events:
+        grouped.setdefault(team_id, []).append(
+            (int(date_ns), str(match_id), float(churn_value))
+        )
+    for events in grouped.values():
+        events.sort(key=lambda item: (item[0], item[1]))
+    return grouped
+
+
+def _churn_regress(
+    rating: float, rho: float, churn: float, initial: float
+) -> float:
+    """Apply one churn-scaled regression step.
+
+    Args:
+        rating: The pre-regression rating.
+        rho: The validated regression strength.
+        churn: The event churn in ``[0, 1]``.
+        initial: The global initial rating (regression target).
+
+    Returns:
+        The unchanged rating for ``churn == 0.0``, else
+        ``rating - rho * churn * (rating - initial)``.
+
+    Raises:
+        Nothing.
+    """
+    if churn == 0.0:
+        return rating
+    return rating - rho * churn * (rating - initial)
+
+
+def _apply_visible_churn_events(
+    rating: float,
+    team_events,
+    start: int,
+    t_ns: int,
+    query_match_id,
+    rho: float,
+    initial: float,
+) -> float:
+    """Apply query-time-visible churn events from the applied pointer.
+
+    Args:
+        rating: The as-of rating after the team's last map before the
+            query date.
+        team_events: The team's ``(date_ns, match_id, churn)`` events.
+        start: The count of events already applied in the ledger.
+        t_ns: The query date as int64 nanoseconds.
+        query_match_id: The query row's match id (own-match opener).
+        rho: The validated regression strength.
+        initial: The global initial rating (regression target).
+
+    Returns:
+        The rating after applying every visible event in order.
+
+    Raises:
+        Nothing.
+    """
+    for event in team_events[start:]:
+        e_ns, e_mid, e_churn = event
+        if e_ns > t_ns:
+            break
+        if e_ns < t_ns or e_mid == str(query_match_id):
+            rating = _churn_regress(
+                rating, rho, e_churn, initial
+            )
+    return rating
 
 
 def _regress_rating(
@@ -1433,6 +1761,190 @@ def _replay_ratings_as_of(
     return ratings
 
 
+def _fold_map_sequence_churn(
+    maps: pd.DataFrame,
+    k_value: float,
+    initial: float,
+    record_ledger: bool,
+    *,
+    initial_ratings: Mapping[str, float] | None = None,
+    churn: ChurnRegression,
+) -> tuple[dict[str, float], dict[str, int], list[tuple] | None]:
+    """Fold maps with one-shot churn regressions before opener maps.
+
+    Copies the exact chronological sort, score validation messages and
+    ``_update_pair`` call of :func:`_fold_map_sequence`, inserting the
+    per-team event pointer before each map update.
+
+    Args:
+        maps: The maps frame with match_id, map_index, scores, team ids
+            and date columns.
+        k_value: The validated K-factor.
+        initial: The validated starting/regression-target rating.
+        record_ledger: Whether to collect six-field ledger rows.
+        initial_ratings: Optional validated per-team starting ratings.
+        churn: The validated :class:`ChurnRegression`.
+
+    Returns:
+        A ``(ratings, applied, ledger)`` tuple: final ratings, per-team
+        applied event counts, and the ledger of ``(team_id, date,
+        match_id, map_index, rating_after, applied_after)`` tuples (or
+        ``None`` when ``record_ledger`` is false).
+
+    Raises:
+        ValueError: If a map has a null/NaN score or tied scores, or if
+            a map date cannot be parsed.
+    """
+    sort_keys = pd.DataFrame(
+        {
+            "date": pd.to_datetime(maps[asof.DATE_COL]).to_numpy(),
+            "match_id": maps[asof.MATCH_ID_COL].to_numpy(),
+            "map_index": maps[MAP_INDEX_COL].to_numpy(),
+        }
+    )
+    order = sort_keys.sort_values(
+        ["date", "match_id", "map_index"], kind="stable"
+    ).index.to_numpy()
+    map_dates_ns = _dates_to_ns_int64(
+        asof.parse_date_column(maps[asof.DATE_COL])
+    )
+    overrides = initial_ratings or {}
+    events_by_team = _churn_events_by_team(churn)
+    ratings: dict[str, float] = {}
+    applied: dict[str, int] = {}
+    ledger: list[tuple] = [] if record_ledger else None
+    rho = churn.rho
+    for position in order:
+        team1_id = maps[asof.TEAM1_ID_COL].iloc[position]
+        team2_id = maps[asof.TEAM2_ID_COL].iloc[position]
+        row_match_id = maps[asof.MATCH_ID_COL].iloc[position]
+        map_date_ns = int(map_dates_ns[position])
+        map_key = (map_date_ns, str(row_match_id))
+        rating_a = ratings.get(
+            team1_id, overrides.get(team1_id, initial)
+        )
+        rating_b = ratings.get(
+            team2_id, overrides.get(team2_id, initial)
+        )
+        events_a = events_by_team.get(team1_id, ())
+        ptr_a = applied.get(team1_id, 0)
+        while ptr_a < len(events_a) and (
+            events_a[ptr_a][0], events_a[ptr_a][1]
+        ) <= map_key:
+            rating_a = _churn_regress(
+                rating_a, rho, events_a[ptr_a][2], initial
+            )
+            ptr_a += 1
+        applied[team1_id] = ptr_a
+        events_b = events_by_team.get(team2_id, ())
+        ptr_b = applied.get(team2_id, 0)
+        while ptr_b < len(events_b) and (
+            events_b[ptr_b][0], events_b[ptr_b][1]
+        ) <= map_key:
+            rating_b = _churn_regress(
+                rating_b, rho, events_b[ptr_b][2], initial
+            )
+            ptr_b += 1
+        applied[team2_id] = ptr_b
+        team1_score = maps[TEAM1_SCORE_COL].iloc[position]
+        team2_score = maps[TEAM2_SCORE_COL].iloc[position]
+        if pd.isna(team1_score) or pd.isna(team2_score):
+            raise ValueError(
+                f"map for match "
+                f"{maps[asof.MATCH_ID_COL].iloc[position]!r} has "
+                f"a null/NaN score ({team1_score!r} vs "
+                f"{team2_score!r}); a finished map must have both "
+                "scores present"
+            )
+        if team1_score == team2_score:
+            raise ValueError(
+                f"map for match "
+                f"{maps[asof.MATCH_ID_COL].iloc[position]!r} has "
+                f"tied scores ({team1_score} == {team2_score}); a "
+                "finished map must have a winner"
+            )
+        team1_won = team1_score > team2_score
+        new_a, new_b = _update_pair(
+            rating_a, rating_b, team1_won, k_value
+        )
+        ratings[team1_id] = new_a
+        ratings[team2_id] = new_b
+        if record_ledger:
+            row_date = maps[asof.DATE_COL].iloc[position]
+            row_map_index = maps[MAP_INDEX_COL].iloc[position]
+            ledger.append(
+                (
+                    team1_id,
+                    row_date,
+                    row_match_id,
+                    row_map_index,
+                    new_a,
+                    applied[team1_id],
+                )
+            )
+            ledger.append(
+                (
+                    team2_id,
+                    row_date,
+                    row_match_id,
+                    row_map_index,
+                    new_b,
+                    applied[team2_id],
+                )
+            )
+    return ratings, applied, ledger
+
+
+def _replay_ratings_and_churn_as_of(
+    date: str,
+    matches_df: pd.DataFrame,
+    maps_df: pd.DataFrame,
+    k: float,
+    initial_rating: float,
+    *,
+    initial_ratings: Mapping[str, float] | None,
+    churn: ChurnRegression,
+) -> tuple[dict[str, float], dict[str, int]]:
+    """Replay as-of maps with churn regression and applied pointers.
+
+    Args:
+        date: The as-of cutoff (strict ``<`` filter).
+        matches_df: The materialised ``matches`` table.
+        maps_df: The materialised ``maps`` table.
+        k: The K-factor (validated here).
+        initial_rating: The starting/target rating (validated here).
+        initial_ratings: Optional per-team starting-rating mapping.
+        churn: The validated :class:`ChurnRegression`.
+
+    Returns:
+        A ``(ratings, applied)`` tuple of final as-of ratings and
+        per-team applied event counts.
+
+    Raises:
+        KeyError: If a table lacks a required column.
+        ValueError: If k/initial_rating/churn is invalid, a map has a
+            null/tied score, or a date fails parsing.
+    """
+    k_value = _validate_k(k)
+    initial = _validate_initial_rating(initial_rating)
+    overrides = _validate_initial_ratings(initial_ratings)
+    churn_value = _validate_churn_regression(churn)
+    if churn_value is None:
+        raise ValueError(
+            "_replay_ratings_and_churn_as_of requires a ChurnRegression"
+        )
+    maps = _league_maps_as_of(date, matches_df, maps_df)
+    ratings, applied, _ledger = _fold_map_sequence_churn(
+        maps,
+        k_value,
+        initial,
+        record_ledger=False,
+        initial_ratings=overrides,
+        churn=churn_value,
+    )
+    return ratings, applied
+
+
 def ratings_as_of(
     date: str,
     matches_df: pd.DataFrame,
@@ -1504,6 +2016,7 @@ def _replay_full_ledger(
     *,
     initial_ratings: Mapping[str, float] | None = None,
     season_policy: SeasonPolicy | None = None,
+    churn_regression: ChurnRegression | None = None,
 ) -> pd.DataFrame:
     """Replay the entire league history once and return the full rating ledger.
 
@@ -1553,6 +2066,10 @@ def _replay_full_ledger(
         season_policy: Optional :class:`SeasonPolicy` (M43.5c,
             keyword-only); when non-``None`` the ledger carries a
             ``season`` column.
+        churn_regression: Optional :class:`ChurnRegression` (M46b,
+            keyword-only); mutually exclusive with ``season_policy``;
+            when non-``None`` the ledger carries an ``int``
+            ``churn_applied`` column.
 
     Returns:
         A ``pandas.DataFrame`` with columns ``team_id``, ``date``,
@@ -1560,7 +2077,9 @@ def _replay_full_ledger(
         that team's map, in full replay order — pre-sorted so
         same-date as-of ties resolve to the chronologically-last map),
         plus ``season`` (an ``int`` calendar year per row) when
-        ``season_policy`` is not ``None``.
+        ``season_policy`` is not ``None``, or ``churn_applied`` (an
+        ``int`` applied-event pointer) when ``churn_regression`` is not
+        ``None``.
 
     Raises:
         KeyError: If either table lacks a required column (propagated
@@ -1571,16 +2090,45 @@ def _replay_full_ledger(
             if ``season_policy`` is not a :class:`SeasonPolicy` or
             ``None``, or if any league map has a null/NaN score or
             tied scores (see :func:`_fold_map_sequence`).
+        ValueError: If ``churn_regression`` is invalid or is combined
+            with a non-``None`` ``season_policy``.
     """
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
     overrides = _validate_initial_ratings(initial_ratings)
     policy = _validate_season_policy(season_policy)
+    churn = _validate_churn_regression(churn_regression)
+    _reject_policy_combination(policy, churn)
 
     asof.require_columns(matches_df, _MATCHES_REQUIRED, "matches_df")
     is_completed = matches_df[asof.STATUS_COL] == asof.COMPLETED_STATUS
     completed = matches_df[is_completed]
     maps = _league_maps_subset(completed, maps_df)
+
+    if churn is not None:
+        _ratings, _applied, ledger = _fold_map_sequence_churn(
+            maps,
+            k_value,
+            initial,
+            record_ledger=True,
+            initial_ratings=overrides,
+            churn=churn,
+        )
+        ledger_df = pd.DataFrame(
+            ledger,
+            columns=[
+                "team_id",
+                asof.DATE_COL,
+                asof.MATCH_ID_COL,
+                MAP_INDEX_COL,
+                "rating",
+                "churn_applied",
+            ],
+        )
+        ledger_df["churn_applied"] = ledger_df[
+            "churn_applied"
+        ].astype(int)
+        return ledger_df
 
     if policy is None:
         _ratings, ledger = _fold_map_sequence(
@@ -1636,6 +2184,7 @@ def batched_elo_differential(
     *,
     initial_ratings: Mapping[str, float] | None = None,
     season_policy: SeasonPolicy | None = None,
+    churn_regression: ChurnRegression | None = None,
 ) -> np.ndarray:
     """Return per-row ``rating_a - rating_b`` for every row of a row table.
 
@@ -1679,6 +2228,10 @@ def batched_elo_differential(
             override.
         season_policy: Optional :class:`SeasonPolicy` (M43.5c,
             keyword-only); ``None`` runs the unmodified code path.
+        churn_regression: Optional :class:`ChurnRegression` (M46b,
+            keyword-only); mutually exclusive with ``season_policy``.
+            Requires ``rows_df`` to carry ``match_id``; applies
+            query-time-visible churn events per side.
 
     Returns:
         A ``(n,)`` numpy array of ``float``: ``rating_a - rating_b``
@@ -1695,11 +2248,132 @@ def batched_elo_differential(
             if any row date is null/unparseable (propagated from
             :func:`utils.asof.parse_date_column` inside
             ``merge_asof_lookup``).
+        KeyError: If a churn-path ``rows_df`` lacks ``match_id``.
+        ValueError: If ``churn_regression`` is invalid or is combined
+            with a non-``None`` ``season_policy``.
     """
     k_value = _validate_k(k)
     initial = _validate_initial_rating(initial_rating)
     overrides = _validate_initial_ratings(initial_ratings)
     policy = _validate_season_policy(season_policy)
+    churn = _validate_churn_regression(churn_regression)
+    if churn is not None:
+        _reject_policy_combination(policy, churn)
+        asof.require_columns(
+            rows_df,
+            (
+                asof.TEAM1_ID_COL,
+                asof.TEAM2_ID_COL,
+                asof.DATE_COL,
+                asof.MATCH_ID_COL,
+            ),
+            "rows_df",
+        )
+        ledger = _replay_full_ledger(
+            matches_df,
+            maps_df,
+            k_value,
+            initial,
+            initial_ratings=overrides,
+            churn_regression=churn,
+        )
+        queries_a = rows_df[
+            [asof.TEAM1_ID_COL, asof.DATE_COL]
+        ].reset_index(drop=True)
+        queries_b = rows_df[
+            [asof.TEAM2_ID_COL, asof.DATE_COL]
+        ].reset_index(drop=True)
+        looked_a = asof.merge_asof_lookup(
+            ledger,
+            ("team_id",),
+            asof.DATE_COL,
+            ("rating", "churn_applied"),
+            queries_a,
+            (asof.TEAM1_ID_COL,),
+            asof.DATE_COL,
+        )
+        looked_b = asof.merge_asof_lookup(
+            ledger,
+            ("team_id",),
+            asof.DATE_COL,
+            ("rating", "churn_applied"),
+            queries_b,
+            (asof.TEAM2_ID_COL,),
+            asof.DATE_COL,
+        )
+        if overrides:
+            default_a = np.array(
+                [
+                    overrides.get(team_id, initial)
+                    for team_id in rows_df[
+                        asof.TEAM1_ID_COL
+                    ].tolist()
+                ],
+                dtype=float,
+            )
+            default_b = np.array(
+                [
+                    overrides.get(team_id, initial)
+                    for team_id in rows_df[
+                        asof.TEAM2_ID_COL
+                    ].tolist()
+                ],
+                dtype=float,
+            )
+        else:
+            default_a = initial
+            default_b = initial
+        raw_rating_a = looked_a["rating"].to_numpy(dtype=float)
+        raw_rating_b = looked_b["rating"].to_numpy(dtype=float)
+        raw_applied_a = looked_a["churn_applied"].to_numpy(
+            dtype=float
+        )
+        raw_applied_b = looked_b["churn_applied"].to_numpy(
+            dtype=float
+        )
+        rating_a = np.where(
+            np.isnan(raw_rating_a), default_a, raw_rating_a
+        )
+        rating_b = np.where(
+            np.isnan(raw_rating_b), default_b, raw_rating_b
+        )
+        applied_a = np.where(
+            np.isnan(raw_applied_a), 0, raw_applied_a
+        ).astype(int)
+        applied_b = np.where(
+            np.isnan(raw_applied_b), 0, raw_applied_b
+        ).astype(int)
+        t_ns_values = _dates_to_ns_int64(
+            asof.parse_date_column(rows_df[asof.DATE_COL])
+        )
+        events_by_team = _churn_events_by_team(churn)
+        team1_values = rows_df[asof.TEAM1_ID_COL].tolist()
+        team2_values = rows_df[asof.TEAM2_ID_COL].tolist()
+        match_values = rows_df[asof.MATCH_ID_COL].tolist()
+        for i in range(len(rows_df)):
+            query_mid = str(match_values[i])
+            t_ns = int(t_ns_values[i])
+            rating_a[i] = _apply_visible_churn_events(
+                float(rating_a[i]),
+                events_by_team.get(team1_values[i], ()),
+                int(applied_a[i]),
+                t_ns,
+                query_mid,
+                churn.rho,
+                initial,
+            )
+            rating_b[i] = _apply_visible_churn_events(
+                float(rating_b[i]),
+                events_by_team.get(team2_values[i], ()),
+                int(applied_b[i]),
+                t_ns,
+                query_mid,
+                churn.rho,
+                initial,
+            )
+        return (rating_a - rating_b).astype(
+            dtype=float, copy=False
+        )
 
     if policy is None:
         ledger = _replay_full_ledger(
@@ -1933,6 +2607,8 @@ def elo_differential(
     *,
     initial_ratings: Mapping[str, float] | None = None,
     season_policy: SeasonPolicy | None = None,
+    churn_regression: ChurnRegression | None = None,
+    match_id=None,
 ) -> EloDifferential:
     """Return the signed and absolute Elo differential between two teams.
 
@@ -1963,6 +2639,11 @@ def elo_differential(
         season_policy: Optional :class:`SeasonPolicy` (M43.5c,
             keyword-only); ``None`` runs the unmodified code path and
             the identity policy is bit-identical to it.
+        churn_regression: Optional :class:`ChurnRegression` (M46b,
+            keyword-only); mutually exclusive with ``season_policy``
+            and requires a non-``None`` ``match_id``.
+        match_id: The queried row's match id (required with
+            ``churn_regression`` so the own-match opener is visible).
 
     Returns:
         An :class:`EloDifferential` holding both ratings, the signed
@@ -1981,9 +2662,68 @@ def elo_differential(
             :func:`_replay_ratings_as_of`).
         TypeError: If the query date is list-like (propagated from
             :func:`_replay_ratings_as_of`).
+        ValueError: If ``churn_regression`` is invalid, combined with
+            a non-``None`` ``season_policy``, or lacks ``match_id``.
     """
     initial = _validate_initial_rating(initial_rating)
     overrides = _validate_initial_ratings(initial_ratings)
+    churn = _validate_churn_regression(churn_regression)
+    if churn is not None:
+        _reject_policy_combination(season_policy, churn)
+        if match_id is None:
+            raise ValueError(
+                "churn_regression requires a non-None match_id"
+            )
+        ratings, applied = _replay_ratings_and_churn_as_of(
+            date,
+            matches_df,
+            maps_df,
+            k,
+            initial,
+            initial_ratings=overrides,
+            churn=churn,
+        )
+        events_by_team = _churn_events_by_team(churn)
+        t_ns = int(
+            _dates_to_ns_int64(
+                [asof.parse_query_date(date)]
+            )[0]
+        )
+        query_mid = str(match_id)
+        rating_a = ratings.get(
+            team_a_id, overrides.get(team_a_id, initial)
+        )
+        rating_b = ratings.get(
+            team_b_id, overrides.get(team_b_id, initial)
+        )
+        rating_a = _apply_visible_churn_events(
+            float(rating_a),
+            events_by_team.get(team_a_id, ()),
+            int(applied.get(team_a_id, 0)),
+            t_ns,
+            query_mid,
+            churn.rho,
+            initial,
+        )
+        rating_b = _apply_visible_churn_events(
+            float(rating_b),
+            events_by_team.get(team_b_id, ()),
+            int(applied.get(team_b_id, 0)),
+            t_ns,
+            query_mid,
+            churn.rho,
+            initial,
+        )
+        differential = rating_a - rating_b
+        return EloDifferential(
+            team_a_id=team_a_id,
+            team_b_id=team_b_id,
+            date=date,
+            rating_a=rating_a,
+            rating_b=rating_b,
+            differential=differential,
+            abs_differential=abs(differential),
+        )
     ratings = _replay_ratings_as_of(
         date,
         matches_df,
@@ -2224,6 +2964,7 @@ def _cross_region_maps(
     *,
     initial_ratings: Mapping[str, float] | None = None,
     season_policy: SeasonPolicy | None = None,
+    churn_regression: ChurnRegression | None = None,
 ) -> pd.DataFrame:
     """Build the all-dates cross-region map table for the offset fit.
 
@@ -2248,6 +2989,10 @@ def _cross_region_maps(
             keyword-only) passed through to
             :func:`batched_elo_differential` so the pre-map Elo
             differential ``d`` uses the same policy.
+        churn_regression: Optional :class:`ChurnRegression` (M46b,
+            keyword-only) passed through to
+            :func:`batched_elo_differential`; mutually exclusive with
+            ``season_policy``.
 
     Returns:
         A ``pandas.DataFrame`` with columns ``match_id``, ``map_index``,
@@ -2262,7 +3007,11 @@ def _cross_region_maps(
             ``match_id`` values, if ``season_policy`` is invalid, or if
             any league map has a null/tied score (propagated from
             :func:`batched_elo_differential`).
+        ValueError: If ``churn_regression`` is invalid or combined with
+            ``season_policy``.
     """
+    churn = _validate_churn_regression(churn_regression)
+    _reject_policy_combination(season_policy, churn)
     columns = [
         asof.MATCH_ID_COL,
         MAP_INDEX_COL,
@@ -2313,6 +3062,8 @@ def _cross_region_maps(
     policy_kwargs: dict[str, object] = {}
     if season_policy is not None:
         policy_kwargs["season_policy"] = season_policy
+    if churn is not None:
+        policy_kwargs["churn_regression"] = churn
     sub["d"] = batched_elo_differential(
         sub,
         matches_df,
@@ -3298,6 +4049,7 @@ def batched_region_strength_diff(
     initial_rating: float = INITIAL_RATING,
     initial_ratings: Mapping[str, float] | None = None,
     season_policy: SeasonPolicy | None = None,
+    churn_regression: ChurnRegression | None = None,
 ) -> np.ndarray:
     """Return per-row hierarchical region-strength differences.
 
@@ -3328,6 +4080,9 @@ def batched_region_strength_diff(
         season_policy: Optional :class:`SeasonPolicy` (M43.5c,
             keyword-only) passed to the cross-region map table's Elo
             differentials so the fit's ``d`` uses the same policy.
+        churn_regression: Optional :class:`ChurnRegression` (M46b,
+            keyword-only) passed to the cross-region map table's Elo
+            differentials; mutually exclusive with ``season_policy``.
 
     Returns:
         A ``(n,)`` numpy array of ``float`` differences in Elo points.
@@ -3340,6 +4095,8 @@ def batched_region_strength_diff(
             date is null/unparseable/timezone-aware; or any fit error
             propagated from the shared core.
         TypeError: If a cross-pair row date is list-like (propagated).
+        ValueError: If ``churn_regression`` is invalid or combined with
+            ``season_policy``.
     """
     tau_all_value = _validate_tau(tau_all, "tau_all")
     tau_season_value = _validate_tau(tau_season, "tau_season")
@@ -3347,6 +4104,8 @@ def batched_region_strength_diff(
     initial = _validate_initial_rating(initial_rating)
     overrides = _validate_initial_ratings(initial_ratings)
     policy = _validate_season_policy(season_policy)
+    churn = _validate_churn_regression(churn_regression)
+    _reject_policy_combination(policy, churn)
     asof.require_columns(
         rows_df,
         (asof.TEAM1_ID_COL, asof.TEAM2_ID_COL, asof.DATE_COL),
@@ -3364,6 +4123,9 @@ def batched_region_strength_diff(
     region_list = sorted(set(regions.values()))
     if len(region_list) < 2:
         return out
+    churn_cross_kwargs: dict[str, object] = {}
+    if churn is not None:
+        churn_cross_kwargs["churn_regression"] = churn
     cross = _cross_region_maps(
         matches_df,
         maps_df,
@@ -3372,6 +4134,7 @@ def batched_region_strength_diff(
         initial,
         initial_ratings=overrides or None,
         season_policy=policy,
+        **churn_cross_kwargs,
     )
     cross_dates = (
         None

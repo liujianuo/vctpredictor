@@ -55,6 +55,16 @@ to keys with no history. The two sets are therefore disjoint per
 (identity, season). M46.5 will decide what a rebuilt roster is using
 players' histories elsewhere; this module never reads a player's
 history on another team.
+
+**M46b events (task 154).** ``season_opener_churn_events`` emits one
+``(team_id, match_id, date_ns, churn)`` event per continued identity
+and season: the opener is the identity's first entry of that season
+in entry order, the prior entry is the last earlier entry with
+``season < S`` and ``date_ns < opener.date_ns``, and the churn is the
+same ``_churn_components`` arithmetic at the opener date (multiplier
+1.0). New identities have no prior entry and so no event; churn-0
+events are emitted for counting. ``ChurnEloPolicy`` carries the
+regression strength ``rho`` and the normalised roster overrides.
 """
 
 from __future__ import annotations
@@ -335,6 +345,88 @@ def _validate_roster_churn_policy(policy):
     if not isinstance(policy, RosterChurnPolicy):
         raise ValueError(  # noqa: TRY004 — ValueError contract
             "roster_churn_policy must be a RosterChurnPolicy or None, "
+            f"got {policy!r}"
+        )
+    return policy
+
+
+@dataclass(frozen=True)
+class ChurnEloPolicy:
+    """Opt-in churn-scaled Elo regression policy (M46b).
+
+    Args:
+        rho: Regression strength; a finite non-bool real in ``(0, 1]``
+            normalised to ``float``.
+        roster_overrides: Override input accepted by
+            :func:`_normalize_roster_overrides`.
+
+    Attributes:
+        rho: The validated regression strength.
+        roster_overrides: The normalised sorted tuple of overrides.
+
+    Returns:
+        Nothing (a frozen dataclass constructed by callers).
+
+    Raises:
+        ValueError: If ``rho`` fails validation or
+            ``roster_overrides`` is malformed.
+    """
+
+    rho: float
+    roster_overrides: tuple = ()
+
+    def __post_init__(self) -> None:
+        """Validate and normalise the frozen policy fields.
+
+        Args:
+            Nothing (reads the dataclass fields).
+
+        Returns:
+            Nothing (mutates the frozen instance via
+            ``object.__setattr__``).
+
+        Raises:
+            ValueError: If ``rho`` is a bool, non-real, non-finite,
+                ``<= 0`` or ``> 1``, or ``roster_overrides`` is
+                malformed.
+        """
+        value = self.rho
+        if isinstance(value, (bool, np.bool_)) or not isinstance(
+            value, numbers.Real
+        ):
+            raise ValueError(  # noqa: TRY004 — ValueError contract
+                f"rho must be a real in (0, 1], got {value!r}"
+            )
+        rho = float(value)
+        if not math.isfinite(rho) or rho <= 0.0 or rho > 1.0:
+            raise ValueError(
+                f"rho must be a finite real in (0, 1], got {value!r}"
+            )
+        normalized = _normalize_roster_overrides(self.roster_overrides)
+        object.__setattr__(self, "rho", rho)
+        object.__setattr__(self, "roster_overrides", normalized)
+
+
+def _validate_churn_elo_policy(policy):
+    """Validate an optional :class:`ChurnEloPolicy` argument.
+
+    Args:
+        policy: ``None``, a :class:`ChurnEloPolicy` instance, or an
+            invalid value.
+
+    Returns:
+        ``None`` for ``None``, or the validated
+        :class:`ChurnEloPolicy` unchanged.
+
+    Raises:
+        ValueError: If ``policy`` is neither ``None`` nor a
+            :class:`ChurnEloPolicy`.
+    """
+    if policy is None:
+        return None
+    if not isinstance(policy, ChurnEloPolicy):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            "churn_elo_policy must be a ChurnEloPolicy or None, "
             f"got {policy!r}"
         )
     return policy
@@ -912,3 +1004,86 @@ def batched_offseason_churn_diff(
         )
         values.append(value_a - value_b)
     return np.asarray(values, dtype=np.float64)
+
+
+def season_opener_churn_events(
+    matches_df: pd.DataFrame,
+    player_map_stats_df: pd.DataFrame,
+    roster_overrides=(),
+) -> tuple[tuple[str, str, int, float], ...]:
+    """Emit one opener churn event per continued identity-season (D2).
+
+    The opener of ``(T, S)`` is T's first entry of season S in entry
+    order; ``prev`` is T's last earlier entry with ``season < S`` and
+    ``date_ns < opener.date_ns``. Missing prev yields no event (new
+    identities and debuts). The churn is
+    ``_churn_components(prev, opener, opener.date_ns,
+    opener.date_ns, math.inf)[0]``.
+
+    Args:
+        matches_df: The identity-re-keyed ``matches`` table (needs
+            ``match_id``, ``date``, ``status``, ``season``,
+            ``team1_id``, ``team2_id``, ``team1_name`` and
+            ``team2_name``).
+        player_map_stats_df: The ``player_map_stats`` table (needs
+            ``match_id``, ``map_index``, ``player_id`` and
+            ``team_name``).
+        roster_overrides: Override input accepted by
+            :func:`_normalize_roster_overrides` (default empty).
+
+    Returns:
+        A tuple of ``(team_id, match_id, date_ns, churn)`` tuples,
+        sorted by ``(team_id, date_ns, match_id)``, including churn-0
+        events.
+
+    Raises:
+        KeyError: If either table lacks a required column
+            (propagated from :func:`side_roster_entries`).
+        ValueError: If a completed match has a null season, a date is
+            null/unparseable, or the overrides are malformed
+            (propagated from :func:`side_roster_entries`).
+    """
+    entries = side_roster_entries(
+        matches_df, player_map_stats_df, roster_overrides
+    )
+    groups: dict[object, list[tuple]] = {}
+    for row in entries.itertuples(index=False):
+        groups.setdefault(row.team_id, []).append(
+            (
+                int(row.date_ns),
+                str(row.match_id),
+                int(row.season),
+                row.roster,
+            )
+        )
+    events: list[tuple] = []
+    for team_id, records in groups.items():
+        seen_seasons: set[int] = set()
+        for opener in records:
+            season = opener[2]
+            if season in seen_seasons:
+                continue
+            seen_seasons.add(season)
+            prev = None
+            for record in records:
+                if record[2] < season and record[0] < opener[0]:
+                    prev = record
+            if prev is None:
+                continue
+            churn = _churn_components(
+                prev[3],
+                opener[3],
+                opener[0],
+                opener[0],
+                math.inf,
+            )[0]
+            events.append(
+                (
+                    str(team_id),
+                    str(opener[1]),
+                    int(opener[0]),
+                    float(churn),
+                )
+            )
+    events.sort(key=lambda item: (item[0], item[2], item[1]))
+    return tuple(events)

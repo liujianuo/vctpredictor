@@ -157,6 +157,7 @@ from utils import asof
 # down from the M38.5 15-feature tuple to these 13.)
 # Under a roster_churn_policy, column 9 carries the off-season churn
 # diff (opt-in, evaluation only).
+# churn_elo_policy: columns 1 and 13 use the regressed replay.
 FEATURE_NAMES = (
     "map_win_rate_diff",
     "elo_differential",
@@ -1228,6 +1229,41 @@ def build_feature_vector(
     return result
 
 
+def _churn_regression_for(
+    policy: roster_churn.ChurnEloPolicy,
+    matches_df: pd.DataFrame,
+    player_map_stats_df: pd.DataFrame,
+) -> elo.ChurnRegression:
+    """Build the Elo churn-regression object for one policy.
+
+    Args:
+        policy: The validated :class:`features.roster_churn.
+            ChurnEloPolicy`.
+        matches_df: The materialised ``matches`` table.
+        player_map_stats_df: The materialised ``player_map_stats``
+            table.
+
+    Returns:
+        An :class:`features.elo.ChurnRegression` carrying ``rho`` and
+        the season-opener churn events for the policy's overrides.
+
+    Raises:
+        KeyError: If a table lacks a required column (propagated from
+            ``season_opener_churn_events``).
+        ValueError: If a completed match has a null season, a date is
+            unparseable, or the overrides are malformed (propagated
+            from ``season_opener_churn_events``).
+    """
+    return elo.ChurnRegression(
+        policy.rho,
+        roster_churn.season_opener_churn_events(
+            matches_df,
+            player_map_stats_df,
+            policy.roster_overrides,
+        ),
+    )
+
+
 def build_feature_matrix(
     rows_df: pd.DataFrame,
     matches_df: pd.DataFrame,
@@ -1239,6 +1275,7 @@ def build_feature_matrix(
     season_policy: elo.SeasonPolicy | None = None,
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
     roster_churn_policy: roster_churn.RosterChurnPolicy | None = None,
+    churn_elo_policy: roster_churn.ChurnEloPolicy | None = None,
 ) -> np.ndarray:
     """Build the 13-feature design matrix for a whole row table at once.
 
@@ -1326,6 +1363,12 @@ def build_feature_matrix(
             ``features.roster_churn.batched_offseason_churn_diff``;
             ``None`` runs the existing ``batched_roster_decay_diff``
             call unchanged. Independent of ``region_offset_prior_sd``.
+        churn_elo_policy: Optional
+            :class:`features.roster_churn.ChurnEloPolicy` (M46b,
+            keyword-only; default ``None``). When given, column 1 uses
+            the churn-regressed Elo replay; ``None`` runs the unmodified
+            path. Mutually exclusive with ``season_policy`` and
+            requires ``region_offset_prior_sd == 0.0``.
 
     Returns:
         An ``(n, 13)`` numpy array of ``float`` in
@@ -1351,6 +1394,9 @@ def build_feature_matrix(
             :class:`features.map_win_rate.MapScopePolicy`; or if
             ``roster_churn_policy`` is neither ``None`` nor a
             :class:`features.roster_churn.RosterChurnPolicy`.
+        ValueError: If ``churn_elo_policy`` is invalid, combined with
+            ``season_policy``, or combined with a non-zero
+            ``region_offset_prior_sd``.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
@@ -1375,6 +1421,18 @@ def build_feature_matrix(
     churn_policy = roster_churn._validate_roster_churn_policy(
         roster_churn_policy
     )
+    churn_elo = roster_churn._validate_churn_elo_policy(
+        churn_elo_policy
+    )
+    if policy is not None and churn_elo is not None:
+        raise ValueError(
+            "season_policy and churn_elo_policy cannot be combined"
+        )
+    if churn_elo is not None and region_offset_prior_sd != 0.0:
+        raise ValueError(
+            "churn_elo_policy requires region_offset_prior_sd == 0 "
+            f"(got {region_offset_prior_sd!r})"
+        )
     if overrides and region_offset_prior_sd != 0.0:
         raise ValueError(
             "initial_ratings requires region_offset_prior_sd == 0 "
@@ -1408,6 +1466,10 @@ def build_feature_matrix(
     elo_kwargs: dict[str, object] = {}
     if policy is not None:
         elo_kwargs["season_policy"] = policy
+    if churn_elo is not None:
+        elo_kwargs["churn_regression"] = _churn_regression_for(
+            churn_elo, matches_df, player_map_stats_df
+        )
     elo_diff = elo.batched_elo_differential(
         rows_df,
         matches_df,
@@ -1604,6 +1666,7 @@ def build_region_feature_matrix(
     season_policy: elo.SeasonPolicy | None = None,
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
     roster_churn_policy: roster_churn.RosterChurnPolicy | None = None,
+    churn_elo_policy: roster_churn.ChurnEloPolicy | None = None,
 ) -> np.ndarray:
     """Build an extended region-strength design matrix for a row table.
 
@@ -1647,6 +1710,14 @@ def build_region_feature_matrix(
             keyword-only; default ``None``). Forwarded to
             :func:`build_feature_matrix` only when not ``None``;
             ``None`` leaves behaviour and output byte-identical.
+        churn_elo_policy: Optional
+            :class:`features.roster_churn.ChurnEloPolicy` (M46b,
+            keyword-only; default ``None``). Forwarded to
+            :func:`build_feature_matrix` and the region-strength
+            differential only when not ``None``; ``None`` leaves
+            behaviour and output byte-identical. Mutually exclusive
+            with ``season_policy`` and requires
+            ``spec.fold_prior_sd == 0.0``.
 
     Returns:
         An ``(n, p)`` float numpy array with ``p`` equal to
@@ -1667,6 +1738,9 @@ def build_region_feature_matrix(
             :class:`features.map_win_rate.MapScopePolicy`; or if
             ``roster_churn_policy`` is neither ``None`` nor a
             :class:`features.roster_churn.RosterChurnPolicy`.
+        ValueError: If ``churn_elo_policy`` is invalid, combined with
+            ``season_policy``, or combined with a non-zero
+            ``spec.fold_prior_sd``.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
@@ -1682,6 +1756,18 @@ def build_region_feature_matrix(
     churn_policy = roster_churn._validate_roster_churn_policy(
         roster_churn_policy
     )
+    churn_elo = roster_churn._validate_churn_elo_policy(
+        churn_elo_policy
+    )
+    if policy is not None and churn_elo is not None:
+        raise ValueError(
+            "season_policy and churn_elo_policy cannot be combined"
+        )
+    if churn_elo is not None and spec.fold_prior_sd != 0.0:
+        raise ValueError(
+            "churn_elo_policy requires region_offset_prior_sd == 0 "
+            f"(got {spec.fold_prior_sd!r})"
+        )
     if policy is not None and spec.fold_prior_sd != 0.0:
         raise ValueError(
             "season_policy requires region_offset_prior_sd == 0 "
@@ -1696,6 +1782,15 @@ def build_region_feature_matrix(
     churn_kwargs: dict[str, object] = {}
     if churn_policy is not None:
         churn_kwargs["roster_churn_policy"] = churn_policy
+    churn_elo_kwargs: dict[str, object] = {}
+    churn_region_kwargs: dict[str, object] = {}
+    if churn_elo is not None:
+        churn_elo_kwargs["churn_elo_policy"] = churn_elo
+        churn_region_kwargs["churn_regression"] = (
+            _churn_regression_for(
+                churn_elo, matches_df, player_map_stats_df
+            )
+        )
     base = build_feature_matrix(
         rows_df,
         matches_df,
@@ -1706,6 +1801,7 @@ def build_region_feature_matrix(
         **policy_kwargs,
         **scope_kwargs,
         **churn_kwargs,
+        **churn_elo_kwargs,
     )
     region_diff = elo.batched_region_strength_diff(
         rows_df,
@@ -1715,6 +1811,7 @@ def build_region_feature_matrix(
         tau_season=spec.tau_season,
         initial_ratings=initial_ratings,
         **policy_kwargs,
+        **churn_region_kwargs,
     )
     columns = [base, region_diff]
     if spec.include_cross_elo:

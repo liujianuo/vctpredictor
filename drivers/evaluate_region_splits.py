@@ -1031,6 +1031,7 @@ def make_model_form_config(
     half_life_days: float | None = None,
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
     roster_churn_policy: roster_churn.RosterChurnPolicy | None = None,
+    churn_elo_policy: roster_churn.ChurnEloPolicy | None = None,
 ) -> region_splits.ModelConfig:
     """Build one M48c model-form config preset.
 
@@ -1077,6 +1078,14 @@ def make_model_form_config(
             (float or ``"inf"``), ``strict_opener`` and
             ``n_roster_overrides``; ``None`` leaves behaviour and
             ``meta`` exactly as before.
+        churn_elo_policy: Optional
+            :class:`features.roster_churn.ChurnEloPolicy` (M46b,
+            keyword-only; default ``None``). Closed over and passed to
+            ``models._shared.build_region_feature_matrix`` only when
+            not ``None``. When not ``None`` ``meta`` gains
+            ``churn_elo_policy`` with ``rho`` and
+            ``n_roster_overrides``; ``None`` leaves behaviour and
+            ``meta`` exactly as before.
 
     Returns:
         A :class:`evaluation.region_splits.ModelConfig` whose
@@ -1089,8 +1098,9 @@ def make_model_form_config(
         ``tau_season`` (plus ``cold_start_prior`` when
         ``initial_ratings`` is given, ``season_policy`` when a policy
         is given, ``half_life_days`` when a half-life is given and
-        ``map_scope_policy`` when a map-scope policy is given and
-        ``roster_churn_policy`` when a churn policy is given).
+        ``map_scope_policy`` when a map-scope policy is given,
+        ``roster_churn_policy`` when a churn policy is given and
+        ``churn_elo_policy`` when a churn-Elo policy is given).
 
     Raises:
         ValueError: If the form's penalty weights name an unknown
@@ -1104,6 +1114,9 @@ def make_model_form_config(
             if ``roster_churn_policy`` is not a
             ``RosterChurnPolicy`` or ``None`` (propagated from
             ``features.roster_churn._validate_roster_churn_policy``).
+        ValueError: If ``churn_elo_policy`` is not a
+            ``ChurnEloPolicy`` or ``None`` (propagated from
+            ``features.roster_churn._validate_churn_elo_policy``).
         KeyError: If ``form.feature_set`` is not a key of
             ``models._shared.M48_FEATURE_SPECS``.
     """
@@ -1123,6 +1136,9 @@ def make_model_form_config(
     )
     churn_policy = roster_churn._validate_roster_churn_policy(
         roster_churn_policy
+    )
+    churn_elo = roster_churn._validate_churn_elo_policy(
+        churn_elo_policy
     )
 
     def feature_fn(rows: pd.DataFrame) -> np.ndarray:
@@ -1149,6 +1165,8 @@ def make_model_form_config(
             kwargs["map_scope_policy"] = scope_policy
         if churn_policy is not None:
             kwargs["roster_churn_policy"] = churn_policy
+        if churn_elo is not None:
+            kwargs["churn_elo_policy"] = churn_elo
         return _shared.build_region_feature_matrix(
             rows,
             matches_df,
@@ -1192,6 +1210,13 @@ def make_model_form_config(
             "strict_opener": bool(churn_policy.strict_opener),
             "n_roster_overrides": len(
                 churn_policy.roster_overrides
+            ),
+        }
+    if churn_elo is not None:
+        meta["churn_elo_policy"] = {
+            "rho": float(churn_elo.rho),
+            "n_roster_overrides": len(
+                churn_elo.roster_overrides
             ),
         }
     return region_splits.ModelConfig(

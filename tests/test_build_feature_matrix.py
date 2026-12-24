@@ -19,7 +19,7 @@ import pytest
 
 from features import elo
 from features.map_win_rate import MapScopePolicy
-from features.roster_churn import RosterChurnPolicy
+from features.roster_churn import ChurnEloPolicy, RosterChurnPolicy
 from models import _shared
 from tests._shared import _real_v1_available
 
@@ -1027,3 +1027,141 @@ def test_roster_churn_policy_none_and_only_column_nine_changes():
             rows_df, matches_df, maps_df, pms_df, spec,
             roster_churn_policy="churn",
         )
+
+
+def _churn_elo_league():
+    """Build a synthetic two-region, two-season churn-Elo league.
+
+    Takes the cross-region synthetic league, moves ``m1``/``m2`` into
+    2024 and ``m3``/``m4``/``m5`` into 2025, and expands every side's
+    player rows to five distinct ``player_id`` values. Alpha retains
+    four of its ``m2`` players at its 2025 opener ``m3``, so a
+    churn-Elo policy changes column 1 and the cross-region column 13
+    while every other column stays intact.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A ``(rows_df, matches_df, maps_df, pms_df)`` tuple with a
+        ``season`` column on ``matches_df`` and ``player_id`` on
+        ``pms_df``.
+
+    Raises:
+        Nothing.
+    """
+    rows_df, matches_df, maps_df, pms_df = _cross_region_league()
+    dates = {
+        "m1": "2024-12-01T10:00:00",
+        "m2": "2024-12-03T10:00:00",
+        "m3": "2025-01-05T10:00:00",
+        "m4": "2025-01-07T10:00:00",
+        "m5": "2025-01-09T10:00:00",
+    }
+    seasons = {
+        "m1": 2024,
+        "m2": 2024,
+        "m3": 2025,
+        "m4": 2025,
+        "m5": 2025,
+    }
+    matches_df = matches_df.copy()
+    matches_df["date"] = matches_df["match_id"].map(dates)
+    matches_df["season"] = matches_df["match_id"].map(seasons)
+    rows_df = rows_df.copy()
+    rows_df["date"] = rows_df["match_id"].map(dates)
+    rosters = {
+        ("m1", "Alpha"): ["a1", "a2", "a3", "a4", "a5"],
+        ("m1", "Beta"): ["b1", "b2", "b3", "b4", "b5"],
+        ("m2", "Beta"): ["b1", "b2", "b3", "b4", "b5"],
+        ("m2", "Alpha"): ["a1", "a2", "a3", "a4", "a5"],
+        ("m3", "Alpha"): ["a1", "a2", "a3", "a4", "a6"],
+        ("m3", "Gamma"): ["c1", "c2", "c3", "c4", "c5"],
+        ("m4", "Gamma"): ["c1", "c2", "c3", "c4", "c5"],
+        ("m4", "Beta"): ["b1", "b2", "b3", "b4", "b5"],
+        ("m5", "Gamma"): ["c1", "c2", "c3", "c4", "c5"],
+        ("m5", "Delta"): ["d1", "d2", "d3", "d4", "d5"],
+    }
+    expanded = []
+    for row in pms_df.to_dict("records"):
+        roster = rosters[(row["match_id"], row["team_name"])]
+        for index, player_id in enumerate(roster):
+            copy = dict(row)
+            copy["player_id"] = player_id
+            copy["player_name"] = (
+                f"{row['player_name']}_{index}"
+            )
+            if index > 0:
+                copy["first_kills"] = 0
+                copy["first_deaths"] = 0
+            expanded.append(copy)
+    pms_df = _pms_df(expanded).assign(
+        player_id=[item["player_id"] for item in expanded]
+    )
+    return rows_df, matches_df, maps_df, pms_df
+
+
+def test_churn_elo_policy_none_only_elo_columns_and_errors():
+    # None is byte-identical to no keyword for base and region
+    # matrices; a policy changes only columns 1 and 13 (both change);
+    # a non-policy object raises ValueError in both builders.
+    rows_df, matches_df, maps_df, pms_df = _churn_elo_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    base = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+    )
+    none_base = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+        churn_elo_policy=None,
+    )
+    assert none_base.tobytes() == base.tobytes()
+    base_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec
+    )
+    none_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec,
+        churn_elo_policy=None,
+    )
+    assert none_region.tobytes() == base_region.tobytes()
+    policy = ChurnEloPolicy(0.5)
+    got = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+        churn_elo_policy=policy,
+    )
+    assert got[:, 1].tobytes() != base[:, 1].tobytes()
+    for index in range(base.shape[1]):
+        if index == 1:
+            continue
+        assert got[:, index].tobytes() == base[:, index].tobytes()
+    got_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec,
+        churn_elo_policy=policy,
+    )
+    names = list(_shared.region_feature_names(spec))
+    elo_index = names.index("elo_differential")
+    rsd_index = names.index(_shared.REGION_STRENGTH_FEATURE)
+    for index, name in enumerate(names):
+        if index in (elo_index, rsd_index):
+            assert (
+                got_region[:, index].tobytes()
+                != base_region[:, index].tobytes()
+            ), f"column {name!r} must change with churn"
+            continue
+        assert got_region[:, index].tobytes() == (
+            base_region[:, index].tobytes()
+        ), f"column {name!r} must not change with churn"
+    for bad in ("churn", {"rho": 0.5}):
+        with pytest.raises(ValueError):
+            _shared.build_feature_matrix(
+                rows_df, matches_df, maps_df, pms_df,
+                region_offset_prior_sd=0.0,
+                churn_elo_policy=bad,
+            )
+        with pytest.raises(ValueError):
+            _shared.build_region_feature_matrix(
+                rows_df, matches_df, maps_df, pms_df, spec,
+                churn_elo_policy=bad,
+            )

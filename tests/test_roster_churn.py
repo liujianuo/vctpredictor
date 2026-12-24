@@ -592,3 +592,31 @@ def test_errors_missing_match_missing_season_and_null_season():
             "K4", "m24_k4_opener", "2024-02-01",
             matches_df, pms_df, None,
         )
+
+
+def test_churn_elo_events_sorted_churn_zero_and_missing_season():
+    # Events sort by (team, date_ns, match_id), include churn-0 events
+    # for retained-5 identities, omit new identities, and propagate the
+    # KeyError when the season column is missing.
+    matches_df, pms_df = _league()
+    events = roster_churn.season_opener_churn_events(
+        matches_df, pms_df
+    )
+    assert events == tuple(
+        sorted(events, key=lambda item: (item[0], item[2], item[1]))
+    )
+    assert all(
+        isinstance(event[0], str)
+        and isinstance(event[1], str)
+        and isinstance(event[2], int)
+        and isinstance(event[3], float)
+        for event in events
+    )
+    k5_events = [event for event in events if event[0] == "K5"]
+    assert k5_events
+    assert all(event[3] == 0.0 for event in k5_events)
+    assert all(event[0] != "KNEW" for event in events)
+    with pytest.raises(KeyError):
+        roster_churn.season_opener_churn_events(
+            matches_df.drop(columns=["season"]), pms_df
+        )
