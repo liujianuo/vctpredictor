@@ -258,6 +258,24 @@ pairing check that `t1_atk + t2_def` and `t1_def + t2_atk` each partition the
 regulation rounds. A scrape that mislabels sides then fails at derivation rather
 than silently producing a plausible but wrong feature.
 
+Final-page tolerance (M55b2, task 156): `parse_match` parses map blocks
+strictly first and retries in tolerant mode only when a block raises
+`VlrMapDataError` (a data-validity failure: illegal score, overtime
+margin under 2, broken half-split invariant or a winner that contradicts
+the score) on a finished page (status `completed`, first header note
+exactly `final`, both series scores parsed). Tolerant mode drops each
+invalid map block with a WARNING (match id, block index, map name,
+reason) and keeps the rest, so a page whose only valid data is the
+series score becomes a completed series-only match (`maps == []`).
+Structural failures (missing map name, `.ovw-table` count other than 0
+or 2, an unnamed player row) still raise plain `VlrParseError` on a
+final page, and forfeit pages (`forfeited by ...`) keep raising. A final
+page with no winner span, no `live` note, both scores parsed and a drawn
+`N:N` (`N > 0`) is marked `completed`; a 0:0 or unequal-score final
+without a winner span stays `upcoming`. An `"N Maps"` header note sets
+`best_of` to `Bo<N>` when no `Bo<N>` note is present (`"2 Maps"` ->
+`"Bo2"`).
+
 ### 3.5 Team identity resolution (M43b)
 
 Every match side gets a stable `team_identity_id` under the standing
@@ -396,6 +414,8 @@ coverage only), `--refresh-listings` to re-fetch cached listings.
 ```bash
 # scrape (one-off, about 3.5k match pages; resume with the same command)
 python -m drivers.scrape_tier2 --scope tier2 --max-fetches 5000 --delay 1.5
+# recover cached final pages that never produced a matches row (zero HTTP)
+python -m drivers.reparse_cache --scope tier2 --include-unmatched
 # materialise the full tables under data/tier2/ (gitignored)
 python -m drivers.materialize --version tier2 --output-dir data
 # build and verify the small committed artifact
@@ -430,21 +450,25 @@ audit (`drivers.audit_tier2_coverage`) traces each 2026 Stage 2 debut
 team's starters and each live pre-debut roster to their last league or
 tier-2 team before the debut time.
 
-Caveats for consumers: `tier2_matches` includes 109 series with no map
-rows (31 are 0-0 withdrawn/unplayed placeholders; the other 78 are
-forfeits and China Pro Qualifier results without map detail), so
-map-based ratings should use `tier2_maps` and series-only rows should be
-treated with care. Nine series have map wins that do not add up to the
-series score (a forfeited or stats-less map), so do not recompute the
-series score from `tier2_maps`. `best_of` is null on 13 Spain Rising
-Stage 1 Bo2 rows (decisive 2-0/0-2; the "2 Maps" note is not parsed).
-The series list is also incomplete: drawn 1-1 Bo2s (15) and 80
-completed results whose pages contain an unplayed placeholder map are
-missing entirely (49 of them China National Tournament 2025 Split
-Alpha); see M55b2. China roster coverage is partial (81.9% of China
-sides with maps vs 100% elsewhere; the 41 missing sides are China
-National Tournament 2026 Split Alpha, and the July 2026 China Pro
-Qualifier has no maps or rosters).
+Caveats for consumers: `tier2_matches` includes 160 series with no map
+rows (31 are 0-0 withdrawn/unplayed placeholders; the other 129 are
+forfeits and results without map detail, 49 of them China National
+Tournament 2025 Split Alpha), so map-based ratings should use
+`tier2_maps` and series-only rows should be treated with care. 36
+series have map wins that do not add up to the series score (a
+forfeited, stats-less or dropped-invalid map block), so do not
+recompute the series score from `tier2_maps`. `best_of` is populated on
+every row: the 28 Spain Rising Stage 1 Bo2 rows (15 drawn 1-1 and 13
+decisive 2-0/0-2) carry `"Bo2"` from the "2 Maps" note (M55b2). The
+parser follow-ups (M55b2, task 156) recovered the 80 completed
+final-page results whose map blocks contained an unplayed placeholder
+or invalid data (27 with at least one played map, 53 series-score-only;
+two recovered rows are still dropped by the compact builder for a
+missing team id) and the 15 drawn 1-1 Bo2s; the 84 forfeit pages stay
+dropped. China roster coverage is partial (81.9% of China sides with
+maps vs 100% elsewhere; the 41 missing sides are China National
+Tournament 2026 Split Alpha, and the July 2026 China Pro Qualifier has
+no maps or rosters).
 
 ### 3.8 Cold-start prior (M55c)
 
@@ -572,10 +596,13 @@ anchor fallback. The two key sets are asserted disjoint.
 (default `<output-dir>/<version>/cold_start_priors.json`) and loads it
 softly: missing (INFO), malformed (WARNING), wrong `dataset_version`
 or stale `dataset_max_date` (WARNING), non-model-form version
-(WARNING) and no entries (INFO) all run flat. The mapping is passed as
-`cold_start_priors=` to `Predictor`; if Predictor construction with
-priors raises `ValueError`/`TypeError`, the export logs a WARNING and
-retries without priors. The summary line appends
+(WARNING) and no entries (INFO) all run flat. `load_cold_start_priors`
+also rejects (ValueError) any finite prior outside the inclusive range
+`[PRIOR_MIN, PRIOR_MAX]` = `[1000.0, 2000.0]` Elo, so a corrupt
+out-of-range artifact makes the soft loader warn and run flat. The
+mapping is passed as `cold_start_priors=` to `Predictor`; if Predictor
+construction with priors raises `ValueError`/`TypeError`, the export
+logs a WARNING and retries without priors. The summary line appends
 `cold_start_priors=<n>` after `pre_debut_new`.
 
 Training, the bootstrap replicates and the promotion gate all apply
@@ -584,7 +611,7 @@ the same in-corpus priors to the corpus's debut keys:
 `check_model_promotion.py` gain `--tier2-dir` (default
 `<output-dir>/tier2`) and `--no-cold-start-prior`; the gate scores the
 candidate and baseline with the same mapping (the feature regime
-belongs to serving transiently, not to one model) and records
+belongs to serving, not to a model) and records
 `cold_start_priors: {applied, n_keys}` in `promotion_report.json`.
 Evaluation drivers stay flat; `retrospective_forecasts` trains per day
 in `<work-dir>/<day>/`, where no `tier2/` exists, so it stays flat
