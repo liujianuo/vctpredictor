@@ -2512,6 +2512,99 @@ The live model, `data/world`, the export and the site are unchanged. 2026 is
 spent as a holdout either way; adoption, if wanted, is a separate task (see
 task 151 `report.md`).
 
+### 14.3e Off-season roster churn (M46a, task 152)
+
+Task 152 builds an opt-in off-season roster-churn estimator for continued
+identities (the three-player rule) and runs the pre-registered
+`roster_churn` CV family on the decisive 2023-2025 protocol. **The live
+model is unchanged**, **2026 is not used**, and **BASE equals the 149
+decisive BASE bit-for-bit**. Nothing is wired into serving.
+
+**Definition (D6/D7).** Only completed matches contribute roster entries.
+A side's roster for match M is the set of distinct non-null `player_id`
+values on M's lowest `map_index` among all its `player_map_stats` rows,
+restricted to that side's `team_name`; it is valid only when it has
+exactly 5 distinct ids and no null ids (identical side names or missing
+rows mean no roster). An override for `(match_id, side)` replaces the
+roster verbatim even when the lineup was incomplete; unknown match ids
+are ignored. For a row side (identity key `team_id`, match R, query date
+t, season S = `matches_df["season"]`), `prev` is the latest entry of that
+identity with `date_ns < t` and `season < S`, and `opener` is the earliest
+entry with `season == S` and either `date_ns < t` or (with
+`strict_opener=False`, the pre-registered default) the own-match opener
+`match_id == R`. If either is missing, `churn = None` and `value = 0.0`.
+Otherwise `churn = 1.0 - len(prev.roster & opener.roster) /
+len(prev.roster | opener.roster)` (so churn is in {0, 1/3, 4/7} for a
+continued identity), `days = (t_ns - opener.date_ns) // 86_400_000_000_000`,
+`multiplier = 1.0` if `h = inf` else `0.5 ** (days / h)`, and
+`value = churn * multiplier`. The column is `value_A - value_B`. The
+own-match opener uses only the match's own first-map lineup (the same
+information the identity key already consumes, no outcome data); the
+strict-opener follow-up measures that dependence. New identities (below
+the three-player rule) have churn 0 and are covered by M55's cold-start
+prior, so the two signals are disjoint per (identity, season); M46.5
+owns player-level histories elsewhere. Roster overrides come from the
+`player_ids` entries of `team_identity_overrides.world_multi.json`
+(one override: FURIA's stand-in opener `427994` side 2).
+
+**Pre-registered grid and rule.** Five candidates `churn_h014`
+(14 d), `churn_h030` (30 d), `churn_h060` (60 d), `churn_h120` (120 d),
+`churn_hinf` (`inf` d) plus BASE (`roster_decay`, the existing dead
+column untouched). Every candidate uses `strict_opener=False` and the
+loaded overrides. Ties within 1e-12 prefer BASE then the longer
+half-life. The one-SE rule is unchanged: choose `raw_argmin` iff it is
+not BASE and `-delta_point > SE`, where `SE = (ci95_high -
+ci95_low) / (2 * 1.959964)`. `--map-scope-report` supplies task 150's
+report, validated on protocol/windows/V/inputs (git HEAD ignored); it
+was also used only if a follow-up ran.
+
+Exact command (decisive protocol: `TUNE_END = 2026-01-01`,
+`--eval-start 2024-01-01`, `--pin-refit-days`, 56 windows, 2376
+validation maps / 932 matches = 1104 in 2024 + 1272 in 2025, 10 000
+paired match-cluster bootstrap draws seed 2026, one shared draw matrix):
+
+```bash
+.venv/bin/python -m drivers.tune_temporal_policy --version world_multi \
+  --output-dir data --families roster_churn \
+  --eval-start 2024-01-01 --pin-refit-days \
+  --map-scope-report data/world_multi/temporal_policy_selection_m43_5b_2023_2025.json \
+  --identity-overrides team_identity_overrides.world_multi.json \
+  --report-path data/world_multi/temporal_policy_selection_m46_roster_churn_2023_2025.json
+```
+
+Curve (temperature four-way map log loss on V: point, delta vs BASE,
+SE): `roster_decay` 1.024248 (+0.000000, SE 0.000000), `churn_h014` 1.024237 (-0.000011, SE 0.000107), `churn_h030` 1.024201 (-0.000047, SE 0.000134), `churn_h060` 1.024171 (-0.000077, SE 0.000169), `churn_h120` 1.024198 (-0.000050, SE 0.000196), `churn_hinf` 1.024268 (+0.000020, SE 0.000234). `raw_argmin` is
+`churn_h060` (point 1.024171); the one-SE rule
+chooses BASE/`roster_decay` ("not supported by CV": delta
+-0.000077, SE 0.000169, `-delta_point =
+0.000077` is not greater than SE). Both follow-ups
+(D11) are therefore `not_run` with reason
+`roster_churn chose BASE`; no strict-opener or churn x era_d00 config was run.
+
+G1b feature-value checks on the truncated corpus: per-(identity, season)
+continued identities with a pre-season roster are 21 in 2024 (retained
+3/4/5 = 12/7/2) and 29 in 2025 (17/5/7), values in {0, 1/3, 4/7};
+FURIA's continued `2406@167369` key has 2025 churn 4/7 with overrides
+and 1.0 without. Under `churn_hinf`, 1656 of 2376 V rows have a side with
+churn > 0 (2024 769, 2025 887) and 1398 have a non-zero column (699 +
+699); the old `roster_decay_diff` is non-zero on 2 of all played maps and
+0 in V. G0/live BASE reproduce task 149's BASE arrays exactly (max |Δ| =
+0); G1 default-path matrices are byte-identical base vs HEAD and to the
+expected hashes; G2/G3 artifacts are byte-identical; G4 confirms
+`utils/`, `evaluation/`, `drivers/predict.py`, `resolve_identities.py`,
+`h2h_context.py`, presentation, web and data are untouched. The batched
+churn column takes under 0.1 s on world_multi and single-row vs batched
+is bit-exact on a 300-row sample (seed 2026). Fast suite at HEAD:
+`1 failed, 3414 passed, 41 deselected, 1 warning in 1067.72s (0:17:47)` (the single known pre-existing failure).
+
+Notes: winner's curse applies to the five candidates; CV uses flat
+priors; 2023 warm-up rows have churn 0 (no prior season), so early-2024
+windows have little churn training signal; 2026 is spent as the M45
+holdout and no 2026 row entered any churn computation, loss or
+diagnostic; serving is not wired. Adoption (if wanted later) is a
+separate task; M46b's churn-scaled Elo grid is pre-registered in task
+152's plan §10 and runs regardless of this verdict unless dropped.
+
 ### 14.4 The no-skill reference floors of section 4.4
 
 These are not produced by any driver. After running the pipeline of section
