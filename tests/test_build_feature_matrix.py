@@ -19,6 +19,7 @@ import pytest
 
 from features import elo
 from features.map_win_rate import MapScopePolicy
+from features.player_form import PlayerContinuityPolicy
 from features.roster_churn import ChurnEloPolicy, RosterChurnPolicy
 from models import _shared
 from tests._shared import _real_v1_available
@@ -1164,4 +1165,141 @@ def test_churn_elo_policy_none_only_elo_columns_and_errors():
             _shared.build_region_feature_matrix(
                 rows_df, matches_df, maps_df, pms_df, spec,
                 churn_elo_policy=bad,
+            )
+
+
+def _player_continuity_league():
+    """Build a synthetic league where the continuity columns change.
+
+    Takes the era-boundary synthetic league and expands every side's
+    player rows to five distinct ``player_id`` values with per-index
+    distinct stats, replacing one Alpha player (a5 -> rookie a6) from
+    ``m2`` so the player-level mean differs from the team-level mean
+    while a non-identity map scope still changes column 0.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A ``(rows_df, matches_df, maps_df, pms_df)`` tuple with
+        ``player_id`` on ``pms_df``.
+
+    Raises:
+        Nothing.
+    """
+    rows_df, matches_df, maps_df, pms_df = _era_boundary_league()
+    rosters = {
+        ("m1", "Alpha"): ["a1", "a2", "a3", "a4", "a5"],
+        ("m1", "Beta"): ["b1", "b2", "b3", "b4", "b5"],
+        ("m2", "Beta"): ["b1", "b2", "b3", "b4", "b5"],
+        ("m2", "Alpha"): ["a1", "a2", "a3", "a4", "a6"],
+        ("m3", "Alpha"): ["a1", "a2", "a3", "a4", "a6"],
+        ("m3", "Gamma"): ["g1", "g2", "g3", "g4", "g5"],
+        ("m4", "Gamma"): ["g1", "g2", "g3", "g4", "g5"],
+        ("m4", "Beta"): ["b1", "b2", "b3", "b4", "b5"],
+    }
+    expanded = []
+    for row in pms_df.to_dict("records"):
+        roster = rosters[(row["match_id"], row["team_name"])]
+        base_acs = float(row["acs"])
+        base_rating = float(row["rating"])
+        for index, player_id in enumerate(roster):
+            copy = dict(row)
+            copy["player_id"] = player_id
+            copy["player_name"] = f"{row['player_name']}_{index}"
+            copy["acs"] = base_acs + 10.0 * index
+            copy["rating"] = base_rating + 0.02 * index
+            if index > 0:
+                copy["first_kills"] = 0
+                copy["first_deaths"] = 0
+            expanded.append(copy)
+    pms_df = _pms_df(expanded).assign(
+        player_id=[item["player_id"] for item in expanded]
+    )
+    return rows_df, matches_df, maps_df, pms_df
+
+
+def test_player_continuity_policy_none_columns_and_errors():
+    # None is byte-identical to no keyword for base and region
+    # matrices; a policy changes only columns 4 and 5 (both change);
+    # combined with map_scope_policy exactly columns 0, 4 and 5 change
+    # vs None; a non-policy object raises ValueError in both builders.
+    rows_df, matches_df, maps_df, pms_df = (
+        _player_continuity_league()
+    )
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    base = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+    )
+    none_base = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+        player_continuity_policy=None,
+    )
+    assert none_base.tobytes() == base.tobytes()
+    base_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec
+    )
+    none_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec,
+        player_continuity_policy=None,
+    )
+    assert none_region.tobytes() == base_region.tobytes()
+    policy = PlayerContinuityPolicy("all", "own_match")
+    got = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+        player_continuity_policy=policy,
+    )
+    assert got[:, 4].tobytes() != base[:, 4].tobytes()
+    assert got[:, 5].tobytes() != base[:, 5].tobytes()
+    for index in range(base.shape[1]):
+        if index in (4, 5):
+            continue
+        assert got[:, index].tobytes() == base[:, index].tobytes()
+    got_region = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec,
+        player_continuity_policy=policy,
+    )
+    names = list(_shared.region_feature_names(spec))
+    assert names.index("acs_form_diff") == 4
+    assert names.index("rating_form_diff") == 5
+    for index, name in enumerate(names):
+        if index in (4, 5):
+            assert (
+                got_region[:, index].tobytes()
+                != base_region[:, index].tobytes()
+            )
+            continue
+        assert got_region[:, index].tobytes() == (
+            base_region[:, index].tobytes()
+        ), f"column {name!r} must not change with continuity"
+    combined = _shared.build_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df,
+        region_offset_prior_sd=0.0,
+        map_scope_policy=MapScopePolicy("era", 0.5),
+        player_continuity_policy=policy,
+    )
+    assert combined[:, 0].tobytes() != base[:, 0].tobytes()
+    for index in range(base.shape[1]):
+        if index in (0, 4, 5):
+            if index == 0:
+                continue
+            assert combined[:, index].tobytes() != (
+                base[:, index].tobytes()
+            )
+            continue
+        assert combined[:, index].tobytes() == base[:, index].tobytes()
+    for bad in ({"scope": "all"}, "all", 3):
+        with pytest.raises(ValueError):
+            _shared.build_feature_matrix(
+                rows_df, matches_df, maps_df, pms_df,
+                region_offset_prior_sd=0.0,
+                player_continuity_policy=bad,
+            )
+        with pytest.raises(ValueError):
+            _shared.build_region_feature_matrix(
+                rows_df, matches_df, maps_df, pms_df, spec,
+                player_continuity_policy=bad,
             )

@@ -158,6 +158,7 @@ from utils import asof
 # Under a roster_churn_policy, column 9 carries the off-season churn
 # diff (opt-in, evaluation only).
 # churn_elo_policy: columns 1 and 13 use the regressed replay.
+# Under player_continuity_policy, columns 4/5 carry player form diffs.
 FEATURE_NAMES = (
     "map_win_rate_diff",
     "elo_differential",
@@ -1276,6 +1277,9 @@ def build_feature_matrix(
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
     roster_churn_policy: roster_churn.RosterChurnPolicy | None = None,
     churn_elo_policy: roster_churn.ChurnEloPolicy | None = None,
+    player_continuity_policy: (
+        player_form.PlayerContinuityPolicy | None
+    ) = None,
 ) -> np.ndarray:
     """Build the 13-feature design matrix for a whole row table at once.
 
@@ -1369,6 +1373,14 @@ def build_feature_matrix(
             the churn-regressed Elo replay; ``None`` runs the unmodified
             path. Mutually exclusive with ``season_policy`` and
             requires ``region_offset_prior_sd == 0.0``.
+        player_continuity_policy: Optional
+            :class:`features.player_form.PlayerContinuityPolicy`
+            (M46.5, keyword-only; default ``None``). When given,
+            columns 4 and 5 (``acs_form_diff`` /
+            ``rating_form_diff``) are replaced in place by
+            ``features.player_form.batched_player_continuity_form_diff``;
+            ``None`` runs the existing ``batched_form_diff`` call
+            unchanged. Independent of every other policy.
 
     Returns:
         An ``(n, 13)`` numpy array of ``float`` in
@@ -1393,7 +1405,9 @@ def build_feature_matrix(
             ``map_scope_policy`` is neither ``None`` nor a
             :class:`features.map_win_rate.MapScopePolicy`; or if
             ``roster_churn_policy`` is neither ``None`` nor a
-            :class:`features.roster_churn.RosterChurnPolicy`.
+            :class:`features.roster_churn.RosterChurnPolicy`; or if
+            ``player_continuity_policy`` is neither ``None`` nor a
+            :class:`features.player_form.PlayerContinuityPolicy`.
         ValueError: If ``churn_elo_policy`` is invalid, combined with
             ``season_policy``, or combined with a non-zero
             ``region_offset_prior_sd``.
@@ -1423,6 +1437,11 @@ def build_feature_matrix(
     )
     churn_elo = roster_churn._validate_churn_elo_policy(
         churn_elo_policy
+    )
+    continuity_policy = (
+        player_form._validate_player_continuity_policy(
+            player_continuity_policy
+        )
     )
     if policy is not None and churn_elo is not None:
         raise ValueError(
@@ -1513,6 +1532,16 @@ def build_feature_matrix(
         n=player_form.DEFAULT_FORM_WINDOW,
         decay_rate=player_form.DEFAULT_DECAY_RATE,
     )
+    if continuity_policy is not None:
+        acs_form_diff, rating_form_diff = (
+            player_form.batched_player_continuity_form_diff(
+                rows_df,
+                matches_df,
+                maps_df,
+                player_map_stats_df,
+                continuity_policy,
+            )
+        )
     # 7. h2h_win_rate_centered — shrunk H2H mean minus the 0.5 prior.
     h2h_win_rate_centered = h2h_context.batched_h2h_win_rate_centered(
         rows_df, matches_df, maps_df, k=h2h_context.DEFAULT_H2H_K
@@ -1667,6 +1696,9 @@ def build_region_feature_matrix(
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
     roster_churn_policy: roster_churn.RosterChurnPolicy | None = None,
     churn_elo_policy: roster_churn.ChurnEloPolicy | None = None,
+    player_continuity_policy: (
+        player_form.PlayerContinuityPolicy | None
+    ) = None,
 ) -> np.ndarray:
     """Build an extended region-strength design matrix for a row table.
 
@@ -1718,6 +1750,11 @@ def build_region_feature_matrix(
             behaviour and output byte-identical. Mutually exclusive
             with ``season_policy`` and requires
             ``spec.fold_prior_sd == 0.0``.
+        player_continuity_policy: Optional
+            :class:`features.player_form.PlayerContinuityPolicy`
+            (M46.5, keyword-only; default ``None``). Forwarded to
+            :func:`build_feature_matrix` only when not ``None``;
+            ``None`` leaves behaviour and output byte-identical.
 
     Returns:
         An ``(n, p)`` float numpy array with ``p`` equal to
@@ -1735,9 +1772,11 @@ def build_region_feature_matrix(
             ``season_policy`` is combined with a non-zero
             ``spec.fold_prior_sd`` or is invalid; if
             ``map_scope_policy`` is neither ``None`` nor a
-            :class:`features.map_win_rate.MapScopePolicy`; or if
+            :class:`features.map_win_rate.MapScopePolicy`; if
             ``roster_churn_policy`` is neither ``None`` nor a
-            :class:`features.roster_churn.RosterChurnPolicy`.
+            :class:`features.roster_churn.RosterChurnPolicy`; or if
+            ``player_continuity_policy`` is neither ``None`` nor a
+            :class:`features.player_form.PlayerContinuityPolicy`.
         ValueError: If ``churn_elo_policy`` is invalid, combined with
             ``season_policy``, or combined with a non-zero
             ``spec.fold_prior_sd``.
@@ -1758,6 +1797,11 @@ def build_region_feature_matrix(
     )
     churn_elo = roster_churn._validate_churn_elo_policy(
         churn_elo_policy
+    )
+    continuity_policy = (
+        player_form._validate_player_continuity_policy(
+            player_continuity_policy
+        )
     )
     if policy is not None and churn_elo is not None:
         raise ValueError(
@@ -1791,6 +1835,11 @@ def build_region_feature_matrix(
                 churn_elo, matches_df, player_map_stats_df
             )
         )
+    continuity_kwargs: dict[str, object] = {}
+    if continuity_policy is not None:
+        continuity_kwargs["player_continuity_policy"] = (
+            continuity_policy
+        )
     base = build_feature_matrix(
         rows_df,
         matches_df,
@@ -1802,6 +1851,7 @@ def build_region_feature_matrix(
         **scope_kwargs,
         **churn_kwargs,
         **churn_elo_kwargs,
+        **continuity_kwargs,
     )
     region_diff = elo.batched_region_strength_diff(
         rows_df,

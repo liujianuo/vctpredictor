@@ -16,6 +16,7 @@ from drivers import evaluate_region_splits as driver
 from evaluation import harness, region_splits
 from features import elo
 from features.map_win_rate import MapScopePolicy
+from features.player_form import PlayerContinuityPolicy
 from features.roster_churn import (
     ChurnEloPolicy,
     RosterChurnPolicy,
@@ -2467,4 +2468,108 @@ def test_make_model_form_config_churn_elo_policy(monkeypatch):
                 None,
                 None,
                 churn_elo_policy=bad,
+            )
+
+
+def test_make_model_form_config_player_continuity_policy(monkeypatch):
+    # None leaves meta and the call kwarg-free; a policy is closed over
+    # into build_region_feature_matrix and recorded in meta; an invalid
+    # policy raises ValueError.
+    calls = []
+
+    def fake_build(
+        rows,
+        matches,
+        maps,
+        pms,
+        spec,
+        *,
+        initial_ratings=None,
+        season_policy=None,
+        map_scope_policy=None,
+        roster_churn_policy=None,
+        churn_elo_policy=None,
+        player_continuity_policy=None,
+    ):
+        """Record closed-over kwargs and return a dummy matrix.
+
+        Args:
+            rows: Unused row table.
+            matches: Unused matches table.
+            maps: Unused maps table.
+            pms: Unused player-map-stats table.
+            spec: The region spec (used for output width).
+            initial_ratings: Recorded cold-start mapping.
+            season_policy: Recorded Elo season policy.
+            map_scope_policy: Recorded map-scope policy.
+            roster_churn_policy: Recorded roster-churn policy.
+            churn_elo_policy: Recorded churn-Elo policy.
+            player_continuity_policy: Recorded player-continuity policy.
+
+        Returns:
+            A ``(len(rows), p)`` zero matrix.
+
+        Raises:
+            Nothing.
+        """
+        calls.append(
+            {
+                "initial_ratings": initial_ratings,
+                "season_policy": season_policy,
+                "map_scope_policy": map_scope_policy,
+                "roster_churn_policy": roster_churn_policy,
+                "churn_elo_policy": churn_elo_policy,
+                "player_continuity_policy": player_continuity_policy,
+            }
+        )
+        width = len(_shared.region_feature_names(spec))
+        return np.zeros((len(rows), width), dtype=float)
+
+    monkeypatch.setattr(
+        _shared, "build_region_feature_matrix", fake_build
+    )
+    form = _shared.MODEL_FORM_SPECS["m48_sep_wide"]
+    rows = pd.DataFrame({"x": [1, 2]})
+    plain = driver.make_model_form_config(
+        "m48_sep_wide", form, None, None, None
+    )
+    none_policy = driver.make_model_form_config(
+        "m48_sep_wide",
+        form,
+        None,
+        None,
+        None,
+        player_continuity_policy=None,
+    )
+    assert none_policy.meta == plain.meta
+    assert "player_continuity_policy" not in none_policy.meta
+    none_policy.feature_fn(rows)
+    assert calls[-1]["player_continuity_policy"] is None
+    policy = PlayerContinuityPolicy("young", "previous_match")
+    with_policy = driver.make_model_form_config(
+        "m48_sep_wide",
+        form,
+        None,
+        None,
+        None,
+        player_continuity_policy=policy,
+    )
+    assert with_policy.meta["player_continuity_policy"] == {
+        "scope": "young",
+        "roster_source": "previous_match",
+    }
+    assert set(with_policy.meta) == set(plain.meta) | {
+        "player_continuity_policy"
+    }
+    with_policy.feature_fn(rows)
+    assert calls[-1]["player_continuity_policy"] == policy
+    for bad in ("all", {"scope": "all"}, 3):
+        with pytest.raises(ValueError):
+            driver.make_model_form_config(
+                "m48_sep_wide",
+                form,
+                None,
+                None,
+                None,
+                player_continuity_policy=bad,
             )

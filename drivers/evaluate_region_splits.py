@@ -58,7 +58,7 @@ import pandas as pd
 
 from drivers import evaluate
 from evaluation import harness, region_splits
-from features import elo, map_win_rate, roster_churn
+from features import elo, map_win_rate, player_form, roster_churn
 from models import _shared
 from utils import asof, series_paths, splits
 
@@ -1032,6 +1032,9 @@ def make_model_form_config(
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
     roster_churn_policy: roster_churn.RosterChurnPolicy | None = None,
     churn_elo_policy: roster_churn.ChurnEloPolicy | None = None,
+    player_continuity_policy: (
+        player_form.PlayerContinuityPolicy | None
+    ) = None,
 ) -> region_splits.ModelConfig:
     """Build one M48c model-form config preset.
 
@@ -1086,6 +1089,14 @@ def make_model_form_config(
             ``churn_elo_policy`` with ``rho`` and
             ``n_roster_overrides``; ``None`` leaves behaviour and
             ``meta`` exactly as before.
+        player_continuity_policy: Optional
+            :class:`features.player_form.PlayerContinuityPolicy`
+            (M46.5, keyword-only; default ``None``). Closed over and
+            passed to ``models._shared.build_region_feature_matrix``
+            only when not ``None``. When not ``None`` ``meta`` gains
+            a ``player_continuity_policy`` dict with ``scope`` and
+            ``roster_source``; ``None`` leaves behaviour and ``meta``
+            exactly as before.
 
     Returns:
         A :class:`evaluation.region_splits.ModelConfig` whose
@@ -1116,7 +1127,10 @@ def make_model_form_config(
             ``features.roster_churn._validate_roster_churn_policy``).
         ValueError: If ``churn_elo_policy`` is not a
             ``ChurnEloPolicy`` or ``None`` (propagated from
-            ``features.roster_churn._validate_churn_elo_policy``).
+            ``features.roster_churn._validate_churn_elo_policy``);
+            or if ``player_continuity_policy`` is not a
+            ``PlayerContinuityPolicy`` or ``None`` (propagated from
+            ``features.player_form._validate_player_continuity_policy``).
         KeyError: If ``form.feature_set`` is not a key of
             ``models._shared.M48_FEATURE_SPECS``.
     """
@@ -1139,6 +1153,11 @@ def make_model_form_config(
     )
     churn_elo = roster_churn._validate_churn_elo_policy(
         churn_elo_policy
+    )
+    continuity_policy = (
+        player_form._validate_player_continuity_policy(
+            player_continuity_policy
+        )
     )
 
     def feature_fn(rows: pd.DataFrame) -> np.ndarray:
@@ -1167,6 +1186,8 @@ def make_model_form_config(
             kwargs["roster_churn_policy"] = churn_policy
         if churn_elo is not None:
             kwargs["churn_elo_policy"] = churn_elo
+        if continuity_policy is not None:
+            kwargs["player_continuity_policy"] = continuity_policy
         return _shared.build_region_feature_matrix(
             rows,
             matches_df,
@@ -1218,6 +1239,11 @@ def make_model_form_config(
             "n_roster_overrides": len(
                 churn_elo.roster_overrides
             ),
+        }
+    if continuity_policy is not None:
+        meta["player_continuity_policy"] = {
+            "scope": continuity_policy.scope,
+            "roster_source": continuity_policy.roster_source,
         }
     return region_splits.ModelConfig(
         name=name,
