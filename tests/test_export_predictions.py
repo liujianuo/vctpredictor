@@ -4850,7 +4850,7 @@ def test_main_predictor_failure_with_priors_falls_back_flat(
 def test_predictor_inputs_matches_main_default_paths(
     tmp_path, monkeypatch
 ):
-    fixtures, cold_path = _cold_start_export_setup(
+    fixtures, _cold_path = _cold_start_export_setup(
         tmp_path, monkeypatch
     )
     _write_cold_start_artifact(

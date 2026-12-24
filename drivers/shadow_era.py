@@ -70,9 +70,9 @@ from drivers import (
     export_predictions,
     model_provenance,
     predict,
-    splits as splits_driver,
     train_model_form,
 )
+from drivers import splits as splits_driver
 from features.map_win_rate import MapScopePolicy
 from models import ordinal_logit
 from presentation import contract
@@ -543,7 +543,7 @@ def _read_shadow_log(path) -> list[dict]:
                 f"({exc})"
             ) from exc
         if not isinstance(parsed, dict):
-            raise ValueError(
+            raise ValueError(  # noqa: TRY004 - ValueError contract
                 f"{path}: line {lineno}: entry must be a JSON object"
             )
         entries.append(parsed)
@@ -781,8 +781,10 @@ def _run_train(args) -> int:
             output_dir, version
         )
         try:
-            shadow_model, shadow_artifact = _validate_shadow_artifacts(
-                tmp, output_dir, version, pms_df
+            shadow_model, _shadow_artifact = (
+                _validate_shadow_artifacts(
+                    tmp, output_dir, version, pms_df
+                )
             )
         except Exception as exc:  # noqa: BLE001 - validation failure path
             logger.warning(
