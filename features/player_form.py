@@ -1582,6 +1582,48 @@ def _player_continuity_value(
     return float(value), len(vals)
 
 
+def _team_form_value_from_window(
+    per_map_means_most_recent_first
+) -> float:
+    """Recompute a team-level value with batched_form_diff arithmetic.
+
+    Takes :attr:`FormStat.per_map_means` (most-recent first) and
+    applies the literal ``batched_form_diff``
+    :func:`_recency_weighted` accumulation with ``float64`` scalar
+    elements, so the result is bit-identical to the M16 batched
+    column on every Python version (built-in ``sum`` uses a
+    different float path for ``np.float64`` elements than for
+    Python floats on Python 3.12+).
+
+    Args:
+        per_map_means_most_recent_first: The window's per-map means,
+            most-recent first (as ``FormStat.per_map_means``).
+
+    Returns:
+        The recency-weighted mean as a ``np.float64`` scalar.
+
+    Raises:
+        Nothing (a non-empty window is expected; an empty one would
+        divide by zero, and callers check ``maps_used >= 1``).
+    """
+    most_recent_first = tuple(
+        np.float64(value)
+        for value in per_map_means_most_recent_first
+    )
+    weights = tuple(
+        DEFAULT_DECAY_RATE ** i
+        for i in range(len(most_recent_first))
+    )
+    total = sum(weights)
+    return (
+        sum(
+            weight * mean
+            for weight, mean in zip(weights, most_recent_first)
+        )
+        / total
+    )
+
+
 def _team_form_window(
     team_entries: dict,
     team_id,
@@ -1699,10 +1741,10 @@ def team_player_continuity_form(
     applies the requested scope: ``"all"`` always uses the
     :func:`_player_continuity_value` value; ``"young"`` uses the M16
     team-level value for a stat whose :func:`team_player_form` window
-    is full (``maps_used >= DEFAULT_FORM_WINDOW``), computed with
-    :func:`_team_form_window`'s literal ``batched_form_diff``
-    arithmetic so it is bit-identical to the BASE column, and the
-    player-continuity value otherwise.
+    is full (``maps_used >= DEFAULT_FORM_WINDOW``), recomputed from
+    that window with :func:`_team_form_value_from_window`'s literal
+    ``batched_form_diff`` arithmetic so it is bit-identical to the
+    BASE column, and the player-continuity value otherwise.
 
     Args:
         team_id: The side's team (identity) id.
@@ -1770,7 +1812,6 @@ def team_player_continuity_form(
         matches_df, maps_df, player_map_stats_df
     )
     team_form = None
-    team_entries = None
     if validated.scope == "young":
         team_form = team_player_form(
             team_id,
@@ -1778,9 +1819,6 @@ def team_player_continuity_form(
             matches_df,
             maps_df,
             player_map_stats_df,
-        )
-        team_entries = _qualifying_form_entries(
-            matches_df, maps_df, player_map_stats_df
         )
     values: dict[str, tuple] = {}
     for stat in _PC_STATS:
@@ -1791,12 +1829,11 @@ def team_player_continuity_form(
                 else team_form.rating
             )
             if form_stat.maps_used >= DEFAULT_FORM_WINDOW:
-                _rank, team_value = _team_form_window(
-                    team_entries, team_id, stat, t_native
+                team_value = _team_form_value_from_window(
+                    form_stat.per_map_means
                 )
-                if team_value is not None:
-                    values[stat] = (team_value, "team", 0)
-                    continue
+                values[stat] = (float(team_value), "team", 0)
+                continue
         value, n_players = _player_continuity_value(
             lineup, t_native, stat, entries
         )
