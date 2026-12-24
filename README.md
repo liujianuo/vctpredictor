@@ -2857,6 +2857,99 @@ new identities get no regression; the regression target is 1500;
 serving is not wired; 2026 is spent as the M45 holdout and no 2026 row
 entered any churn computation, loss or diagnostic.
 
+### 14.3h Player-continuity form (M46.5, task 155)
+
+Task 155 implements roadmap M46.5 as an opt-in player-continuity form estimator
+and runs the pre-registered 2-candidate `player_continuity` CV family on the
+decisive 2023-2025 protocol. **BASE equals the 149 decisive BASE bit-for-bit**,
+**2026 is not used**, and the **live model and CI pipeline (incl. era_d00
+shadow) are unchanged**. Nothing is wired into serving (`build_feature_vector`
+and `Predictor.predict()` are untouched).
+
+**Definition (D2-D7; `features/player_form.py`).**
+`PlayerContinuityPolicy(scope, roster_source)` (`scope` in `("young", "all")`,
+`roster_source` in `("own_match", "previous_match")`) replaces columns 4/5
+(`acs_form_diff`, `rating_form_diff`) in place when set; `None` is
+byte-identical. Eligible maps are finished maps of completed matches walked in
+global chronological `[date, match_id, map_index]` order. Each roster row with
+a non-null `player_id` contributes its non-null `acs`/`rating` independently to
+that player's history on **any** team, region or event (a duplicate `player_id`
+in one map group raises `ValueError`); null stats are skipped per stat. The
+side lineup is the match's own lowest-`map_index` lineup restricted to the
+side's `team_name` (`own_match`), or the identity key's latest completed match
+with `date < t` ordered by `(date, str(match_id))` (`previous_match`); identity
+overrides are not applied (form describes who played: on world_multi match
+427994 side 2 uses the stand-in five that played, not the override five). Per
+stat, a lineup player's value is the M16 recency-weighted mean of its last `N =
+DEFAULT_FORM_WINDOW` (10) maps with decay `DEFAULT_DECAY_RATE` (0.9, both
+untuned); the side value is the plain `sum(v_p)/len(v_p)` over players with
+history (unknown players dropped), `None` if none, and either side `None` gives
+`0.0`. `scope="all"` always uses the player value; `scope="young"` uses the M16
+team-level value (literal `batched_form_diff` arithmetic) when that side's
+team-level window is full (>= 10 maps), else the player value. Player histories
+ignore identity keys: a player's maps under an old identity, another org,
+another region or an international event all count; the key is used only to
+pick the side/`team_name` for the lineup, count the team window for `young`,
+and find the previous match. This replaces the continued identity's own history
+(M46, BASE in both M46 families) rather than combining with it, and is
+complementary to M55 cold-start Elo priors (which seed Elo, not form; the CV
+uses flat priors so the live interaction is unmeasured). A player's maps enter
+only with strict `date < t`.
+
+**Pre-registered grid and rule.** Two candidates `pc_young` (`scope="young"`,
+`own_match`) and `pc_all` (`scope="all"`, `own_match`) plus BASE (`team_form`,
+the byte-identical None path). Ties within 1e-12 prefer BASE, then `pc_young`,
+then `pc_all`. The one-SE rule is unchanged.
+
+Exact command (decisive protocol: `TUNE_END = 2026-01-01`, `--eval-start
+2024-01-01`, `--pin-refit-days`, 56 windows, 2376 validation maps / 932 matches
+= 1104 in 2024 + 1272 in 2025, 10 000 paired match-cluster bootstrap draws seed
+2026, one shared draw matrix):
+
+```bash
+.venv/bin/python -m drivers.tune_temporal_policy --version world_multi \
+  --output-dir data --families player_continuity \
+  --eval-start 2024-01-01 --pin-refit-days \
+  --map-scope-report data/world_multi/temporal_policy_selection_m43_5b_2023_2025.json \
+  --report-path data/world_multi/temporal_policy_selection_m46_5_player_continuity_2023_2025.json
+```
+
+Curve (temperature four-way map log loss on V: point, delta vs BASE, SE):
+`team_form` 1.024248 (+0.000000, SE 0.000000), `pc_young` 1.024623 (+0.000375,
+SE 0.000217), `pc_all` 1.024551 (+0.000303, SE 0.000268). `raw_argmin` is
+`team_form` (point 1.024248); the one-SE rule chooses BASE/`team_form` ("not
+supported by CV": delta +0.000000, SE 0.000000).
+The follow-ups (`<chosen>_strict` / `<chosen>_x_era_d00`) are `not_run` with
+reason `player_continuity chose BASE`; no extra config ran. Both candidates
+were worse than BASE (pc_young +0.000375, pc_all +0.000303).
+
+G1b feature-value checks on the truncated corpus: player-map coverage is
+complete (3206 maps = 2023 830 + 2024 1104 + 2025 1272, each with exactly 10
+`player_map_stats` rows; 0 null ids, 0 duplicates, 1:1 ids/names; all 1864 V
+side-matches have a 5-player lineup). `pc_all` changes column 4 by > 1 ACS on
+1128 V maps (> 5 on 484; 2024 490, 2025 638) and column 5 by > 0.01 on 1133
+(correlation with BASE 0.873 ACS / 0.823 rating; zero rows BASE 94 -> 9).
+`pc_young` changes column 4 on 422 V maps and column 5 on 662; every V row
+where both sides' team windows are full is bit-identical to BASE, young-side
+windows cover 437 V maps (0-window 94), and the ACS side sources are team 1651
+/ players 209 / none 4. All four policies change only columns 4 and 5 of the
+region matrix; the batched player-diff call takes 0.56-8.75 s on all played rows.
+Single-row vs batched is bit-exact on 693 rows (300 sampled seed 2026 plus 437
+young-side rows) for pc_all, pc_young and pc_all previous_match; an independent
+reference matches pc_all within 1.1e-13 (float summation order only). No 2026
+date is used (max 2025-10-05 07:00:00).
+
+Caveats: winner's curse (two candidates against one SE; the inherited
+winners_curse text says about eight); CV uses flat priors; the own-match lineup
+is the match's own first-map lineup (no outcome data, same information the
+identity key already consumes); identity overrides are not applied; players
+with no prior corpus map are dropped; player histories are identity-agnostic;
+the M55 interaction is unmeasured under flat priors; 2024 rating is null on
+~26% of rows (per-stat skip reaches further back for rating); N=10/decay 0.9
+are untuned; serving is not wired; 2026 is spent as the M45 holdout and no 2026
+row entered any continuity value, loss or diagnostic.
+
+
 ### 14.4 The no-skill reference floors of section 4.4
 
 These are not produced by any driver. After running the pipeline of section
