@@ -661,6 +661,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         version_dir = output_dir / args.version
     else:
         version_dir = Path(args.artifact_dir)
+        live_dir = (output_dir / args.version).resolve()
+        if version_dir.resolve() == live_dir:
+            raise ValueError(
+                "--artifact-dir must not resolve to the live model "
+                f"directory {live_dir}"
+            )
     _write_json(
         version_dir / "ordinal_logit_model.json",
         ordinal_logit.to_dict(fit.model),
