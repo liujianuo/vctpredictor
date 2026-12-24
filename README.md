@@ -2771,6 +2771,92 @@ retrains under the new config; until then `forecast` logs
 `shadow stale/absent` and appends nothing (never failing the live
 refresh). The read of the 2027 data happens only in later tasks.
 
+### 14.3g Churn-scaled Elo season regression (M46b, task 154)
+
+Task 154 implements roadmap M46b as an opt-in, one-shot churn-scaled Elo
+season regression and runs the pre-registered 3-candidate `churn_elo` CV
+family on the decisive 2023-2025 protocol. **BASE equals the 149
+decisive BASE bit-for-bit**, **2026 is not used**, and the **live model
+and CI pipeline (incl. era_d00 shadow) are unchanged**. Nothing is wired
+into serving.
+
+**Definition (D2/D4/D6; new identities D3).** For each continued
+identity key `T` and season `S`, `opener(T, S)` is T's first roster
+entry with `season == S` in 152's entry order `(date_ns, match_id)`,
+and `prev(T, S)` is T's last entry with `season < S` and `date_ns <
+opener.date_ns`; missing `prev` means no event. The churn is 152's
+`1 - inter/union` on the prev/opener rosters (own-match opener,
+overrides applied), giving one event tuple `(team_id, match_id,
+date_ns, churn)` per continued identity-season, churn 0 included for
+counting and new identities/debuts getting **no** event: a new identity
+has no rating history under its key, so its first map starts at the
+global mean (or its M55 cold-start prior live); regressing it would
+double-count that prior, and the two sets are disjoint per (identity,
+season). The regression is applied once immediately before T's first
+map of the opener match as `r <- r - rho * churn * (r - 1500)` (target
+the validated global initial rating, 1500 in every CV call); an opener
+with no finished map fires before T's next map. At query time the
+opener match's own rows see the regressed rating (own-match opener
+timing, no outcome data), rows before the opener never do, and later
+rows already carry it in the ledger rating exactly once. The same
+adjusted replay feeds `elo_differential` (column 1) and
+`region_strength_diff` (column 13); `churn_regression` is mutually
+exclusive with a non-`None` `season_policy` (ValueError).
+
+**Pre-registered grid and rule.** Three candidates `churn_elo_r025`
+(rho 0.25), `churn_elo_r050` (0.5), `churn_elo_r100` (1.0) plus BASE
+(`no_churn_regression`, the byte-identical None path). Ties within 1e-12
+prefer BASE then the smaller rho. The one-SE rule is unchanged.
+
+Exact command (decisive protocol: `TUNE_END = 2026-01-01`,
+`--eval-start 2024-01-01`, `--pin-refit-days`, 56 windows, 2376
+validation maps / 932 matches = 1104
+in 2024 + 1272 in 2025, 10 000 paired
+match-cluster bootstrap draws seed 2026, one shared draw matrix):
+
+```bash
+.venv/bin/python -m drivers.tune_temporal_policy --version world_multi \
+  --output-dir data --families churn_elo \
+  --eval-start 2024-01-01 --pin-refit-days \
+  --map-scope-report data/world_multi/temporal_policy_selection_m43_5b_2023_2025.json \
+  --roster-churn-report data/world_multi/temporal_policy_selection_m46_roster_churn_2023_2025.json \
+  --identity-overrides team_identity_overrides.world_multi.json \
+  --report-path data/world_multi/temporal_policy_selection_m46b_churn_elo_2023_2025.json
+```
+
+Curve (temperature four-way map log loss on V: point, delta vs BASE,
+SE): `no_churn_regression` 1.024248 (+0.000000, SE 0.000000), `churn_elo_r025` 1.024351 (+0.000103, SE 0.000038), `churn_elo_r050` 1.024479 (+0.000231, SE 0.000077), `churn_elo_r100` 1.024762 (+0.000514, SE 0.000155). `raw_argmin` is `no_churn_regression` (point
+1.024248); the one-SE rule chooses
+BASE/`no_churn_regression` ("not supported by CV": delta
++0.000000, SE 0.000000). The follow-up
+(`chosen x era_d00`) is `not_run` with
+reason `churn_elo chose BASE`; no extra config ran.
+All three candidates were worse than BASE (r025 +0.000103, r050
++0.000231, r100 +0.000514), consistent with 149's uniform-regression
+result (elo_r10 +0.000116, SE 0.000036).
+
+G1b feature-value checks on the truncated corpus: events per season
+2023 0, 2024 21 (0/1/3/4/7 = 2/7/12), 2025 29 (7/5/17), 41 non-zero;
+FURIA `2406@167369` has 2025 churn 4/7 with overrides and 1.0 without;
+every event matches 152's single-row churn bit-exactly, per-row D7
+consistency has 0 mismatches on 2712 sides, zero-map openers and
+same-timestamp siblings are 0, and no 2026 date enters any event (max
+event date 2025-01-25T06:00:00). The churn matrix changes
+only columns 1 and 13 (both change; changed rows 2347 col 1 / 352 col
+13 per rho; mean |delta col 1| on V 3.563 /
+7.057 /
+13.860), the
+churn Elo + region-strength pair takes about 3 s on all played rows,
+and single-row vs batched is bit-exact on 380 rows (300 sampled seed
+2026 plus opener rows; none and rho 0.25/1.0).
+
+Caveats: winner's curse (three candidates against one SE); CV uses flat
+priors; the own-match opener uses the match's own first-map lineup (no
+outcome data); the event definition is one event per identity-season;
+new identities get no regression; the regression target is 1500;
+serving is not wired; 2026 is spent as the M45 holdout and no 2026 row
+entered any churn computation, loss or diagnostic.
+
 ### 14.4 The no-skill reference floors of section 4.4
 
 These are not produced by any driver. After running the pipeline of section
