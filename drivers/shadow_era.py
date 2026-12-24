@@ -89,6 +89,10 @@ SHADOW_POLICY = MapScopePolicy("era", 0.0)
 # Default shadow directory name under --output-dir.
 SHADOW_DIR_NAME = "shadow_era_d00"
 
+# Prefix of the temporary training directory created under the shadow
+# directory's parent by ``tempfile.mkdtemp``.
+TRAIN_TMP_PREFIX = "shadow_era_d00_train."
+
 # The shadow directory's file names.
 ORDINAL_FILENAME = "ordinal_logit_model.json"
 TEMPERATURE_FILENAME = "temperature_scaling_model.json"
@@ -673,6 +677,37 @@ def _shadow_dir_from_args(args) -> Path:
     return Path(args.output_dir) / SHADOW_DIR_NAME
 
 
+def _remove_stale_train_dirs(parent: Path) -> int:
+    """Remove stale shadow train temp directories under a parent.
+
+    Args:
+        parent: Directory that may contain entries whose name starts
+            with :data:`TRAIN_TMP_PREFIX`.
+
+    Returns:
+        The number of stale directories removed; ``0`` when ``parent``
+        is not a directory. Only real directories (not files and not
+        symlinks) matching the prefix are removed.
+
+    Raises:
+        OSError: Propagated from ``Path.iterdir``.
+    """
+    if not parent.is_dir():
+        return 0
+    removed = 0
+    for entry in sorted(parent.iterdir()):
+        if not entry.name.startswith(TRAIN_TMP_PREFIX):
+            continue
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        shutil.rmtree(entry, ignore_errors=True)
+        logger.info(
+            "shadow era_d00: removed stale train temp dir %s", entry
+        )
+        removed += 1
+    return removed
+
+
 def _run_train(args) -> int:
     """Run the ``train`` subcommand end to end.
 
@@ -753,9 +788,10 @@ def _run_train(args) -> int:
             raise RuntimeError(f"drivers.splits.main exited {rc}")
 
     shadow_dir.parent.mkdir(parents=True, exist_ok=True)
+    _remove_stale_train_dirs(shadow_dir.parent)
     tmp = Path(
         tempfile.mkdtemp(
-            prefix="shadow_era_d00_train.",
+            prefix=TRAIN_TMP_PREFIX,
             dir=str(shadow_dir.parent),
         )
     )

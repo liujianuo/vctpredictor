@@ -513,6 +513,9 @@ def test_train_missing_sidecar_or_hash_mismatch(tmp_path, monkeypatch):
     split_calls = _stub_splits(monkeypatch)
     sidecar = version_dir / "training_set.json"
     sidecar.unlink()
+    stale_skip = output_dir / "shadow_era_d00_train.stale"
+    stale_skip.mkdir()
+    (stale_skip / "dummy.txt").write_text("x", encoding="utf-8")
     rc = shadow_era.main(
         [
             "train",
@@ -526,6 +529,8 @@ def test_train_missing_sidecar_or_hash_mismatch(tmp_path, monkeypatch):
     assert not (output_dir / shadow_era.SHADOW_DIR_NAME).exists()
     assert train_calls == []
     assert split_calls == []
+    assert stale_skip.exists()
+    assert (stale_skip / "dummy.txt").exists()
     bad = check_training_set.build_sidecar(
         ["not-a-real-match"], "2026-12-24T00:00:00"
     )
@@ -634,6 +639,9 @@ def test_train_provenance_written_last_with_keys(
     monkeypatch.setattr(
         shadow_era, "_write_json_atomic", recording_write
     )
+    stale_train = output_dir / "shadow_era_d00_train.old"
+    stale_train.mkdir()
+    (stale_train / "dummy.txt").write_text("x", encoding="utf-8")
     rc = shadow_era.main(
         [
             "train",
@@ -644,6 +652,7 @@ def test_train_provenance_written_last_with_keys(
         ]
     )
     assert rc == 0
+    assert not stale_train.exists()
     assert order[-1] == (shadow_era.PROVENANCE_FILENAME, True)
     shadow_dir = output_dir / shadow_era.SHADOW_DIR_NAME
     prov = json.loads(
@@ -1382,3 +1391,42 @@ def test_no_peeking_guard_and_no_github_output():
     assert "GITHUB_OUTPUT" not in source.replace(
         "never writes ``GITHUB_OUTPUT``", ""
     )
+
+
+# The stale-temp sweep removes only real prefixed directories.
+def test_remove_stale_train_dirs_only_real_prefixed_dirs(tmp_path):
+    parent = tmp_path / "p"
+    parent.mkdir()
+    abc = parent / "shadow_era_d00_train.abc"
+    (abc / "nested").mkdir(parents=True)
+    (abc / "nested" / "file.txt").write_text("x", encoding="utf-8")
+    (parent / "shadow_era_d00_train.def").mkdir()
+    (parent / "shadow_era_d00_train.txt").write_text(
+        "keep", encoding="utf-8"
+    )
+    shadow = parent / "shadow_era_d00"
+    shadow.mkdir()
+    (shadow / "file.txt").write_text("keep", encoding="utf-8")
+    other = parent / "other"
+    other.mkdir()
+    (other / "file.txt").write_text("keep", encoding="utf-8")
+    symlink_made = False
+    try:
+        link = parent / "shadow_era_d00_train.lnk"
+        link.symlink_to(other, target_is_directory=True)
+        symlink_made = True
+    except (OSError, NotImplementedError):
+        pass
+    removed = shadow_era._remove_stale_train_dirs(parent)
+    assert removed == 2
+    assert not abc.exists()
+    assert not (parent / "shadow_era_d00_train.def").exists()
+    assert (parent / "shadow_era_d00_train.txt").exists()
+    assert (shadow / "file.txt").exists()
+    assert (other / "file.txt").exists()
+    if symlink_made:
+        link = parent / "shadow_era_d00_train.lnk"
+        assert link.is_symlink()
+        assert (link / "file.txt").exists()
+    missing = tmp_path / "missing"
+    assert shadow_era._remove_stale_train_dirs(missing) == 0
