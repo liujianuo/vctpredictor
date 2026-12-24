@@ -103,6 +103,25 @@ follow-up, run when chosen is non-BASE, is ``<chosen>_x_era_d00``
 (chosen churn policy plus 150's chosen map scope). ``churn_elo_events``
 and the caveats appear only when the family ran; the fingerprint
 carries the churn-Elo grid and the 152 report sha256.
+
+**M46.5 (task 155) player-continuity form family.** An additive
+family ``player_continuity`` replaces columns 4/5
+(``acs_form_diff`` / ``rating_form_diff``) with
+``features.player_form.PlayerContinuityPolicy`` over the
+pre-registered grid :data:`PLAYER_CONTINUITY_GRID` (``pc_young``
+then ``pc_all``) plus BASE (``team_form``, the byte-identical
+``None`` path); ties prefer BASE, then ``pc_young``, then
+``pc_all``. Each candidate rebuilds its own X.
+``--map-scope-report`` is required and validated before any config
+runs (it supplies 150's chosen map scope for the
+``<chosen>_x_era_d00`` follow-up). When chosen is non-BASE, two
+reported-only follow-ups run: ``<chosen>_strict`` (the same scope
+with ``roster_source``
+"previous_match") and ``<chosen>_x_era_d00``; the
+``strict_reading`` applies the pre-registered 0.5 rule. The
+caveats and ``player_continuity_followups`` appear only when the
+family ran (the follow-up key is null otherwise); the fingerprint
+carries the player-continuity grid.
 """
 
 from __future__ import annotations
@@ -134,7 +153,7 @@ from drivers.select_half_life import (
     _exclude_maps_with_null_first_blood,
 )
 from evaluation import region_splits
-from features import roster_churn
+from features import player_form, roster_churn
 from features.elo import SeasonPolicy
 from features.map_win_rate import MapScopePolicy
 from models import _shared
@@ -164,6 +183,7 @@ KNOWN_FAMILIES = FAMILIES + (
     "map_scope",
     "roster_churn",
     "churn_elo",
+    "player_continuity",
 )
 TABLE_NAMES = (
     "matches",
@@ -241,6 +261,12 @@ CHURN_ELO_GRID = (
     ("churn_elo_r025", 0.25),
     ("churn_elo_r050", 0.5),
     ("churn_elo_r100", 1.0),
+)
+
+# Pre-registered M46.5 player-continuity grid: (name, scope).
+PLAYER_CONTINUITY_GRID = (
+    ("pc_young", "young"),
+    ("pc_all", "all"),
 )
 
 CAVEATS = {
@@ -343,6 +369,62 @@ CHURN_ELO_CAVEATS = {
     ),
 }
 
+PLAYER_CONTINUITY_CAVEATS = {
+    "player_continuity_own_match_lineup": (
+        "The own-match lineup is the match's own first-map lineup: "
+        "it carries no outcome data, is the same information the "
+        "identity key already consumes, and live corresponds to "
+        "the registered roster / team page read before a debut; "
+        "the strict follow-up measures dependence on it."
+    ),
+    "player_continuity_overrides_not_applied": (
+        "Identity overrides are not applied: the form describes "
+        "who actually played, so on world_multi only match "
+        "427994 side 2 uses the stand-in five that played."
+    ),
+    "player_continuity_unknown_players_dropped": (
+        "Players with no prior corpus map are dropped from the "
+        "side mean (implicitly equated with their known "
+        "teammates' mean); tier-2 statistics are out of scope."
+    ),
+    "player_continuity_identity_agnostic_history": (
+        "Player histories ignore identity keys: a player's maps "
+        "under an old identity, another org, another region or an "
+        "international event all count; the key is used only to "
+        "pick the side/team_name lineup, count the team window "
+        "for young, and find the previous match."
+    ),
+    "player_continuity_m55_interaction_unmeasured": (
+        "M55 seeds the Elo of new keys from players' last team "
+        "rating while M46.5 seeds the form columns from players' "
+        "own stats; different columns, complementary, but the CV "
+        "uses flat priors so the live combination is unmeasured."
+    ),
+    "player_continuity_rating_nulls": (
+        "2024 rating is null on about 26% of rows; per-stat skip "
+        "lets a player's rating window reach further back than "
+        "the ACS window."
+    ),
+    "player_continuity_untuned_window": (
+        "N=10 and decay=0.9 are M16's documented constants, not "
+        "tuned."
+    ),
+    "player_continuity_serving_not_wired": (
+        "build_feature_vector and the serving/prediction path are "
+        "not threaded with PlayerContinuityPolicy; this tuning "
+        "covers the batched evaluation path only."
+    ),
+    "player_continuity_2026_unused": (
+        "2026 is spent as the M45 holdout; no 2026 row enters any "
+        "player-continuity value, loss, statistic or diagnostic "
+        "in this task."
+    ),
+    "player_continuity_two_candidates": (
+        "two candidates against one SE; the inherited "
+        "winners_curse text says about eight."
+    ),
+}
+
 ROSTER_CHURN_CAVEATS = {
     "roster_churn_own_match_opener": (
         "With strict_opener=False the first match of a season uses its "
@@ -388,6 +470,8 @@ class ConfigSpec:
         roster_churn_policy: Optional ``RosterChurnPolicy`` instance
             (M46a).
         churn_elo_policy: Optional ``ChurnEloPolicy`` instance (M46b).
+        player_continuity_policy: Optional
+            ``PlayerContinuityPolicy`` instance (M46.5).
 
     Attributes:
         name: Unique config name.
@@ -398,6 +482,7 @@ class ConfigSpec:
         map_scope_policy: Optional map-scope policy.
         roster_churn_policy: Optional off-season roster-churn policy.
         churn_elo_policy: Optional churn-Elo policy.
+        player_continuity_policy: Optional player-continuity policy.
 
     Returns:
         Nothing (a frozen dataclass constructed by callers).
@@ -414,6 +499,9 @@ class ConfigSpec:
     map_scope_policy: MapScopePolicy | None = None
     roster_churn_policy: roster_churn.RosterChurnPolicy | None = None
     churn_elo_policy: roster_churn.ChurnEloPolicy | None = None
+    player_continuity_policy: (
+        player_form.PlayerContinuityPolicy | None
+    ) = None
 
 
 def _half_life_label(half_life: float) -> str | float:
@@ -609,6 +697,51 @@ def _churn_elo_grid_list(grid) -> list[dict]:
     ]
 
 
+def _player_continuity_policy_dict(policy) -> dict | None:
+    """Serialise an optional player-continuity policy into a dict.
+
+    Args:
+        policy: ``None`` or a
+            :class:`features.player_form.PlayerContinuityPolicy`.
+
+    Returns:
+        ``None`` for ``None``; otherwise the D12 meta dict with
+        ``scope`` and ``roster_source``.
+
+    Raises:
+        Nothing.
+    """
+    if policy is None:
+        return None
+    return {
+        "scope": policy.scope,
+        "roster_source": policy.roster_source,
+    }
+
+
+def _player_continuity_grid_list(grid) -> list[dict]:
+    """Serialise a player-continuity grid for fingerprints.
+
+    Args:
+        grid: Sequence of ``(name, scope)`` pairs.
+
+    Returns:
+        A list of dicts with ``name``, ``scope`` and
+        ``roster_source`` (always ``"own_match"``) in grid order.
+
+    Raises:
+        Nothing.
+    """
+    return [
+        {
+            "name": str(name),
+            "scope": str(scope),
+            "roster_source": "own_match",
+        }
+        for name, scope in grid
+    ]
+
+
 def _params_dict(spec: ConfigSpec) -> dict:
     """Return the JSON-serialisable params block for a config spec.
 
@@ -618,8 +751,11 @@ def _params_dict(spec: ConfigSpec) -> dict:
     Returns:
         A dict with ``half_life_days`` (``None`` for BASE and Elo
         configs, else a float), ``season_policy`` (``None`` or a policy
-        dict), ``map_scope_policy`` (``None`` or a map-scope dict) and
-        ``roster_churn_policy`` (``None`` or the D13 policy dict).
+        dict), ``map_scope_policy`` (``None`` or a map-scope dict),
+        ``roster_churn_policy`` (``None`` or the D13 policy dict),
+        ``churn_elo_policy`` (``None`` or its dict) and
+        ``player_continuity_policy`` (``None`` or the D12 meta
+        dict).
 
     Raises:
         Nothing.
@@ -640,6 +776,11 @@ def _params_dict(spec: ConfigSpec) -> dict:
         "churn_elo_policy": _churn_elo_policy_dict(
             spec.churn_elo_policy
         ),
+        "player_continuity_policy": (
+            _player_continuity_policy_dict(
+                spec.player_continuity_policy
+            )
+        ),
     }
 
 
@@ -656,6 +797,9 @@ def build_config_specs(
     roster_overrides: Sequence[tuple] = (),
     churn_elo_grid: Sequence[tuple[str, float]] = (
         CHURN_ELO_GRID
+    ),
+    player_continuity_grid: Sequence[tuple[str, str]] = (
+        PLAYER_CONTINUITY_GRID
     ),
 ) -> tuple[dict[str, ConfigSpec], dict[str, list[ConfigSpec]]]:
     """Build the unique config specs and ordered per-family curves.
@@ -677,6 +821,11 @@ def build_config_specs(
             roster-churn candidate policy (default empty).
         churn_elo_grid: Pairs ``(name, rho)`` for the ``churn_elo``
             family (default :data:`CHURN_ELO_GRID`).
+        player_continuity_grid: Pairs ``(name, scope)`` for the
+            ``player_continuity`` family (default
+            :data:`PLAYER_CONTINUITY_GRID`); an invalid scope raises
+            ``ValueError`` from
+            :class:`features.player_form.PlayerContinuityPolicy`.
 
     Returns:
         A ``(specs, family_entries)`` tuple: ``specs`` maps config name
@@ -814,6 +963,25 @@ def build_config_specs(
             specs[name] = spec
             entries.append(spec)
         family_entries["churn_elo"] = entries
+    if "player_continuity" in family_list:
+        entries = [base]
+        for raw_name, scope in player_continuity_grid:
+            policy = player_form.PlayerContinuityPolicy(
+                scope=scope,
+                roster_source="own_match",
+            )
+            name = str(raw_name)
+            spec = ConfigSpec(
+                name=name,
+                family="player_continuity",
+                label=name,
+                half_life_days=None,
+                season_policy=None,
+                player_continuity_policy=policy,
+            )
+            specs[name] = spec
+            entries.append(spec)
+        family_entries["player_continuity"] = entries
     return specs, family_entries
 
 
@@ -991,6 +1159,9 @@ def _protocol_fingerprint(
         CHURN_ELO_GRID
     ),
     roster_churn_report_sha256: str | None = None,
+    player_continuity_grid: Sequence[tuple[str, str]] = (
+        PLAYER_CONTINUITY_GRID
+    ),
 ) -> dict:
     """Build the checkpoint protocol fingerprint.
 
@@ -1021,6 +1192,9 @@ def _protocol_fingerprint(
             list of ``name``/``rho`` dicts.
         roster_churn_report_sha256: The sha256 hex digest of the task
             152 report, or ``None``.
+        player_continuity_grid: The player-continuity candidate grid,
+            recorded as a list of ``name``/``scope``/
+            ``roster_source`` dicts.
 
     Returns:
         A JSON-serialisable plain dict fingerprint.
@@ -1053,6 +1227,9 @@ def _protocol_fingerprint(
             None
             if roster_churn_report_sha256 is None
             else str(roster_churn_report_sha256)
+        ),
+        "player_continuity_grid": _player_continuity_grid_list(
+            player_continuity_grid
         ),
         "tune_end": tune_end,
         "windows": [
@@ -1394,7 +1571,8 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
         BASE then regress then boost, with smaller magnitude first; for
         map_scope, BASE then ``stint`` before ``era`` and then larger
         discount first; for roster_churn, BASE then the longer
-        half-life first.
+        half-life first; for player_continuity, BASE then
+        ``pc_young`` then ``pc_all``.
 
     Raises:
         ValueError: If ``family`` or the map scope is unknown.
@@ -1430,6 +1608,20 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
             return (0, 0.0)
         policy = entry["params"].get("churn_elo_policy") or {}
         return (1, float(policy.get("rho", 0.0)))
+    if family == "player_continuity":
+        if entry["config"] == "base":
+            return (0, 0)
+        policy = (
+            entry["params"].get("player_continuity_policy") or {}
+        )
+        scope = policy.get("scope")
+        if scope == "young":
+            return (1, 0)
+        if scope == "all":
+            return (1, 1)
+        raise ValueError(
+            f"unknown player-continuity scope {scope!r}"
+        )
     if family != "elo_season":
         raise ValueError(f"unknown family {family!r}")
     if entry["config"] == "base":
@@ -1662,6 +1854,10 @@ def _evaluate_config(
     if spec.churn_elo_policy is not None:
         config_kwargs["churn_elo_policy"] = (
             spec.churn_elo_policy
+        )
+    if spec.player_continuity_policy is not None:
+        config_kwargs["player_continuity_policy"] = (
+            spec.player_continuity_policy
         )
     config = make_model_form_config(
         form_name,
@@ -1970,6 +2166,36 @@ def _config_metrics_report(
     }
 
 
+def _player_continuity_strict_reading(
+    strict_delta_point: float, chosen_delta_point: float
+) -> str:
+    """Apply the pre-registered 0.5 strict-roster reading rule.
+
+    Args:
+        strict_delta_point: Primary delta vs BASE of the chosen
+            scope with ``roster_source="previous_match"``.
+        chosen_delta_point: Primary delta vs BASE of the chosen
+            own-match candidate.
+
+    Returns:
+        ``"own-match lineup does not drive the gain"`` when
+        ``-strict_delta_point >= 0.5 * -chosen_delta_point``,
+        else ``"gain depends on the own-match lineup; adoption
+        must source the roster ex-ante"``.
+
+    Raises:
+        Nothing.
+    """
+    neg_strict = -float(strict_delta_point)
+    neg_chosen = -float(chosen_delta_point)
+    if neg_strict >= 0.5 * neg_chosen:
+        return "own-match lineup does not drive the gain"
+    return (
+        "gain depends on the own-match lineup; adoption must "
+        "source the roster ex-ante"
+    )
+
+
 def _family_report(
     family: str,
     entries: Sequence[ConfigSpec],
@@ -1997,6 +2223,7 @@ def _family_report(
         "map_scope": "lambda_1",
         "roster_churn": "roster_decay",
         "churn_elo": "no_churn_regression",
+        "player_continuity": "team_form",
     }.get(family, "elo_fixed")
     for spec in entries:
         report = config_reports[spec.name]
@@ -2212,6 +2439,9 @@ def _protocol_block(
     churn_elo_grid: Sequence[tuple[str, float]] = (
         CHURN_ELO_GRID
     ),
+    player_continuity_grid: Sequence[tuple[str, str]] = (
+        PLAYER_CONTINUITY_GRID
+    ),
 ) -> dict:
     """Build the report's protocol block with every pre-registered input.
 
@@ -2233,6 +2463,7 @@ def _protocol_block(
         map_scope_grid: The map-scope candidate grid.
         roster_churn_grid: The roster-churn candidate grid.
         churn_elo_grid: The churn-Elo candidate grid.
+        player_continuity_grid: The player-continuity candidate grid.
 
     Returns:
         A JSON-safe protocol dict.
@@ -2271,6 +2502,9 @@ def _protocol_block(
             roster_churn_grid
         ),
         "churn_elo_grid": _churn_elo_grid_list(churn_elo_grid),
+        "player_continuity_grid": _player_continuity_grid_list(
+            player_continuity_grid
+        ),
         "primary": {
             "kind": PRIMARY_KIND,
             "metric": PRIMARY_METRIC,
@@ -2313,6 +2547,9 @@ def _protocol_block(
         ),
         "tie_break_churn_elo": (
             "BASE, then smaller rho"
+        ),
+        "tie_break_player_continuity": (
+            "BASE, then pc_young, then pc_all"
         ),
         "subsets": dict(subset_descriptions),
     }
@@ -2995,6 +3232,9 @@ def run_tune(
     churn_elo_grid: Sequence[tuple[str, float]] = (
         CHURN_ELO_GRID
     ),
+    player_continuity_grid: Sequence[tuple[str, str]] = (
+        PLAYER_CONTINUITY_GRID
+    ),
     roster_overrides: Sequence[tuple] = (),
     identity_overrides_sha256: str | None = None,
     identity_overrides_path: str | None = None,
@@ -3032,6 +3272,8 @@ def run_tune(
             for the ``roster_churn`` family.
         churn_elo_grid: Candidate ``(name, rho)`` pairs for the
             ``churn_elo`` family.
+        player_continuity_grid: Candidate ``(name, scope)`` pairs
+            for the ``player_continuity`` family.
         roster_overrides: Roster overrides attached to every
             roster-churn candidate policy.
         identity_overrides_sha256: The identity-overrides file sha256
@@ -3076,6 +3318,7 @@ def run_tune(
             mismatches the current protocol/windows/V/inputs, a
             roster-churn run lacks ``map_scope_report``, a churn-Elo
             run lacks ``map_scope_report`` or ``roster_churn_report``,
+            a player-continuity run lacks ``map_scope_report``,
             truncation or a fit fails, or the V row sets disagree.
         KeyError: If a table/column is missing (propagated).
     """
@@ -3106,6 +3349,7 @@ def run_tune(
         map_scope_grid=map_scope_grid,
         roster_churn_grid=roster_churn_grid,
         churn_elo_grid=churn_elo_grid,
+        player_continuity_grid=player_continuity_grid,
         roster_overrides=roster_overrides,
     )
     checkpoint_path = Path(checkpoint_dir)
@@ -3236,6 +3480,7 @@ def run_tune(
                 if roster_churn_report is None
                 else roster_churn_report.get("sha256")
             ),
+            player_continuity_grid=player_continuity_grid,
         )
         return windows, eval_rows, fingerprint
 
@@ -3295,6 +3540,10 @@ def run_tune(
     if "churn_elo" in families and roster_churn_report is None:
         raise ValueError(
             "churn_elo requires roster_churn_report"
+        )
+    if "player_continuity" in families and map_scope_report is None:
+        raise ValueError(
+            "player_continuity requires map_scope_report"
         )
     roster_churn_data = None
     if roster_churn_report is not None:
@@ -3487,6 +3736,7 @@ def run_tune(
             and spec.map_scope_policy is None
             and spec.roster_churn_policy is None
             and spec.churn_elo_policy is None
+            and spec.player_continuity_policy is None
         ):
             X_override = _get_x_base()
         _ensure_checkpoint(
@@ -4081,6 +4331,177 @@ def run_tune(
                 ),
                 "configs": followup_configs,
             }
+    player_continuity_followups = None
+    if "player_continuity" in family_reports:
+        chosen_block = family_reports["player_continuity"]["chosen"]
+        chosen_name = str(chosen_block["config"])
+        map_scope_block = {
+            "path": (
+                None
+                if map_scope_choice_data is None
+                else map_scope_choice_data["path"]
+            ),
+            "sha256": (
+                None
+                if map_scope_choice_data is None
+                else map_scope_choice_data["sha256"]
+            ),
+            "chosen_config": (
+                None
+                if map_scope_choice_data is None
+                else map_scope_choice_data["chosen_config"]
+            ),
+            "chosen_policy": (
+                None
+                if map_scope_choice_data is None
+                else _map_scope_policy_dict(
+                    map_scope_choice_data["chosen_policy"]
+                )
+            ),
+        }
+        if chosen_name == "base":
+            player_continuity_followups = {
+                "status": "not_run",
+                "reason": "player_continuity chose BASE",
+                "chosen": chosen_name,
+                "map_scope_report": map_scope_block,
+                "configs": {},
+                "strict_reading": None,
+            }
+        else:
+            chosen_policy = specs[
+                chosen_name
+            ].player_continuity_policy
+            strict_name = f"{chosen_name}_strict"
+            strict_spec = ConfigSpec(
+                name=strict_name,
+                family="player_continuity_followup",
+                label=strict_name,
+                half_life_days=None,
+                season_policy=None,
+                player_continuity_policy=(
+                    player_form.PlayerContinuityPolicy(
+                        scope=chosen_policy.scope,
+                        roster_source="previous_match",
+                    )
+                ),
+            )
+            combo_name = f"{chosen_name}_x_era_d00"
+            era_policy = (
+                None
+                if map_scope_choice_data is None
+                else map_scope_choice_data["chosen_policy"]
+            )
+            followup_specs = [strict_spec]
+            if era_policy is not None:
+                followup_specs.append(
+                    ConfigSpec(
+                        name=combo_name,
+                        family="player_continuity_followup",
+                        label=combo_name,
+                        half_life_days=None,
+                        season_policy=None,
+                        map_scope_policy=era_policy,
+                        player_continuity_policy=(
+                            player_form.PlayerContinuityPolicy(
+                                scope=chosen_policy.scope,
+                                roster_source=(
+                                    chosen_policy.roster_source
+                                ),
+                            )
+                        ),
+                    )
+                )
+            followup_configs: dict[str, dict] = {}
+            strict_delta = None
+            map_scope_sha = (
+                None
+                if map_scope_report is None
+                else map_scope_report.get("sha256")
+            )
+            for followup_spec in followup_specs:
+                followup_fp = dict(fingerprint)
+                followup_fp["followup_params"] = _params_dict(
+                    followup_spec
+                )
+                followup_fp["map_scope_report_sha256"] = (
+                    map_scope_sha
+                )
+                _ensure_checkpoint(
+                    followup_spec,
+                    checkpoint_dir=checkpoint_path,
+                    fingerprint=followup_fp,
+                    windows=windows,
+                    eval_rows=eval_rows,
+                    **shared_kwargs,
+                )
+                followup_ckpt = _load_checkpoint(
+                    _checkpoint_path(
+                        checkpoint_path, followup_spec.name
+                    )
+                )
+                if followup_ckpt is None:
+                    raise ValueError(
+                        "missing checkpoint for config "
+                        f"{followup_spec.name!r}"
+                    )
+                _assert_same_v_rows(
+                    _checkpoint_keys(checkpoints["base"]),
+                    _checkpoint_keys(followup_ckpt),
+                    followup_spec.name,
+                )
+                checkpoints[followup_spec.name] = followup_ckpt
+                vs_base = _config_metrics_report(
+                    followup_ckpt,
+                    base_checkpoint,
+                    subset_masks,
+                    draws_by_subset,
+                    windows,
+                )
+                vs_chosen = _config_metrics_report(
+                    followup_ckpt,
+                    checkpoints[chosen_name],
+                    subset_masks,
+                    draws_by_subset,
+                    windows,
+                )
+                followup_configs[followup_spec.name] = {
+                    "params": dict(followup_ckpt["params"]),
+                    "primary": vs_base["primary"],
+                    "delta_vs_base": vs_base["primary"][
+                        "delta_vs_base"
+                    ],
+                    "delta_vs_chosen": vs_chosen["primary"][
+                        "delta_vs_base"
+                    ],
+                    "metrics": vs_base["metrics"],
+                }
+                if followup_spec.name == strict_name:
+                    strict_delta = vs_base["primary"][
+                        "delta_vs_base"
+                    ]
+            if era_policy is None:
+                followup_configs[combo_name] = {
+                    "status": "not_run",
+                    "reason": "map scope chose BASE",
+                }
+            chosen_delta = config_reports[chosen_name][
+                "primary"
+            ]["delta_vs_base"]
+            strict_reading = (
+                _player_continuity_strict_reading(
+                    strict_delta["point"],
+                    chosen_delta["point"],
+                )
+            )
+            player_continuity_followups = {
+                "status": "run",
+                "reason": None,
+                "chosen": chosen_name,
+                "map_scope_report": map_scope_block,
+                "configs": followup_configs,
+                "strict_reading": strict_reading,
+            }
     window_count = len(windows)
     caveats = dict(CAVEATS)
     caveats["holdout_cost"] = _holdout_cost_caveat(
@@ -4092,6 +4513,8 @@ def run_tune(
         caveats.update(ROSTER_CHURN_CAVEATS)
     if "churn_elo" in family_reports:
         caveats.update(CHURN_ELO_CAVEATS)
+    if "player_continuity" in family_reports:
+        caveats.update(PLAYER_CONTINUITY_CAVEATS)
     report = {
         "schema_version": SCHEMA_VERSION,
         "git_head": str(git_head),
@@ -4115,6 +4538,7 @@ def run_tune(
             map_scope_grid=map_scope_grid,
             roster_churn_grid=roster_churn_grid,
             churn_elo_grid=churn_elo_grid,
+            player_continuity_grid=player_continuity_grid,
         ),
         "truncation": {
             **truncation_counts,
@@ -4151,6 +4575,9 @@ def run_tune(
         "combined_three_family": combined_three_report,
         "roster_churn_followups": roster_followups,
         "churn_elo_followups": churn_elo_followups,
+        "player_continuity_followups": (
+            player_continuity_followups
+        ),
         "caveats": caveats,
         "total_runtime_seconds": float(
             time.perf_counter() - total_start
@@ -4466,7 +4893,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             roster_churn), the churn-Elo CLI rules (exactly that
             family, explicit non-existing report path, existing
             map-scope/roster-churn/identity reports, 152 chosen BASE,
-            distinct checkpoint dirs) or the adopted form are invalid.
+            distinct checkpoint dirs), the player-continuity CLI
+            rules (exactly that family, explicit non-existing
+            report path, existing map-scope report, distinct
+            checkpoint dir, and no identity-overrides or
+            roster-churn-report) or the adopted form are invalid.
         FileNotFoundError / KeyError / ValueError: On missing or
             malformed tables or a failed run (propagated).
     """
@@ -4492,15 +4923,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.checkpoint_dir, report_path
     )
     if (
-        args.map_scope_report is not None
-        or args.identity_overrides is not None
+        args.identity_overrides is not None
     ) and (
         "roster_churn" not in families
         and "churn_elo" not in families
     ):
         raise ValueError(
-            "--map-scope-report and --identity-overrides require "
+            "--identity-overrides requires "
             "--families roster_churn or churn_elo"
+        )
+    if (
+        args.map_scope_report is not None
+    ) and (
+        "roster_churn" not in families
+        and "churn_elo" not in families
+        and "player_continuity" not in families
+    ):
+        raise ValueError(
+            "--map-scope-report requires --families roster_churn, "
+            "churn_elo or player_continuity"
         )
     if (
         args.roster_churn_report is not None
@@ -4663,6 +5104,57 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         identity_overrides_sha256 = _sha256_file(identity_path)
         identity_overrides_path = str(identity_path)
+    if "player_continuity" in families:
+        if families != ("player_continuity",):
+            raise ValueError(
+                "player_continuity must be the only requested "
+                "family"
+            )
+        if args.report_path is None:
+            raise ValueError(
+                "player_continuity requires an explicit "
+                "--report-path"
+            )
+        if report_path.exists():
+            raise ValueError(
+                f"report path {str(report_path)!r} already exists; "
+                "refusing to overwrite a prior report"
+            )
+        if args.map_scope_report is None:
+            raise ValueError(
+                "player_continuity requires --map-scope-report"
+            )
+        map_scope_path = Path(args.map_scope_report)
+        if not map_scope_path.exists():
+            raise ValueError(
+                f"--map-scope-report {str(map_scope_path)!r} does "
+                "not exist"
+            )
+        if args.identity_overrides is not None:
+            raise ValueError(
+                "--identity-overrides cannot be combined with "
+                "--families player_continuity"
+            )
+        if args.roster_churn_report is not None:
+            raise ValueError(
+                "--roster-churn-report cannot be combined with "
+                "--families player_continuity"
+            )
+        map_scope_checkpoint = Path(str(map_scope_path) + ".d")
+        if (
+            checkpoint_dir.resolve()
+            == map_scope_checkpoint.resolve()
+        ):
+            raise ValueError(
+                "player_continuity checkpoint dir must differ "
+                "from <map-scope-report>.d "
+                f"({str(map_scope_checkpoint)!r})"
+            )
+        map_scope_report_data = {
+            "path": str(map_scope_path),
+            "sha256": _sha256_file(map_scope_path),
+            "report": json.loads(map_scope_path.read_text()),
+        }
     if "map_scope" in families:
         if args.report_path is None:
             raise ValueError(
@@ -4717,6 +5209,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         prior_report=prior_report_data,
         roster_churn_grid=ROSTER_CHURN_GRID,
         churn_elo_grid=CHURN_ELO_GRID,
+        player_continuity_grid=PLAYER_CONTINUITY_GRID,
         roster_overrides=roster_overrides,
         identity_overrides_sha256=identity_overrides_sha256,
         identity_overrides_path=identity_overrides_path,

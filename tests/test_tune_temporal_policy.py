@@ -22,6 +22,7 @@ from utils import asof
 _FAKE_FEATURE_CALLS: list = []
 _FAKE_ROSTER_CHURN_CALLS: list = []
 _FAKE_CHURN_ELO_CALLS: list = []
+_FAKE_PLAYER_CONTINUITY_CALLS: list = []
 
 
 def _toy_tables(
@@ -164,6 +165,7 @@ def _toy_feature_matrix(
     map_scope_policy: MapScopePolicy | None = None,
     roster_churn_policy=None,
     churn_elo_policy=None,
+    player_continuity_policy=None,
 ) -> np.ndarray:
     """Return a deterministic 13-column design matrix for toy rows.
 
@@ -179,6 +181,10 @@ def _toy_feature_matrix(
             so different churn configs see different matrices.
         churn_elo_policy: Optional churn-Elo policy whose rho perturbs
             column 1 so different churn-Elo configs see different
+            matrices.
+        player_continuity_policy: Optional player-continuity policy
+            whose scope and roster source perturb columns 4 and 5
+            so different continuity configs see different
             matrices.
 
     Returns:
@@ -235,6 +241,24 @@ def _toy_feature_matrix(
         matrix[:, 1] += (
             1.0 + float(churn_elo_policy.rho)
         ) * ((positions % 5.0) - 2.0)
+    if player_continuity_policy is not None:
+        scope_shift = (
+            0.4
+            if player_continuity_policy.scope == "all"
+            else 0.15
+        )
+        source_shift = (
+            0.05
+            if player_continuity_policy.roster_source
+            == "previous_match"
+            else 0.0
+        )
+        matrix[:, 4] += (
+            1.0 + scope_shift + source_shift
+        ) * ((positions % 3.0) - 1.0)
+        matrix[:, 5] += (
+            0.5 + scope_shift + source_shift
+        ) * ((positions % 4.0) - 1.5)
     return matrix
 
 
@@ -251,6 +275,7 @@ def _fake_make_model_form_config(
     map_scope_policy=None,
     roster_churn_policy=None,
     churn_elo_policy=None,
+    player_continuity_policy=None,
 ):
     """Return a lightweight config with the toy feature builder.
 
@@ -268,6 +293,9 @@ def _fake_make_model_form_config(
             and perturbing column 9 of the toy matrix.
         churn_elo_policy: Optional churn-Elo policy closed over and
             perturbing column 1 of the toy matrix.
+        player_continuity_policy: Optional player-continuity policy
+            closed over and perturbing columns 4 and 5 of the toy
+            matrix.
 
     Returns:
         A ``region_splits.ModelConfig`` using the toy feature matrix.
@@ -291,12 +319,16 @@ def _fake_make_model_form_config(
         _FAKE_FEATURE_CALLS.append(map_scope_policy)
         _FAKE_ROSTER_CHURN_CALLS.append(roster_churn_policy)
         _FAKE_CHURN_ELO_CALLS.append(churn_elo_policy)
+        _FAKE_PLAYER_CONTINUITY_CALLS.append(
+            player_continuity_policy
+        )
         return _toy_feature_matrix(
             rows,
             season_policy,
             map_scope_policy,
             roster_churn_policy,
             churn_elo_policy,
+            player_continuity_policy,
         )
 
     return region_splits.ModelConfig(
@@ -3339,3 +3371,625 @@ def test_churn_elo_fingerprint_protocol_and_caveats(
     assert legacy_saved["fingerprint"][
         "roster_churn_report_sha256"
     ] is None
+
+
+def _force_player_continuity_decision(
+    monkeypatch, chosen_config="pc_young"
+):
+    """Force the player_continuity family decision for tests.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        chosen_config: ``"base"``, ``"pc_young"`` or ``"pc_all"``.
+
+    Returns:
+        Nothing (patches ``driver.decide_family_choice``).
+
+    Raises:
+        Nothing.
+    """
+    real = driver.decide_family_choice
+
+    def forced(curve, family):
+        """Force only the player_continuity chosen block.
+
+        Args:
+            curve: Family curve entries.
+            family: Family name.
+
+        Returns:
+            The real decision with the player_continuity chosen block
+            overridden.
+
+        Raises:
+            StopIteration: If ``chosen_config`` is absent from
+                ``curve``.
+        """
+        result = real(curve, family)
+        if family != "player_continuity":
+            return result
+        if chosen_config == "base":
+            base_entry = next(
+                entry
+                for entry in curve
+                if entry["config"] == "base"
+            )
+            result["chosen"] = {
+                "config": "base",
+                "label": base_entry["label"],
+                "supported_by_cv": False,
+                "note": "not supported by CV",
+            }
+            result["rule"]["threshold_met"] = False
+        else:
+            candidate = next(
+                entry
+                for entry in curve
+                if entry["config"] == chosen_config
+            )
+            result["raw_argmin"] = {
+                "config": candidate["config"],
+                "label": candidate["label"],
+                "point_loss": float(candidate["point_loss"]),
+            }
+            result["chosen"] = {
+                "config": candidate["config"],
+                "label": candidate["label"],
+                "supported_by_cv": True,
+                "note": "selected",
+            }
+            result["rule"]["threshold_met"] = True
+        return result
+
+    monkeypatch.setattr(driver, "decide_family_choice", forced)
+
+
+def _player_continuity_run_kwargs(tmp_path, name="pc"):
+    """Return toy run_tune kwargs for a player_continuity run.
+
+    Args:
+        tmp_path: Pytest temporary directory.
+        name: Checkpoint subdirectory name.
+
+    Returns:
+        A dict of keyword arguments for ``driver.run_tune``.
+
+    Raises:
+        Nothing (toy report helpers propagate errors).
+    """
+    kwargs = _small_run_kwargs(tmp_path, name)
+    kwargs["families"] = ("player_continuity",)
+    kwargs["map_scope_report"] = _toy_map_scope_report(
+        tmp_path, f"{name}_ms", choose="era_d00"
+    )
+    return kwargs
+
+
+def test_player_continuity_constants_grid_and_defaults():
+    # Default families and CLI default are unchanged; player_continuity
+    # is opt-in with BASE plus the two pre-registered scopes in order; a
+    # bad scope raises ValueError.
+    assert driver.FAMILIES == ("half_life", "elo_season")
+    assert driver.parse_args([]).families == "half_life,elo_season"
+    assert "player_continuity" in driver.KNOWN_FAMILIES
+    assert driver.parse_families("player_continuity") == (
+        "player_continuity",
+    )
+    assert driver.PLAYER_CONTINUITY_GRID == (
+        ("pc_young", "young"),
+        ("pc_all", "all"),
+    )
+    specs, entries = driver.build_config_specs(
+        driver.HALF_LIFE_GRID,
+        driver.ELO_POLICY_GRID,
+        ("player_continuity",),
+    )
+    expected = ["pc_young", "pc_all"]
+    assert list(specs) == ["base"] + expected
+    curve = entries["player_continuity"]
+    assert [spec.name for spec in curve] == ["base"] + expected
+    assert curve[0] is specs["base"]
+    for (name, scope), spec in zip(
+        driver.PLAYER_CONTINUITY_GRID, curve[1:]
+    ):
+        assert spec.family == "player_continuity"
+        assert spec.label == name
+        assert spec.player_continuity_policy is not None
+        assert spec.player_continuity_policy.scope == scope
+        assert spec.player_continuity_policy.roster_source == (
+            "own_match"
+        )
+    with pytest.raises(ValueError):
+        driver.build_config_specs(
+            driver.HALF_LIFE_GRID,
+            driver.ELO_POLICY_GRID,
+            ("player_continuity",),
+            player_continuity_grid=(("bad", "weird"),),
+        )
+
+
+def test_player_continuity_tie_break_order():
+    # BASE beats all on ties; then pc_young beats pc_all.
+    zero = {"point": 0.0, "ci95_low": 0.0, "ci95_high": 0.0}
+
+    def entry(config, scope, point):
+        """Build one player_continuity curve entry for tie tests.
+
+        Args:
+            config: Config name.
+            scope: Scope or ``None`` for BASE.
+            point: Point loss.
+
+        Returns:
+            A curve-entry dict with player-continuity params.
+
+        Raises:
+            Nothing.
+        """
+        return {
+            "config": config,
+            "label": "team_form" if scope is None else config,
+            "params": {
+                "half_life_days": None,
+                "season_policy": None,
+                "map_scope_policy": None,
+                "roster_churn_policy": None,
+                "churn_elo_policy": None,
+                "player_continuity_policy": (
+                    None
+                    if scope is None
+                    else {
+                        "scope": scope,
+                        "roster_source": "own_match",
+                    }
+                ),
+            },
+            "point_loss": point,
+            "delta": zero,
+        }
+
+    base = entry("base", None, 0.5)
+    young = entry("pc_young", "young", 0.5)
+    all_entry = entry("pc_all", "all", 0.5)
+    assert driver.decide_family_choice(
+        [base, young, all_entry], "player_continuity"
+    )["raw_argmin"]["config"] == "base"
+    no_base = copy.deepcopy(base)
+    no_base["point_loss"] = 0.6
+    assert driver.decide_family_choice(
+        [no_base, all_entry, young], "player_continuity"
+    )["raw_argmin"]["config"] == "pc_young"
+    lower_all = entry("pc_all", "all", 0.4)
+    assert driver.decide_family_choice(
+        [no_base, young, lower_all], "player_continuity"
+    )["raw_argmin"]["config"] == "pc_all"
+
+
+def test_player_continuity_candidates_rebuild_own_matrix(
+    tmp_path, monkeypatch
+):
+    # Each player-continuity candidate builds its own X (no BASE reuse)
+    # and has losses different from BASE's.
+    _install_toy(monkeypatch)
+    _force_player_continuity_decision(monkeypatch, "base")
+    _FAKE_PLAYER_CONTINUITY_CALLS.clear()
+    kwargs = _player_continuity_run_kwargs(tmp_path, "pc_xreuse")
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    non_none = [
+        policy
+        for policy in _FAKE_PLAYER_CONTINUITY_CALLS
+        if policy is not None
+    ]
+    assert [policy.scope for policy in non_none] == [
+        scope for _name, scope in driver.PLAYER_CONTINUITY_GRID
+    ]
+    base_loss = report["configs"]["base"]["primary"]["point"]
+    for name, _scope in driver.PLAYER_CONTINUITY_GRID:
+        point = report["configs"][name]["primary"]["point"]
+        assert point != base_loss
+    assert report["families"]["player_continuity"]["grid"] == [
+        {"config": "base", "label": "team_form"}
+    ] + [
+        {"config": name, "label": name}
+        for name, _scope in driver.PLAYER_CONTINUITY_GRID
+    ]
+    assert report["player_continuity_followups"]["status"] == "not_run"
+
+
+def test_player_continuity_base_choice_followups_not_run(
+    tmp_path, monkeypatch
+):
+    # Forcing BASE yields not_run, no follow-up checkpoint or calls.
+    _install_toy(monkeypatch)
+    _force_player_continuity_decision(monkeypatch, "base")
+    original = region_splits.run_rolling_evaluation
+    calls = {"count": 0}
+
+    def counting_run(*args, **kwargs):
+        """Count rolling-evaluation calls and delegate to the real one.
+
+        Args:
+            *args: Positional args for run_rolling_evaluation.
+            **kwargs: Keyword args for run_rolling_evaluation.
+
+        Returns:
+            The real function's result.
+
+        Raises:
+            Nothing (errors propagate).
+        """
+        calls["count"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        region_splits, "run_rolling_evaluation", counting_run
+    )
+    kwargs = _player_continuity_run_kwargs(tmp_path, "pc_base_choice")
+    calls["count"] = 0
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    followups = report["player_continuity_followups"]
+    assert followups["status"] == "not_run"
+    assert followups["reason"] == "player_continuity chose BASE"
+    assert followups["configs"] == {}
+    assert followups["strict_reading"] is None
+    assert followups["chosen"] == "base"
+    assert calls["count"] == 3
+    ckpt_dir = Path(kwargs["checkpoint_dir"])
+    assert not (ckpt_dir / "pc_young_strict.json").exists()
+    assert not (ckpt_dir / "pc_young_x_era_d00.json").exists()
+
+
+def test_player_continuity_followups_params_rerun_sha_and_reading(
+    tmp_path, monkeypatch
+):
+    # A non-BASE choice runs the strict and x_era_d00 follow-ups with
+    # checkpoints; reruns skip them; a changed map-scope sha recomputes
+    # only the follow-ups; the strict reading follows the 0.5 rule.
+    _install_toy(monkeypatch)
+    _force_player_continuity_decision(monkeypatch, "pc_young")
+    original = region_splits.run_rolling_evaluation
+    calls = {"count": 0}
+
+    def counting_run(*args, **kwargs):
+        """Count rolling-evaluation calls and delegate to the real one.
+
+        Args:
+            *args: Positional args for run_rolling_evaluation.
+            **kwargs: Keyword args for run_rolling_evaluation.
+
+        Returns:
+            The real function's result.
+
+        Raises:
+            Nothing (errors propagate).
+        """
+        calls["count"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        region_splits, "run_rolling_evaluation", counting_run
+    )
+    kwargs = _player_continuity_run_kwargs(tmp_path, "pc_followup")
+    calls["count"] = 0
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    assert calls["count"] == 5
+    followups = report["player_continuity_followups"]
+    assert followups["status"] == "run"
+    assert followups["chosen"] == "pc_young"
+    strict_name = "pc_young_strict"
+    combo_name = "pc_young_x_era_d00"
+    assert list(followups["configs"]) == [strict_name, combo_name]
+    strict = followups["configs"][strict_name]
+    assert strict["params"]["player_continuity_policy"] == {
+        "scope": "young",
+        "roster_source": "previous_match",
+    }
+    assert strict["params"]["map_scope_policy"] is None
+    combo = followups["configs"][combo_name]
+    assert combo["params"]["player_continuity_policy"] == {
+        "scope": "young",
+        "roster_source": "own_match",
+    }
+    assert combo["params"]["map_scope_policy"] == {
+        "scope": "era",
+        "discount": 0.0,
+    }
+    for block in (strict, combo):
+        assert "delta_vs_base" in block
+        assert "delta_vs_chosen" in block
+        assert "metrics" in block
+        assert block["primary"]["metric"] == "map_log_loss"
+    assert followups["map_scope_report"]["chosen_config"] == (
+        "era_d00"
+    )
+    assert followups["map_scope_report"]["chosen_policy"] == {
+        "scope": "era",
+        "discount": 0.0,
+    }
+    chosen_delta = report["configs"]["pc_young"]["primary"][
+        "delta_vs_base"
+    ]["point"]
+    expected_reading = (
+        driver._player_continuity_strict_reading(
+            strict["delta_vs_base"]["point"], chosen_delta
+        )
+    )
+    assert followups["strict_reading"] == expected_reading
+    ckpt_dir = Path(kwargs["checkpoint_dir"])
+    assert (ckpt_dir / f"{strict_name}.json").exists()
+    assert (ckpt_dir / f"{combo_name}.json").exists()
+    calls["count"] = 0
+    driver.run_tune(_toy_tables(), **kwargs)
+    assert calls["count"] == 0
+    changed = dict(kwargs)
+    changed["map_scope_report"] = dict(
+        kwargs["map_scope_report"]
+    )
+    changed["map_scope_report"]["sha256"] = "c" * 64
+    driver.run_tune(_toy_tables(), **changed)
+    assert calls["count"] == 2
+    # The 0.5 rule on both sides of the threshold.
+    assert driver._player_continuity_strict_reading(
+        -0.01, -0.02
+    ) == "own-match lineup does not drive the gain"
+    assert driver._player_continuity_strict_reading(
+        -0.011, -0.02
+    ) == "own-match lineup does not drive the gain"
+    assert driver._player_continuity_strict_reading(
+        -0.009, -0.02
+    ) == (
+        "gain depends on the own-match lineup; adoption must "
+        "source the roster ex-ante"
+    )
+
+
+def test_player_continuity_requires_map_scope_report(
+    tmp_path, monkeypatch
+):
+    # run_tune without map_scope_report raises ValueError before any
+    # config is evaluated.
+    _install_toy(monkeypatch)
+    original = region_splits.run_rolling_evaluation
+    calls = {"count": 0}
+
+    def counting_run(*args, **kwargs):
+        """Count rolling-evaluation calls and delegate to the real one.
+
+        Args:
+            *args: Positional args for run_rolling_evaluation.
+            **kwargs: Keyword args for run_rolling_evaluation.
+
+        Returns:
+            The real function's result.
+
+        Raises:
+            Nothing (errors propagate).
+        """
+        calls["count"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        region_splits, "run_rolling_evaluation", counting_run
+    )
+    kwargs = _small_run_kwargs(tmp_path, "pc_no_ms")
+    kwargs["families"] = ("player_continuity",)
+    with pytest.raises(ValueError):
+        driver.run_tune(_toy_tables(), **kwargs)
+    assert calls["count"] == 0
+
+
+def test_player_continuity_main_cli_safety(monkeypatch, tmp_path):
+    # Every player_continuity CLI violation raises ValueError before
+    # inputs are hashed or tables are loaded.
+    def fail_load(*args, **kwargs):
+        """Fail the test if load_tables is ever called.
+
+        Args:
+            *args: Positional args (ignored).
+            **kwargs: Keyword args (ignored).
+
+        Returns:
+            Nothing; always raises.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("load_tables must not be called")
+
+    def fail_hash(*args, **kwargs):
+        """Fail the test if compute_inputs_sha256 is ever called.
+
+        Args:
+            *args: Positional args (ignored).
+            **kwargs: Keyword args (ignored).
+
+        Returns:
+            Nothing; always raises.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError(
+            "compute_inputs_sha256 must not be called"
+        )
+
+    monkeypatch.setattr(driver, "load_tables", fail_load)
+    monkeypatch.setattr(
+        driver, "compute_inputs_sha256", fail_hash
+    )
+    map_scope_path = tmp_path / "map_scope.json"
+    map_scope_path.write_text("{}\n")
+    overrides_path = tmp_path / "overrides.json"
+    overrides_path.write_text(
+        '{"schema_version": 1, "overrides": []}\n'
+    )
+    roster_path = tmp_path / "roster.json"
+    roster_path.write_text("{}\n")
+    existing_report = tmp_path / "existing.json"
+    existing_report.write_text("{}\n")
+    new_report = tmp_path / "new_pc.json"
+    base_args = [
+        "--families",
+        "player_continuity",
+        "--report-path",
+        str(new_report),
+        "--map-scope-report",
+        str(map_scope_path),
+    ]
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "player_continuity,map_scope",
+                "--report-path",
+                str(new_report),
+                "--map-scope-report",
+                str(map_scope_path),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "player_continuity",
+                "--map-scope-report",
+                str(map_scope_path),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "player_continuity",
+                "--report-path",
+                str(existing_report),
+                "--map-scope-report",
+                str(map_scope_path),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "player_continuity",
+                "--report-path",
+                str(new_report),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "player_continuity",
+                "--report-path",
+                str(new_report),
+                "--map-scope-report",
+                str(tmp_path / "missing_ms.json"),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            base_args
+            + ["--checkpoint-dir", str(map_scope_path) + ".d"]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            base_args + ["--identity-overrides", str(overrides_path)]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            base_args + ["--roster-churn-report", str(roster_path)]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "half_life",
+                "--report-path",
+                str(new_report),
+                "--identity-overrides",
+                str(overrides_path),
+            ]
+        )
+    with pytest.raises(ValueError):
+        driver.main(
+            [
+                "--families",
+                "half_life",
+                "--report-path",
+                str(new_report),
+                "--map-scope-report",
+                str(map_scope_path),
+            ]
+        )
+
+
+def test_player_continuity_fingerprint_protocol_and_caveats(
+    tmp_path, monkeypatch
+):
+    # Fingerprint/protocol carry the player-continuity grid and the
+    # tie-break; the caveats and player_continuity_followups appear
+    # only when the family ran (null otherwise).
+    _install_toy(monkeypatch)
+    _force_player_continuity_decision(monkeypatch, "base")
+    kwargs = _player_continuity_run_kwargs(tmp_path, "pc_meta")
+    report = driver.run_tune(_toy_tables(), **kwargs)
+    expected_grid = [
+        {
+            "name": name,
+            "scope": scope,
+            "roster_source": "own_match",
+        }
+        for name, scope in driver.PLAYER_CONTINUITY_GRID
+    ]
+    assert report["protocol"]["player_continuity_grid"] == (
+        expected_grid
+    )
+    assert report["protocol"]["tie_break_player_continuity"] == (
+        "BASE, then pc_young, then pc_all"
+    )
+    saved = json.loads(
+        (
+            Path(kwargs["checkpoint_dir"]) / "base.json"
+        ).read_text()
+    )
+    assert saved["fingerprint"]["player_continuity_grid"] == (
+        expected_grid
+    )
+    for key in (
+        "player_continuity_own_match_lineup",
+        "player_continuity_overrides_not_applied",
+        "player_continuity_unknown_players_dropped",
+        "player_continuity_identity_agnostic_history",
+        "player_continuity_m55_interaction_unmeasured",
+        "player_continuity_rating_nulls",
+        "player_continuity_untuned_window",
+        "player_continuity_serving_not_wired",
+        "player_continuity_2026_unused",
+        "player_continuity_two_candidates",
+    ):
+        assert key in report["caveats"]
+    legacy_kwargs = _small_run_kwargs(tmp_path, "pc_meta_legacy")
+    legacy_kwargs["families"] = ("half_life",)
+    legacy_report = driver.run_tune(
+        _toy_tables(), **legacy_kwargs
+    )
+    assert "player_continuity_own_match_lineup" not in (
+        legacy_report["caveats"]
+    )
+    assert (
+        "player_continuity_two_candidates"
+        not in legacy_report["caveats"]
+    )
+    assert legacy_report["player_continuity_followups"] is None
+    assert legacy_report["protocol"]["player_continuity_grid"] == (
+        expected_grid
+    )
+    legacy_saved = json.loads(
+        (
+            Path(legacy_kwargs["checkpoint_dir"]) / "base.json"
+        ).read_text()
+    )
+    assert legacy_saved["fingerprint"][
+        "player_continuity_grid"
+    ] == expected_grid
