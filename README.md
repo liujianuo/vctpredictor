@@ -2605,6 +2605,172 @@ diagnostic; serving is not wired. Adoption (if wanted later) is a
 separate task; M46b's churn-scaled Elo grid is pre-registered in task
 152's plan §10 and runs regardless of this verdict unless dropped.
 
+### 14.3f era_d00 shadow test (2027, pre-registered)
+
+Task 153 implements roadmap M45's user decision (2026-12-24): **do not
+adopt era_d00; shadow-test it in 2027**. The shadow is never displayed on
+the site (no contract, frontend or site-copy change) and never affects
+live outputs; a shadow failure is only a pipeline WARNING.
+
+**What runs where.** In `.github/workflows/refresh.yml` the workflow env
+sets `SHADOW_ERA_D00: "1"`. `scripts/pipeline.sh` defaults the toggle to
+`0`; only `0` and `1` are valid (any other value exits 64). With the
+toggle on, `refresh --all-region --site-version S` appends
+`drivers.shadow_era forecast` after `run_live_tail` (13 -> 14 steps), and
+`daily --all-region --site-version S` appends `shadow_era train` then
+`shadow_era forecast` after the live tail on all three daily paths
+(retrained, up-to-date, rejected), making the totals 24/16/22 instead of
+22/14/20. Each shadow step runs under `timeout -k 30 1200` (soft
+`--max-seconds 600` inside `forecast`); a nonzero exit (including 124)
+prints `pipeline: WARNING: shadow step [i/n] shadow_era <sub> failed
+(exit N); live outputs unaffected` and continues. With
+`SHADOW_ERA_D00=0` every step count, argv and message is unchanged. The
+v1 chains (`--config-events`, non-all-region) and `report` never run
+shadow steps.
+
+**Files.** The shadow directory defaults to `<output-dir>/shadow_era_d00`
+and holds the three trained model artifacts
+(`ordinal_logit_model.json`, `temperature_scaling_model.json`,
+`model_form.json`), `shadow_provenance.json` and the append-only
+`shadow_log.jsonl`. The workflow's tracked-file guard allowlist and
+commit step include exactly these five files (`.gitignore` negates
+`shadow_log.jsonl` and `shadow_provenance.json`; the model files are
+already negated). A commit whose only change is in the shadow files still
+lands, because the predictions-only no-op skip does not match it (rare:
+the first shadow bootstrap, or a shadow retrain on a day with unchanged
+live probabilities; it costs one extra Vercel deploy).
+
+**Pairing rule (by construction).** `shadow_era train` reads the live
+`training_set.json` sidecar and requires its match-id SHA-256 to equal
+the current raw matches' hash: if the sidecar is missing or the hashes
+differ it logs a WARNING and exits 0 writing nothing (so a rejected
+promotion or unchanged live model keeps the shadow paired). An up-to-date
+check skips work when `shadow_provenance.json` matches every live and
+shadow file hash, `live_training_set_sha256` and `era_config_sha256`.
+Otherwise it runs `drivers.splits.main` in-process when
+`<version>/splits.parquet` is absent, then the **same**
+`train_model_form --model-form adopted` CLI path with
+`--map-scope era:0 --artifact-dir <tmp>`, validates the artifacts (policy
+exactly era/0.0, converged, `n_train` and `feature_names` equal to live),
+`os.replace`s the three JSONs into the shadow directory and writes
+`shadow_provenance.json` atomically **last**. Validation failure removes
+the temp dir, leaves the old shadow files untouched, and returns 1.
+`era_config_sha256` is the SHA-256 of canonical
+`config.json["eras"]` (sorted keys, compact separators). `shadow_era
+forecast` re-checks every provenance hash, including live trading-set
+and era-config hashes, against the current files; any mismatch or absent
+provenance logs `shadow stale/absent`, appends nothing and exits 0.
+
+**Forecast entries and guards.** `forecast` reads and contract-validates
+the site `predictions.json`, takes `as_of = generated_at`, and for each
+fixture (ascending `scheduled_at`, then `match_id`) resolves
+`as_of_era = era_as_of(as_of)` and `scheduled_era = era_as_of(
+scheduled_at)`. A `ConfigError` (A3: no configured era covers a date)
+skips that fixture with a WARNING and counts it in the summary; the live
+forecast is untouched. The scheduled era's `map_pool` is the pool, and
+both arms (`live` = committed live model; `era_d00` = shadow model with
+`MapScopePolicy("era", 0.0)`) are scored on **every** pool map from the
+same run and as-of with the shared tables, key resolution, pending
+placeholder and cold-start priors. Each fixture's live arm is checked
+against the logged greedy per-map probabilities (`live_parity`
+`checked`/`mismatched`, WARNING on a mismatch). Entries are
+`log_schema: 1` with sorted keys, `logged_at == as_of`, eras, provenance
+hashes, pool, both arms, parity and `content_hash` (canonical JSON over
+every field except `as_of`, `logged_at`, `content_hash`, with
+probabilities rounded to 12 decimals per M54). Append-only dedupe: an
+entry is appended only if no entry exists for its `match_id` or the
+latest one has a different `content_hash`; a no-change rerun leaves the
+file and mtime untouched. The log is rewritten via temp file + fsync +
+`os.replace` with an assertion that the old bytes are a prefix; a
+malformed existing line raises naming its line number and is never
+repaired. Per-fixture `ValueError`/`KeyError`/`ConfigError` skip only that
+fixture. `--max-seconds` (default 600) stops scheduling new fixtures once
+elapsed and logs the count left. If `GITHUB_STEP_SUMMARY` is set both
+subcommands append one summary line (e.g. `shadow era_d00 forecast: 12
+fixtures, 12 appended, 0 skipped, parity 36/36`); the driver never writes
+`GITHUB_OUTPUT`. The forecast never computes losses.
+
+**Pre-registered 2027 comparison (written 2026-12-24, before any 2027
+data; the read itself is NOT part of task 153 and happens in later
+tasks, one per look, each planned on or after its read date).** The
+constants are also in `drivers.shadow_era.PREREGISTERED_READ`.
+
+- **Arms.** `live`: the committed live `m48_sep_wide` at forecast time.
+  `era_d00`: the shadow, retrained in lock-step with live. `Δ =
+  mean(era_d00) - mean(live)`; negative means era_d00 is better.
+- **Unit.** One completed 2027 map meeting all of: (a) it belongs to a
+  match with at least one shadow-log entry whose `as_of` is strictly
+  before both the entry's `scheduled_at` and the match's start time in the
+  read-time `world` matches table, using the **latest** such entry (both
+  arms from that one entry, same run and as-of); (b) it has a row in the
+  read-time `world` labels table (forfeits and unlabeled maps excluded);
+  (c) its map name is in the entry's `pool`; (d) the entry's
+  `live_parity.mismatched == 0`; (e) A3 read-time era rule: the read-time
+  `config.json` assigns the entry's `as_of` to the same era (name and
+  start) as the logged `as_of_era`, excluding forecasts scoped under a
+  config later corrected. **Orientation:** the outcome ordinal is
+  relative to the entry's `team_a_id`; if the raw match's team1 page id
+  equals the entry's `team_b_id`, reverse the four probabilities; if it
+  equals neither, exclude the map and count it. Every exclusion is
+  counted and reported by reason.
+- **Metric (primary).** Per-map four-way log loss of the
+  temperature-scaled served probabilities
+  (`evaluation.region_splits.map_row_losses(...)["map_log_loss"]`), mean
+  over units (the 147-151 primary temperature-arm metric applied to what
+  was actually served). **Secondary:** `map_rps` from the same function.
+  (The live forecast log stores only greedy-veto maps; the shadow log
+  carries both arms for every pool map from the same run.)
+- **Bootstrap.** `region_splits.make_cluster_draws(match_ids, 10000,
+  seed=2027)` plus `paired_bootstrap_delta`: paired, match-cluster, 10 000
+  draws, seed **2027**, percentile intervals, one draw matrix per look
+  shared by the LL and RPS deltas.
+- **Looks (two, Haybittle-Peto, no other peeking).** **Look 1, interim
+  (Kickoff + Masters 1):** units with match start < 2027-04-01T00:00 UTC,
+  read in a task started on or after 2027-04-08; requires >= 150 units
+  otherwise the look is skipped; **EARLY PASS iff** Δ LL point < 0 and
+  the 99.8th percentile of the bootstrap Δ LL draws is < 0 (one-sided
+  alpha ~0.001) and Δ RPS point <= 0; otherwise continue with no adoption
+  and no futility stop. **Look 2, final:** units with match start <
+  2027-09-01T00:00 UTC (Kickoff through Stage 2, about 2-3 era starts),
+  read in a task started on or after 2027-09-08; **PASS iff H1** Δ LL
+  point < 0 and its bootstrap CI95 high < 0 (strict; M45/151's H1, the
+  M48c R1 superiority standard) **and H2** Δ RPS point <= 0; otherwise
+  **FAIL**, graded like 151: `fail_contradicted` if Δ LL >= 0, else
+  `fail_inconclusive` if CI95 high >= 0, else `fail_guard`. Overall
+  one-sided alpha ~0.026.
+- **Validity gates at each look (report, no verdict, if hit).** If more
+  than 10 % of otherwise-eligible maps are excluded by rule (e), or more
+  than 1 % of entries have a parity mismatch, the look is **compromised**;
+  report it to the user with no verdict. Coverage (units / completed
+  tracked 2027 maps) is reported.
+- **Reported only (no decision).** Kickoff subset (match start <
+  2027-03-01); early-era subset (match start < its era start + 14 days);
+  per region and within- vs cross-region; ordinal-free binary log loss.
+- **Power (honest).** The 151 WF CI half-width gives SE ~0.000334 at
+  1588 maps, so SE(N) ~0.000334*sqrt(1588/N). Look 2 at N ~1100 (expected
+  coverage of the tracked events) gives SE ~0.0004: if the true Δ equals
+  the 2026 holdout point (-0.000726), z ~1.8, P(pass) ~0.45; at the
+  CV+holdout precision-weighted -0.00025, P ~0.09. Look 1 (N ~450, SE
+  ~0.00063) needs Δ-hat < -0.0019, plausible only if the early-era
+  concentration seen in 2026 (gain inside an era's first 14 days) is
+  about 3x the season average. A2 (live `world` is 2026-only, transfer
+  likely weaker) makes the lower numbers more likely. **A FAIL is the
+  likely outcome; it means "not adopted", not "harmful".**
+- **No peeking.** Until a look's read date nobody computes or prints any
+  loss-based comparison of the arms on 2027 maps. Allowed before then:
+  operational counts (entries, skips, parity, coverage). The shadow
+  driver never computes losses.
+- **Adoption.** Only after an EARLY PASS or a final PASS; adoption is a
+  separate task (switch the live form, then the P31 gate on its first
+  retrain, then a user decision).
+
+**Operational note after an era edit.** Because the era-config hash is
+part of the pairing, after any `config.json` era edit (for example the
+Stage 1 pool rotation) dispatch Refresh with `retrain=true` so the shadow
+retrains under the new config; until then `forecast` logs
+`shadow stale/absent` and appends nothing (never failing the live
+refresh). The read of the 2027 data happens only in later tasks.
+
 ### 14.4 The no-skill reference floors of section 4.4
 
 These are not produced by any driver. After running the pipeline of section
