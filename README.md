@@ -2455,15 +2455,20 @@ python -m drivers.tune_temporal_policy --version world_multi \
 ```
 
 Curve (temperature four-way map log loss on V: point, delta vs BASE,
-SE): `lambda_1` 1.024248 (+0.000000, SE 0.000000), `era_d00` 1.024053 (-0.000195, SE 0.000111), `era_d25` 1.024113 (-0.000135, SE 0.000067), `era_d50` 1.024166 (-0.000082, SE 0.000039), `era_d75` 1.024202 (-0.000046, SE 0.000018), `stint_d00` 1.024222 (-0.000026, SE 0.000058), `stint_d25` 1.024225 (-0.000023, SE 0.000037), `stint_d50` 1.024234 (-0.000014, SE 0.000021), `stint_d75` 1.024240 (-0.000008, SE 0.000010). `raw_argmin` is `era_d00`
-(point 1.024053); the one-SE rule chooses
-`era_d00` (selected, delta
--0.000195, SE 0.000111,
--delta_point = 0.000195 > SE). BASE equals
-the 149 decisive BASE bit-for-bit (all per-row loss arrays exact).
-Task 149 chose BASE for both half-life and Elo, so the three-family
-combined config has exactly one non-BASE family and is reported by
-reference per D5: status `reference`, reference config
+SE): `lambda_1` 1.024248 (+0.000000, SE 0.000000), `era_d00` 1.024053
+(-0.000195, SE 0.000111), `era_d25` 1.024113 (-0.000135, SE 0.000067),
+`era_d50` 1.024166 (-0.000082, SE 0.000039), `era_d75` 1.024202
+(-0.000046, SE 0.000018), `stint_d00` 1.024222 (-0.000026, SE
+0.000058), `stint_d25` 1.024225 (-0.000023, SE 0.000037), `stint_d50`
+1.024234 (-0.000014, SE 0.000021), `stint_d75` 1.024240 (-0.000008,
+SE 0.000010). `raw_argmin` is `era_d00` (point 1.024053); the one-SE
+rule chooses `era_d00` (selected, delta -0.000195, SE 0.000111,
+-delta_point = 0.000195 > SE). BASE equals the 149 decisive BASE
+bit-for-bit (all per-row loss arrays exact). Task 149 chose BASE for
+both half-life and Elo, so the three-family combined config has
+exactly one non-BASE family and is reported by reference (the
+pre-registered rule runs a combined config only when at least two
+families are non-BASE): status `reference`, reference config
 `era_d00` (no extra combined run; `combined` is null).
 The live model, `data/world`, the export and the site are unchanged;
 serving wiring (`build_feature_vector`) is deferred to M45 adoption.
@@ -2515,6 +2520,13 @@ Arm x mode loss table (temperature `map_log_loss`):
 | `base` | 1.012841 | 1.016166 | 0.950191 | 0.723969 |
 | `era_d00` | 1.012115 | 1.015605 | 0.950854 | 0.722974 |
 | `hl730` | 1.012739 | 1.016218 | 0.950384 | 0.723749 |
+
+The WT column scores only the 256 `tail` maps (match dates from
+2026-08-19), while WF and frozen score all 1588 H26 maps, so the
+columns are not like-for-like. Like-for-like tail numbers (temperature
+`map_log_loss`): `base` WF 0.949724, frozen 0.952341, WT 0.950191;
+`era_d00` 0.950333 / 0.952531 / 0.950854; `hl730` 0.949590 / 0.952522
+/ 0.950384.
 
 **Decision (pre-registered P6): verdict `pass`, grade `pass`,
 `protocol_is_preregistered = True`.** H1: Delta_WF(map_log_loss) point
@@ -2612,13 +2624,16 @@ paired match-cluster bootstrap draws seed 2026, one shared draw matrix):
 ```
 
 Curve (temperature four-way map log loss on V: point, delta vs BASE,
-SE): `roster_decay` 1.024248 (+0.000000, SE 0.000000), `churn_h014` 1.024237 (-0.000011, SE 0.000107), `churn_h030` 1.024201 (-0.000047, SE 0.000134), `churn_h060` 1.024171 (-0.000077, SE 0.000169), `churn_h120` 1.024198 (-0.000050, SE 0.000196), `churn_hinf` 1.024268 (+0.000020, SE 0.000234). `raw_argmin` is
-`churn_h060` (point 1.024171); the one-SE rule
-chooses BASE/`roster_decay` ("not supported by CV": delta
--0.000077, SE 0.000169, `-delta_point =
-0.000077` is not greater than SE). Both follow-ups
-(D11) are therefore `not_run` with reason
-`roster_churn chose BASE`; no strict-opener or churn x era_d00 config was run.
+SE): `roster_decay` 1.024248 (+0.000000, SE 0.000000), `churn_h014`
+1.024237 (-0.000011, SE 0.000107), `churn_h030` 1.024201 (-0.000047,
+SE 0.000134), `churn_h060` 1.024171 (-0.000077, SE 0.000169),
+`churn_h120` 1.024198 (-0.000050, SE 0.000196), `churn_hinf` 1.024268
+(+0.000020, SE 0.000234). `raw_argmin` is `churn_h060` (point
+1.024171); the one-SE rule chooses BASE/`roster_decay` ("not supported
+by CV": delta -0.000077, SE 0.000169, `-delta_point = 0.000077` is
+not greater than SE). Both follow-ups (D11) are therefore `not_run`
+with reason `roster_churn chose BASE`; no strict-opener or churn x
+era_d00 config was run.
 
 G1b feature-value checks on the truncated corpus: per-(identity, season)
 continued identities with a pre-season roster are 21 in 2024 (retained
@@ -2694,9 +2709,13 @@ exactly era/0.0, converged, `n_train` and `feature_names` equal to live),
 `os.replace`s the three JSONs into the shadow directory and writes
 `shadow_provenance.json` atomically **last**. Validation failure removes
 the temp dir, leaves the old shadow files untouched, and returns 1.
+Before creating its temp dir, `train` removes stale
+`shadow_era_d00_train.*` directories left in the shadow directory's
+parent by an earlier killed run. They are untracked and never
+committed.
 `era_config_sha256` is the SHA-256 of canonical
 `config.json["eras"]` (sorted keys, compact separators). `shadow_era
-forecast` re-checks every provenance hash, including live trading-set
+forecast` re-checks every provenance hash, including live training-set
 and era-config hashes, against the current files; any mismatch or absent
 provenance logs `shadow stale/absent`, appends nothing and exits 0.
 
@@ -2803,12 +2822,31 @@ constants are also in `drivers.shadow_era.PREREGISTERED_READ`.
   separate task (switch the live form, then the P31 gate on its first
   retrain, then a user decision).
 
+**First deployment (bootstrap).** After the shadow commits are pushed:
+
+1. Dispatch the Refresh workflow with `retrain=true`, or let the
+   `41 7 * * *` daily schedule run the same daily chain.
+2. In the run log, the `shadow_era train` and `shadow_era forecast`
+   step lines appear after the live tail, with no
+   `pipeline: WARNING: shadow step`. The job summary shows
+   `shadow era_d00 train: trained` and a forecast line with parity
+   `k/k`.
+3. The bot commit adds the five `data/shadow_era_d00/` files.
+4. The next refresh with unchanged live probabilities appends 0 shadow
+   entries, and the shadow files are not re-committed.
+
 **Operational note after an era edit.** Because the era-config hash is
 part of the pairing, after any `config.json` era edit (for example the
 Stage 1 pool rotation) dispatch Refresh with `retrain=true` so the shadow
 retrains under the new config; until then `forecast` logs
 `shadow stale/absent` and appends nothing (never failing the live
-refresh). The read of the 2027 data happens only in later tasks.
+refresh). If the era edit lands while live promotion is
+sticky-rejected (the live `training_set.json` sidecar does not match
+the current matches), `shadow_era train` skips and `forecast` stays
+paused on the era-config mismatch until a live model is promoted.
+`retrain=true` alone does not unpause it; a `force_promote=true`
+dispatch, or the next accepted promotion, does. The read of the 2027
+data happens only in later tasks.
 
 ### 14.3g Churn-scaled Elo season regression (M46b, task 154)
 
@@ -2849,9 +2887,9 @@ prefer BASE then the smaller rho. The one-SE rule is unchanged.
 
 Exact command (decisive protocol: `TUNE_END = 2026-01-01`,
 `--eval-start 2024-01-01`, `--pin-refit-days`, 56 windows, 2376
-validation maps / 932 matches = 1104
-in 2024 + 1272 in 2025, 10 000 paired
-match-cluster bootstrap draws seed 2026, one shared draw matrix):
+validation maps / 932 matches = 1104 in 2024 + 1272 in 2025, 10 000
+paired match-cluster bootstrap draws seed 2026, one shared draw
+matrix):
 
 ```bash
 .venv/bin/python -m drivers.tune_temporal_policy --version world_multi \
@@ -2864,30 +2902,29 @@ match-cluster bootstrap draws seed 2026, one shared draw matrix):
 ```
 
 Curve (temperature four-way map log loss on V: point, delta vs BASE,
-SE): `no_churn_regression` 1.024248 (+0.000000, SE 0.000000), `churn_elo_r025` 1.024351 (+0.000103, SE 0.000038), `churn_elo_r050` 1.024479 (+0.000231, SE 0.000077), `churn_elo_r100` 1.024762 (+0.000514, SE 0.000155). `raw_argmin` is `no_churn_regression` (point
-1.024248); the one-SE rule chooses
-BASE/`no_churn_regression` ("not supported by CV": delta
-+0.000000, SE 0.000000). The follow-up
-(`chosen x era_d00`) is `not_run` with
-reason `churn_elo chose BASE`; no extra config ran.
-All three candidates were worse than BASE (r025 +0.000103, r050
-+0.000231, r100 +0.000514), consistent with 149's uniform-regression
-result (elo_r10 +0.000116, SE 0.000036).
+SE): `no_churn_regression` 1.024248 (+0.000000, SE 0.000000),
+`churn_elo_r025` 1.024351 (+0.000103, SE 0.000038), `churn_elo_r050`
+1.024479 (+0.000231, SE 0.000077), `churn_elo_r100` 1.024762
+(+0.000514, SE 0.000155). `raw_argmin` is `no_churn_regression`
+(point 1.024248); the one-SE rule chooses BASE/`no_churn_regression`
+("not supported by CV": delta +0.000000, SE 0.000000). The follow-up
+(`chosen x era_d00`) is `not_run` with reason `churn_elo chose BASE`;
+no extra config ran. All three candidates were worse than BASE (r025
++0.000103, r050 +0.000231, r100 +0.000514), consistent with 149's
+uniform-regression result (elo_r10 +0.000116, SE 0.000036).
 
 G1b feature-value checks on the truncated corpus: events per season
-2023 0, 2024 21 (0/1/3/4/7 = 2/7/12), 2025 29 (7/5/17), 41 non-zero;
-FURIA `2406@167369` has 2025 churn 4/7 with overrides and 1.0 without;
-every event matches 152's single-row churn bit-exactly, per-row D7
-consistency has 0 mismatches on 2712 sides, zero-map openers and
-same-timestamp siblings are 0, and no 2026 date enters any event (max
-event date 2025-01-25T06:00:00). The churn matrix changes
-only columns 1 and 13 (both change; changed rows 2347 col 1 / 352 col
-13 per rho; mean |delta col 1| on V 3.563 /
-7.057 /
-13.860), the
-churn Elo + region-strength pair takes about 3 s on all played rows,
-and single-row vs batched is bit-exact on 380 rows (300 sampled seed
-2026 plus opener rows; none and rho 0.25/1.0).
+2023 0, 2024 21 (churn 0: 2, 1/3: 7, 4/7: 12), 2025 29 (churn 0: 7,
+1/3: 5, 4/7: 17), 41 non-zero; FURIA `2406@167369` has 2025 churn 4/7
+with overrides and 1.0 without; every event matches 152's single-row
+churn bit-exactly, per-row D7 consistency has 0 mismatches on 2712
+sides, zero-map openers and same-timestamp siblings are 0, and no 2026
+date enters any event (max event date 2025-01-25T06:00:00). The churn
+matrix changes only columns 1 and 13 (both change; changed rows 2347
+col 1 / 352 col 13 per rho; mean |delta col 1| on V 3.563 / 7.057 /
+13.860), the churn Elo + region-strength pair takes about 3 s on all
+played rows, and single-row vs batched is bit-exact on 380 rows (300
+sampled seed 2026 plus opener rows; none and rho 0.25/1.0).
 
 Caveats: winner's curse (three candidates against one SE); CV uses flat
 priors; the own-match opener uses the match's own first-map lineup (no
@@ -2987,7 +3024,6 @@ the M55 interaction is unmeasured under flat priors; 2024 rating is null on
 ~26% of rows (per-stat skip reaches further back for rating); N=10/decay 0.9
 are untuned; serving is not wired; 2026 is spent as the M45 holdout and no 2026
 row entered any continuity value, loss or diagnostic.
-
 
 ### 14.4 The no-skill reference floors of section 4.4
 
