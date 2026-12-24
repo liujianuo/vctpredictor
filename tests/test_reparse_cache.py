@@ -152,12 +152,19 @@ def test_scope_resolves_configured_cache_db(tmp_path, monkeypatch):
 
     calls = []
 
-    def fake_reparse(db_path=None, *, include_unmatched=False):
-        """Record the db_path and return a clean summary.
+    def fake_reparse(
+        db_path=None,
+        *,
+        include_unmatched=False,
+        tolerate_final_map_errors=False,
+    ):
+        """Record the db_path and flags and return a clean summary.
 
         Args:
             db_path: The cache database path forwarded by the driver.
             include_unmatched: Whether the driver passed the flag.
+            tolerate_final_map_errors: Whether the driver passed the
+                opt-in tolerance flag.
 
         Returns:
             A :class:`vlr.ReparseSummary` with zero counts.
@@ -165,7 +172,9 @@ def test_scope_resolves_configured_cache_db(tmp_path, monkeypatch):
         Raises:
             Nothing.
         """
-        calls.append(db_path)
+        calls.append(
+            (db_path, include_unmatched, tolerate_final_map_errors)
+        )
         return vlr.ReparseSummary(
             reparsed=0, missing_page=0, failed=0, failed_ids=()
         )
@@ -174,7 +183,7 @@ def test_scope_resolves_configured_cache_db(tmp_path, monkeypatch):
     code = reparse_cache.main(["--scope", "world"])
     scope = config.load_config().event_scopes["world"]
     assert code == 2  # zero matches in the fake summary
-    assert calls == [str(scope.cache_db)]
+    assert calls == [(str(scope.cache_db), False, False)]
 
 
 def test_scope_and_db_path_are_mutually_exclusive():
@@ -195,12 +204,19 @@ def test_unknown_scope_returns_2_and_does_not_reparse(caplog):
 
     calls = []
 
-    def fake_reparse(db_path=None, *, include_unmatched=False):
+    def fake_reparse(
+        db_path=None,
+        *,
+        include_unmatched=False,
+        tolerate_final_map_errors=False,
+    ):
         """Fail if called; the driver must reject the scope first.
 
         Args:
             db_path: Unused; the test expects no call.
             include_unmatched: Unused; the test expects no call.
+            tolerate_final_map_errors: Unused; the test expects no
+                call.
 
         Returns:
             Never returns.
@@ -275,7 +291,7 @@ def test_reparse_default_mode_ignores_page_only_entries(tmp_path):
     assert summary.failed_ids == ()
     assert summary.recovered == 0
     assert summary.unmatched_failed == 0
-    assert summary.unmatched_failed_ids == ()
+    assert summary.unmatched_failed_urls == ()
     assert summary.skipped_non_match == 0
     assert cache.list_cached_match_ids(db_path) == []
 
@@ -288,11 +304,13 @@ def test_reparse_include_unmatched_recovers_and_is_idempotent(
     db_path = str(tmp_path / "cache.sqlite3")
     _seed_pages(db_path)
     summary = vlr.reparse_cached_matches(
-        db_path, include_unmatched=True
+        db_path,
+        include_unmatched=True,
+        tolerate_final_map_errors=True,
     )
     assert summary.recovered == 1
     assert summary.unmatched_failed == 1
-    assert summary.unmatched_failed_ids == (FORFEIT_URL,)
+    assert summary.unmatched_failed_urls == (FORFEIT_URL,)
     assert summary.skipped_non_match == 1
     assert summary.reparsed == 0
     assert summary.failed == 0
@@ -302,15 +320,61 @@ def test_reparse_include_unmatched_recovers_and_is_idempotent(
     assert len(recovered.maps) == 2
     assert cache.get_cached_match("656055", db_path) is None
 
-    second = vlr.reparse_cached_matches(db_path, include_unmatched=True)
+    second = vlr.reparse_cached_matches(
+        db_path,
+        include_unmatched=True,
+        tolerate_final_map_errors=True,
+    )
     assert second.recovered == 0
     assert second.reparsed == 1
     assert second.unmatched_failed == 1
-    assert second.unmatched_failed_ids == (FORFEIT_URL,)
+    assert second.unmatched_failed_urls == (FORFEIT_URL,)
 
 
-# CLI: default mode reports nothing to do (exit 2); the flag recovers
-# and exits 0 with the extended summary line.
+# --include-unmatched alone stays strict: the placeholder page fails.
+def test_reparse_include_unmatched_without_tolerance_stays_strict(
+    tmp_path,
+):
+    db_path = str(tmp_path / "cache.sqlite3")
+    _seed_pages(db_path)
+    summary = vlr.reparse_cached_matches(
+        db_path, include_unmatched=True
+    )
+    assert summary.recovered == 0
+    assert summary.unmatched_failed == 2
+    assert summary.unmatched_failed_urls == tuple(
+        sorted((PLACEHOLDER_URL, FORFEIT_URL))
+    )
+    assert cache.list_cached_match_ids(db_path) == []
+
+
+# The existing-row loop also honours the opt-in tolerance: a cached
+# placeholder row fails strict and is repaired with the flag.
+def test_reparse_existing_row_honours_tolerance(tmp_path):
+    db_path = str(tmp_path / "cache.sqlite3")
+    html = (FIXTURES / T2_PLACEHOLDER).read_text(encoding="utf-8")
+    cache.set_cached_page(PLACEHOLDER_URL, html, db_path)
+    tolerated = vlr.parse_match(
+        html,
+        PLACEHOLDER_URL,
+        tolerate_final_map_errors=True,
+    )
+    cache.set_cached_match(tolerated, db_path)
+
+    strict = vlr.reparse_cached_matches(db_path)
+    assert strict.reparsed == 0
+    assert strict.failed == 1
+    assert strict.failed_ids == ("656824",)
+
+    opted = vlr.reparse_cached_matches(
+        db_path, tolerate_final_map_errors=True
+    )
+    assert opted.reparsed == 1
+    assert opted.failed == 0
+
+
+# CLI: default mode reports nothing to do (exit 2); both flags recover
+# the placeholder and exit 0 with the extended summary line.
 def test_driver_include_unmatched_flag_recovers(tmp_path, caplog):
     db_path = str(tmp_path / "cache.sqlite3")
     _seed_pages(db_path)
@@ -320,7 +384,12 @@ def test_driver_include_unmatched_flag_recovers(tmp_path, caplog):
     caplog.clear()
     assert (
         reparse_cache.main(
-            ["--db-path", db_path, "--include-unmatched"]
+            [
+                "--db-path",
+                db_path,
+                "--include-unmatched",
+                "--tolerate-final-map-errors",
+            ]
         )
         == 0
     )
@@ -328,6 +397,32 @@ def test_driver_include_unmatched_flag_recovers(tmp_path, caplog):
     assert "unmatched_failed=1" in caplog.text
     assert "skipped_non_match=1" in caplog.text
     assert FORFEIT_URL in caplog.text
+
+
+# CLI: --tolerate-final-map-errors alone repairs a cached placeholder
+# row in the existing-row loop (exit 0 instead of exit 1).
+def test_driver_tolerate_flag_repairs_existing_row(
+    tmp_path, caplog
+):
+    db_path = str(tmp_path / "cache.sqlite3")
+    html = (FIXTURES / T2_PLACEHOLDER).read_text(encoding="utf-8")
+    cache.set_cached_page(PLACEHOLDER_URL, html, db_path)
+    tolerated = vlr.parse_match(
+        html,
+        PLACEHOLDER_URL,
+        tolerate_final_map_errors=True,
+    )
+    cache.set_cached_match(tolerated, db_path)
+    assert reparse_cache.main(["--db-path", db_path]) == 1
+    caplog.set_level(logging.INFO)
+    caplog.clear()
+    assert (
+        reparse_cache.main(
+            ["--db-path", db_path, "--tolerate-final-map-errors"]
+        )
+        == 0
+    )
+    assert "reparsed=1" in caplog.text
 
 
 # CLI: unmatched failures are warned but never change the exit code.

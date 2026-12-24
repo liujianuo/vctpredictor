@@ -14,9 +14,15 @@ and ``series_stage``; ``report.json`` gains
 ``player_rows_missing_id``). For a cache with match pages that never
 produced a ``matches`` row (e.g. the tier-2 cache after the M55b2
 parser fixes), run ``python -m drivers.reparse_cache --scope tier2
---include-unmatched`` before materialise: it walks cached page URLs
-that are match pages but have no row, writes the newly parseable ones
-and skips the rest; still zero HTTP.
+--include-unmatched --tolerate-final-map-errors`` before materialise:
+it walks cached page URLs that are match pages but have no row, writes
+the newly parseable ones and skips the rest; still zero HTTP.
+
+The final-page map tolerance is opt-in and off by default: the live
+pipeline calls this driver without either flag, so a live re-parse
+stays strict and a layout change keeps failing loudly. Only the
+offline backfill above passes ``--tolerate-final-map-errors``, which
+applies to both the existing-row loop and the unmatched-page loop.
 
 Exit codes:
 
@@ -57,7 +63,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         used; mutually exclusive with ``--db-path``), and
         ``include_unmatched`` (``bool``, ``True`` when
         ``--include-unmatched`` was passed: also recover cached
-        match-page URLs that have no ``matches`` row).
+        match-page URLs that have no ``matches`` row), and
+        ``tolerate_final_map_errors`` (``bool``, ``True`` when
+        ``--tolerate-final-map-errors`` was passed: drop invalid map
+        blocks on final pages instead of failing the parse; offline
+        backfill only, default ``False``).
 
     Raises:
         SystemExit: On invalid arguments (argparse's standard behaviour,
@@ -96,6 +106,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "row yet and write the ones that now parse"
         ),
     )
+    parser.add_argument(
+        "--tolerate-final-map-errors",
+        action="store_true",
+        help=(
+            "opt in to dropping invalid map blocks on a finished "
+            "final page instead of failing the parse (offline "
+            "backfill only; off by default)"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -106,7 +125,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     Args:
         argv: The argument list; ``None`` uses ``sys.argv[1:]``. When
             ``--scope`` is given, the cache path is the configured
-            ``cache_db`` of that ``config.event_scopes`` entry.
+            ``cache_db`` of that ``config.event_scopes`` entry. The
+            ``--include-unmatched`` and ``--tolerate-final-map-errors``
+            flags are forwarded to
+            :func:`scraper.vlr.reparse_cached_matches`; both default
+            off, so the live pipeline stays strict.
 
     Returns:
         ``0`` on success (``missing_page`` alone is a warning; unmatched
@@ -139,6 +162,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     summary = vlr.reparse_cached_matches(
         db_path=db_path,
         include_unmatched=args.include_unmatched,
+        tolerate_final_map_errors=args.tolerate_final_map_errors,
     )
     if args.include_unmatched:
         logger.info(
@@ -162,10 +186,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.warning(
             "failed match ids: %s", ", ".join(summary.failed_ids)
         )
-    if summary.unmatched_failed_ids:
+    if summary.unmatched_failed_urls:
         logger.warning(
             "unmatched failed page urls: %s",
-            ", ".join(summary.unmatched_failed_ids),
+            ", ".join(summary.unmatched_failed_urls),
         )
     if summary.missing_page:
         logger.warning(

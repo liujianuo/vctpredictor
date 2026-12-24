@@ -258,23 +258,31 @@ pairing check that `t1_atk + t2_def` and `t1_def + t2_atk` each partition the
 regulation rounds. A scrape that mislabels sides then fails at derivation rather
 than silently producing a plausible but wrong feature.
 
-Final-page tolerance (M55b2, task 156): `parse_match` parses map blocks
-strictly first and retries in tolerant mode only when a block raises
-`VlrMapDataError` (a data-validity failure: illegal score, overtime
-margin under 2, broken half-split invariant or a winner that contradicts
-the score) on a finished page (status `completed`, first header note
-exactly `final`, both series scores parsed). Tolerant mode drops each
-invalid map block with a WARNING (match id, block index, map name,
-reason) and keeps the rest, so a page whose only valid data is the
-series score becomes a completed series-only match (`maps == []`).
-Structural failures (missing map name, `.ovw-table` count other than 0
-or 2, an unnamed player row) still raise plain `VlrParseError` on a
-final page, and forfeit pages (`forfeited by ...`) keep raising. A final
-page with no winner span, no `live` note, both scores parsed and a drawn
-`N:N` (`N > 0`) is marked `completed`; a 0:0 or unequal-score final
-without a winner span stays `upcoming`. An `"N Maps"` header note sets
-`best_of` to `Bo<N>` when no `Bo<N>` note is present (`"2 Maps"` ->
-`"Bo2"`).
+Final-page tolerance (M55b2, task 156; opt-in): `parse_match` parses
+map blocks strictly by default. Only a caller that passes the
+keyword-only `tolerate_final_map_errors=True` opts in, and even then a
+tolerant retry happens only when a block raises `VlrMapDataError` (a
+data-validity failure: illegal score, overtime margin under 2, broken
+half-split invariant or a winner that contradicts the score) on a
+finished page (status `completed`, first header note exactly `final`,
+both series scores parsed). Tolerant mode drops each invalid map block
+with a WARNING (match id, block index, map name, reason) and keeps the
+rest, so a page whose only valid data is the series score becomes a
+completed series-only match (`maps == []`). The live scrape path
+(`get_match`, `drivers.scrape`, `drivers.upcoming`) and the live
+`reparse_cache` step never pass the flag, so a data typo or a vlr
+layout change still fails loudly (exit 1, chain stops) instead of
+being cached as a partial match. Only the offline tier-2 backfill
+(`drivers.reparse_cache --scope tier2 --include-unmatched
+--tolerate-final-map-errors`) opts in. Structural failures (missing map
+name, `.ovw-table` count other than 0 or 2, an unnamed player row)
+still raise plain `VlrParseError` on a final page even with the flag,
+and forfeit pages (`forfeited by ...`) keep raising. A final page with
+no winner span, no `live` note, both scores parsed, a drawn `N:N`
+(`N > 0`) and `best_of == "Bo2"` is marked `completed`; a non-Bo2 1:1,
+a 0:0 or an unequal-score final without a winner span stays `upcoming`.
+An `"N Maps"` header note sets `best_of` to `Bo<N>` when no `Bo<N>`
+note is present (`"2 Maps"` -> `"Bo2"`).
 
 ### 3.5 Team identity resolution (M43b)
 
@@ -414,8 +422,10 @@ coverage only), `--refresh-listings` to re-fetch cached listings.
 ```bash
 # scrape (one-off, about 3.5k match pages; resume with the same command)
 python -m drivers.scrape_tier2 --scope tier2 --max-fetches 5000 --delay 1.5
-# recover cached final pages that never produced a matches row (zero HTTP)
-python -m drivers.reparse_cache --scope tier2 --include-unmatched
+# recover cached final pages that never produced a matches row (zero HTTP;
+# --tolerate-final-map-errors is the explicit opt-in to final-page tolerance)
+python -m drivers.reparse_cache --scope tier2 --include-unmatched \
+  --tolerate-final-map-errors
 # materialise the full tables under data/tier2/ (gitignored)
 python -m drivers.materialize --version tier2 --output-dir data
 # build and verify the small committed artifact
@@ -464,8 +474,10 @@ parser follow-ups (M55b2, task 156) recovered the 80 completed
 final-page results whose map blocks contained an unplayed placeholder
 or invalid data (27 with at least one played map, 53 series-score-only;
 two recovered rows are still dropped by the compact builder for a
-missing team id) and the 15 drawn 1-1 Bo2s; the 84 forfeit pages stay
-dropped. China roster coverage is partial (81.9% of China sides with
+missing team id) and the 15 drawn 1-1 Bo2s through the offline runbook
+above with `--include-unmatched --tolerate-final-map-errors`; the 84
+forfeit pages stay dropped, and the default parser path stays strict.
+China roster coverage is partial (81.9% of China sides with
 maps vs 100% elsewhere; the 41 missing sides are China National
 Tournament 2026 Split Alpha, and the July 2026 China Pro Qualifier has
 no maps or rosters).

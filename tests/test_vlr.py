@@ -260,7 +260,13 @@ def test_parse_match_series_stage_missing_is_none():
 )
 def test_parse_match_event_id_positive_int(fixture_name):
     html = (FIXTURES / fixture_name).read_text(encoding="utf-8")
-    m = vlr.parse_match(html, "https://www.vlr.gg/1/x")
+    # The t2 placeholder/series-only/bad-map fixtures need the opt-in
+    # final-page tolerance (task 156); league fixtures stay strict.
+    m = vlr.parse_match(
+        html,
+        "https://www.vlr.gg/1/x",
+        tolerate_final_map_errors="match_page_t2_" in fixture_name,
+    )
     assert isinstance(m.event_id, int)
     assert m.event_id > 0
 
@@ -1954,26 +1960,36 @@ T2_URLS = {
 }
 
 
-def _parse_t2_fixture(name):
+def _parse_t2_fixture(name, *, tolerate=False):
     """Parse one trimmed tier-2 fixture with its cached page URL.
 
     Args:
         name: The fixture filename under ``tests/fixtures``.
+        tolerate: When ``True``, pass
+            ``tolerate_final_map_errors=True`` to :func:`vlr.parse_match`
+            (the opt-in final-page tolerance).
 
     Returns:
         The parsed :class:`scraper.models.Match`.
 
     Raises:
         vlr.VlrParseError: If the fixture cannot be parsed (the
-            forfeit fixture is expected to raise).
+            forfeit fixture is expected to raise even with
+            ``tolerate=True``).
     """
     html = (FIXTURES / name).read_text(encoding="utf-8")
-    return vlr.parse_match(html, T2_URLS[name])
+    return vlr.parse_match(
+        html,
+        T2_URLS[name],
+        tolerate_final_map_errors=tolerate,
+    )
 
 
 # 656824: placeholder decider dropped, the two real maps are kept.
 def test_t2_fixture_placeholder_decider():
-    m = _parse_t2_fixture("match_page_t2_placeholder_decider.html")
+    m = _parse_t2_fixture(
+        "match_page_t2_placeholder_decider.html", tolerate=True
+    )
     assert m.status == "completed"
     assert (m.team1_score, m.team2_score) == (2, 1)
     assert m.best_of == "Bo3"
@@ -1984,7 +2000,9 @@ def test_t2_fixture_placeholder_decider():
 
 # 589055: two TBD placeholder blocks dropped -> series-only match.
 def test_t2_fixture_series_only():
-    m = _parse_t2_fixture("match_page_t2_series_only.html")
+    m = _parse_t2_fixture(
+        "match_page_t2_series_only.html", tolerate=True
+    )
     assert m.status == "completed"
     assert (m.team1_score, m.team2_score) == (2, 0)
     assert m.best_of == "Bo3"
@@ -1993,7 +2011,9 @@ def test_t2_fixture_series_only():
 
 # 608873: Abyss half-data invalid dropped, Pearl kept.
 def test_t2_fixture_bad_played_map():
-    m = _parse_t2_fixture("match_page_t2_bad_played_map.html")
+    m = _parse_t2_fixture(
+        "match_page_t2_bad_played_map.html", tolerate=True
+    )
     assert m.status == "completed"
     assert (m.team1_score, m.team2_score) == (0, 2)
     assert [x.map_name for x in m.maps] == ["Pearl"]
@@ -2001,11 +2021,50 @@ def test_t2_fixture_bad_played_map():
     assert m.maps[0].player_stats[0].player_id == "55192"
 
 
+# The default parse path stays strict: the three recoverable t2
+# fixtures still raise VlrMapDataError without the opt-in flag.
+def test_t2_recoverable_fixtures_raise_by_default():
+    for name in (
+        "match_page_t2_placeholder_decider.html",
+        "match_page_t2_series_only.html",
+        "match_page_t2_bad_played_map.html",
+    ):
+        with pytest.raises(vlr.VlrMapDataError):
+            _parse_t2_fixture(name)
+
+
+# Layout-style change on a league fixture: removing mod-right turns a
+# team2-won map into a winner mismatch. The default parse must raise
+# (never silently drop those maps), and only the explicit opt-in may
+# drop blocks.
+def test_layout_change_on_league_page_still_raises_by_default():
+    soup = BeautifulSoup(MATCH_HTML, "lxml")
+    for el in soup.select(".vm-stats-game-header .team.mod-right"):
+        el["class"] = [
+            c for c in el["class"] if c != "mod-right"
+        ]
+    mutated = str(soup)
+    with pytest.raises(vlr.VlrMapDataError):
+        vlr.parse_match(mutated, MATCH_URL)
+    opted = vlr.parse_match(
+        mutated,
+        MATCH_URL,
+        tolerate_final_map_errors=True,
+    )
+    # With the explicit opt-in both team2-won maps are dropped and the
+    # series score survives as a series-only completed match.
+    assert opted.status == "completed"
+    assert (opted.team1_score, opted.team2_score) == (0, 2)
+    assert opted.maps == []
+
+
 # 656055: a forfeit page is not final, so it still raises the same
-# message as before (now as VlrMapDataError).
+# message as before (now as VlrMapDataError), even with tolerance on.
 def test_t2_fixture_forfeit_still_raises():
     with pytest.raises(vlr.VlrMapDataError) as excinfo:
-        _parse_t2_fixture("tier2_match_page_forfeit.html")
+        _parse_t2_fixture(
+            "tier2_match_page_forfeit.html", tolerate=True
+        )
     assert str(excinfo.value) == (
         "map 'TBD' winner 'Le Crapaud' does not match final score "
         "13-0 (expected 'Team Spica')"
@@ -2048,7 +2107,11 @@ def test_final_page_structural_map_error_still_raises():
     block = _map_block_html("Ascent", "13", "5", tables=1)
     html = _synthetic_match_html(map_blocks=[block])
     with pytest.raises(vlr.VlrParseError) as excinfo:
-        vlr.parse_match(html, "https://www.vlr.gg/900001/x")
+        vlr.parse_match(
+            html,
+            "https://www.vlr.gg/900001/x",
+            tolerate_final_map_errors=True,
+        )
     assert not isinstance(excinfo.value, vlr.VlrMapDataError)
 
 
@@ -2061,7 +2124,11 @@ def test_live_page_data_error_still_raises():
         map_blocks=[INVALID_SCORE_HTML],
     )
     with pytest.raises(vlr.VlrMapDataError):
-        vlr.parse_match(html, "https://www.vlr.gg/900002/x")
+        vlr.parse_match(
+            html,
+            "https://www.vlr.gg/900002/x",
+            tolerate_final_map_errors=True,
+        )
 
 
 # A final page without a winner span and unequal scores is upcoming.
@@ -2082,13 +2149,34 @@ def test_final_page_zero_zero_stays_upcoming():
     assert m.status == "upcoming"
 
 
-# A Bo3 note wins over a "3 Maps" note for best_of.
+# A Bo3 note wins over a "2 Maps" note for best_of, regardless of the
+# note order (the maps note comes last here, so a naive reversed
+# single-rule scan would wrongly pick Bo2).
 def test_bo_note_wins_over_maps_note():
     html = _synthetic_match_html(
-        notes=("final", "3 Maps", "Bo3"), scores=(2, 1), winner=True
+        notes=("final", "Bo3", "2 Maps"), scores=(2, 1), winner=True
     )
     m = vlr.parse_match(html, "https://www.vlr.gg/900005/x")
     assert m.best_of == "Bo3"
+
+
+# A live 1:1 page with no winner span stays live (not a draw).
+def test_live_page_tied_score_stays_live():
+    html = _synthetic_match_html(
+        notes=("live", "Bo2"), scores=(1, 1), winner=False
+    )
+    m = vlr.parse_match(html, "https://www.vlr.gg/900007/x")
+    assert m.status == "live"
+
+
+# A final 1:1 page without a winner span but a non-Bo2 format stays
+# upcoming (the draw rule is restricted to Bo2).
+def test_final_page_non_bo2_tie_stays_upcoming():
+    html = _synthetic_match_html(
+        notes=("final", "Bo3"), scores=(1, 1), winner=False
+    )
+    m = vlr.parse_match(html, "https://www.vlr.gg/900008/x")
+    assert m.status == "upcoming"
 
 
 # The tolerant pass logs one WARNING per dropped invalid map block.
@@ -2099,7 +2187,11 @@ def test_tolerant_drop_warns_once_per_block(caplog):
     ]
     html = _synthetic_match_html(map_blocks=blocks)
     caplog.set_level(logging.WARNING)
-    m = vlr.parse_match(html, "https://www.vlr.gg/900006/x")
+    m = vlr.parse_match(
+        html,
+        "https://www.vlr.gg/900006/x",
+        tolerate_final_map_errors=True,
+    )
     assert m.maps == []
     warnings = [
         r for r in caplog.records

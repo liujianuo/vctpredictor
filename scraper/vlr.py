@@ -121,9 +121,11 @@ class VlrMapDataError(VlrParseError):
     the final score. Structural page failures (missing map name, an
     unexpected ``.ovw-table`` count, a player row with no name) stay
     plain :class:`VlrParseError`. A subclass, so it is already covered
-    by :data:`RECOVERABLE_EXCEPTIONS`; :func:`parse_match` uses the
-    distinction to tolerate a bad map block on a finished page while
-    still failing loudly on a layout change.
+    by :data:`RECOVERABLE_EXCEPTIONS`. :func:`parse_match` can
+    optionally tolerate a bad map block on a finished page when the
+    caller explicitly opts in (``tolerate_final_map_errors=True``,
+    used only by the offline tier-2 backfill); by default it still
+    fails loudly on any such error, including a layout change.
     """
 
 
@@ -648,10 +650,12 @@ def _parse_map(game_el, team1: Team, team2: Team) -> MapResult:
     except ValueError as exc:
         # An illegal final score or a broken half-split invariant is a
         # data problem, not a programming error, so it surfaces
-        # through the module's error taxonomy (VlrParseError) rather
-        # than as a raw ValueError. It still aborts the whole match
-        # parse — fail loudly, never silently skip-and-continue with
-        # a wrong label.
+        # through the module's error taxonomy (VlrMapDataError, a
+        # VlrParseError subclass) rather than as a raw ValueError. By
+        # default it still aborts the whole match parse — fail loudly,
+        # never silently skip-and-continue with a wrong label. Only a
+        # caller that explicitly opts in to final-page tolerance drops
+        # the map block with a WARNING instead.
         raise VlrMapDataError(
             f"invalid map data for map {map_name!r} "
             f"({team1_score}-{team2_score}): {exc}"
@@ -1432,7 +1436,12 @@ def _parse_map_blocks(
     return maps
 
 
-def parse_match(html: str, url: str) -> Match:
+def parse_match(
+    html: str,
+    url: str,
+    *,
+    tolerate_final_map_errors: bool = False,
+) -> Match:
     """Parse a vlr.gg match page HTML string into a :class:`Match`.
 
     Pure function: does no network I/O, so it can be run against saved
@@ -1459,24 +1468,34 @@ def parse_match(html: str, url: str) -> Match:
     event id from the ``.match-header-event`` link href (see
     :func:`_parse_event_id`; ``None`` when absent or unmatched).
 
-    Final-page tolerance: the map loop is strict first. If it raises a
-    :class:`VlrMapDataError` and the page is a finished result —
-    ``status == "completed"``, the first header note is exactly
-    ``final``, and both series scores parsed — the loop is retried in
-    tolerant mode, dropping only the invalid map blocks (with a
-    WARNING each) and keeping the rest. A series-score-only recovered
-    page yields a completed match with ``maps == []``. A page with no
-    winner span, no ``live`` note, a ``final`` note, both scores
-    parsed, equal scores ``> 0`` is a drawn series and is marked
-    ``completed`` (a 0:0 or unequal-score final without a winner span
-    stays ``upcoming``, e.g. a BYE). Forfeit pages (note
-    ``forfeited by ...``) never enter tolerant mode.
+    Final-page tolerance is strictly opt-in: the map loop is always
+    strict first, and only when the caller passes
+    ``tolerate_final_map_errors=True`` AND the page is a finished
+    result — ``status == "completed"``, the first header note is
+    exactly ``final``, and both series scores parsed — does a
+    :class:`VlrMapDataError` trigger a tolerant retry that drops the
+    invalid map blocks (with a WARNING each) and keeps the rest. A
+    series-score-only recovered page yields a completed match with
+    ``maps == []``. By default (``False``) the original exception
+    propagates, exactly as before task 156, so live scrapes and a
+    layout change still fail loudly. A page with no winner span, no
+    ``live`` note, a ``final`` note, both scores parsed, a drawn score
+    ``N:N`` (``N > 0``) and ``best_of == "Bo2"`` is a drawn Bo2 series
+    and is marked ``completed`` (a non-Bo2 1:1, a 0:0 or an
+    unequal-score final without a winner span stays ``upcoming``,
+    e.g. a BYE). Forfeit pages (note ``forfeited by ...``) never enter
+    tolerant mode.
 
     Args:
         html: The full HTML of a vlr.gg match page.
         url: The URL the HTML was fetched from. Used to derive
             ``match_id`` (via :func:`extract_match_id`) and stored
             verbatim on the returned ``Match``.
+        tolerate_final_map_errors: Keyword-only; when ``True``, allow
+            a final page's invalid (``VlrMapDataError``) map blocks to
+            be dropped with a WARNING instead of failing the parse.
+            Defaults to ``False`` (strict, exact pre-156 behaviour).
+            Only the offline tier-2 cache backfill opts in.
 
     Returns:
         The parsed :class:`scraper.models.Match`, including a
@@ -1498,6 +1517,7 @@ def parse_match(html: str, url: str) -> Match:
             with no map name. A :class:`VlrMapDataError` (invalid map
             data: illegal score, broken half-split invariant, or a
             winner that contradicts the scores) propagates unless the
+            caller passed ``tolerate_final_map_errors=True`` and the
             page is a finished ``final`` result with both series
             scores parsed, in which case only the invalid map blocks
             are dropped. Structural map-block errors still propagate
@@ -1583,6 +1603,7 @@ def parse_match(html: str, url: str) -> Match:
         status = "live"
     elif (
         status_note == "final"
+        and best_of == "Bo2"
         and team1_score is not None
         and team2_score is not None
         and team1_score == team2_score
@@ -1599,7 +1620,8 @@ def parse_match(html: str, url: str) -> Match:
         )
     except VlrMapDataError:
         if not (
-            status == "completed"
+            tolerate_final_map_errors
+            and status == "completed"
             and status_note == "final"
             and team1_score is not None
             and team2_score is not None
@@ -1904,8 +1926,8 @@ class ReparseSummary:
         unmatched_failed: With ``include_unmatched=True``, the number
             of unmatched cached match-page URLs that failed to parse
             (``RECOVERABLE_EXCEPTIONS``). ``0`` in default mode.
-        unmatched_failed_ids: The unmatched URLs that failed, sorted.
-            Empty in default mode.
+        unmatched_failed_urls: The unmatched page URLs that failed,
+            sorted. Empty in default mode.
         skipped_non_match: With ``include_unmatched=True``, the number
             of cached page URLs that are not match pages
             (``extract_match_id`` raised) and were skipped. ``0`` in
@@ -1918,7 +1940,7 @@ class ReparseSummary:
     failed_ids: tuple[str, ...]
     recovered: int = 0
     unmatched_failed: int = 0
-    unmatched_failed_ids: tuple[str, ...] = ()
+    unmatched_failed_urls: tuple[str, ...] = ()
     skipped_non_match: int = 0
 
 
@@ -1926,6 +1948,7 @@ def reparse_cached_matches(
     db_path: str | None = None,
     *,
     include_unmatched: bool = False,
+    tolerate_final_map_errors: bool = False,
 ) -> ReparseSummary:
     """Re-parse every cached match from its cached page HTML (M43a).
 
@@ -1945,8 +1968,13 @@ def reparse_cached_matches(
     parses the rest. A successful parse writes a new row via
     :func:`scraper.cache.set_cached_match` and counts in
     ``recovered``; a parse failure is recorded in
-    ``unmatched_failed_ids``. Default mode (``False``) leaves page-only
+    ``unmatched_failed_urls``. Default mode (``False``) leaves page-only
     entries untouched and is identical to the pre-task-156 behaviour.
+
+    Both loops call :func:`parse_match` strictly by default. Passing
+    ``tolerate_final_map_errors=True`` forwards the opt-in final-page
+    tolerance to both loops (used only by the offline tier-2 backfill);
+    live pipeline runs leave it ``False``.
 
     Args:
         db_path: Path to the SQLite cache database, forwarded to every
@@ -1954,6 +1982,11 @@ def reparse_cached_matches(
             default path.
         include_unmatched: Keyword-only; when ``True``, also recover
             cached match-page URLs that have no ``matches`` row yet.
+        tolerate_final_map_errors: Keyword-only; when ``True``, pass
+            ``tolerate_final_map_errors=True`` to :func:`parse_match`
+            in both the existing-row and unmatched-page loops so
+            invalid map blocks on final pages are dropped instead of
+            failing the parse. Defaults to ``False`` (strict).
 
     Returns:
         A :class:`ReparseSummary` with the counts and the sorted
@@ -1981,7 +2014,11 @@ def reparse_cached_matches(
             missing_page += 1
             continue
         try:
-            new_match = parse_match(html, cached.url)
+            new_match = parse_match(
+                html,
+                cached.url,
+                tolerate_final_map_errors=tolerate_final_map_errors,
+            )
         except RECOVERABLE_EXCEPTIONS:
             failed.append(match_id)
             continue
@@ -2005,7 +2042,13 @@ def reparse_cached_matches(
             if html is None:
                 continue
             try:
-                new_match = parse_match(html, page_url)
+                new_match = parse_match(
+                    html,
+                    page_url,
+                    tolerate_final_map_errors=(
+                        tolerate_final_map_errors
+                    ),
+                )
             except RECOVERABLE_EXCEPTIONS:
                 unmatched_failed.append(page_url)
                 continue
@@ -2020,7 +2063,7 @@ def reparse_cached_matches(
         failed_ids=tuple(sorted(failed)),
         recovered=recovered,
         unmatched_failed=len(unmatched_failed),
-        unmatched_failed_ids=tuple(sorted(unmatched_failed)),
+        unmatched_failed_urls=tuple(sorted(unmatched_failed)),
         skipped_non_match=skipped_non_match,
     )
 
