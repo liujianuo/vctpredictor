@@ -1792,3 +1792,318 @@ def test_fingerprint_none_when_required_field_missing():
     card = soup.select_one("a.wf-module-item.match-item")
     card.select_one(".match-item-vs-team-name").decompose()
     assert vlr.parse_event_listing_items(str(soup))[0].fingerprint is None
+
+
+# --------------------------------------------------------------------------
+# M55b2: tolerant final-page parse, drawn series, "N Maps" (task 156)
+# --------------------------------------------------------------------------
+
+
+def _synthetic_match_html(
+    notes=("final", "Bo3"),
+    scores=(2, 1),
+    *,
+    winner=True,
+    map_blocks=(),
+):
+    """Build a minimal match page for parse_match unit tests.
+
+    Args:
+        notes: Header vs notes, in page order (the first is the status
+            note).
+        scores: ``(team1_score, team2_score)`` rendered as the two
+            numeric score spans.
+        winner: When ``True``, render a
+            ``.match-header-vs-score-winner`` span (marks the match
+            completed); when ``False``, omit it.
+        map_blocks: HTML strings for ``.vm-stats-game`` blocks,
+            concatenated after the header.
+
+    Returns:
+        The constructed HTML string.
+
+    Raises:
+        Nothing.
+    """
+    note_html = "".join(
+        f'<div class="match-header-vs-note">{note}</div>'
+        for note in notes
+    )
+    winner_html = (
+        '<div class="match-header-vs-score-winner"></div>'
+        if winner
+        else ""
+    )
+    return (
+        "<html><body>"
+        '<div class="match-header">'
+        '<a class="match-header-event" href="/event/1/test">'
+        "<div><div>Test Event</div></div></a>"
+        '<a class="match-header-link" href="/team/1/alpha">'
+        '<div class="wf-title-med">Alpha</div></a>'
+        '<a class="match-header-link" href="/team/2/beta">'
+        '<div class="wf-title-med">Beta</div></a>'
+        '<div class="match-header-vs-score">'
+        f"{note_html}"
+        '<div class="sp-hide">'
+        f"<span>{scores[0]}</span><span>{scores[1]}</span>"
+        "</div>"
+        f"{winner_html}"
+        "</div>"
+        "</div>"
+        f"{''.join(map_blocks)}"
+        "</body></html>"
+    )
+
+
+def _map_block_html(name, s1, s2, *, tables=0, win_side=1):
+    """Build one synthetic ``.vm-stats-game`` block.
+
+    Args:
+        name: The map name text (empty string for no name span).
+        s1: Team1's displayed round score text.
+        s2: Team2's displayed round score text.
+        tables: Number of empty ``.ovw-table`` divs to render.
+        win_side: Which side carries ``.score.mod-win`` (``1`` or
+            ``2``).
+
+    Returns:
+        The block's HTML string.
+
+    Raises:
+        Nothing.
+    """
+    win1 = " mod-win" if win_side == 1 else ""
+    win2 = " mod-win" if win_side == 2 else ""
+    map_name = f"<span>{name}</span>" if name else ""
+    table_html = '<div class="ovw-table"></div>' * tables
+    return (
+        '<div class="vm-stats-game">'
+        '<div class="vm-stats-game-header">'
+        f'<div class="team"><div class="score{win1}">{s1}</div></div>'
+        f'<div class="map"><div>{map_name}</div></div>'
+        f'<div class="team mod-right">'
+        f'<div class="score{win2}">{s2}</div></div>'
+        "</div>"
+        f"{table_html}"
+        "</div>"
+    )
+
+
+# Existing illegal-score and winner-mismatch blocks are data errors.
+def test_parse_map_data_errors_raise_vlr_map_data_error():
+    for html in (INVALID_SCORE_HTML, WINNER_MISMATCH_HTML):
+        game_el = BeautifulSoup(html, "lxml").select_one(
+            ".vm-stats-game"
+        )
+        with pytest.raises(vlr.VlrMapDataError):
+            vlr._parse_map(
+                game_el, Team(name="Team A"), Team(name="Team B")
+            )
+
+
+# Structural errors stay plain VlrParseError, not VlrMapDataError.
+def test_parse_map_structural_errors_are_not_map_data_error():
+    one_table = BeautifulSoup(
+        _map_block_html("Ascent", "13", "5", tables=1), "lxml"
+    ).select_one(".vm-stats-game")
+    with pytest.raises(vlr.VlrParseError) as excinfo:
+        vlr._parse_map(
+            one_table, Team(name="Team A"), Team(name="Team B")
+        )
+    assert not isinstance(excinfo.value, vlr.VlrMapDataError)
+
+    no_name = BeautifulSoup(
+        _map_block_html("", "13", "5"), "lxml"
+    ).select_one(".vm-stats-game")
+    with pytest.raises(vlr.VlrParseError) as excinfo:
+        vlr._parse_map(
+            no_name, Team(name="Team A"), Team(name="Team B")
+        )
+    assert not isinstance(excinfo.value, vlr.VlrMapDataError)
+
+
+T2_URLS = {
+    "match_page_t2_placeholder_decider.html":
+        "https://www.vlr.gg/656824/"
+        "semtex-vs-rejectz-challengers-2026-sea-split-2-"
+        "rest-of-sea-qualifier-r3-1-1",
+    "match_page_t2_series_only.html":
+        "https://www.vlr.gg/589055/"
+        "gdg-vs-ever-growing-gaming-china-national-tournament-"
+        "2025-split-alpha-pro-division-w1",
+    "match_page_t2_bad_played_map.html":
+        "https://www.vlr.gg/608873/"
+        "paysandu-esports-vs-peek-challengers-2026-brazil-"
+        "gamers-club-stage-1-w1",
+    "tier2_match_page_forfeit.html":
+        "https://www.vlr.gg/656055/"
+        "team-spica-vs-le-crapaud-challengers-2026-sea-split-2-"
+        "indonesia-qualifier-r1",
+    "match_page_t2_bo2_draw.html":
+        "https://www.vlr.gg/598842/"
+        "ramboot-club-vs-kpi-gaming-challengers-2026-spain-"
+        "rising-split-1-r1",
+    "match_page_t2_bo2_decisive.html":
+        "https://www.vlr.gg/598844/"
+        "bar-a-esports-vs-dnsty-challengers-2026-spain-"
+        "rising-split-1-r1",
+    "match_page_t2_bye.html":
+        "https://www.vlr.gg/668491/"
+        "intz-vs-tbd-challengers-2026-brazil-gamers-club-stage-2-w3",
+}
+
+
+def _parse_t2_fixture(name):
+    """Parse one trimmed tier-2 fixture with its cached page URL.
+
+    Args:
+        name: The fixture filename under ``tests/fixtures``.
+
+    Returns:
+        The parsed :class:`scraper.models.Match`.
+
+    Raises:
+        vlr.VlrParseError: If the fixture cannot be parsed (the
+            forfeit fixture is expected to raise).
+    """
+    html = (FIXTURES / name).read_text(encoding="utf-8")
+    return vlr.parse_match(html, T2_URLS[name])
+
+
+# 656824: placeholder decider dropped, the two real maps are kept.
+def test_t2_fixture_placeholder_decider():
+    m = _parse_t2_fixture("match_page_t2_placeholder_decider.html")
+    assert m.status == "completed"
+    assert (m.team1_score, m.team2_score) == (2, 1)
+    assert m.best_of == "Bo3"
+    assert [x.map_name for x in m.maps] == ["Haven", "Split"]
+    assert (m.maps[0].team1_score, m.maps[0].team2_score) == (13, 10)
+    assert m.maps[0].player_stats[0].player_id == "58687"
+
+
+# 589055: two TBD placeholder blocks dropped -> series-only match.
+def test_t2_fixture_series_only():
+    m = _parse_t2_fixture("match_page_t2_series_only.html")
+    assert m.status == "completed"
+    assert (m.team1_score, m.team2_score) == (2, 0)
+    assert m.best_of == "Bo3"
+    assert m.maps == []
+
+
+# 608873: Abyss half-data invalid dropped, Pearl kept.
+def test_t2_fixture_bad_played_map():
+    m = _parse_t2_fixture("match_page_t2_bad_played_map.html")
+    assert m.status == "completed"
+    assert (m.team1_score, m.team2_score) == (0, 2)
+    assert [x.map_name for x in m.maps] == ["Pearl"]
+    assert (m.maps[0].team1_score, m.maps[0].team2_score) == (10, 13)
+    assert m.maps[0].player_stats[0].player_id == "55192"
+
+
+# 656055: a forfeit page is not final, so it still raises the same
+# message as before (now as VlrMapDataError).
+def test_t2_fixture_forfeit_still_raises():
+    with pytest.raises(vlr.VlrMapDataError) as excinfo:
+        _parse_t2_fixture("tier2_match_page_forfeit.html")
+    assert str(excinfo.value) == (
+        "map 'TBD' winner 'Le Crapaud' does not match final score "
+        "13-0 (expected 'Team Spica')"
+    )
+
+
+# 598842: drawn Bo2 (1:1, "2 Maps") is completed with two maps.
+def test_t2_fixture_bo2_draw():
+    m = _parse_t2_fixture("match_page_t2_bo2_draw.html")
+    assert m.status == "completed"
+    assert (m.team1_score, m.team2_score) == (1, 1)
+    assert m.best_of == "Bo2"
+    assert [x.map_name for x in m.maps] == ["Split", "Bind"]
+    assert (m.maps[0].team1_score, m.maps[0].team2_score) == (10, 13)
+    assert (m.maps[1].team1_score, m.maps[1].team2_score) == (13, 5)
+    assert m.maps[0].player_stats[0].player_id == "16139"
+
+
+# 598844: decisive Bo2 row gains best_of Bo2, maps unchanged.
+def test_t2_fixture_bo2_decisive():
+    m = _parse_t2_fixture("match_page_t2_bo2_decisive.html")
+    assert m.status == "completed"
+    assert (m.team1_score, m.team2_score) == (2, 0)
+    assert m.best_of == "Bo2"
+    assert [x.map_name for x in m.maps] == ["Abyss", "Bind"]
+    assert (m.maps[0].team1_score, m.maps[0].team2_score) == (13, 11)
+    assert (m.maps[1].team1_score, m.maps[1].team2_score) == (13, 9)
+    assert m.maps[0].player_stats[0].player_id == "5199"
+
+
+# 668491: a 0:2 BYE with a final note stays upcoming (Bo3).
+def test_t2_fixture_bye_stays_upcoming():
+    m = _parse_t2_fixture("match_page_t2_bye.html")
+    assert m.status == "upcoming"
+    assert m.best_of == "Bo3"
+
+
+# A final page whose only invalid block is structural still raises.
+def test_final_page_structural_map_error_still_raises():
+    block = _map_block_html("Ascent", "13", "5", tables=1)
+    html = _synthetic_match_html(map_blocks=[block])
+    with pytest.raises(vlr.VlrParseError) as excinfo:
+        vlr.parse_match(html, "https://www.vlr.gg/900001/x")
+    assert not isinstance(excinfo.value, vlr.VlrMapDataError)
+
+
+# A live page with a data-invalid map block still raises.
+def test_live_page_data_error_still_raises():
+    html = _synthetic_match_html(
+        notes=("live", "Bo3"),
+        scores=(0, 1),
+        winner=False,
+        map_blocks=[INVALID_SCORE_HTML],
+    )
+    with pytest.raises(vlr.VlrMapDataError):
+        vlr.parse_match(html, "https://www.vlr.gg/900002/x")
+
+
+# A final page without a winner span and unequal scores is upcoming.
+def test_final_page_unequal_scores_without_winner_stays_upcoming():
+    html = _synthetic_match_html(
+        notes=("final", "Bo3"), scores=(2, 0), winner=False
+    )
+    m = vlr.parse_match(html, "https://www.vlr.gg/900003/x")
+    assert m.status == "upcoming"
+
+
+# A 0:0 final without a winner span stays upcoming (not a draw).
+def test_final_page_zero_zero_stays_upcoming():
+    html = _synthetic_match_html(
+        notes=("final", "Bo2"), scores=(0, 0), winner=False
+    )
+    m = vlr.parse_match(html, "https://www.vlr.gg/900004/x")
+    assert m.status == "upcoming"
+
+
+# A Bo3 note wins over a "3 Maps" note for best_of.
+def test_bo_note_wins_over_maps_note():
+    html = _synthetic_match_html(
+        notes=("final", "3 Maps", "Bo3"), scores=(2, 1), winner=True
+    )
+    m = vlr.parse_match(html, "https://www.vlr.gg/900005/x")
+    assert m.best_of == "Bo3"
+
+
+# The tolerant pass logs one WARNING per dropped invalid map block.
+def test_tolerant_drop_warns_once_per_block(caplog):
+    blocks = [
+        _map_block_html("Ascent", "13", "12", tables=0, win_side=2),
+        _map_block_html("Lotus", "13", "12", tables=0, win_side=2),
+    ]
+    html = _synthetic_match_html(map_blocks=blocks)
+    caplog.set_level(logging.WARNING)
+    m = vlr.parse_match(html, "https://www.vlr.gg/900006/x")
+    assert m.maps == []
+    warnings = [
+        r for r in caplog.records
+        if "dropped invalid map block" in r.getMessage()
+    ]
+    assert len(warnings) == 2
+    assert "match 900006: dropped invalid map block" in caplog.text

@@ -30,6 +30,7 @@ from .cache import (
     get_cached_match,
     get_cached_page,
     list_cached_match_ids,
+    list_cached_page_urls,
     set_cached_match,
     set_cached_page,
 )
@@ -66,6 +67,9 @@ ROBOTS_URL = BASE_URL + "/robots.txt"
 
 _MATCH_ID_RE = re.compile(r"/(\d+)/")
 _BO_RE = re.compile(r"Bo\d+")
+# A header note such as "2 Maps" names the series format when no
+# Bo<N> note is present (drawn Bo2 pages render "2 Maps").
+_MAPS_NOTE_RE = re.compile(r"(\d+) Maps?")
 _TEAM_ID_RE = re.compile(r"/team/(\d+)")
 _PLAYER_ID_RE = re.compile(r"/player/(\d+)")
 _EVENT_ID_RE = re.compile(r"^/event/(\d+)/")
@@ -106,6 +110,21 @@ class VlrBlockedError(VlrError):
 
 class VlrParseError(VlrError):
     """Expected structure was missing from a fetched page."""
+
+
+class VlrMapDataError(VlrParseError):
+    """A map block's result data failed a validity check.
+
+    Raised by :func:`_parse_map` for data-validity failures only: an
+    illegal final score, an overtime margin under 2, a broken
+    half-split round invariant, or a declared winner that contradicts
+    the final score. Structural page failures (missing map name, an
+    unexpected ``.ovw-table`` count, a player row with no name) stay
+    plain :class:`VlrParseError`. A subclass, so it is already covered
+    by :data:`RECOVERABLE_EXCEPTIONS`; :func:`parse_match` uses the
+    distinction to tolerate a bad map block on a finished page while
+    still failing loudly on a layout change.
+    """
 
 
 class VlrRobotsError(VlrError):
@@ -475,8 +494,11 @@ def _parse_map(game_el, team1: Team, team2: Team) -> MapResult:
             soft-missing state), or a player row inside a present
             table has no ``.ovw-player-name`` (propagated from
             :func:`_parse_player_stats_table`). The illegal-score,
-            half-split-invariant and winner-mismatch cases include the
-            map name and both scores in the message.
+            half-split-invariant and winner-mismatch cases raise
+            :class:`VlrMapDataError` (a :class:`VlrParseError`
+            subclass) and include the map name and both scores in the
+            message; the structural cases raise plain
+            :class:`VlrParseError`.
     """
     header_el = game_el.select_one(".vm-stats-game-header")
     if header_el is None:
@@ -558,7 +580,7 @@ def _parse_map(game_el, team1: Team, team2: Team) -> MapResult:
             team1.name if team1_score > team2_score else team2.name
         )
         if winner != expected_winner:
-            raise VlrParseError(
+            raise VlrMapDataError(
                 f"map {map_name!r} winner {winner!r} does not match final "
                 f"score {team1_score}-{team2_score} (expected "
                 f"{expected_winner!r})"
@@ -630,7 +652,7 @@ def _parse_map(game_el, team1: Team, team2: Team) -> MapResult:
         # than as a raw ValueError. It still aborts the whole match
         # parse — fail loudly, never silently skip-and-continue with
         # a wrong label.
-        raise VlrParseError(
+        raise VlrMapDataError(
             f"invalid map data for map {map_name!r} "
             f"({team1_score}-{team2_score}): {exc}"
         ) from exc
@@ -1343,13 +1365,82 @@ def _parse_event_id(event_el) -> int | None:
     return int(match.group(1))
 
 
+def _parse_map_blocks(
+    soup: BeautifulSoup,
+    team1: Team,
+    team2: Team,
+    *,
+    tolerant: bool,
+    match_id: str,
+) -> list[MapResult]:
+    """Parse all played map blocks on a match page.
+
+    Walks every ``.vm-stats-game`` element in document order, skipping
+    blocks without a ``.vm-stats-game-header`` (the "All Maps"
+    overview block) and placeholder blocks whose map name is ``TBD``.
+
+    Args:
+        soup: The parsed match-page soup.
+        team1: The match's team1, forwarded to :func:`_parse_map`.
+        team2: The match's team2, forwarded to :func:`_parse_map`.
+        tolerant: When ``False``, a map-block data error propagates
+            from :func:`_parse_map`. When ``True``, a
+            :class:`VlrMapDataError` on one block is logged as a
+            WARNING (with the match id, block index, raw map name and
+            reason) and that block is dropped while the remaining
+            blocks are kept.
+        match_id: The match id, used only in the tolerant WARNING.
+
+    Returns:
+        The parsed :class:`scraper.models.MapResult` list, in document
+        order, with placeholder ``TBD`` blocks skipped.
+
+    Raises:
+        VlrMapDataError: If ``tolerant`` is ``False`` and a block's
+            data is invalid (propagated from :func:`_parse_map`).
+        VlrParseError: If any block has a structural failure (no map
+            name, a bad ``.ovw-table`` count, a nameless player row),
+            propagated from :func:`_parse_map` even in tolerant mode.
+    """
+    maps: list[MapResult] = []
+    for index, game_el in enumerate(soup.select(".vm-stats-game")):
+        if game_el.select_one(".vm-stats-game-header") is None:
+            continue
+        try:
+            map_result = _parse_map(game_el, team1, team2)
+        except VlrMapDataError as exc:
+            if not tolerant:
+                raise
+            header_el = game_el.select_one(".vm-stats-game-header")
+            map_span = header_el.select_one(".map div span")
+            raw_name = ""
+            if map_span is not None:
+                direct = map_span.find(string=True, recursive=False)
+                raw_name = direct.strip() if direct else ""
+            logger.warning(
+                "match %s: dropped invalid map block %d (%r) on a "
+                "final page: %s",
+                match_id,
+                index,
+                raw_name,
+                exc,
+            )
+            continue
+        if map_result.map_name.strip().upper() == "TBD":
+            continue
+        maps.append(map_result)
+    return maps
+
+
 def parse_match(html: str, url: str) -> Match:
     """Parse a vlr.gg match page HTML string into a :class:`Match`.
 
     Pure function: does no network I/O, so it can be run against saved
     HTML fixtures in tests. Extracts the event name, both teams, the
     scheduled/played date, match status (``"completed"``/``"live"``/
-    ``"upcoming"``), best-of format, overall scores, the list of
+    ``"upcoming"``), best-of format (an explicit ``Bo<N>`` note wins;
+    otherwise an ``"N Maps"`` note, e.g. ``"2 Maps"``, sets
+    ``"Bo<N>"``), overall scores, the list of
     per-map results (skipping the "All Maps" overview block and any
     placeholder ``"TBD"`` maps rendered for upcoming matches) — each
     map now also carrying its per-player stats
@@ -1367,6 +1458,19 @@ def parse_match(html: str, url: str) -> Match:
     :func:`_parse_series_stage`; ``None`` when absent), and the numeric
     event id from the ``.match-header-event`` link href (see
     :func:`_parse_event_id`; ``None`` when absent or unmatched).
+
+    Final-page tolerance: the map loop is strict first. If it raises a
+    :class:`VlrMapDataError` and the page is a finished result —
+    ``status == "completed"``, the first header note is exactly
+    ``final``, and both series scores parsed — the loop is retried in
+    tolerant mode, dropping only the invalid map blocks (with a
+    WARNING each) and keeping the rest. A series-score-only recovered
+    page yields a completed match with ``maps == []``. A page with no
+    winner span, no ``live`` note, a ``final`` note, both scores
+    parsed, equal scores ``> 0`` is a drawn series and is marked
+    ``completed`` (a 0:0 or unequal-score final without a winner span
+    stays ``upcoming``, e.g. a BYE). Forfeit pages (note
+    ``forfeited by ...``) never enter tolerant mode.
 
     Args:
         html: The full HTML of a vlr.gg match page.
@@ -1391,7 +1495,14 @@ def parse_match(html: str, url: str) -> Match:
             ``div.match-header``, no ``.match-header-event`` (and no
             fallback event slug), fewer than two
             ``.match-header-link`` team elements, or a per-map block
-            with no map name. Unrecognized veto-note phrasing does
+            with no map name. A :class:`VlrMapDataError` (invalid map
+            data: illegal score, broken half-split invariant, or a
+            winner that contradicts the scores) propagates unless the
+            page is a finished ``final`` result with both series
+            scores parsed, in which case only the invalid map blocks
+            are dropped. Structural map-block errors still propagate
+            even on a final page, and forfeit pages keep raising.
+            Unrecognized veto-note phrasing does
             *not* raise here: :func:`_parse_veto_note` still fails
             loudly on it at the unit level, but
             :func:`_select_veto_actions` catches that error, logs a
@@ -1443,37 +1554,60 @@ def parse_match(html: str, url: str) -> Match:
         for n in header.select(".match-header-vs-score .match-header-vs-note")
     ]
     best_of = next((n for n in reversed(notes) if _BO_RE.fullmatch(n)), None)
+    if best_of is None:
+        for note in reversed(notes):
+            maps_note = _MAPS_NOTE_RE.fullmatch(note)
+            if maps_note is not None:
+                best_of = f"Bo{maps_note.group(1)}"
+                break
     status_note = notes[0].lower() if notes else ""
 
     # Status + scores. The displayed score is always team1:team2 from
     # left to right, so the numeric spans in DOM order map directly to
     # (team1_score, team2_score) regardless of winner/loser labels.
+    score_spans = header.select(".match-header-vs-score .sp-hide span")
+    numeric_scores = [
+        s.get_text(strip=True)
+        for s in score_spans
+        if s.get_text(strip=True).isdigit()
+    ]
+    team1_score = (
+        _parse_int(numeric_scores[0]) if len(numeric_scores) >= 1 else None
+    )
+    team2_score = (
+        _parse_int(numeric_scores[1]) if len(numeric_scores) >= 2 else None
+    )
     if header.select_one(".match-header-vs-score-winner") is not None:
         status = "completed"
     elif "live" in status_note:
         status = "live"
+    elif (
+        status_note == "final"
+        and team1_score is not None
+        and team2_score is not None
+        and team1_score == team2_score
+        and team1_score > 0
+    ):
+        status = "completed"
     else:
         status = "upcoming"
 
-    score_spans = header.select(".match-header-vs-score .sp-hide span")
-    numeric_scores = [
-        s.get_text(strip=True) for s in score_spans if s.get_text(strip=True).isdigit()
-    ]
-    team1_score = _parse_int(numeric_scores[0]) if len(numeric_scores) >= 1 else None
-    team2_score = _parse_int(numeric_scores[1]) if len(numeric_scores) >= 2 else None
-
-    # Per-map results. The "All Maps" overview block has no
-    # .vm-stats-game-header, so it is naturally skipped. Upcoming
-    # matches render placeholder map blocks (name "TBD", score 0:0,
-    # duration "-"); those are not real results, so they are skipped.
-    maps: list[MapResult] = []
-    for g in soup.select(".vm-stats-game"):
-        if g.select_one(".vm-stats-game-header") is None:
-            continue
-        map_result = _parse_map(g, team1, team2)
-        if map_result.map_name.strip().upper() == "TBD":
-            continue
-        maps.append(map_result)
+    # Per-map results: strict first, tolerant retry on a finished page.
+    try:
+        maps = _parse_map_blocks(
+            soup, team1, team2, tolerant=False, match_id=match_id
+        )
+    except VlrMapDataError:
+        if not (
+            status == "completed"
+            and status_note == "final"
+            and team1_score is not None
+            and team2_score is not None
+        ):
+            raise
+        maps = _parse_map_blocks(
+            soup, team1, team2, tolerant=True, match_id=match_id
+        )
 
     # Veto log: free text in a .match-header-note element, a direct
     # child of div.match-header. Most completed matches render it;
@@ -1763,15 +1897,36 @@ class ReparseSummary:
             corrupt cached row or an unparseable page); their rows are
             left untouched.
         failed_ids: The match ids that failed, sorted.
+        recovered: With ``include_unmatched=True``, the number of
+            cached match-page URLs that had no ``matches`` row and
+            parsed successfully (a new row was written). ``0`` in
+            default mode.
+        unmatched_failed: With ``include_unmatched=True``, the number
+            of unmatched cached match-page URLs that failed to parse
+            (``RECOVERABLE_EXCEPTIONS``). ``0`` in default mode.
+        unmatched_failed_ids: The unmatched URLs that failed, sorted.
+            Empty in default mode.
+        skipped_non_match: With ``include_unmatched=True``, the number
+            of cached page URLs that are not match pages
+            (``extract_match_id`` raised) and were skipped. ``0`` in
+            default mode.
     """
 
     reparsed: int
     missing_page: int
     failed: int
     failed_ids: tuple[str, ...]
+    recovered: int = 0
+    unmatched_failed: int = 0
+    unmatched_failed_ids: tuple[str, ...] = ()
+    skipped_non_match: int = 0
 
 
-def reparse_cached_matches(db_path: str | None = None) -> ReparseSummary:
+def reparse_cached_matches(
+    db_path: str | None = None,
+    *,
+    include_unmatched: bool = False,
+) -> ReparseSummary:
     """Re-parse every cached match from its cached page HTML (M43a).
 
     Offline backfill for the player-ID column: a normal ``scrape``
@@ -1783,14 +1938,26 @@ def reparse_cached_matches(db_path: str | None = None) -> ReparseSummary:
     cached match. It never calls :func:`fetch_page` and never touches
     the network.
 
+    With ``include_unmatched=True`` an additional pass (after the
+    existing-row loop) walks every cached page URL in
+    :func:`scraper.cache.list_cached_page_urls`, skips URLs that are
+    not match pages and ids that already have a ``matches`` row, and
+    parses the rest. A successful parse writes a new row via
+    :func:`scraper.cache.set_cached_match` and counts in
+    ``recovered``; a parse failure is recorded in
+    ``unmatched_failed_ids``. Default mode (``False``) leaves page-only
+    entries untouched and is identical to the pre-task-156 behaviour.
+
     Args:
         db_path: Path to the SQLite cache database, forwarded to every
             :func:`scraper.cache` accessor. ``None`` uses the cache's
             default path.
+        include_unmatched: Keyword-only; when ``True``, also recover
+            cached match-page URLs that have no ``matches`` row yet.
 
     Returns:
         A :class:`ReparseSummary` with the counts and the sorted
-        ``failed_ids``.
+        ``failed_ids`` (plus the unmatched-pass counts).
 
     Raises:
         sqlite3.OperationalError: If the cache database cannot be
@@ -1799,7 +1966,8 @@ def reparse_cached_matches(db_path: str | None = None) -> ReparseSummary:
     reparsed = 0
     missing_page = 0
     failed: list[str] = []
-    for match_id in list_cached_match_ids(db_path):
+    known_ids = list_cached_match_ids(db_path)
+    for match_id in known_ids:
         try:
             cached = get_cached_match(match_id, db_path)
         except IllegalScoreError:
@@ -1819,11 +1987,41 @@ def reparse_cached_matches(db_path: str | None = None) -> ReparseSummary:
             continue
         set_cached_match(new_match, db_path)
         reparsed += 1
+
+    recovered = 0
+    unmatched_failed: list[str] = []
+    skipped_non_match = 0
+    if include_unmatched:
+        known = set(known_ids)
+        for page_url in list_cached_page_urls(db_path):
+            try:
+                match_id = extract_match_id(page_url)
+            except VlrParseError:
+                skipped_non_match += 1
+                continue
+            if match_id in known:
+                continue
+            html = get_cached_page(page_url, db_path)
+            if html is None:
+                continue
+            try:
+                new_match = parse_match(html, page_url)
+            except RECOVERABLE_EXCEPTIONS:
+                unmatched_failed.append(page_url)
+                continue
+            set_cached_match(new_match, db_path)
+            known.add(match_id)
+            recovered += 1
+
     return ReparseSummary(
         reparsed=reparsed,
         missing_page=missing_page,
         failed=len(failed),
         failed_ids=tuple(sorted(failed)),
+        recovered=recovered,
+        unmatched_failed=len(unmatched_failed),
+        unmatched_failed_ids=tuple(sorted(unmatched_failed)),
+        skipped_non_match=skipped_non_match,
     )
 
 
