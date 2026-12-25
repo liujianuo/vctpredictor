@@ -58,6 +58,22 @@ def test_live_policy_is_none_before_adoption():
     assert cold_impute.LIVE_POLICY is None
 
 
+def test_world_slopes_form_a_canonical_policy():
+    # The frozen world slopes are a valid policy in canonical order.
+    assert isinstance(cold_impute.WORLD_SLOPES, tuple)
+    assert [name for name, _ in cold_impute.WORLD_SLOPES] == list(
+        cold_impute.COLD_IMPUTE_FEATURES
+    )
+    policy = cold_impute.ColdImputePolicy(
+        slopes=cold_impute.WORLD_SLOPES
+    )
+    assert policy.slopes == cold_impute.WORLD_SLOPES
+    for name, slope in policy.slopes:
+        assert isinstance(slope, float)
+        assert np.isfinite(slope)
+        assert slope != 0.0
+
+
 def test_policy_valid_and_cache_key():
     # A canonical policy validates and its cache key carries the slopes.
     slopes = tuple(

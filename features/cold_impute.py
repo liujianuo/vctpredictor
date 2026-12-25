@@ -562,8 +562,22 @@ def apply_to_vector(
 
 
 # The frozen live slopes: a copy of the world-corpus (E-W) fit of task
-# 160 (plan D3/D4). Filled in by BUILD Step 5 from the E-W report.
-WORLD_SLOPES: tuple[tuple[str, float], ...] = ()
+# 160 (plan D3/D4), fitted at commit 438ae65 by
+# drivers/evaluate_cold_impute --version world --prior-from 2026-07-01
+# --eval-start 2026-04-13. Corpus: data/world, 1268 played rows dated
+# 2026-02-28 to 2026-10-18, both-history fit mask 1159 rows, Elo SD
+# 73.05. Per-feature Pearson r with elo_differential on the mask:
+# map_win_rate 0.649, acs_form 0.519, rating_form 0.504,
+# attack_side 0.570, signed_margin 0.617, first_blood 0.535.
+# Not refitted by daily retrains (see the module docstring).
+WORLD_SLOPES: tuple[tuple[str, float], ...] = (
+    ("map_win_rate_diff", 0.0020424322545525763),
+    ("acs_form_diff", 0.09014566191108471),
+    ("rating_form_diff", 0.0007389188474081997),
+    ("attack_side_win_rate_diff", 0.00040776016697548917),
+    ("signed_margin_diff", 0.017064204268501932),
+    ("first_blood_diff", 0.0002613497583567106),
+)
 
 # The single live switch. ``None`` until task 160 adoption (Step 7);
 # adoption is the one-line change
