@@ -1022,9 +1022,39 @@ def test_batched_event_stage_matches_single_row():
         h2h_context.batched_event_stage(bad, matches_df)
 
 
+def test_rest_gap_diff_rules():
+    # Either None -> 0.0 (including both None); otherwise capped diff.
+    assert h2h_context.rest_gap_diff(None, 5) == 0.0
+    assert h2h_context.rest_gap_diff(5, None) == 0.0
+    assert h2h_context.rest_gap_diff(None, None) == 0.0
+    assert h2h_context.rest_gap_diff(3, 1) == 2.0
+    assert h2h_context.rest_gap_diff(35, 5) == 25.0
+    assert h2h_context.rest_gap_diff(120, 90) == 0.0
+    assert h2h_context.rest_gap_diff(30, 29) == 1.0
+    assert h2h_context.rest_gap_diff(31, 29) == 1.0
+    assert h2h_context.rest_gap_diff(10, 3, cap=7) == 4.0
+
+
+def test_rest_gap_diff_rejects_bad_cap():
+    # cap must be a positive int and not a bool.
+    for bad in (0, -1, 1.5, True):
+        with pytest.raises(ValueError):
+            h2h_context.rest_gap_diff(1, 2, cap=bad)
+
+
+def test_batched_days_since_diff_rejects_bad_cap():
+    # batched_days_since_diff validates cap with the same rule.
+    matches_df, _maps_df, _pms_df, rows_df = _h2h_parity_fixture()
+    for bad in (0, -1, 1.5, True):
+        with pytest.raises(ValueError):
+            h2h_context.batched_days_since_diff(
+                rows_df, matches_df, cap=bad
+            )
+
+
 def test_batched_days_since_diff_bit_exact_parity():
     # batched_days_since_diff reproduces the looped single-row
-    # days_since_last_match per row (None -> 0 fallback included).
+    # days_since_last_match rule (either None -> 0.0, else cap 30).
     matches_df, _maps_df, _pms_df, rows_df = _h2h_parity_fixture()
     expected = np.zeros(len(rows_df))
     for i, row in enumerate(rows_df.itertuples(index=False)):
@@ -1034,18 +1064,19 @@ def test_batched_days_since_diff_bit_exact_parity():
         db = h2h_context.days_since_last_match(
             row.team2_id, row.date, matches_df
         )
-        expected[i] = (da if da is not None else 0) - (
-            db if db is not None else 0
-        )
+        if da is None or db is None:
+            expected[i] = 0.0
+        else:
+            expected[i] = float(min(da, 30) - min(db, 30))
     got = h2h_context.batched_days_since_diff(rows_df, matches_df)
     assert np.array_equal(got, expected)
 
 
 def test_batched_days_since_diff_unequal_gaps_parity():
-    # batched_days_since_diff reproduces the looped single-row
-    # days_since_last_match difference when the two sides' rest gaps
-    # differ (the extra 01-04 match gives A a shorter rest than B on
-    # 01-05), including at least one nonzero differential.
+    # batched_days_since_diff reproduces the looped single-row rule
+    # when the two sides' rest gaps differ (the extra 01-04 match
+    # gives A a shorter rest than B on 01-05), including at least one
+    # nonzero differential.
     matches_df, _maps_df, _pms_df, rows_df = _h2h_parity_fixture()
     expected = np.zeros(len(rows_df))
     for i, row in enumerate(rows_df.itertuples(index=False)):
@@ -1055,12 +1086,64 @@ def test_batched_days_since_diff_unequal_gaps_parity():
         db = h2h_context.days_since_last_match(
             row.team2_id, row.date, matches_df
         )
-        expected[i] = (da if da is not None else 0) - (
-            db if db is not None else 0
-        )
+        if da is None or db is None:
+            expected[i] = 0.0
+        else:
+            expected[i] = float(min(da, 30) - min(db, 30))
     got = h2h_context.batched_days_since_diff(rows_df, matches_df)
     assert np.array_equal(got, expected)
     assert np.any(got != 0)
+
+
+def test_batched_days_since_diff_cap_one_none_both_over_30():
+    # Fixture with a one-None row (0.0), a >30-vs-recent row (capped
+    # nonzero), and a both-over-30 row (0.0), checking bit-exact
+    # parity against the single-row loop.
+    matches_rows = [
+        {"match_id": "m1", "date": "2026-01-01T10:00:00",
+         "team1_id": "A", "team2_id": "B", "team1_name": "Alpha",
+         "team2_name": "Beta", "event_name": "VCT 2026: EMEA Stage 2",
+         "status": "completed"},
+        {"match_id": "m2", "date": "2026-01-05T10:00:00",
+         "team1_id": "C", "team2_id": "D", "team1_name": "Gamma",
+         "team2_name": "Delta", "event_name": "VCT 2026: EMEA Stage 2",
+         "status": "completed"},
+        {"match_id": "m3", "date": "2026-03-10T10:00:00",
+         "team1_id": "B", "team2_id": "D", "team1_name": "Beta",
+         "team2_name": "Delta", "event_name": "VCT 2026: EMEA Stage 2",
+         "status": "completed"},
+    ]
+    matches_df = _matches_df(matches_rows)
+    rows_df = pd.DataFrame(
+        [
+            # One-None: A played 01-01, Z never -> 0.0.
+            {"team1_id": "A", "team2_id": "Z", "map_name": "Haven",
+             "date": "2026-03-20T10:00:00", "match_id": "q1"},
+            # A gap 78, B gap 10 -> capped 30 - 10 = 20.
+            {"team1_id": "A", "team2_id": "B", "map_name": "Haven",
+             "date": "2026-03-20T10:00:00", "match_id": "q2"},
+            # A gap 78, C gap 229 -> both capped 30 -> 0.0.
+            {"team1_id": "A", "team2_id": "C", "map_name": "Haven",
+             "date": "2026-03-20T10:00:00", "match_id": "q3"},
+        ]
+    )
+    expected = np.zeros(len(rows_df))
+    for i, row in enumerate(rows_df.itertuples(index=False)):
+        da = h2h_context.days_since_last_match(
+            row.team1_id, row.date, matches_df
+        )
+        db = h2h_context.days_since_last_match(
+            row.team2_id, row.date, matches_df
+        )
+        if da is None or db is None:
+            expected[i] = 0.0
+        else:
+            expected[i] = float(min(da, 30) - min(db, 30))
+    got = h2h_context.batched_days_since_diff(rows_df, matches_df)
+    assert np.array_equal(got, expected)
+    assert got[0] == 0.0
+    assert got[1] == 20.0
+    assert got[2] == 0.0
 
 
 def test_datetimes_to_ns_int64_unit_agnostic():

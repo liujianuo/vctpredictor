@@ -331,6 +331,79 @@ def test_region_matrix_matches_region_vector_synthetic():
     assert np.any(got[:, gap_index] != 0.0)
 
 
+def test_offseason_cold_side_region_parity():
+    # Off-season-like rows (a cold side and two sides idle > 30 days):
+    # the region matrix equals the per-row region vector on all
+    # columns, and days_since_diff is 0.0 for those rows.
+    rows_df, matches_df, maps_df, pms_df = _synthetic_league()
+    d5 = "2026-03-15T10:00:00"
+    d6 = "2026-04-20T10:00:00"
+    extra_matches = pd.DataFrame(
+        [
+            {"match_id": "m5", "date": d5, "team1_id": "C",
+             "team2_id": "A", "team1_name": "Gamma", "team2_name": "Alpha",
+             "event_name": "Kickoff", "status": "completed"},
+            {"match_id": "m6", "date": d6, "team1_id": "A",
+             "team2_id": "B", "team1_name": "Alpha", "team2_name": "Beta",
+             "event_name": "Kickoff", "status": "completed"},
+        ]
+    )
+    matches_df = pd.concat([matches_df, extra_matches], ignore_index=True)
+    extra_maps = pd.DataFrame(
+        [
+            _regulation_map_row("m5", 0, "Haven", "C", "A", "Gamma",
+                                "Alpha", d5, 13, 8, "C", 7, 6, 3, 5),
+            _regulation_map_row("m6", 0, "Haven", "A", "B", "Alpha",
+                                "Beta", d6, 13, 8, "A", 7, 6, 3, 5),
+        ]
+    )
+    maps_df = pd.concat([maps_df, extra_maps], ignore_index=True)
+    extra_pms = pd.DataFrame(
+        [
+            {"match_id": "m5", "map_index": 0, "player_name": "pc1",
+             "team_name": "Gamma", "rating": 1.0, "acs": 200.0,
+             "first_kills": 10, "first_deaths": 8},
+            {"match_id": "m5", "map_index": 0, "player_name": "pa1",
+             "team_name": "Alpha", "rating": 1.0, "acs": 190.0,
+             "first_kills": 8, "first_deaths": 10},
+            {"match_id": "m6", "map_index": 0, "player_name": "pa1",
+             "team_name": "Alpha", "rating": 1.0, "acs": 200.0,
+             "first_kills": 10, "first_deaths": 9},
+            {"match_id": "m6", "map_index": 0, "player_name": "pb1",
+             "team_name": "Beta", "rating": 1.0, "acs": 190.0,
+             "first_kills": 9, "first_deaths": 10},
+        ]
+    )
+    pms_df = pd.concat([pms_df, extra_pms], ignore_index=True)
+    matches_df = matches_df.assign(region="EMEA")
+    rows_df = pd.DataFrame(
+        [
+            {"team1_id": "C", "team2_id": "A", "map_name": "Haven",
+             "date": d5, "match_id": "m5"},
+            {"team1_id": "A", "team2_id": "B", "map_name": "Haven",
+             "date": d6, "match_id": "m6"},
+        ]
+    )
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    names = list(_shared.region_feature_names(spec))
+    gap_index = names.index("days_since_diff")
+    expected = np.asarray(
+        [
+            _shared.build_region_feature_vector(
+                row.team1_id, row.team2_id, row.map_name, row.date,
+                matches_df, maps_df, pms_df, spec,
+            )
+            for row in rows_df.itertuples(index=False)
+        ],
+        dtype=float,
+    )
+    got = _shared.build_region_feature_matrix(
+        rows_df, matches_df, maps_df, pms_df, spec
+    )
+    assert np.array_equal(got, expected)
+    assert np.all(got[:, gap_index] == 0.0)
+
+
 def test_build_feature_matrix_requires_match_id_on_rows():
     # rows_df must carry match_id (the batched contract — event stage
     # resolves by match_id, not by (team1, team2, date) re-resolution);

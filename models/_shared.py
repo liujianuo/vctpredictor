@@ -29,9 +29,11 @@ subtraction in :func:`build_feature_vector`:
   ``FormStat.mean`` is ``None`` (zero qualifying maps), the feature is
   ``0.0`` (no signal), not a partial diff against the other side's
   real value.
-- ``days_since_diff``: if a side's ``days_since_last_match`` is
-  ``None`` (unseen team / no strictly-prior match), that side is
-  treated as ``0`` before subtracting.
+- ``days_since_diff``: if either side's ``days_since_last_match`` is
+  ``None`` (unseen team / no strictly-prior match), the feature is
+  ``0.0`` (neutral, not a partial diff); otherwise each side's gap is
+  capped at ``h2h_context.DAYS_SINCE_CAP_DAYS`` (30) days before
+  subtracting (via :func:`features.h2h_context.rest_gap_diff`).
 - ``roster_decay_diff``: if a side's ``decay_multiplier`` is ``None``
   (either ``changed is None`` — fewer than two evaluable maps — or
   ``changed is False``, i.e. no roster change declared), that side is
@@ -878,13 +880,11 @@ def _compute_feature_vector(
         h2h_context.match_event_stage(match_id, matches_df)
     )
 
-    # 9. days_since_diff — rest gap, A minus B, with None (unseen team
-    #     / no strictly-prior match) treated as 0 per the fallback.
+    # 9. days_since_diff — rest gap, A minus B, neutral (0.0) when
+    #     either side has no prior match, each side capped at 30 days.
     days_a = h2h_context.days_since_last_match(team1_id, date, matches_df)
     days_b = h2h_context.days_since_last_match(team2_id, date, matches_df)
-    days_since_diff = (days_a if days_a is not None else 0) - (
-        days_b if days_b is not None else 0
-    )
+    days_since_diff = h2h_context.rest_gap_diff(days_a, days_b)
 
     # 10. roster_decay_diff — post-change decay multiplier, A minus B,
     #     with None (changed is None/False) treated as 1.0 per the
@@ -1313,8 +1313,9 @@ def build_feature_matrix(
     batched column entry point applies its single-row estimator's
     per-side fallback exactly as :func:`build_feature_vector` applies
     it: ``acs_form_diff``/``rating_form_diff`` are ``0.0`` when either
-    side's form mean is ``None``; ``days_since_diff`` treats a side
-    with no prior match as ``0``; ``roster_decay_diff`` treats a side
+    side's form mean is ``None``; ``days_since_diff`` is ``0.0`` when
+    either side has no prior match, else each side's gap is capped at
+    30 days before subtracting; ``roster_decay_diff`` treats a side
     with no declared roster change as ``1.0``. The one fallback applied
     here (mirroring ``build_feature_vector``'s step 4) is
     ``map_round_margin_variance``'s ``NaN`` (``n <= 1`` prior maps on
@@ -1548,8 +1549,11 @@ def build_feature_matrix(
     )
     # 8. event_stage — the match's own stage, resolved by match_id.
     event_stage = h2h_context.batched_event_stage(rows_df, matches_df)
-    # 9. days_since_diff — rest gap, A minus B, None -> 0 per side.
-    days_since_diff = h2h_context.batched_days_since_diff(rows_df, matches_df)
+    # 9. days_since_diff — rest gap, A minus B, neutral (0.0) when
+    #     either side has no prior match, each side capped at 30 days.
+    days_since_diff = h2h_context.batched_days_since_diff(
+        rows_df, matches_df
+    )
     # 10. roster_decay_diff — post-change decay multiplier, A minus B,
     #     None -> 1.0 per side.
     roster_decay_diff = h2h_context.batched_roster_decay_diff(

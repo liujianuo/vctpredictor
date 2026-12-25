@@ -628,9 +628,8 @@ def test_form_diff_is_real_difference_when_both_sides_present(monkeypatch):
     assert vec[FEATURE_NAMES.index("rating_form_diff")] == pytest.approx(0.0)
 
 
-def test_days_since_diff_treats_none_side_as_zero(monkeypatch):
-    # Section A fallback: a side with no strictly-prior match (None) is
-    # treated as 0 before subtracting, so A-None vs B-5 gives 0 - 5.
+def test_days_since_diff_one_none_side_is_zero(monkeypatch):
+    # Either side unseen (None) -> neutral 0.0, not a partial diff.
     def fake_days(team_id, date, matches_df):
         return None if team_id == "A" else 5
 
@@ -639,11 +638,11 @@ def test_days_since_diff_treats_none_side_as_zero(monkeypatch):
     vec = build_feature_vector(
         "A", "B", "Bind", QUERY_DATE, matches_df, maps_df, pms_df
     )
-    assert vec[FEATURE_NAMES.index("days_since_diff")] == pytest.approx(-5.0)
+    assert vec[FEATURE_NAMES.index("days_since_diff")] == 0.0
 
 
 def test_days_since_diff_both_none_is_zero(monkeypatch):
-    # Both sides unseen: 0 - 0 == 0.0, not NaN.
+    # Both sides unseen -> 0.0, not NaN.
     monkeypatch.setattr(
         h2h_context, "days_since_last_match", lambda team_id, date, matches_df: None
     )
@@ -665,6 +664,51 @@ def test_days_since_diff_is_real_difference_when_both_present(monkeypatch):
         "A", "B", "Bind", QUERY_DATE, matches_df, maps_df, pms_df
     )
     assert vec[FEATURE_NAMES.index("days_since_diff")] == pytest.approx(1.0)
+
+
+def test_days_since_diff_caps_each_side(monkeypatch):
+    # Each side's gap is capped at 30 days before subtracting.
+    cases = {(120, 5): 25.0, (120, 90): 0.0, (31, 29): 1.0, (30, 29): 1.0}
+
+    def fake_days(days_a, days_b):
+        """Build a stub days_since_last_match returning fixed gaps.
+
+        Args:
+            days_a: The gap to return for team A.
+            days_b: The gap to return for every other team.
+
+        Returns:
+            A stub callable with the days_since_last_match signature.
+
+        Raises:
+            Nothing.
+        """
+        def inner(team_id, date, matches_df):
+            """Return the stubbed gap for one team id.
+
+            Args:
+                team_id: The queried team id.
+
+            Returns:
+                ``days_a`` for team A, else ``days_b``.
+
+            Raises:
+                Nothing.
+            """
+            return days_a if team_id == "A" else days_b
+
+        return inner
+
+    matches_df, maps_df, pms_df = _league_tables()
+    gap_idx = FEATURE_NAMES.index("days_since_diff")
+    for (days_a, days_b), expected in cases.items():
+        monkeypatch.setattr(
+            h2h_context, "days_since_last_match", fake_days(days_a, days_b)
+        )
+        vec = build_feature_vector(
+            "A", "B", "Bind", QUERY_DATE, matches_df, maps_df, pms_df
+        )
+        assert vec[gap_idx] == pytest.approx(expected)
 
 
 def test_roster_decay_diff_treats_none_multiplier_as_one(monkeypatch):

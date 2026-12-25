@@ -68,9 +68,11 @@ Design decisions (recorded here, do not re-derive in later milestones):
     ``FormStat.mean`` is ``None`` (zero qualifying maps), the feature is
     ``0.0`` (no signal), not a partial diff against the other side's
     real value.
-  - ``days_since_diff``: if a side's ``days_since_last_match`` is
-    ``None`` (unseen team / no strictly-prior match), that side is
-    treated as ``0`` before subtracting.
+  - ``days_since_diff``: if either side's ``days_since_last_match``
+    is ``None`` (unseen team / no strictly-prior match), the feature
+    is ``0.0`` (neutral, not a partial diff); otherwise each side's
+    gap is capped at ``h2h_context.DAYS_SINCE_CAP_DAYS`` (30) days
+    before subtracting.
   - ``roster_decay_diff``: if a side's ``decay_multiplier`` is ``None``
     (either ``changed is None`` — fewer than two evaluable maps — or
     ``changed is False``, i.e. no roster change declared), that side is

@@ -115,6 +115,10 @@ the team's first match) returns ``None`` — an honest sentinel, *not* a
 fabricated numeric default, matching ``PlayerFormResult``'s ``mean=None``
 precedent rather than ``OverallWinRate``'s 0.5 (a "typical rest gap"
 number is not a principled quantity the way a coin-flip 0.5 is).
+The differencing rule lives in :func:`rest_gap_diff`: when either side
+has no history the differential is ``0.0`` (neutral, no partial diff),
+and each side's gap is capped at :data:`DAYS_SINCE_CAP_DAYS` (30) days
+before subtracting.
 
 **Roster-change design (the riskiest sub-feature; every assumption
 documented inline).** A team's "current roster" is the set of distinct
@@ -225,6 +229,13 @@ H2H_PRIOR = 0.5
 # per call; see module docstring.
 DEFAULT_JACCARD_THRESHOLD = 0.6
 DEFAULT_HALF_LIFE_DAYS = 14.0
+
+# Per-side cap (days) on the rest-gap differential. The live ``world``
+# training side gaps have p95 = 30 and max 86 (0 of 914 above 90), so
+# an off-season gap (~120 days) is outside the training range; capping
+# each side at 30 keeps every >= 30-day idle pair at diff 0 and leaves
+# 95% of in-season side gaps untouched.
+DAYS_SINCE_CAP_DAYS = 30
 
 # Nanoseconds in one whole day, for the batched rest-gap and roster-decay
 # day arithmetic (the integer arrays are always nanoseconds).
@@ -715,6 +726,76 @@ def match_event_stage(
     # A match's event_name is constant across its rows (one row per match
     # in M8's schema); read the first.
     return event_stage(rows[EVENT_NAME_COL].iloc[0])
+
+
+def _validate_cap(cap) -> int:
+    """Validate the rest-gap cap and return it as an int.
+
+    The cap is the per-side day ceiling applied before differencing in
+    :func:`rest_gap_diff` / :func:`batched_days_since_diff`. It must be
+    a positive ``int`` (and not a ``bool``, which is an ``int``
+    subclass): a zero or negative cap would collapse or invert the
+    rest-gap sign, and a float makes the whole-day rule ambiguous.
+
+    Args:
+        cap: The per-side cap in days; must be a positive ``int`` and
+            not a ``bool``.
+
+    Returns:
+        ``cap`` unchanged as an ``int``.
+
+    Raises:
+        ValueError: If ``cap`` is a ``bool``, not an ``int``, or
+            ``<= 0``.
+    """
+    if isinstance(cap, bool) or not isinstance(cap, int):
+        raise ValueError(  # noqa: TRY004 — ValueError contract
+            f"cap must be an int (not bool), got {cap!r}"
+        )
+    if cap <= 0:
+        raise ValueError(f"cap must be > 0, got {cap!r}")
+    return cap
+
+
+def rest_gap_diff(
+    days_a,
+    days_b,
+    *,
+    cap: int = DAYS_SINCE_CAP_DAYS,
+) -> float:
+    """Return the neutral, capped rest-gap differential (A minus B).
+
+    Applies the module's single rule for ``days_since_diff``:
+
+    * if either side's gap is ``None`` (no strictly-prior match), the
+      differential is ``0.0`` — a neutral value, never a partial diff
+      against the other side's real gap (the same rule the form
+      features use);
+    * otherwise each side's gap is capped at ``cap`` days before
+      subtracting, so two teams idle at least ``cap`` days (every
+      Kickoff opener after an off-season) get ``0.0``.
+
+    Args:
+        days_a: Team A's raw rest gap in days (non-negative ``int``),
+            or ``None`` when A has no strictly-prior match.
+        days_b: Team B's raw rest gap in days (non-negative ``int``),
+            or ``None`` when B has no strictly-prior match.
+        cap: Per-side cap in days (keyword-only; default
+            :data:`DAYS_SINCE_CAP_DAYS`); validated by
+            :func:`_validate_cap`.
+
+    Returns:
+        ``0.0`` when either side is ``None``; otherwise
+        ``float(min(days_a, cap) - min(days_b, cap))``.
+
+    Raises:
+        ValueError: If ``cap`` is a ``bool``, not an ``int``, or
+            ``<= 0`` (propagated from :func:`_validate_cap`).
+    """
+    cap = _validate_cap(cap)
+    if days_a is None or days_b is None:
+        return 0.0
+    return float(min(days_a, cap) - min(days_b, cap))
 
 
 def days_since_last_match(
@@ -1270,6 +1351,8 @@ def _datetimes_to_ns_int64(values) -> np.ndarray:
 def batched_days_since_diff(
     rows_df: pd.DataFrame,
     matches_df: pd.DataFrame,
+    *,
+    cap: int = DAYS_SINCE_CAP_DAYS,
 ) -> np.ndarray:
     """Return per-row rest-gap differentials (A minus B, days).
 
@@ -1283,13 +1366,14 @@ def batched_days_since_diff(
     (strict-``<`` per query). The whole-day gap
     ``int((query - last_match_date).days)`` is then computed vectorized
     (non-negative; ``0`` for a same-calendar-day gap, exactly as the
-    single-row ``Timedelta.days`` floors sub-day gaps), with a side
-    that has no prior completed match treated as ``0`` before
-    differencing — the module's documented ``None``-then-``0``
-    fallback, bit-for-bit identical to looping the single-row calls.
-    The gap is unit-agnostic: both dates are converted to int64
-    nanoseconds before flooring, so pandas 2 (``datetime64[ns]``) and
-    pandas 3 (``datetime64[us]``) give the same whole-day gap.
+    single-row ``Timedelta.days`` floors sub-day gaps). The
+    differencing rule is :func:`rest_gap_diff`'s: a row is ``0.0``
+    when either side has no prior completed match, otherwise each
+    side's gap is capped at ``cap`` days before subtracting —
+    bit-for-bit identical to looping the single-row calls. The gap is
+    unit-agnostic: both dates are converted to int64 nanoseconds
+    before flooring, so pandas 2 (``datetime64[ns]``) and pandas 3
+    (``datetime64[us]``) give the same whole-day gap.
 
     Args:
         rows_df: The row table; needs ``team1_id``, ``team2_id`` and
@@ -1297,20 +1381,26 @@ def batched_days_since_diff(
         matches_df: The materialised ``matches`` table (needs
             ``match_id``, ``team1_id``, ``team2_id``, ``date``,
             ``status``).
+        cap: Per-side cap in days (keyword-only; default
+            :data:`DAYS_SINCE_CAP_DAYS`); validated by
+            :func:`_validate_cap`.
 
     Returns:
-        A ``(n,)`` numpy array of ``float``: the team1-side rest gap
-        minus the team2-side rest gap per row (an unseen/no-prior-match
-        side contributes ``0``).
+        A ``(n,)`` numpy array of ``float``: the capped team1-side
+        rest gap minus the capped team2-side rest gap per row, or
+        ``0.0`` when either side has no prior completed match.
 
     Raises:
         KeyError: If a table lacks a required column (propagated from
             ``utils.asof.require_columns``).
-        ValueError: If ``matches_df`` contains duplicate ``match_id``
-            values among the completed rows, or if a row date is
+        ValueError: If ``cap`` is a ``bool``, not an ``int``, or
+            ``<= 0`` (propagated from :func:`_validate_cap`), if
+            ``matches_df`` contains duplicate ``match_id`` values
+            among the completed rows, or if a row date is
             null/unparseable (propagated from
             ``utils.asof.parse_date_column``).
     """
+    cap = _validate_cap(cap)
     asof.require_columns(
         matches_df,
         (
@@ -1346,15 +1436,19 @@ def batched_days_since_diff(
     )
     events = pd.concat([side1, side2], ignore_index=True)
 
-    def _side_gap(team_col: str) -> np.ndarray:
-        """Resolve one side's rest gap per row (0 = no prior match).
+    def _side_gap(team_col: str) -> tuple[np.ndarray, np.ndarray]:
+        """Resolve one side's rest gap and history flag per row.
 
         Args:
             team_col: The row-table team id column.
 
         Returns:
-            A ``(n_rows,)`` float array of whole-day gaps, computed
-            from unit-agnostic nanosecond conversions.
+            A ``(days, has_prior)`` tuple of ``(n_rows,)`` arrays:
+            ``days`` is the whole-day gap as ``float`` (``0.0`` where
+            there is no prior match), computed from unit-agnostic
+            nanosecond conversions, and ``has_prior`` is a boolean
+            array that is ``True`` where the side has a strictly-prior
+            completed match.
 
         Raises:
             ValueError: If a query date cannot be parsed (propagated
@@ -1388,11 +1482,14 @@ def batched_days_since_diff(
             days[has_prior] = (
                 (q_ns - last_ns) // _NS_PER_DAY
             ).astype(float)
-        return days
+        return days, has_prior.to_numpy(dtype=bool)
 
-    days_a = _side_gap(asof.TEAM1_ID_COL)
-    days_b = _side_gap(asof.TEAM2_ID_COL)
-    return days_a - days_b
+    days_a, has_a = _side_gap(asof.TEAM1_ID_COL)
+    days_b, has_b = _side_gap(asof.TEAM2_ID_COL)
+    both = has_a & has_b
+    capped_a = np.minimum(days_a, cap)
+    capped_b = np.minimum(days_b, cap)
+    return np.where(both, capped_a - capped_b, 0.0).astype(float)
 
 
 def batched_roster_decay_diff(
