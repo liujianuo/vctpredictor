@@ -5,9 +5,9 @@
   "converged": true,
   "era_config_sha256": "869870f3fb9ec41940e36f2b064bab8c79e782f0db49abf7336b52672fc27136",
   "live_model_form_sha256": "a2bd1c7ba345188459c653f961c629816697d4d018ca445552a4f9ca95f32d33",
-  "live_model_version": "5872f29e5b0044c00d5bc514aa4fcb9555b543f3",
-  "live_ordinal_sha256": "73b6d6cee8d26a0efebc3b6d2f757d75d5cb74e00a362d194bdceebd4fee0497",
-  "live_temperature_sha256": "e7c25b847bb406d63cd3c9c8fb399cb91460a2379ec7fbb165eb3f880ced4a6a",
+  "live_model_version": "64a4c48bead29196541415df983b4c1c95d8ee58",
+  "live_ordinal_sha256": "d019cb4e4ef43b73824a9365be5fe07aaecb193d6862c088dc9c4f2938990f29",
+  "live_temperature_sha256": "9ba020c10f4fccdd7f14effca5d10319a1d8f7739ebedafd4d4554be405f9050",
   "live_training_set_sha256": "cc2a71fb2d78598a92e7d322c7e585f3b5c4a573ba42cfdfe7765fa5c123d8da",
   "map_scope_policy": {
     "discount": 0.0,
@@ -17,7 +17,7 @@
   "n_train": 1071,
   "schema": 1,
   "shadow_model_form_sha256": "6410749ea7585043a874eaf370fa627a0e42a11a878b794f625dee4b9967cfa2",
-  "shadow_ordinal_sha256": "e1c6b4673a263dbaf047245d88a4cef41228693eaedc31b637313f86cf543bcf",
-  "shadow_temperature_sha256": "810653f865266685f407ac58e55b12430a0b6e64ee1f319d499521d19f018b8e",
-  "trained_at": "2026-12-25T02:36:35"
+  "shadow_ordinal_sha256": "d12e8343706558d542dfc11c2dcbefcf7aa99889038b182499858ee59b8cf138",
+  "shadow_temperature_sha256": "7daf3c453473d0565f236f800900930c276c5986350fca31272d1424c39442aa",
+  "trained_at": "2026-12-25T11:28:53"
 }
