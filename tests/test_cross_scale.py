@@ -437,6 +437,10 @@ def test_model_form_specs_and_penalty_vector():
         "m48c_rsw",
         "m48c_rsw_xtemp",
         "m48c_lam03",
+        "m56_l2_0p03",
+        "m56_l2_0p1",
+        "m56_l2_3",
+        "m56_l2_10",
     }
     assert _shared.ADOPTED_MODEL_FORM in _shared.MODEL_FORM_SPECS
     for spec in _shared.MODEL_FORM_SPECS.values():
@@ -472,6 +476,26 @@ def test_model_form_specs_and_penalty_vector():
         assert json.loads(json.dumps(payload)) == payload
     with pytest.raises(KeyError):
         _shared.model_form_to_dict("bogus_form")
+
+
+# The M56 research L2 presets equal m48_sep_wide with the lambda set.
+def test_m56_research_l2_presets():
+    from drivers import train_model_form
+
+    expected = {
+        "m56_l2_0p03": 0.03,
+        "m56_l2_0p1": 0.1,
+        "m56_l2_3": 3.0,
+        "m56_l2_10": 10.0,
+    }
+    for name, value in expected.items():
+        assert _shared.MODEL_FORM_SPECS[name] == _shared.ModelFormSpec(
+            "m48_sep_wide", l2_lambda=value
+        )
+        payload = _shared.model_form_to_dict(name)
+        assert payload["l2_lambda"] == value
+        assert train_model_form.resolve_model_form(name) == name
+    assert _shared.ADOPTED_MODEL_FORM == "m48_sep_wide"
 
 
 # fit_window's default path is unchanged by an ignored row_is_cross.

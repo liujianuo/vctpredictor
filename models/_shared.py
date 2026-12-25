@@ -2650,6 +2650,12 @@ MODEL_FORM_SPECS: dict[str, ModelFormSpec] = {
         cross_temperature_prior_sd=0.5,
     ),
     "m48c_lam03": ModelFormSpec("m48_sep_wide", l2_lambda=0.3),
+    # Task 162 (M56) research-only L2 presets for the model-scale study
+    # and the prospective Kickoff 2027 lambda table; not adopted.
+    "m56_l2_0p03": ModelFormSpec("m48_sep_wide", l2_lambda=0.03),
+    "m56_l2_0p1": ModelFormSpec("m48_sep_wide", l2_lambda=0.1),
+    "m56_l2_3": ModelFormSpec("m48_sep_wide", l2_lambda=3.0),
+    "m56_l2_10": ModelFormSpec("m48_sep_wide", l2_lambda=10.0),
 }
 
 # The adopted model form. task 115 decision: no_candidate_passed (all
