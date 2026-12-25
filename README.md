@@ -739,7 +739,7 @@ row. The canonical order is `FEATURE_NAMES` in `models/_shared.py`.
 | 6 | `rating_form_diff` | same window applied to player rating |
 | 7 | `h2h_win_rate_centered` | shrunk head-to-head, `k = 20`, prior 0.5 |
 | 8 | `event_stage` | which stage of the event the match sits in |
-| 9 | `days_since_diff` | rest days since each side's last match |
+| 9 | `days_since_diff` | rest days since each side's last match (capped 30 days per side; 0 if either unseen) |
 | 10 | `roster_decay_diff` | roster-change flag at Jaccard below 0.6, with a 14-day half-life decay |
 | 11 | `attack_side_win_rate_diff` | two-level shrunk attack-side *round* win rate |
 | 12 | `signed_margin_diff` | shrunk mean signed round margin |
@@ -816,13 +816,33 @@ maps.
 
 ### 5.4 Missing-value policy
 
-Each estimator that can return `None` is converted to a neutral value **per side,
-before** the A-minus-B subtraction, never as a partial difference against the
-other side's real value. Form features become `0.0` when a side has zero
-qualifying maps, `days_since` becomes `0`, `roster_decay` becomes `1.0` meaning
-no penalty, and `map_round_margin_variance` becomes `0.0` when the sample is one
-map or fewer. The three round-level estimators need no fallback at all, since
-each degrades to exactly its non-`None` prior at zero history.
+Each estimator that can return `None` is converted to a neutral value
+**per side, before** the A-minus-B subtraction, never as a partial difference
+against the other side's real value. Form features become `0.0` when a side has
+zero qualifying maps, `roster_decay` becomes `1.0` meaning no penalty, and
+`map_round_margin_variance` becomes `0.0` when the sample is one map or fewer.
+The three round-level estimators need no fallback at all, since each degrades
+to exactly its non-`None` prior at zero history.
+
+`days_since_diff` is `0.0` when **either** side has no strictly-prior match
+(neutral, not a partial diff), and otherwise caps each side's gap at 30 days
+before subtracting (`features.h2h_context.DAYS_SINCE_CAP_DAYS`). The cap keeps
+off-season gaps (about 120 days, well outside the live training range: side-gap
+p95 = 30, max = 86) from extrapolating and puts any two teams idle at least 30
+days at `0.0`; it leaves 95% of in-season side gaps untouched. Pre-debut
+predecessor dates are deliberately not used: at Kickoff any 2026 predecessor
+date is at least 100 days old and would be capped to the same `0.0` as the
+`None` rule.
+
+**Research CV scope.** The local research CV reports under `data/world_multi/`
+and `data/world2026/` were computed with the earlier `days_since_diff` rule and
+are left byte-identical. Across `world_multi`'s 1885 labelled matches,
+56 have exactly one side `None`, 220 have a side gap above 30 days, 122 have an
+old `|diff|` above 30 (34 of them one-`None`), and 269 rows change under the
+shipped rule (56 one-`None` plus 213 both-present cap-only). Both arms of every
+research comparison used the same feature, so those comparisons stay internally
+fair, but their absolute losses are not comparable to post-158 numbers. The
+pre-registered 2027 shadow comparison is unaffected.
 
 ### 5.5 Fitted coefficients
 
@@ -2851,6 +2871,18 @@ paused on the era-config mismatch until a live model is promoted.
 `retrain=true` alone does not unpause it; a `force_promote=true`
 dispatch, or the next accepted promotion, does. The read of the 2027
 data happens only in later tasks.
+
+**Feature fix before the first 2027 match (task 158).** The live model and
+the era_d00 shadow were retrained together with the corrected
+`days_since_diff` rule (neutral when either side is unseen, 30-day cap per
+side; section 5.4), so both arms use the same fixed feature. The shadow was
+retrained in lock-step with live and its provenance hashes match the new live
+files before the first 2027 refresh. The 12 fixtures logged 2026-12-24T20:34:16
+were scored with the earlier feature and the earlier live model; they remain in
+`shadow_log.jsonl` as history. The latest-entry rule above reads the new entry
+appended by the next refresh instead, with both arms from that one entry. The
+pre-registered constants, arms, looks and read rule are unchanged, and no 2027
+match data exists yet.
 
 ### 14.3g Churn-scaled Elo season regression (M46b, task 154)
 
