@@ -11,10 +11,10 @@ export const ARCHITECTURE_HEADING_ID = "methodology-how-it-works";
 /**
  * Renders the two-stage architecture and all-region explanation.
  *
- * @returns A `<section aria-labelledby>` with an `<h2>` and four prose
+ * @returns A `<section aria-labelledby>` with an `<h2>` and five prose
  *   paragraphs describing the per-map model, the series simulation, the
- *   all-region training and league-strength inputs, and the cold-start
- *   rating.
+ *   all-region training and league-strength inputs, the cold-start
+ *   rating, and its strength imputation.
  * @throws Nothing — pure static copy.
  */
 export function ArchitectureSection(): JSX.Element {
@@ -55,6 +55,11 @@ export function ArchitectureSection(): JSX.Element {
         that league. A team that keeps at least three players from another
         team&apos;s last lineup carries that team&apos;s record instead. Once
         a team plays, its own results take over.
+      </p>
+      <p className="text-sm text-muted">
+        Until it plays, its other team statistics — map win rates, round
+        margins, attack rounds, first kills and player form — are filled in
+        at the level that teams with that rating typically have.
       </p>
     </section>
   );

@@ -629,6 +629,18 @@ Evaluation drivers stay flat; `retrospective_forecasts` trains per day
 in `<work-dir>/<day>/`, where no `tier2/` exists, so it stays flat
 unless there are D2 keys and a tier-2 dir.
 
+**Cold-side strength imputation (task 160).** The prior also moves the
+cold side's other team statistics. A cold side's six strength features
+(`map_win_rate_diff`, `acs_form_diff`, `rating_form_diff`,
+`attack_side_win_rate_diff`, `signed_margin_diff`, `first_blood_diff`)
+are shifted by `s_j * (off_A - off_B)` with `off_X = prior_X - 1500` for
+a cold side and `0` otherwise, so the prior delivers the same strength
+gradient a team with history of that rating carries. The slopes are a
+label-free fit of each feature on `elo_differential` over both-history
+rows, frozen at the `world` corpus fit (`features/cold_impute.py`
+`WORLD_SLOPES`; §5.4 and §14.3j); daily retrains do not refit them. With
+flat priors every offset is zero and the rule is a no-op.
+
 **Failure policy.** A prior problem never fails a refresh, export,
 trainer or gate: the pipeline step is optional (WARNING, continue);
 the export's loader and Predictor-construction retry fall back to flat;
@@ -647,10 +659,11 @@ priors; re-evaluate after Kickoff as the real test (a separately
 pre-registered later amendment, such as the all-key region mean, is
 possible). The committed tier-2 artifact is static until M55b2, so
 the tier-2 reference ratings do not refresh meanwhile. CI regenerates
-the live artifact on the next run; the first retrain with priors
-happens automatically with the first Kickoff 2027 results and passes
-through the promotion gate (until then the priors serve with the
-current flat-trained coefficients).
+the live artifact on the next run. The live model was retrained with
+the in-corpus priors and the cold-side strength imputation (tasks 158
+and 160), so its coefficients already reflect both; further retrains
+happen automatically on new results and pass through the promotion
+gate.
 
 ---
 
@@ -833,6 +846,29 @@ days at `0.0`; it leaves 95% of in-season side gaps untouched. Pre-debut
 predecessor dates are deliberately not used: at Kickoff any 2026 predecessor
 date is at least 100 days old and would be capped to the same `0.0` as the
 `None` rule.
+
+**Cold-side strength imputation (task 160).** A cold side (a feature key
+with no completed match strictly before the query date) receives the M55
+cold-start prior in the Elo column, while its other strength statistics
+take the neutral league-average value a 1500-rated team has. The live
+model fills that gap: each of the six team-strength features
+(`map_win_rate_diff`, `acs_form_diff`, `rating_form_diff`,
+`attack_side_win_rate_diff`, `signed_margin_diff`, `first_blood_diff`) is
+shifted by `s_j * delta`, where `delta = off_A - off_B` is the cold-side
+prior offset difference (`prior - 1500` for a cold side, `0` otherwise)
+and `s_j` is a label-free OLS slope of feature `j` on `elo_differential`
+through the origin over the rows where both sides have a prior completed
+match. The rule (`features/cold_impute.py`) is applied last in both the
+batched and single-row builders (after the cached base vector and any
+map-scope substitution), so live and train/serve use the same code. The
+live slopes are frozen constants (`WORLD_SLOPES`, the `world` corpus fit
+over 1268 played rows / 1159 both-history rows, Elo SD 73.05, not
+refitted by daily retrains): per Elo `map_win_rate_diff` 0.0020424,
+`acs_form_diff` 0.0901457, `rating_form_diff` 0.0007389,
+`attack_side_win_rate_diff` 0.0004078, `signed_margin_diff` 0.0170642,
+`first_blood_diff` 0.0002613. With flat priors (`initial_ratings` empty
+or absent) every offset is zero and the rule is a no-op, so the flat-prior
+research harnesses under `data/world_multi/` are unaffected.
 
 **Research CV scope.** The local research CV reports under `data/world_multi/`
 and `data/world2026/` were computed with the earlier `days_since_diff` rule and
@@ -2885,6 +2921,18 @@ appended by the next refresh instead, with both arms from that one entry. The
 pre-registered constants, arms, looks and read rule are unchanged, and no 2027
 match data exists yet.
 
+**Second pre-Kickoff feature update (task 160).** The live model and the
+era_d00 shadow were retrained together again, now with the cold-side
+strength imputation (§5.4): a cold side's M55 prior also moves the six
+team-strength features by `s_j * (off_A - off_B)`, and the frozen
+`WORLD_SLOPES` are unchanged by the retrain. The shadow was retrained in
+lock-step with live and its provenance hashes match the new live files
+before the first 2027 refresh. The 12 fixtures logged 2026-12-24T20:34:16
+were scored with the earlier feature and the earlier live model; the
+latest-entry rule reads the new entries the next refresh appends, with
+both arms from that one entry. The pre-registered constants, arms, looks
+and read rule are unchanged, and no 2027 match has been played.
+
 ### 14.3g Churn-scaled Elo season regression (M46b, task 154)
 
 Task 154 implements roadmap M46b as an opt-in, one-shot churn-scaled Elo
@@ -3220,6 +3268,86 @@ BASE).
 
 **Live model unchanged; adoption of any non-BASE choice is a separate
 decision.**
+
+### 14.3j Cold-side strength imputation (task 160)
+
+Task 160 implements roadmap housekeeping entry
+`cold-team-strength-propagation`: the pre-registered candidate C1 that
+propagates a cold side's M55 cold-start prior from the Elo column into
+the other team-strength features. **Adopted and live.** The live slopes
+are frozen (`features/cold_impute.py` `WORLD_SLOPES`, the `world` corpus
+fit at 1268 played rows / 1159 both-history rows, Elo SD 73.05, per Elo:
+`map_win_rate_diff` 0.0020424, `acs_form_diff` 0.0901457,
+`rating_form_diff` 0.0007389, `attack_side_win_rate_diff` 0.0004078,
+`signed_margin_diff` 0.0170642, `first_blood_diff` 0.0002613); daily
+retrains do not refit them (a later task may refit after Kickoff 2027).
+With flat priors the rule is a no-op (§5.4). The rule is applied last in
+both builders, so the cached base vector, the map-scope substitution and
+the serving path all carry it consistently.
+
+The backtest driver is `drivers/evaluate_cold_impute.py` (production
+rolling evaluation, `m48_sep_wide`, temperature arm; paired
+match-clustered percentile bootstrap, 10000 draws, seed 2026 + subset
+offset; pooled seed 2026 + 10):
+
+```bash
+python -m drivers.evaluate_cold_impute --version world --output-dir data \
+  --prior-from 2026-07-01 --eval-start 2026-04-13 \
+  --report-path data/world/cold_impute_evaluation_report.json
+python -m drivers.evaluate_cold_impute --version world_multi --output-dir data \
+  --tune-end 2026-01-01 --prior-from 2024-01-01 --eval-start 2024-01-01 \
+  --pool-with data/world/cold_impute_evaluation_report.json \
+  --report-path data/world_multi/cold_impute_evaluation_report.json
+```
+
+Both reports are gitignored. The pre-registered rule (fixed before the
+run) adopts C1 iff: **R1** the pooled C Δ point (temperature four-way
+map log loss, C1 − base) is `< 0`; **R2** `ci95_low <= 0` on E-W C, E-M
+C, E-W O and E-M O; **R3** the E-W O and E-M O Δ points are each `<=`
++1 SE; **R4** the live retrain passes `check_model_promotion` without
+`--force`; **R5** the common-sense flags do not increase, no feature has
+|z| > 4 on any pool map of the 12 live fixtures, and the first-map P(A)
+moves in the sign of `delta` (or within 1e-3). Otherwise BASE stays
+live. Subsets: C = eval rows with a non-zero cold prior delta; O = all
+eval rows; P and S3 are the task-143 promoted-key subsets (world only).
+The E-W corpus runs with `world` 2026 data (22 weekly windows); the E-M
+corpus runs on `world_multi` truncated before 2026-01-01 (56 windows;
+priors are league-only in effect). E-M fits its own slopes (Elo SD
+103.95) and pools C with E-W (133 rows / 54 matches).
+
+| set | rows / matches | Δ | 95% CI | SE | p(Δ<0) |
+|---|---|---|---|---|---|
+| E-W C | 39 / 15 | **−0.018644** | [−0.033319, −0.007080] | 0.006694 | 0.9994 |
+| E-W O | 1080 / 424 | −0.0007465 | [−0.0014117, −0.0001897] | 0.0003117 | 0.9976 |
+| E-M C | 94 / 39 | −0.0021594 | [−0.0057132, +0.0010404] | 0.0017229 | 0.9060 |
+| E-M O | 2376 / 932 | −0.0001283 | [−0.0002792, +0.0000038] | 0.0000722 | 0.9706 |
+| Pooled C | 133 / 54 | **−0.006993** | [−0.012216, −0.002476] | 0.002485 | 0.9993 |
+
+12 of 15 E-W C matches improve (23 of 39 E-M C). Non-gating: E-W P
+(temperature map LL) −0.006185 [−0.011988, −0.001556], S3 −0.007774
+[−0.014993, −0.002127]; the strict one-SE reading also passes (pooled C
+point < −SE); binary LL and RPS are negative on C and O in both corpora
+(reported in the JSON reports, together with the ordinal kind). The
+verdict was **adopt** (R1-R3 all pass). R4 passed unforced: candidate
+LL 0.924784 vs baseline 0.925353, paired LL −0.000569 ± 0.000561, RPS
+−0.000806 ± 0.000737 (n_test_maps 197); the temperature moved 0.6970 →
+0.6638, the strength coefficients rose slightly (for example
+`map_win_rate_diff` 0.01137 → 0.01277, `first_blood_diff` 0.04861 →
+0.05003) and the replicates converged 12/12 with the current
+fingerprint. The era_d00 shadow was retrained in lock-step (§14.3f).
+R5 passed with zero flags before and after and no |z| > 4; the 12 live
+series probabilities moved 0.414-0.572, in the prior's direction
+(SRB v Sentinels 0.434 → 0.414 for SRB, Mix My Miks v Gentle Mates
+0.475 → 0.423, ZETA v Crazy Raccoon 0.428 → 0.447, QT DIG∞ v Gen.G
+0.464 → 0.456).
+
+**Power caveat.** E-W C is 39 rows / 15 matches and E-M C 94 rows / 39
+matches; only large effects are detectable, and the rule is a
+non-inferiority rule with a direction requirement and a BASE tie-break
+(plus R4/R5). Re-running `evaluate_cold_start_prior` now includes C1
+because its prior arm uses the live defaults; the committed reports are
+not regenerated. The `data/world/metrics_summary.json` summary was
+regenerated for the retrained model (§14.7).
 
 ### 14.4 The no-skill reference floors of section 4.4
 
