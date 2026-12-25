@@ -879,7 +879,8 @@ shipped rule (56 one-`None` plus 213 both-present cap-only). Both arms of every
 research comparison used the same feature, so those comparisons stay internally
 fair, but their absolute losses are not comparable to post-158 numbers. The
 pre-registered 2027 shadow comparison is unaffected. The post-158 re-run at
-HEAD is documented in section 14.3i.
+HEAD is documented in section 14.3i. The later M56 model-scale / flatness
+study is documented in section 14.3k.
 
 ### 5.5 Fitted coefficients
 
@@ -3366,6 +3367,205 @@ because its prior arm uses the live defaults; the committed reports are
 not regenerated. The `data/world/metrics_summary.json` summary was
 regenerated for this build in task 161 (`model_version 64a4c48…`,
 flat-prior scoring; see §14.7).
+
+### 14.3k Model-scale / flatness study (M56, task 162)
+
+**Question.** Live predictions looked compressed (the Kickoff 2027 slate
+41-57%, LEVIATÁN v MIBR only 0.572). Is the live model miscalibrated too
+flat, or honestly uncertain? The live form is `m48_sep_wide` with the
+ordinal logit objective `mean(NLL) + (lambda/2) sum beta^2` on 14
+z-scored features at lambda 1.0. The live corpus `data/world` has 11
+2026 events, 502 matches and 1268 maps; its split is 427 train / 75 test
+matches (1071 / 197 maps, test dates 2026-08-22 to 2026-10-18). Live
+trains with in-corpus cold-start priors (`cold_start_priors` 15 keys) and
+the live temperature is T = 0.6637520513; the served test-split
+log-loss is 0.9247838291380269. Research only: no live artifact changed.
+
+**PLAN prototype disclosure.** Before the pre-registered grid was fixed,
+PLAN refit the live world train split at several lambdas on the spent
+2026 OOF rows (exact live path; lambda 1.0 reproduced the live T
+bit-exactly). Those rows are not decisive CV rows, but the grid was
+chosen after seeing them:
+
+| lambda | OOF T | OOF NLL at T* (n=897) | sum abs(beta) | eff sum abs(beta)/T |
+|---|---|---|---|---|
+| 0.01 | 6.416 | 935.92 | 0.830 | 0.129 |
+| 0.1 | 2.889 | 934.43 | 0.593 | 0.205 |
+| 0.3 | 1.454 | 932.39 | 0.404 | 0.278 |
+| **1.0 (live)** | **0.664** | **929.60** | 0.249 | 0.374 |
+| 3.0 | 0.301 | 928.04 | 0.125 | 0.416 |
+
+Weaker lambda overfits and the OOF temperature flattens it back, so on
+world-only data lambda is probably not a flatness lever; that is why the
+grid extends upward (3, 10) and why the corpus family exists.
+
+**BASE and G-BASE.** BASE is the 159 post158 protocol: world_multi
+2023-26 truncated at 2026-01-01, `--eval-start 2024-01-01`,
+`--pin-refit-days` (refit 7, guard off, 56 windows, V = 2376 rows / 932
+matches), flat priors (cold_impute inert), temperature 4-way map LL and
+a 10 000-draw paired match-cluster bootstrap seed 2026. The new R1
+`base.json` equals the 159 post158 `base.json` bit-exactly on match_ids,
+map_indices, window_indices and all 2x3 loss arrays (max diff 0.0);
+fingerprint refit_days 7, guard disabled, record_detail true,
+git_head = launch head, 56 windows / 2376 rows.
+
+**Commands.**
+
+```bash
+$PY -m drivers.tune_temporal_policy --version world_multi --output-dir data \
+  --families l2_lambda --eval-start 2024-01-01 --pin-refit-days \
+  --report-path data/world_multi/temporal_policy_selection_m56_l2_lambda_2023_2025.json
+
+$PY -m drivers.evaluate_model_scale arms --output-dir data \
+  --report-path data/world_multi/model_scale_study_m56.json
+
+$PY -m drivers.evaluate_model_scale report --output-dir data \
+  --report-path data/world_multi/model_scale_study_m56.json \
+  --cv-report data/world_multi/temporal_policy_selection_m56_l2_lambda_2023_2025.json \
+  --cv-base-reference data/world_multi/temporal_policy_selection_2023_2025_post158.json.d/base.json \
+  --f6-checkpoint-dir data/world_multi/season_holdout_2026_post158.json.d
+```
+
+**Diagnostics (D9).** Doubled-data calibration slope b (b > 1 too flat,
+b < 1 over-sharp), favourite-oriented ECE (10 fixed bins) and sharpness
+mean |p_A - 0.5|; 10 000 match-cluster bootstrap draws with the
+pre-registered seed offsets. Temperature arm shown; the ordinal arm is
+in the R2 JSON.
+
+| source | rows / matches | 4-way LL | slope b [95% CI] | ECE | sharpness | diagnosis |
+|---|---|---|---|---|---|---|
+| `cv_base` | 2376 / 932 | 1.023576 | 1.649 [1.230, 2.072] | 0.0324 | 0.03929 | **too_flat** |
+| `t26_live_W_l2_1p0` | 197 / 75 | 0.924784 | 1.981 [0.577, 3.721] | 0.0851 | 0.03935 | consistent_with_calibrated |
+| `t25_late_W_l2_1p0` | 168 / 62 | 1.077630 | 0.709 [-0.717, 2.246] | 0.1059 | 0.04466 | consistent_with_calibrated |
+| `live_like_pooled` | 365 / 137 | 0.995135 | 1.296 [0.277, 2.430] | 0.0736 | 0.04179 | consistent_with_calibrated |
+
+The decisive CV BASE is `too_flat` (b CI low 1.23). The live-like 2025
+analogue and the spent 2026 live split are both consistent with
+calibrated but very wide: the live-like pooled CI has width 2.15 and
+cannot exclude b = 2.43 (t26_live W width 3.14, cannot exclude b =
+3.72; t25_late W width 2.96). Headline answer: **honestly uncertain
+given its data** and power, not proven too flat; H-T is not established
+on the live-like population. The `cv_base_reconstructed` check from the
+159 base.json binary losses matches the new p_A within 5.6e-17 (clip
+never binds, 0 rows).
+
+**Lambda curve (R1, world_multi only).** Grid `0.03, 0.1, 0.3, 3, 10`
+with BASE lambda 1.0, tie-break BASE then larger lambda, one-SE rule.
+Delta is temperature 4-way map LL minus BASE (negative is better), with
+the tune-driver paired bootstrap SE.
+
+| lambda | delta +/- SE | slope b [CI] | ECE | sharpness | window T range |
+|---|---|---|---|---|---|
+| **1.0 (BASE)** | 0 | 1.649 [1.230, 2.072] | 0.0324 | 0.03929 | 0.578-1.754 |
+| 0.03 | +0.002956 +/- 0.000989 | 2.005 [1.445, 2.592] | 0.0353 | 0.02880 | 1.474-10.861 |
+| 0.1 | +0.001880 +/- 0.000719 | 1.935 [1.423, 2.470] | 0.0417 | 0.03137 | 1.190-6.682 |
+| 0.3 | +0.000772 +/- 0.000359 | 1.799 [1.339, 2.274] | 0.0334 | 0.03514 | 0.914-3.810 |
+| 3 | -0.000173 +/- 0.000191 | 1.586 [1.186, 1.990] | 0.0300 | 0.04107 | 0.301-0.752 |
+| 10 | -0.000194 +/- 0.000278 | 1.566 [1.170, 1.965] | 0.0304 | 0.04167 | 0.113-0.260 |
+
+Raw argmin is lambda 10 (delta -0.000194, SE 0.000278), so
+`-delta_point > SE` is false and the one-SE choice is **BASE (lambda
+1.0, label l2_1p0)**. No window T sits at the 0.05/20.0 grid bounds.
+The lambda family therefore has **no non-BASE choice and no transfer
+candidate**.
+
+**Corpus family (D6; lambda 1 rows shown; every arm x all 6 lambda is in
+R2).** `W` is the live-like season corpus (on t26_live the exact live
+world path with priors), `W0` the flat-prior world path (t26_live only),
+`MR` world_multi features trained on W's matches, `MA` world_multi
+features trained on all pre-boundary world_multi rows, and `MA-WF` the
+F6 post158 2026 walk-forward checkpoint restricted to the 197
+t26_live keys (descriptive, lambda 1 only). Delta is paired MA-MR/MA-W/
+MR-W temperature map LL point +/- SE. t25_late is SELECTABLE primary;
+t25_kickoff SELECTABLE secondary (prior-biased toward MA); t26_live and
+t26_kickoff are DESCRIPTIVE (2026 spent).
+
+*t25_late (SELECTABLE primary; B=2025-08-21, END=2025-10-06, 168 rows /
+62 matches; 4 W-train matches dated at/after B moved out of training,
+11 rows).*
+
+| arm | LL | delta vs W +/- SE | slope [CI] | ECE | sharpness | T |
+|---|---|---|---|---|---|---|
+| W | 1.077630 | 0 | 0.709 [-0.717, 2.246] | 0.1059 | 0.04466 | 0.742 |
+| MR | 1.083948 | +0.006318 +/- 0.004305 | 0.406 [-0.761, 1.537] | 0.1152 | 0.05335 | 0.629 |
+| MA | 1.079360 | +0.001730 +/- 0.005555 | 0.684 [-0.685, 1.950] | 0.0870 | 0.04509 | 0.629 |
+
+*t25_kickoff (SELECTABLE secondary; B=2025-01-11, END=2025-02-10, 235
+rows / 88 matches).*
+
+| arm | LL | delta vs W +/- SE | slope [CI] | ECE | sharpness | T |
+|---|---|---|---|---|---|---|
+| W | 1.026150 | 0 | 0.100 [-1.364, 1.507] | 0.0753 | 0.03677 | 0.697 |
+| MR | 1.022050 | -0.004100 +/- 0.004291 | 0.704 [-0.316, 1.771] | 0.1094 | 0.05160 | 0.578 |
+| MA | 1.018339 | -0.007811 +/- 0.004558 | 1.821 [-0.212, 3.845] | 0.0747 | 0.02448 | 1.190 |
+
+*t26_live (DESCRIPTIVE spent; B=2026-08-22, END=2026-10-19, 197 rows /
+75 matches).*
+
+| arm | LL | delta vs W +/- SE | slope [CI] | ECE | sharpness | T |
+|---|---|---|---|---|---|---|
+| W (live path, priors) | 0.924784 | 0 | 1.981 [0.577, 3.721] | 0.0851 | 0.03935 | 0.664 |
+| W0 (live path, flat) | 0.925638 | +0.000854 +/- 0.000791 | 2.194 [0.637, 4.132] | 0.0893 | 0.03560 | 0.706 |
+| MR | 0.925721 | +0.000937 +/- 0.003140 | 1.822 [0.414, 3.623] | 0.0815 | 0.03859 | 0.779 |
+| MA | 0.926742 | +0.001958 +/- 0.005049 | 1.227 [0.237, 2.399] | 0.0999 | 0.05251 | 0.490 |
+| MA-WF | 0.926420 | +0.001636 +/- 0.005046 | 1.232 [0.235, 2.378] | 0.1183 | 0.05259 | - |
+
+*t26_kickoff (DESCRIPTIVE spent; B=2026-01-15, END=2026-02-16, 320 rows
+/ 120 matches).*
+
+| arm | LL | delta vs W +/- SE | slope [CI] | ECE | sharpness | T |
+|---|---|---|---|---|---|---|
+| W | 1.030856 | 0 | 1.241 [0.240, 2.290] | 0.0723 | 0.04321 | 0.615 |
+| MR | 1.028020 | -0.002836 +/- 0.003826 | 0.966 [0.267, 1.682] | 0.0644 | 0.05578 | 0.586 |
+| MA | 1.023218 | -0.007638 +/- 0.004054 | 1.845 [0.920, 2.923] | 0.0705 | 0.04199 | 0.586 |
+
+Pooled 2025 (t25_late then t25_kickoff, disjoint matches) at lambda 1:
+MA-MR -0.004076 +/- 0.004381, MA-W -0.003834 +/- 0.003504, MR-W
++0.000243 +/- 0.003095. R2 also records the full per-lambda comparisons
+for every target.
+
+**Adoption rule (D10; recommendation only).** Lambda: A1 non-BASE false
+(chosen BASE), A2 chosen slope CI contains 1 false (cv_base CI low
+1.23), A3 sharper false (same as BASE), A4 transfer 0/0 true; verdict
+**BASE**. Corpus: B1 `-Delta(MA-W) > SE` false (MA worse by +0.001730,
+SE 0.005555), B2 MA slope CI contains 1 true [-0.685, 1.950], B3
+sharper true (0.04509 > 0.04466), B4 t26_live MA-W <= 0 false (+0.001958
+vs W priors); verdict **BASE**. Overall recommendation: **BASE (no
+change)**, plus the diagnosis "honestly uncertain given its data". Any
+adoption would be a separate user decision; no live artifact changed.
+
+**Kickoff 2027 lambda table (prospective record).** Scratch replicas
+from the launch commit, as-of 2026-12-25T16:41:50; BASE replica gate
+passed (12 fixtures max |delta| 2.22e-16 vs committed). No fixture is
+above 0.75 or below 0.25 at any lambda.
+
+| lambda | T | sum abs(beta) | slate min/max/mean abs(P-0.5) | LEVIATÁN v MIBR | favourite flips vs live |
+|---|---|---|---|---|---|
+| 1.0 | 0.6638 | 0.249 | 0.006/0.086/0.039 | 0.5720 | - |
+| 0.03 | 4.8906 | 0.753 | 0.003/0.053/0.018 | 0.5055 | 801906, 801941 |
+| 0.1 | 2.8892 | 0.593 | 0.003/0.059/0.021 | 0.5174 | 801941 |
+| 0.3 | 1.4542 | 0.404 | 0.005/0.063/0.029 | 0.5411 | - |
+| 3 | 0.3014 | 0.125 | 0.005/0.109/0.045 | 0.5884 | 801940 |
+| 10 | 0.1072 | 0.047 | 0.006/0.120/0.049 | 0.5967 | 801940 |
+
+Saved at
+`tasks/162-model-scale-flatness-study/artifacts/kickoff2027_lambda_table.json`
+(sha256 `6209f753...`, full 12-fixture table there) for the Kickoff 2027
+week-1 read from 2027-01-11.
+
+**Caveats.** W24/W25 use flat priors where live uses in-corpus priors
+(late-season gap 0.000125 LL, why t25_late is primary); t25_kickoff is
+prior-biased toward MA; 2026 is spent (t26_* and MA-WF descriptive);
+lambda selects only a world_multi model (no world transfer);
+diagnostic power is low (CI widths above); six lambda configs and
+multiple targets mean any winner is subject to winner's curse; map-level
+only; a world_multi corpus would need a serving/CI path not built here.
+
+**Follow-ups.** Kickoff 2027 week-1 read of the prospective table; the
+combined strength index (D7) only if lambda >= 3 wins on CV (it did
+not); an OOF-temperature-window fix if too_flat is established (cv_base
+is too_flat, the live-like analogue is consistent but wide); a
+world_multi serving path only if corpus B passes (it did not).
 
 ### 14.4 The no-skill reference floors of section 4.4
 
