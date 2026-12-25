@@ -1,7 +1,7 @@
 {
   "dataset_version": "world",
   "map_model_form": "m48_sep_wide",
-  "model_version": "5d72ef35fdbea8f2a38ad5228c143e5aa5bec3a5",
+  "model_version": "64a4c48bead29196541415df983b4c1c95d8ee58",
   "per_map": {
     "baseline": {
       "marginal_binary_accuracy": 0.5431472081218274,
@@ -9,9 +9,9 @@
       "mean_rps": 0.7428406606751684
     },
     "model": {
-      "marginal_binary_accuracy": 0.5989847715736041,
-      "mean_log_loss": 0.9246652163193404,
-      "mean_rps": 0.7315311777911776
+      "marginal_binary_accuracy": 0.6040609137055838,
+      "mean_log_loss": 0.9249090764259519,
+      "mean_rps": 0.7319546996946646
     },
     "n_eval": 197
   },
@@ -22,14 +22,14 @@
       "mean_log_loss": 1.3782811264510157,
       "mean_rps": 0.6645090207201347
     },
-    "match_accuracy_se": 0.05865192120924484,
+    "match_accuracy_se": 0.05802588531856595,
     "n_eval": 66,
     "n_samples": 10,
     "seed": 2026,
     "two_stage": {
-      "marginal_binary_accuracy": 0.6515151515151515,
-      "mean_log_loss": 1.3460534024436974,
-      "mean_rps": 0.6360539546359849
+      "marginal_binary_accuracy": 0.6666666666666666,
+      "mean_log_loss": 1.3481394077193039,
+      "mean_rps": 0.6376121664867852
     }
   },
   "source_reports": [
@@ -39,7 +39,7 @@
     "eval_report_ordinal_logit_temperature.json",
     "series_evaluation_report.json"
   ],
-  "summarized_at": "2026-12-21T22:26:42",
+  "summarized_at": "2026-12-25T19:50:47",
   "veto": {
     "ban": {
       "baseline": {
