@@ -4111,3 +4111,334 @@ def test_player_continuity_fingerprint_protocol_and_caveats(
     assert legacy_saved["fingerprint"][
         "player_continuity_grid"
     ] == expected_grid
+
+
+def test_l2_lambda_grid_and_specs():
+    # The M56 grid is fixed and build_config_specs turns it into BASE
+    # plus one l2_lambda spec per grid entry.
+    assert driver.L2_LAMBDA_GRID == (
+        ("l2_0p03", 0.03),
+        ("l2_0p1", 0.1),
+        ("l2_0p3", 0.3),
+        ("l2_3", 3.0),
+        ("l2_10", 10.0),
+    )
+    assert "l2_lambda" in driver.KNOWN_FAMILIES
+    specs, entries = driver.build_config_specs(
+        (math.inf,), (("elo_fixed", SeasonPolicy()),),
+        ("l2_lambda",),
+    )
+    family = entries["l2_lambda"]
+    assert family[0].name == "base"
+    assert family[0].l2_lambda is None
+    assert [spec.name for spec in family[1:]] == [
+        name for name, _value in driver.L2_LAMBDA_GRID
+    ]
+    for spec, (name, value) in zip(
+        family[1:], driver.L2_LAMBDA_GRID
+    ):
+        assert spec.family == "l2_lambda"
+        assert spec.label == name
+        assert spec.l2_lambda == value
+        assert spec.half_life_days is None
+        assert spec.season_policy is None
+        assert spec.map_scope_policy is None
+        assert spec.roster_churn_policy is None
+        assert spec.churn_elo_policy is None
+        assert spec.player_continuity_policy is None
+        assert specs[name] is spec
+
+
+@pytest.mark.parametrize(
+    "grid",
+    [
+        (("x", 1.0),),
+        (("x", 0.0),),
+        (("x", -1.0),),
+        (("x", float("nan")),),
+        (("x", float("inf")),),
+        (("x", True),),
+        (("a", 0.1), ("a", 0.3)),
+    ],
+)
+def test_l2_lambda_validation_errors(grid):
+    # Invalid lambdas (BASE, non-positive, non-finite, bool) and
+    # duplicate names raise ValueError.
+    with pytest.raises(ValueError):
+        driver.build_config_specs(
+            (math.inf,), (("elo_fixed", SeasonPolicy()),),
+            ("l2_lambda",), l2_lambda_grid=grid,
+        )
+
+
+def test_params_dict_base_unchanged_and_lambda_key():
+    # BASE keeps the existing six params keys; a lambda spec adds one.
+    specs, _entries = driver.build_config_specs(
+        (math.inf,), (("elo_fixed", SeasonPolicy()),),
+        ("l2_lambda",),
+    )
+    base = driver._params_dict(specs["base"])
+    assert set(base.keys()) == {
+        "half_life_days",
+        "season_policy",
+        "map_scope_policy",
+        "roster_churn_policy",
+        "churn_elo_policy",
+        "player_continuity_policy",
+    }
+    assert "l2_lambda" not in base
+    candidate = driver._params_dict(specs["l2_3"])
+    assert candidate["l2_lambda"] == 3.0
+    assert set(candidate.keys()) == set(base.keys()) | {"l2_lambda"}
+
+
+def test_l2_lambda_tie_break_order():
+    # BASE sorts first; among candidates the larger lambda wins.
+    def entry(name, lam):
+        """Build a tie-break entry with a lambda param.
+
+        Args:
+            name: Config name.
+            lam: The lambda value.
+
+        Returns:
+            A curve-entry mapping.
+
+        Raises:
+            Nothing.
+        """
+        return {
+            "config": name,
+            "label": name,
+            "params": {"l2_lambda": lam},
+        }
+
+    assert driver._tie_key(entry("base", 1.0), "l2_lambda") == (
+        0,
+        0.0,
+    )
+    assert driver._tie_key(entry("l2_10", 10.0), "l2_lambda") == (
+        1,
+        -10.0,
+    )
+    entries = [
+        {
+            "config": "base",
+            "label": "l2_1p0",
+            "params": {},
+            "point_loss": 1.0,
+            "delta": {
+                "point": 0.0,
+                "ci95_low": -1.0,
+                "ci95_high": 1.0,
+            },
+        }
+    ]
+    for name, lam in (("l2_0p1", 0.1), ("l2_3", 3.0), ("l2_10", 10.0)):
+        entries.append(
+            {
+                "config": name,
+                "label": name,
+                "params": {"l2_lambda": lam},
+                "point_loss": 0.5,
+                "delta": {
+                    "point": -0.5,
+                    "ci95_low": -0.9,
+                    "ci95_high": -0.1,
+                },
+            }
+        )
+    decision = driver.decide_family_choice(entries, "l2_lambda")
+    assert decision["raw_argmin"]["config"] == "l2_10"
+
+
+def test_l2_lambda_reaches_model_config(tmp_path, monkeypatch):
+    # The spec lambda is applied to the ModelConfig on the exact path
+    # and BASE gets lambda 1.0.
+    _install_toy(monkeypatch)
+    original = region_splits.run_rolling_evaluation
+    seen = []
+
+    def capture_run(*args, **kwargs):
+        """Record the ModelConfig lambda and meta then delegate.
+
+        Args:
+            *args: Positional args for run_rolling_evaluation.
+            **kwargs: Keyword args for run_rolling_evaluation.
+
+        Returns:
+            The real function's result.
+
+        Raises:
+            Nothing (errors propagate).
+        """
+        config = (
+            kwargs["config"] if "config" in kwargs else args[3]
+        )
+        seen.append((config.l2_lambda, dict(config.meta)))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        region_splits, "run_rolling_evaluation", capture_run
+    )
+    kwargs = _small_run_kwargs(tmp_path, "l2_capture")
+    kwargs["families"] = ("l2_lambda",)
+    kwargs["l2_lambda_grid"] = (("l2_0p3", 0.3),)
+    driver.run_tune(_toy_tables(), **kwargs)
+    assert sorted(item[0] for item in seen) == [0.3, 1.0]
+    meta_by_lambda = {lam: meta for lam, meta in seen}
+    assert meta_by_lambda[1.0] == {}
+    assert meta_by_lambda[0.3] == {"l2_lambda": 0.3}
+
+
+def test_l2_lambda_checkpoints_and_detail(tmp_path, monkeypatch):
+    # Default checkpoints keep the exact old key set and losses; the
+    # l2_lambda run adds the D4 detail keys with aligned shapes and
+    # identical losses.
+    _install_toy(monkeypatch)
+    default_kwargs = _small_run_kwargs(tmp_path, "l2_default")
+    default_report = driver.run_tune(
+        _toy_tables(), **default_kwargs
+    )
+    default_dir = Path(default_kwargs["checkpoint_dir"])
+    candidate = json.loads(
+        (default_dir / "hl300.json").read_text()
+    )
+    assert set(candidate.keys()) == {
+        "config",
+        "family",
+        "label",
+        "params",
+        "fingerprint",
+        "runtime_seconds",
+        "feature_seconds",
+        "match_ids",
+        "map_indices",
+        "window_indices",
+        "losses",
+    }
+    l2_kwargs = _small_run_kwargs(tmp_path, "l2_detail")
+    l2_kwargs["families"] = ("l2_lambda",)
+    l2_kwargs["l2_lambda_grid"] = (("l2_0p3", 0.3),)
+    l2_report = driver.run_tune(_toy_tables(), **l2_kwargs)
+    l2_dir = Path(l2_kwargs["checkpoint_dir"])
+    for name in ("base", "l2_0p3"):
+        saved = json.loads((l2_dir / f"{name}.json").read_text())
+        n = len(saved["match_ids"])
+        assert set(saved.keys()) == {
+            "config",
+            "family",
+            "label",
+            "params",
+            "fingerprint",
+            "runtime_seconds",
+            "feature_seconds",
+            "match_ids",
+            "map_indices",
+            "window_indices",
+            "losses",
+            "probs",
+            "outcome_ordinal",
+            "dates",
+            "window_detail",
+        } | ({"runtime_guard"} if name == "base" else set())
+        assert set(saved["probs"].keys()) == {
+            "ordinal",
+            "temperature",
+        }
+        for kind in ("ordinal", "temperature"):
+            assert len(saved["probs"][kind]) == n
+            assert all(
+                len(row) == 4 for row in saved["probs"][kind]
+            )
+        assert len(saved["outcome_ordinal"]) == n
+        assert len(saved["dates"]) == n
+        assert saved["window_detail"]
+        for window_entry in saved["window_detail"]:
+            assert set(window_entry.keys()) == {
+                "index",
+                "temperature",
+                "n_train_maps",
+                "converged",
+                "coefficients",
+            }
+            assert isinstance(window_entry["converged"], bool)
+            assert window_entry["coefficients"]
+    base_saved = json.loads(
+        (l2_dir / "base.json").read_text()
+    )
+    default_base = json.loads(
+        (default_dir / "base.json").read_text()
+    )
+    assert base_saved["losses"] == default_base["losses"]
+    assert (
+        l2_report["configs"]["base"]["primary"]["point"]
+        == default_report["configs"]["base"]["primary"]["point"]
+    )
+
+
+def test_l2_lambda_toy_report_protocol_and_caveats(
+    tmp_path, monkeypatch
+):
+    # A toy l2_lambda run carries the family curve, grid, caveats and
+    # record_detail fingerprint; a default run carries none of them.
+    _install_toy(monkeypatch)
+    l2_kwargs = _small_run_kwargs(tmp_path, "l2_report")
+    l2_kwargs["families"] = ("l2_lambda",)
+    l2_kwargs["l2_lambda_grid"] = (
+        ("l2_0p3", 0.3),
+        ("l2_3", 3.0),
+    )
+    report = driver.run_tune(_toy_tables(), **l2_kwargs)
+    family = report["families"]["l2_lambda"]
+    assert family["family"] == "l2_lambda"
+    assert family["grid"] == [
+        {"config": "base", "label": "l2_1p0"},
+        {"config": "l2_0p3", "label": "l2_0p3"},
+        {"config": "l2_3", "label": "l2_3"},
+    ]
+    assert family["curve"][0]["label"] == "l2_1p0"
+    assert report["protocol"]["l2_lambda_grid"] == [
+        {"config": "l2_0p3", "l2_lambda": 0.3},
+        {"config": "l2_3", "l2_lambda": 3.0},
+    ]
+    for key in (
+        "l2_lambda_world_multi_only",
+        "l2_lambda_temperature_interaction",
+        "l2_lambda_serving",
+        "l2_lambda_t_grid_bounds",
+    ):
+        assert key in report["caveats"]
+    saved = json.loads(
+        (Path(l2_kwargs["checkpoint_dir"]) / "base.json").read_text()
+    )
+    assert saved["fingerprint"]["record_detail"] is True
+    assert saved["params"] == driver._params_dict(
+        driver.ConfigSpec(
+            name="base",
+            family=None,
+            label=None,
+            half_life_days=None,
+            season_policy=None,
+        )
+    )
+    default_kwargs = _small_run_kwargs(tmp_path, "l2_default_meta")
+    default_report = driver.run_tune(
+        _toy_tables(), **default_kwargs
+    )
+    assert "l2_lambda_grid" not in default_report["protocol"]
+    assert not any(
+        key.startswith("l2_") for key in default_report["caveats"]
+    )
+    default_saved = json.loads(
+        (Path(default_kwargs["checkpoint_dir"]) / "base.json").read_text()
+    )
+    assert "record_detail" not in default_saved["fingerprint"]
+    assert "l2_lambda" not in default_saved["params"]
+
+
+def test_l2_lambda_cli_accepts_family():
+    # --families l2_lambda parses without any new flag.
+    assert driver.parse_families("l2_lambda") == ("l2_lambda",)
+    args = driver.parse_args(["--families", "l2_lambda"])
+    assert args.families == "l2_lambda"

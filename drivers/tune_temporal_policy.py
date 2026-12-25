@@ -127,6 +127,7 @@ carries the player-continuity grid.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import logging
@@ -184,6 +185,7 @@ KNOWN_FAMILIES = FAMILIES + (
     "roster_churn",
     "churn_elo",
     "player_continuity",
+    "l2_lambda",
 )
 TABLE_NAMES = (
     "matches",
@@ -267,6 +269,15 @@ CHURN_ELO_GRID = (
 PLAYER_CONTINUITY_GRID = (
     ("pc_young", "young"),
     ("pc_all", "all"),
+)
+
+# Pre-registered M56 L2-lambda grid: (name, lambda). BASE is lambda 1.0.
+L2_LAMBDA_GRID = (
+    ("l2_0p03", 0.03),
+    ("l2_0p1", 0.1),
+    ("l2_0p3", 0.3),
+    ("l2_3", 3.0),
+    ("l2_10", 10.0),
 )
 
 # Caveats shared by every family run.
@@ -426,6 +437,28 @@ PLAYER_CONTINUITY_CAVEATS = {
     ),
 }
 
+L2_LAMBDA_CAVEATS = {
+    "l2_lambda_world_multi_only": (
+        "This family selects the L2 strength for a world_multi-trained "
+        "model. Live trains on world (2026 only), so applying a chosen "
+        "lambda live needs the corpus transfer check A4."
+    ),
+    "l2_lambda_temperature_interaction": (
+        "The OOF temperature is refit per window per lambda, so lambda "
+        "mainly changes relative feature weights and the OOF fit "
+        "rather than acting as a direct scale lever."
+    ),
+    "l2_lambda_serving": (
+        "Adopting a lambda means changing ADOPTED_MODEL_FORM to a "
+        "named preset (or adding one) plus retraining; the live model "
+        "is unchanged by this task."
+    ),
+    "l2_lambda_t_grid_bounds": (
+        "The OOF temperature grid bounds are 0.05 and 20.0; windows "
+        "sitting at a bound are flagged in the model-scale study."
+    ),
+}
+
 ROSTER_CHURN_CAVEATS = {
     "roster_churn_own_match_opener": (
         "With strict_opener=False the first match of a season uses its "
@@ -473,6 +506,7 @@ class ConfigSpec:
         churn_elo_policy: Optional ``ChurnEloPolicy`` instance (M46b).
         player_continuity_policy: Optional
             ``PlayerContinuityPolicy`` instance (M46.5).
+        l2_lambda: Optional global L2 strength override (M56).
 
     Attributes:
         name: Unique config name.
@@ -484,6 +518,7 @@ class ConfigSpec:
         roster_churn_policy: Optional off-season roster-churn policy.
         churn_elo_policy: Optional churn-Elo policy.
         player_continuity_policy: Optional player-continuity policy.
+        l2_lambda: Optional L2 strength override or ``None``.
 
     Returns:
         Nothing (a frozen dataclass constructed by callers).
@@ -503,6 +538,7 @@ class ConfigSpec:
     player_continuity_policy: (
         player_form.PlayerContinuityPolicy | None
     ) = None
+    l2_lambda: float | None = None
 
 
 def _half_life_label(half_life: float) -> str | float:
@@ -754,14 +790,14 @@ def _params_dict(spec: ConfigSpec) -> dict:
         configs, else a float), ``season_policy`` (``None`` or a policy
         dict), ``map_scope_policy`` (``None`` or a map-scope dict),
         ``roster_churn_policy`` (``None`` or the D13 policy dict),
-        ``churn_elo_policy`` (``None`` or its dict) and
+        ``churn_elo_policy`` (``None`` or its dict),
         ``player_continuity_policy`` (``None`` or the D12 meta
-        dict).
+        dict) and, only when it is not ``None``, ``l2_lambda``.
 
     Raises:
         Nothing.
     """
-    return {
+    params = {
         "half_life_days": (
             None
             if spec.half_life_days is None
@@ -783,6 +819,9 @@ def _params_dict(spec: ConfigSpec) -> dict:
             )
         ),
     }
+    if spec.l2_lambda is not None:
+        params["l2_lambda"] = float(spec.l2_lambda)
+    return params
 
 
 def build_config_specs(
@@ -802,6 +841,7 @@ def build_config_specs(
     player_continuity_grid: Sequence[tuple[str, str]] = (
         PLAYER_CONTINUITY_GRID
     ),
+    l2_lambda_grid: Sequence[tuple[str, float]] = L2_LAMBDA_GRID,
 ) -> tuple[dict[str, ConfigSpec], dict[str, list[ConfigSpec]]]:
     """Build the unique config specs and ordered per-family curves.
 
@@ -827,6 +867,10 @@ def build_config_specs(
             :data:`PLAYER_CONTINUITY_GRID`); an invalid scope raises
             ``ValueError`` from
             :class:`features.player_form.PlayerContinuityPolicy`.
+        l2_lambda_grid: Pairs ``(name, lambda)`` for the ``l2_lambda``
+            family (default :data:`L2_LAMBDA_GRID`); values must be
+            finite positive reals other than 1.0 (BASE) and names
+            unique.
 
     Returns:
         A ``(specs, family_entries)`` tuple: ``specs`` maps config name
@@ -841,7 +885,7 @@ def build_config_specs(
             family; either grid lacks its BASE entry; a map-scope grid
             entry is not a ``MapScopePolicy`` or has discount 1.0; or
             a roster-churn half-life is non-positive, NaN, bool or not
-            a real number.
+            a real number; or an ``l2_lambda`` grid entry is invalid.
     """
     family_list = tuple(families)
     if not family_list:
@@ -983,6 +1027,47 @@ def build_config_specs(
             specs[name] = spec
             entries.append(spec)
         family_entries["player_continuity"] = entries
+    if "l2_lambda" in family_list:
+        validated: list[tuple[str, float]] = []
+        seen_names: set[str] = set()
+        for raw_name, raw_value in l2_lambda_grid:
+            name = str(raw_name)
+            if name in seen_names:
+                raise ValueError(
+                    f"duplicate l2_lambda grid name {name!r}"
+                )
+            if isinstance(raw_value, bool) or not isinstance(
+                raw_value, (int, float)
+            ):
+                raise ValueError(  # noqa: TRY004 — ValueError contract
+                    "l2_lambda grid value must be a finite positive "
+                    f"real other than 1.0, got {raw_value!r}"
+                )
+            value = float(raw_value)
+            if (
+                not math.isfinite(value)
+                or value <= 0.0
+                or value == 1.0
+            ):
+                raise ValueError(
+                    "l2_lambda grid value must be a finite positive "
+                    f"real other than 1.0, got {raw_value!r}"
+                )
+            seen_names.add(name)
+            validated.append((name, value))
+        entries = [base]
+        for name, value in validated:
+            spec = ConfigSpec(
+                name=name,
+                family="l2_lambda",
+                label=name,
+                half_life_days=None,
+                season_policy=None,
+                l2_lambda=value,
+            )
+            specs[name] = spec
+            entries.append(spec)
+        family_entries["l2_lambda"] = entries
     return specs, family_entries
 
 
@@ -1163,6 +1248,7 @@ def _protocol_fingerprint(
     player_continuity_grid: Sequence[tuple[str, str]] = (
         PLAYER_CONTINUITY_GRID
     ),
+    record_detail: bool = False,
 ) -> dict:
     """Build the checkpoint protocol fingerprint.
 
@@ -1196,6 +1282,9 @@ def _protocol_fingerprint(
         player_continuity_grid: The player-continuity candidate grid,
             recorded as a list of ``name``/``scope``/
             ``roster_source`` dicts.
+        record_detail: Whether the run records per-row probabilities
+            and window detail in its checkpoints; when true the
+            fingerprint gains ``"record_detail": true``.
 
     Returns:
         A JSON-serialisable plain dict fingerprint.
@@ -1203,7 +1292,7 @@ def _protocol_fingerprint(
     Raises:
         Nothing.
     """
-    return {
+    fingerprint = {
         "half_life_grid": [
             _half_life_label(value) for value in half_life_grid
         ],
@@ -1254,6 +1343,9 @@ def _protocol_fingerprint(
             }
         ),
     }
+    if record_detail:
+        fingerprint["record_detail"] = True
+    return fingerprint
 
 
 def _v_row_keys(frame: pd.DataFrame) -> list[tuple]:
@@ -1563,8 +1655,9 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
 
     Args:
         entry: A curve entry with ``config``, ``label`` and ``params``.
-        family: ``"half_life"``, ``"elo_season"``, ``"map_scope"`` or
-            ``"roster_churn"``.
+        family: ``"half_life"``, ``"elo_season"``, ``"map_scope"``,
+            ``"roster_churn"``, ``"churn_elo"``, ``"player_continuity"``
+            or ``"l2_lambda"``.
 
     Returns:
         A tuple ordered so the preferred candidate sorts first: for
@@ -1573,7 +1666,8 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
         map_scope, BASE then ``stint`` before ``era`` and then larger
         discount first; for roster_churn, BASE then the longer
         half-life first; for player_continuity, BASE then
-        ``pc_young`` then ``pc_all``.
+        ``pc_young`` then ``pc_all``; for l2_lambda, BASE then the
+        larger lambda.
 
     Raises:
         ValueError: If ``family`` or the map scope is unknown.
@@ -1625,6 +1719,13 @@ def _tie_key(entry: Mapping[str, object], family: str) -> tuple:
         raise ValueError(
             f"unknown player-continuity scope {scope!r}"
         )
+    if family == "l2_lambda":
+        if entry["config"] == "base":
+            return (0, 0.0)
+        return (
+            1,
+            -float(entry["params"]["l2_lambda"]),
+        )
     if family != "elo_season":
         raise ValueError(f"unknown family {family!r}")
     if entry["config"] == "base":
@@ -1647,7 +1748,7 @@ def decide_family_choice(
         curve: Ordered curve entries, each with ``config``, ``label``,
             ``params``, ``point_loss`` and a ``delta`` bootstrap dict
             (candidate minus BASE on the primary metric).
-        family: ``"half_life"``, ``"elo_season"`` or ``"map_scope"``.
+        family: A family name from :data:`KNOWN_FAMILIES`.
 
     Returns:
         A dict with ``raw_argmin`` (``config``/``label``/``point_loss``),
@@ -1817,6 +1918,7 @@ def _evaluate_config(
     fingerprint: dict,
     X: np.ndarray | None = None,
     feature_seconds: float = 0.0,
+    record_detail: bool = False,
 ) -> tuple[dict, np.ndarray]:
     """Run one config's rolling evaluation and build its checkpoint.
 
@@ -1836,6 +1938,10 @@ def _evaluate_config(
             family); when ``None`` the config's feature_fn builds it.
         feature_seconds: Extra feature-build time already spent outside
             this call (for the baseline shared matrix).
+        record_detail: Whether to record per-row probabilities,
+            outcomes, dates and per-window detail in the checkpoint
+            (M56 opt-in); when false the checkpoint key set is
+            unchanged.
 
     Returns:
         A ``(checkpoint, X_used)`` tuple: the checkpoint dict (also
@@ -1872,6 +1978,13 @@ def _evaluate_config(
         half_life_days=spec.half_life_days,
         **config_kwargs,
     )
+    if spec.l2_lambda is not None:
+        l2_value = float(spec.l2_lambda)
+        config = dataclasses.replace(
+            config,
+            l2_lambda=l2_value,
+            meta={**config.meta, "l2_lambda": l2_value},
+        )
     pre_feature_seconds = float(feature_seconds)
     built_feature_seconds = 0.0
     X_used = X
@@ -1925,6 +2038,58 @@ def _evaluate_config(
         ],
         "losses": losses,
     }
+    if record_detail:
+        dates_source = (
+            merged["date"]
+            if "date" in merged.columns
+            else eval_rows["date"]
+        )
+        checkpoint["probs"] = {
+            "ordinal": [
+                [
+                    float(value)
+                    for value in row
+                ]
+                for row in merged[
+                    [f"ord_p{i}" for i in range(4)]
+                ]
+                .to_numpy(dtype=float)
+                .tolist()
+            ],
+            "temperature": [
+                [
+                    float(value)
+                    for value in row
+                ]
+                for row in merged[
+                    [f"tmp_p{i}" for i in range(4)]
+                ]
+                .to_numpy(dtype=float)
+                .tolist()
+            ],
+        }
+        checkpoint["outcome_ordinal"] = [
+            int(value) for value in y_values.tolist()
+        ]
+        checkpoint["dates"] = [
+            str(value) for value in dates_source.tolist()
+        ]
+        checkpoint["window_detail"] = [
+            {
+                "index": int(window_entry["index"]),
+                "temperature": float(
+                    window_entry["temperature"]
+                ),
+                "n_train_maps": int(
+                    window_entry["n_train_maps"]
+                ),
+                "converged": bool(window_entry["converged"]),
+                "coefficients": dict(
+                    window_entry["coefficients"]
+                ),
+            }
+            for window_entry in run["windows"]
+        ]
     return checkpoint, X_used
 
 
@@ -1933,6 +2098,7 @@ def _ensure_checkpoint(
     *,
     checkpoint_dir: Path,
     fingerprint: dict,
+    record_detail: bool = False,
     **kwargs,
 ) -> tuple[dict, np.ndarray | None]:
     """Load a matching checkpoint or evaluate and write the config.
@@ -1941,6 +2107,9 @@ def _ensure_checkpoint(
         spec: The config spec.
         checkpoint_dir: The checkpoint directory.
         fingerprint: The current protocol fingerprint.
+        record_detail: Whether to record per-row probabilities and
+            window detail (M56 opt-in), forwarded to
+            :func:`_evaluate_config`.
         **kwargs: Forwarded to :func:`_evaluate_config` (excluding the
             checkpoint-specific args).
 
@@ -1962,6 +2131,7 @@ def _ensure_checkpoint(
     checkpoint, X_used = _evaluate_config(
         spec,
         fingerprint=fingerprint,
+        record_detail=record_detail,
         **kwargs,
     )
     _write_checkpoint(path, checkpoint)
@@ -2227,6 +2397,7 @@ def _family_report(
         "roster_churn": "roster_decay",
         "churn_elo": "no_churn_regression",
         "player_continuity": "team_form",
+        "l2_lambda": "l2_1p0",
     }.get(family, "elo_fixed")
     for spec in entries:
         report = config_reports[spec.name]
@@ -2479,6 +2650,7 @@ def _protocol_block(
     player_continuity_grid: Sequence[tuple[str, str]] = (
         PLAYER_CONTINUITY_GRID
     ),
+    l2_lambda_grid: Sequence[tuple[str, float]] | None = None,
 ) -> dict:
     """Build the report's protocol block with every pre-registered input.
 
@@ -2501,6 +2673,9 @@ def _protocol_block(
         roster_churn_grid: The roster-churn candidate grid.
         churn_elo_grid: The churn-Elo candidate grid.
         player_continuity_grid: The player-continuity candidate grid.
+        l2_lambda_grid: Optional L2-lambda candidate grid; when not
+            ``None`` the block gains ``l2_lambda_grid`` as a list of
+            ``{"config", "l2_lambda"}`` dicts.
 
     Returns:
         A JSON-safe protocol dict.
@@ -2508,7 +2683,7 @@ def _protocol_block(
     Raises:
         Nothing.
     """
-    return {
+    protocol = {
         "tune_end": tune_end,
         "eval_start": eval_start,
         "refit_days_default": int(initial_refit_days),
@@ -2590,6 +2765,15 @@ def _protocol_block(
         ),
         "subsets": dict(subset_descriptions),
     }
+    if l2_lambda_grid is not None:
+        protocol["l2_lambda_grid"] = [
+            {
+                "config": str(name),
+                "l2_lambda": float(value),
+            }
+            for name, value in l2_lambda_grid
+        ]
+    return protocol
 
 
 def load_prior_choices(report: Mapping[str, object]) -> dict:
@@ -3272,6 +3456,7 @@ def run_tune(
     player_continuity_grid: Sequence[tuple[str, str]] = (
         PLAYER_CONTINUITY_GRID
     ),
+    l2_lambda_grid: Sequence[tuple[str, float]] = L2_LAMBDA_GRID,
     roster_overrides: Sequence[tuple] = (),
     identity_overrides_sha256: str | None = None,
     identity_overrides_path: str | None = None,
@@ -3311,6 +3496,8 @@ def run_tune(
             ``churn_elo`` family.
         player_continuity_grid: Candidate ``(name, scope)`` pairs
             for the ``player_continuity`` family.
+        l2_lambda_grid: Candidate ``(name, lambda)`` pairs for the
+            ``l2_lambda`` family (default :data:`L2_LAMBDA_GRID`).
         roster_overrides: Roster overrides attached to every
             roster-churn candidate policy.
         identity_overrides_sha256: The identity-overrides file sha256
@@ -3380,6 +3567,7 @@ def run_tune(
         }
     )
     form = _shared.MODEL_FORM_SPECS[form_name]
+    record_detail = "l2_lambda" in families
     specs, family_entries = build_config_specs(
         half_life_grid,
         elo_policy_grid,
@@ -3389,6 +3577,7 @@ def run_tune(
         churn_elo_grid=churn_elo_grid,
         player_continuity_grid=player_continuity_grid,
         roster_overrides=roster_overrides,
+        l2_lambda_grid=l2_lambda_grid,
     )
     checkpoint_path = Path(checkpoint_dir)
     truncated, truncation_counts = truncate_tables(
@@ -3519,6 +3708,7 @@ def run_tune(
                 else roster_churn_report.get("sha256")
             ),
             player_continuity_grid=player_continuity_grid,
+            record_detail=record_detail,
         )
         return windows, eval_rows, fingerprint
 
@@ -3530,6 +3720,7 @@ def run_tune(
         "pms_df": pms_df,
         "played_rows": played_rows,
         "match_dates": match_dates,
+        "record_detail": record_detail,
     }
     base_spec = specs["base"]
     base_path = _checkpoint_path(checkpoint_path, "base")
@@ -4572,6 +4763,8 @@ def run_tune(
         caveats.update(CHURN_ELO_CAVEATS)
     if "player_continuity" in family_reports:
         caveats.update(PLAYER_CONTINUITY_CAVEATS)
+    if "l2_lambda" in family_reports:
+        caveats.update(L2_LAMBDA_CAVEATS)
     report = {
         "schema_version": SCHEMA_VERSION,
         "git_head": str(git_head),
@@ -4596,6 +4789,9 @@ def run_tune(
             roster_churn_grid=roster_churn_grid,
             churn_elo_grid=churn_elo_grid,
             player_continuity_grid=player_continuity_grid,
+            l2_lambda_grid=(
+                l2_lambda_grid if record_detail else None
+            ),
         ),
         "truncation": {
             **truncation_counts,
