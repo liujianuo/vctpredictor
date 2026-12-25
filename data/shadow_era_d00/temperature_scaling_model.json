@@ -1,6 +1,6 @@
 {
-  "calibration_nll_at_t1": 928.7962882935473,
-  "calibration_nll_at_t_star": 926.8703715323396,
+  "calibration_nll_at_t1": 930.76785116152,
+  "calibration_nll_at_t_star": 930.2276806405818,
   "n_calibration": 897,
   "oof_coverage": {
     "covered_matches": 355,
@@ -83,10 +83,10 @@
   },
   "t_grid_max": 20.0,
   "t_grid_min": 0.05,
-  "temperature": 0.5430274614685253,
+  "temperature": 0.697013129952454,
   "thresholds": [
-    -0.24290139372667857,
-    -0.04506766523081698,
-    0.2096148360774618
+    -0.24272461180238528,
+    -0.045090613482682035,
+    0.2093252718657914
   ]
 }
