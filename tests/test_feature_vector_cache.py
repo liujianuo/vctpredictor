@@ -287,3 +287,91 @@ def test_build_pick_feature_vector_routes_through_cache(monkeypatch):
         assert calls["count"] == 2
     conditional_logit_pick.build_pick_feature_vector(*common, df, df)
     assert calls["count"] == 3
+
+
+def test_cold_impute_policy_does_not_leak_across_cache_entries(
+    monkeypatch,
+):
+    # Within one scope the cached "map" entry is the unimputed base:
+    # calling with a policy then without (and the reverse) returns the
+    # correct shifted/unshifted vectors and the map compute runs once.
+    from features import cold_impute
+    from tests.test_build_feature_matrix import _synthetic_league
+
+    rows_df, matches_df, maps_df, pms_df = _synthetic_league()
+    policy = cold_impute.ColdImputePolicy.from_mapping(
+        {"map_win_rate_diff": 0.5}
+    )
+    priors = {"C": 1700.0}
+    row = rows_df.iloc[3]
+    common = (
+        row.team1_id,
+        row.team2_id,
+        row.map_name,
+        row.date,
+        matches_df,
+        maps_df,
+        pms_df,
+    )
+
+    def build(cold_policy):
+        """Build the row's vector with the given cold-impute policy.
+
+        Args:
+            cold_policy: The ColdImputePolicy or None.
+
+        Returns:
+            The 13-vector float numpy array.
+
+        Raises:
+            Propagated from models._shared.build_feature_vector.
+        """
+        return _shared.build_feature_vector(
+            *common,
+            region_offset_prior_sd=0.0,
+            initial_ratings=priors,
+            cold_impute_policy=cold_policy,
+        )
+
+    plain = build(None)
+    shifted = build(policy)
+    # C is cold with a +200 prior on team2, so delta = -200.
+    assert shifted[0] != plain[0]
+    assert shifted[0] == plain[0] + 0.5 * (-200.0)
+    assert np.array_equal(np.delete(shifted, 0), np.delete(plain, 0))
+
+    calls = {"count": 0}
+    real_compute = _shared._compute_feature_vector
+
+    def counting_compute(*args, **kwargs):
+        """Count base map computes and delegate to the real builder.
+
+        Args:
+            *args: Positional arguments for the real builder.
+            **kwargs: Keyword arguments for the real builder.
+
+        Returns:
+            The real builder's 13-vector.
+
+        Raises:
+            Propagated from models._shared._compute_feature_vector.
+        """
+        calls["count"] += 1
+        return real_compute(*args, **kwargs)
+
+    monkeypatch.setattr(
+        _shared, "_compute_feature_vector", counting_compute
+    )
+    with _shared.feature_vector_cache_scope():
+        first = build(policy)
+        second = build(None)
+        assert calls["count"] == 1
+        assert first.tobytes() == shifted.tobytes()
+        assert second.tobytes() == plain.tobytes()
+    calls["count"] = 0
+    with _shared.feature_vector_cache_scope():
+        third = build(None)
+        fourth = build(policy)
+        assert calls["count"] == 1
+        assert third.tobytes() == plain.tobytes()
+        assert fourth.tobytes() == shifted.tobytes()

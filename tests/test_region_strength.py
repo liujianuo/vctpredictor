@@ -738,6 +738,7 @@ def test_build_region_feature_matrix_columns(monkeypatch):
         *,
         region_offset_prior_sd=None,
         initial_ratings=None,
+        cold_impute_policy=None,
     ):
         """Return the known base matrix and record the fold prior SD.
 
@@ -748,6 +749,7 @@ def test_build_region_feature_matrix_columns(monkeypatch):
             pms_df: Unused player-map-stats table.
             region_offset_prior_sd: Recorded prior SD.
             initial_ratings: Unused cold-start mapping (task 143).
+            cold_impute_policy: Unused cold-impute policy (task 160).
 
         Returns:
             The known ``(n, 13)`` base matrix.
@@ -993,6 +995,7 @@ def test_build_region_feature_vector_wiring(monkeypatch):
         pms_df,
         *,
         region_offset_prior_sd=None,
+        cold_impute_policy=None,
     ):
         """Return the known 13-vector and record the prior SD.
 
@@ -1005,6 +1008,7 @@ def test_build_region_feature_vector_wiring(monkeypatch):
             maps_df: Unused maps table.
             pms_df: Unused player-map-stats table.
             region_offset_prior_sd: Recorded prior SD.
+            cold_impute_policy: Unused cold-impute policy (task 160).
 
         Returns:
             A copy of the known 13-vector.
@@ -1091,6 +1095,7 @@ def test_build_region_feature_vector_region_cached(monkeypatch):
     def fake_build(
         team1_id, team2_id, map_name, date,
         matches_df, maps_df, pms_df, *, region_offset_prior_sd=None,
+        cold_impute_policy=None,
     ):
         """Return a fixed 13-vector without recording anything.
 
@@ -1103,6 +1108,7 @@ def test_build_region_feature_vector_region_cached(monkeypatch):
             maps_df: Unused maps table.
             pms_df: Unused player-map-stats table.
             region_offset_prior_sd: Unused prior SD.
+            cold_impute_policy: Unused cold-impute policy (task 160).
 
         Returns:
             A zero 13-vector.

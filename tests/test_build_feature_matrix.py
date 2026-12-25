@@ -1376,3 +1376,367 @@ def test_player_continuity_policy_none_columns_and_errors():
                 rows_df, matches_df, maps_df, pms_df, spec,
                 player_continuity_policy=bad,
             )
+
+
+def _cold_impute_league():
+    """Build a synthetic league for the task-160 cold-impute tests.
+
+    The four completed matches of :func:`_synthetic_league` (A, B, C)
+    are extended with four *scheduled* (non-completed) matches so the
+    feature-row queries resolve an event-stage match row without
+    granting any cold side completed history. Team D never has a
+    completed match; ``E@predebut`` is a pre-debut feature key; team F
+    is a cold side with no prior.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A ``(rows_df, matches_df, maps_df, pms_df)`` tuple. Rows are
+        A v D, D v A, D v E@predebut, F v A and A v B. Every match
+        carries ``region="EMEA"``.
+
+    Raises:
+        Nothing.
+    """
+    rows_df, matches_df, maps_df, pms_df = _synthetic_league()
+    d5 = "2026-01-10T10:00:00"
+    d6 = "2026-01-11T10:00:00"
+    d7 = "2026-01-12T10:00:00"
+    d8 = "2026-01-14T10:00:00"
+    extra_matches = _matches_df(
+        [
+            {"match_id": "m5", "date": d5, "team1_id": "A",
+             "team2_id": "D", "team1_name": "Alpha",
+             "team2_name": "Delta", "event_name": "Kickoff",
+             "status": "scheduled"},
+            {"match_id": "m6", "date": d6, "team1_id": "D",
+             "team2_id": "A", "team1_name": "Delta",
+             "team2_name": "Alpha", "event_name": "Kickoff",
+             "status": "scheduled"},
+            {"match_id": "m7", "date": d7, "team1_id": "D",
+             "team2_id": "E@predebut", "team1_name": "Delta",
+             "team2_name": "Echo", "event_name": "Kickoff",
+             "status": "scheduled"},
+            {"match_id": "m8", "date": d8, "team1_id": "F",
+             "team2_id": "A", "team1_name": "Foxtrot",
+             "team2_name": "Alpha", "event_name": "Kickoff",
+             "status": "scheduled"},
+        ]
+    )
+    matches_df = pd.concat(
+        [matches_df, extra_matches], ignore_index=True
+    ).assign(region="EMEA")
+    rows_df = pd.DataFrame(
+        [
+            {"team1_id": "A", "team2_id": "D", "map_name": "Haven",
+             "date": d5, "match_id": "m5"},
+            {"team1_id": "D", "team2_id": "A", "map_name": "Haven",
+             "date": d6, "match_id": "m6"},
+            {"team1_id": "D", "team2_id": "E@predebut",
+             "map_name": "Bind", "date": d7, "match_id": "m7"},
+            {"team1_id": "F", "team2_id": "A", "map_name": "Haven",
+             "date": d8, "match_id": "m8"},
+            {"team1_id": "A", "team2_id": "B", "map_name": "Haven",
+             "date": "2026-01-01T10:00:00", "match_id": "m1"},
+        ]
+    )
+    return rows_df, matches_df, maps_df, pms_df
+
+
+def _cold_impute_test_policy():
+    """Return a distinct-slope ColdImputePolicy for the builder tests.
+
+    Args:
+        Nothing.
+
+    Returns:
+        A :class:`features.cold_impute.ColdImputePolicy` giving every
+        feature in ``COLD_IMPUTE_FEATURES`` a distinct non-zero slope.
+
+    Raises:
+        Nothing.
+    """
+    from features import cold_impute
+
+    mapping = {
+        name: 0.01 * float(index + 1)
+        for index, name in enumerate(cold_impute.COLD_IMPUTE_FEATURES)
+    }
+    return cold_impute.ColdImputePolicy.from_mapping(mapping)
+
+
+_COLD_PRIORS = {"D": 1420.0, "E@predebut": 1530.0}
+_COLD_DELTAS = [80.0, -80.0, -110.0, 0.0, 0.0]
+
+
+def test_cold_impute_matrix_vector_parity():
+    # build_feature_matrix with a cold-impute policy equals a per-row
+    # build_feature_vector loop bit-for-bit, and the region builders
+    # agree bit-for-bit too (both with priors).
+    rows_df, matches_df, maps_df, pms_df = _cold_impute_league()
+    policy = _cold_impute_test_policy()
+    rows = list(rows_df.itertuples(index=False))
+    expected = np.asarray(
+        [
+            _shared.build_feature_vector(
+                row.team1_id,
+                row.team2_id,
+                row.map_name,
+                row.date,
+                matches_df,
+                maps_df,
+                pms_df,
+                region_offset_prior_sd=0.0,
+                initial_ratings=_COLD_PRIORS,
+                cold_impute_policy=policy,
+            )
+            for row in rows
+        ],
+        dtype=float,
+    )
+    got = _shared.build_feature_matrix(
+        rows_df,
+        matches_df,
+        maps_df,
+        pms_df,
+        region_offset_prior_sd=0.0,
+        initial_ratings=_COLD_PRIORS,
+        cold_impute_policy=policy,
+    )
+    assert np.array_equal(got, expected)
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    expected_region = np.asarray(
+        [
+            _shared.build_region_feature_vector(
+                row.team1_id,
+                row.team2_id,
+                row.map_name,
+                row.date,
+                matches_df,
+                maps_df,
+                pms_df,
+                spec,
+                initial_ratings=_COLD_PRIORS,
+                cold_impute_policy=policy,
+            )
+            for row in rows
+        ],
+        dtype=float,
+    )
+    got_region = _shared.build_region_feature_matrix(
+        rows_df,
+        matches_df,
+        maps_df,
+        pms_df,
+        spec,
+        initial_ratings=_COLD_PRIORS,
+        cold_impute_policy=policy,
+    )
+    assert np.array_equal(got_region, expected_region)
+
+
+def test_cold_impute_values_and_unchanged_columns():
+    # Only the six imputed columns move, by slope * delta; the two rows
+    # with delta == 0 stay byte-identical to policy=None.
+    from features import cold_impute
+
+    rows_df, matches_df, maps_df, pms_df = _cold_impute_league()
+    policy = _cold_impute_test_policy()
+    base = _shared.build_feature_matrix(
+        rows_df,
+        matches_df,
+        maps_df,
+        pms_df,
+        region_offset_prior_sd=0.0,
+        initial_ratings=_COLD_PRIORS,
+        cold_impute_policy=None,
+    )
+    got = _shared.build_feature_matrix(
+        rows_df,
+        matches_df,
+        maps_df,
+        pms_df,
+        region_offset_prior_sd=0.0,
+        initial_ratings=_COLD_PRIORS,
+        cold_impute_policy=policy,
+    )
+    names = list(_shared.FEATURE_NAMES)
+    imputed = set(cold_impute.COLD_IMPUTE_FEATURES)
+    for index, name in enumerate(names):
+        if name in imputed:
+            continue
+        assert got[:, index].tobytes() == base[:, index].tobytes()
+    slopes = dict(policy.slopes)
+    for row_index, delta in enumerate(_COLD_DELTAS):
+        if delta == 0.0:
+            assert (
+                got[row_index].tobytes() == base[row_index].tobytes()
+            )
+            continue
+        for index, name in enumerate(names):
+            if name not in imputed:
+                continue
+            expected = base[row_index, index] + slopes[name] * delta
+            assert got[row_index, index] == expected
+        for index, name in enumerate(names):
+            if name in imputed:
+                continue
+            assert got[row_index, index] == base[row_index, index]
+
+
+def test_cold_impute_map_scope_column_zero_includes_shift():
+    # With a MapScopePolicy the imputation is applied last, so column 0
+    # (the scoped map win rate) includes the shift in both the batched
+    # and the single-row builders (bit-exact).
+    from features import cold_impute
+
+    rows_df, matches_df, maps_df, pms_df = _cold_impute_league()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    scope = MapScopePolicy("era", 0.5)
+    policy = cold_impute.ColdImputePolicy.from_mapping(
+        {"map_win_rate_diff": 0.25, "first_blood_diff": -0.1}
+    )
+    base = _shared.build_feature_matrix(
+        rows_df,
+        matches_df,
+        maps_df,
+        pms_df,
+        region_offset_prior_sd=0.0,
+        initial_ratings=_COLD_PRIORS,
+        map_scope_policy=scope,
+        cold_impute_policy=None,
+    )
+    got = _shared.build_feature_matrix(
+        rows_df,
+        matches_df,
+        maps_df,
+        pms_df,
+        region_offset_prior_sd=0.0,
+        initial_ratings=_COLD_PRIORS,
+        map_scope_policy=scope,
+        cold_impute_policy=policy,
+    )
+    vectors = np.asarray(
+        [
+            _shared.build_feature_vector(
+                row.team1_id,
+                row.team2_id,
+                row.map_name,
+                row.date,
+                matches_df,
+                maps_df,
+                pms_df,
+                region_offset_prior_sd=0.0,
+                initial_ratings=_COLD_PRIORS,
+                map_scope_policy=scope,
+                cold_impute_policy=policy,
+            )
+            for row in rows_df.itertuples(index=False)
+        ],
+        dtype=float,
+    )
+    assert np.array_equal(got, vectors)
+    for row_index, delta in enumerate(_COLD_DELTAS):
+        if delta == 0.0:
+            assert got[row_index, 0] == base[row_index, 0]
+        else:
+            expected = base[row_index, 0] + 0.25 * delta
+            assert got[row_index, 0] == expected
+            assert got[row_index, 0] != base[row_index, 0]
+    region_matrix = _shared.build_region_feature_matrix(
+        rows_df,
+        matches_df,
+        maps_df,
+        pms_df,
+        spec,
+        initial_ratings=_COLD_PRIORS,
+        map_scope_policy=scope,
+        cold_impute_policy=policy,
+    )
+    region_vectors = np.asarray(
+        [
+            _shared.build_region_feature_vector(
+                row.team1_id,
+                row.team2_id,
+                row.map_name,
+                row.date,
+                matches_df,
+                maps_df,
+                pms_df,
+                spec,
+                initial_ratings=_COLD_PRIORS,
+                map_scope_policy=scope,
+                cold_impute_policy=policy,
+            )
+            for row in rows_df.itertuples(index=False)
+        ],
+        dtype=float,
+    )
+    assert np.array_equal(region_matrix, region_vectors)
+
+
+def test_cold_impute_flat_priors_noop_and_type_check():
+    # With flat priors (None or {}) the policy changes nothing; a
+    # non-policy object raises TypeError in both builders.
+    rows_df, matches_df, maps_df, pms_df = _cold_impute_league()
+    policy = _cold_impute_test_policy()
+    spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
+    for ratings in (None, {}):
+        plain = _shared.build_feature_matrix(
+            rows_df,
+            matches_df,
+            maps_df,
+            pms_df,
+            region_offset_prior_sd=0.0,
+            initial_ratings=ratings,
+            cold_impute_policy=None,
+        )
+        with_policy = _shared.build_feature_matrix(
+            rows_df,
+            matches_df,
+            maps_df,
+            pms_df,
+            region_offset_prior_sd=0.0,
+            initial_ratings=ratings,
+            cold_impute_policy=policy,
+        )
+        assert with_policy.tobytes() == plain.tobytes()
+        plain_region = _shared.build_region_feature_matrix(
+            rows_df,
+            matches_df,
+            maps_df,
+            pms_df,
+            spec,
+            initial_ratings=ratings,
+            cold_impute_policy=None,
+        )
+        policy_region = _shared.build_region_feature_matrix(
+            rows_df,
+            matches_df,
+            maps_df,
+            pms_df,
+            spec,
+            initial_ratings=ratings,
+            cold_impute_policy=policy,
+        )
+        assert policy_region.tobytes() == plain_region.tobytes()
+    with pytest.raises(TypeError):
+        _shared.build_feature_matrix(
+            rows_df,
+            matches_df,
+            maps_df,
+            pms_df,
+            cold_impute_policy="not-a-policy",
+        )
+    with pytest.raises(TypeError):
+        _shared.build_feature_vector(
+            "A",
+            "D",
+            "Haven",
+            "2026-01-10T10:00:00",
+            matches_df,
+            maps_df,
+            pms_df,
+            cold_impute_policy="not-a-policy",
+        )

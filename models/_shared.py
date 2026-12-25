@@ -100,6 +100,17 @@ the spec's base region spec). These names are never part of
 :data:`FEATURE_NAMES`; default builders, drivers and v1 artifacts stay
 byte-identical. Presets live in :data:`M48B_FEATURE_SPECS`.
 
+**Cold-side strength imputation (task 160, opt-in).** All four public
+builders accept a keyword-only ``cold_impute_policy`` (default
+:data:`features.cold_impute.LIVE_POLICY`, bound at definition time).
+When a policy is set and ``initial_ratings`` is non-empty, the six
+strength features of :data:`features.cold_impute.COLD_IMPUTE_FEATURES`
+are shifted by ``slope * (off_A - off_B)`` *last* (after the cached base
+vector and any map-scope substitution) — the candidate C1 of task 160.
+With flat priors (an empty or absent mapping) every offset is zero and
+the policy is a no-op. ``None`` keeps the historical behaviour
+byte-identical.
+
 **Model form presets (M48c).** "The adopted model form" is a named
 :class:`ModelFormSpec` in :data:`MODEL_FORM_SPECS`, selected by
 :data:`ADOPTED_MODEL_FORM` (updated mechanically by task 115 from the
@@ -136,6 +147,7 @@ import pandas as pd
 
 from features import (
     closeness,
+    cold_impute,
     elo,
     first_blood,
     h2h_context,
@@ -1006,6 +1018,95 @@ def _compute_feature_vector(
     )
 
 
+def _cold_impute_delta(
+    team1_id: str,
+    team2_id: str,
+    date: str,
+    matches_df: pd.DataFrame,
+    overrides: Mapping[str, float],
+    ratings_key: tuple | None,
+) -> float:
+    """Return the single-row cold prior offset differential (A - B).
+
+    Calls ``features.h2h_context.days_since_last_match`` for each side
+    (``None`` means the side is cold) and computes the per-side offsets
+    with ``features.cold_impute.side_offsets``. The result is memoised
+    under the ``"cold"`` namespace of
+    :func:`cached_feature_vector`, keyed by
+    ``(team1_id, team2_id, date)`` plus the ``ratings_key`` suffix
+    when the overrides mapping is non-empty, so the ``"map"`` cache
+    entries stay the unimputed base.
+
+    Args:
+        team1_id: The queried team1's feature key (A).
+        team2_id: The queried team2's feature key (B).
+        date: The as-of cutoff (strict ``<``).
+        matches_df: The materialised ``matches`` table.
+        overrides: The validated non-empty ``initial_ratings`` mapping.
+        ratings_key: The sorted mapping cache key suffix (``None`` when
+            the mapping is empty).
+
+    Returns:
+        The float differential ``off_A - off_B`` (``0.0`` when both
+        sides have history or neither has a non-flat prior).
+
+    Raises:
+        KeyError: If ``matches_df`` lacks a required column
+            (propagated from
+            ``features.h2h_context.days_since_last_match``).
+        ValueError: If the query date or a match date is
+            null/unparseable (propagated from ``utils.asof`` via
+            ``features.h2h_context.days_since_last_match``).
+        TypeError: If the query date is list-like (propagated from
+            ``utils.asof`` via
+            ``features.h2h_context.days_since_last_match``).
+    """
+    cold_key: tuple = (team1_id, team2_id, date)
+    if ratings_key is not None:
+        cold_key = cold_key + (ratings_key,)
+
+    def _compute() -> np.ndarray:
+        """Compute the pair's delta as a one-element float array.
+
+        Args:
+            Nothing (reads the closure variables).
+
+        Returns:
+            A ``(1,)`` float numpy array holding ``off_A - off_B``.
+
+        Raises:
+            KeyError: If ``matches_df`` lacks a required column
+                (propagated from ``days_since_last_match``).
+            ValueError: If a date is null/unparseable (propagated from
+                ``utils.asof`` via ``days_since_last_match``).
+            TypeError: If the query date is list-like (propagated from
+                ``utils.asof``).
+        """
+        has_a = (
+            h2h_context.days_since_last_match(
+                team1_id, date, matches_df
+            )
+            is not None
+        )
+        has_b = (
+            h2h_context.days_since_last_match(
+                team2_id, date, matches_df
+            )
+            is not None
+        )
+        offsets = cold_impute.side_offsets(
+            (team1_id, team2_id),
+            np.asarray([has_a, has_b], dtype=bool),
+            overrides,
+        )
+        return np.asarray([offsets[0] - offsets[1]], dtype=float)
+
+    delta = cached_feature_vector(
+        "cold", cold_key, (matches_df,), _compute
+    )
+    return float(delta[0])
+
+
 def build_feature_vector(
     team1_id: str,
     team2_id: str,
@@ -1018,6 +1119,9 @@ def build_feature_vector(
     region_offset_prior_sd: float = elo.REGION_OFFSET_PRIOR_SD,
     initial_ratings: Mapping[str, float] | None = None,
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
+    cold_impute_policy: cold_impute.ColdImputePolicy | None = (
+        cold_impute.LIVE_POLICY
+    ),
 ) -> np.ndarray:
     """Build the 13-feature vector for one map, in FEATURE_NAMES order.
 
@@ -1102,6 +1206,21 @@ def build_feature_vector(
             team_map_win_rate_scoped(b).mean`` difference, memoised
             under the ``"map_scope"`` namespace. Columns 1-12 are
             unaffected by the policy.
+        cold_impute_policy: Optional
+            :class:`features.cold_impute.ColdImputePolicy` (task 160,
+            keyword-only; default
+            :data:`features.cold_impute.LIVE_POLICY`, bound at
+            definition time). When not ``None`` and ``initial_ratings``
+            is non-empty, the six strength features of
+            :data:`features.cold_impute.COLD_IMPUTE_FEATURES` are
+            shifted by ``slope * delta`` (task 160 candidate C1)
+            *last*, after the cached base vector and the optional
+            map-scope substitution, so element 0 keeps the shift too.
+            The cold flag of each side is its
+            ``days_since_last_match(...) is None`` condition; the
+            delta is memoised under the ``"cold"`` cache namespace.
+            ``None`` or an empty ``initial_ratings`` mapping leaves
+            behaviour byte-identical to today.
 
     Returns:
         A 13-vector numpy array of ``float`` in :data:`FEATURE_NAMES`
@@ -1110,7 +1229,9 @@ def build_feature_vector(
         h2h_win_rate_centered, event_stage, days_since_diff,
         roster_decay_diff, attack_side_win_rate_diff,
         signed_margin_diff, first_blood_diff``. With a
-        ``map_scope_policy`` element 0 is the scoped difference.
+        ``map_scope_policy`` element 0 is the scoped difference; with a
+        ``cold_impute_policy`` and non-empty priors the six imputed
+        columns carry the cold-side shift.
 
     Raises:
         ValueError: If a feature's as-of history contains a null/tied
@@ -1125,7 +1246,9 @@ def build_feature_vector(
             ``initial_ratings`` mapping is combined with a non-zero
             ``region_offset_prior_sd``; or if ``map_scope_policy`` is
             neither ``None`` nor a
-            :class:`features.map_win_rate.MapScopePolicy`.
+            :class:`features.map_win_rate.MapScopePolicy`; or if
+            ``cold_impute_policy`` is neither ``None`` nor a
+            :class:`features.cold_impute.ColdImputePolicy`.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
@@ -1142,6 +1265,7 @@ def build_feature_vector(
             :func:`features.map_win_rate.team_map_win_rate_scoped`).
     """
     policy = map_win_rate._validate_map_scope_policy(map_scope_policy)
+    impute_policy = cold_impute.validate_policy(cold_impute_policy)
     overrides = elo._validate_initial_ratings(initial_ratings)
     if overrides and region_offset_prior_sd != 0.0:
         raise ValueError(
@@ -1155,7 +1279,7 @@ def build_feature_vector(
     if ratings_key is not None:
         scalar_key = scalar_key + (ratings_key,)
     if policy is None:
-        return cached_feature_vector(
+        vector = cached_feature_vector(
             "map",
             scalar_key,
             (matches_df, maps_df, player_map_stats_df),
@@ -1171,63 +1295,77 @@ def build_feature_vector(
                 initial_ratings=overrides or None,
             ),
         )
-    vector = cached_feature_vector(
-        "map",
-        scalar_key,
-        (matches_df, maps_df, player_map_stats_df),
-        lambda: _compute_feature_vector(
+    else:
+        vector = cached_feature_vector(
+            "map",
+            scalar_key,
+            (matches_df, maps_df, player_map_stats_df),
+            lambda: _compute_feature_vector(
+                team1_id,
+                team2_id,
+                map_name,
+                date,
+                matches_df,
+                maps_df,
+                player_map_stats_df,
+                region_offset_prior_sd=region_offset_prior_sd,
+                initial_ratings=overrides or None,
+            ),
+        )
+        scope_key: tuple = (
             team1_id,
             team2_id,
             map_name,
             date,
+            policy.scope,
+            policy.discount,
+        )
+        scoped = cached_feature_vector(
+            "map_scope",
+            scope_key,
+            (matches_df, maps_df),
+            lambda: np.asarray(
+                [
+                    map_win_rate.team_map_win_rate_scoped(
+                        team1_id,
+                        map_name,
+                        date,
+                        matches_df,
+                        maps_df,
+                        map_win_rate.DEFAULT_K,
+                        policy,
+                        cfg=None,
+                    ).mean
+                    - map_win_rate.team_map_win_rate_scoped(
+                        team2_id,
+                        map_name,
+                        date,
+                        matches_df,
+                        maps_df,
+                        map_win_rate.DEFAULT_K,
+                        policy,
+                        cfg=None,
+                    ).mean
+                ],
+                dtype=float,
+            ),
+        )
+        result = vector.copy()
+        result[0] = scoped[0]
+        vector = result
+    if impute_policy is not None and overrides:
+        delta = _cold_impute_delta(
+            team1_id,
+            team2_id,
+            date,
             matches_df,
-            maps_df,
-            player_map_stats_df,
-            region_offset_prior_sd=region_offset_prior_sd,
-            initial_ratings=overrides or None,
-        ),
-    )
-    scope_key: tuple = (
-        team1_id,
-        team2_id,
-        map_name,
-        date,
-        policy.scope,
-        policy.discount,
-    )
-    scoped = cached_feature_vector(
-        "map_scope",
-        scope_key,
-        (matches_df, maps_df),
-        lambda: np.asarray(
-            [
-                map_win_rate.team_map_win_rate_scoped(
-                    team1_id,
-                    map_name,
-                    date,
-                    matches_df,
-                    maps_df,
-                    map_win_rate.DEFAULT_K,
-                    policy,
-                    cfg=None,
-                ).mean
-                - map_win_rate.team_map_win_rate_scoped(
-                    team2_id,
-                    map_name,
-                    date,
-                    matches_df,
-                    maps_df,
-                    map_win_rate.DEFAULT_K,
-                    policy,
-                    cfg=None,
-                ).mean
-            ],
-            dtype=float,
-        ),
-    )
-    result = vector.copy()
-    result[0] = scoped[0]
-    return result
+            overrides,
+            ratings_key,
+        )
+        vector = cold_impute.apply_to_vector(
+            vector, FEATURE_NAMES, delta, impute_policy
+        )
+    return vector
 
 
 def _churn_regression_for(
@@ -1280,6 +1418,9 @@ def build_feature_matrix(
     player_continuity_policy: (
         player_form.PlayerContinuityPolicy | None
     ) = None,
+    cold_impute_policy: cold_impute.ColdImputePolicy | None = (
+        cold_impute.LIVE_POLICY
+    ),
 ) -> np.ndarray:
     """Build the 13-feature design matrix for a whole row table at once.
 
@@ -1382,6 +1523,21 @@ def build_feature_matrix(
             ``features.player_form.batched_player_continuity_form_diff``;
             ``None`` runs the existing ``batched_form_diff`` call
             unchanged. Independent of every other policy.
+        cold_impute_policy: Optional
+            :class:`features.cold_impute.ColdImputePolicy` (task 160,
+            keyword-only; default
+            :data:`features.cold_impute.LIVE_POLICY`, bound at
+            definition time). When not ``None`` and ``initial_ratings``
+            is non-empty this is applied *last*: the per-side cold
+            flags come from
+            ``features.h2h_context.batched_prior_match_flags``, the
+            offsets from ``features.cold_impute.side_offsets``, and
+            ``features.cold_impute.apply_to_matrix`` adds
+            ``slope * (off_a - off_b)`` to the six
+            :data:`features.cold_impute.COLD_IMPUTE_FEATURES` columns
+            of every row with a non-zero delta. ``None`` or an empty
+            ``initial_ratings`` mapping leaves behaviour
+            byte-identical to today.
 
     Returns:
         An ``(n, 13)`` numpy array of ``float`` in
@@ -1408,7 +1564,9 @@ def build_feature_matrix(
             ``roster_churn_policy`` is neither ``None`` nor a
             :class:`features.roster_churn.RosterChurnPolicy`; or if
             ``player_continuity_policy`` is neither ``None`` nor a
-            :class:`features.player_form.PlayerContinuityPolicy`.
+            :class:`features.player_form.PlayerContinuityPolicy`; or
+            if ``cold_impute_policy`` is neither ``None`` nor a
+            :class:`features.cold_impute.ColdImputePolicy`.
         ValueError: If ``churn_elo_policy`` is invalid, combined with
             ``season_policy``, or combined with a non-zero
             ``region_offset_prior_sd``.
@@ -1444,6 +1602,7 @@ def build_feature_matrix(
             player_continuity_policy
         )
     )
+    impute_policy = cold_impute.validate_policy(cold_impute_policy)
     if policy is not None and churn_elo is not None:
         raise ValueError(
             "season_policy and churn_elo_policy cannot be combined"
@@ -1602,7 +1761,7 @@ def build_feature_matrix(
         overall_k=first_blood.DEFAULT_OVERALL_K,
     )
 
-    return np.column_stack(
+    matrix = np.column_stack(
         [
             map_win_rate_diff,
             elo_diff,
@@ -1619,6 +1778,20 @@ def build_feature_matrix(
             first_blood_diff,
         ]
     ).astype(dtype=float, copy=False)
+    if impute_policy is not None and overrides:
+        has_a, has_b = h2h_context.batched_prior_match_flags(
+            rows_df, matches_df
+        )
+        off_a = cold_impute.side_offsets(
+            rows_df[asof.TEAM1_ID_COL].tolist(), has_a, overrides
+        )
+        off_b = cold_impute.side_offsets(
+            rows_df[asof.TEAM2_ID_COL].tolist(), has_b, overrides
+        )
+        matrix = cold_impute.apply_to_matrix(
+            matrix, FEATURE_NAMES, off_a - off_b, impute_policy
+        )
+    return matrix
 
 
 REGION_STRENGTH_FEATURE = "region_strength_diff"
@@ -1703,6 +1876,9 @@ def build_region_feature_matrix(
     player_continuity_policy: (
         player_form.PlayerContinuityPolicy | None
     ) = None,
+    cold_impute_policy: cold_impute.ColdImputePolicy | None = (
+        cold_impute.LIVE_POLICY
+    ),
 ) -> np.ndarray:
     """Build an extended region-strength design matrix for a row table.
 
@@ -1759,6 +1935,13 @@ def build_region_feature_matrix(
             (M46.5, keyword-only; default ``None``). Forwarded to
             :func:`build_feature_matrix` only when not ``None``;
             ``None`` leaves behaviour and output byte-identical.
+        cold_impute_policy: Optional
+            :class:`features.cold_impute.ColdImputePolicy` (task 160,
+            keyword-only; default
+            :data:`features.cold_impute.LIVE_POLICY`, bound at
+            definition time). Validated here and forwarded explicitly
+            to :func:`build_feature_matrix` (always, so the default is
+            resolved once); ``region_strength_diff`` is not touched.
 
     Returns:
         An ``(n, p)`` float numpy array with ``p`` equal to
@@ -1780,7 +1963,9 @@ def build_region_feature_matrix(
             ``roster_churn_policy`` is neither ``None`` nor a
             :class:`features.roster_churn.RosterChurnPolicy`; or if
             ``player_continuity_policy`` is neither ``None`` nor a
-            :class:`features.player_form.PlayerContinuityPolicy`.
+            :class:`features.player_form.PlayerContinuityPolicy`; or
+            if ``cold_impute_policy`` is neither ``None`` nor a
+            :class:`features.cold_impute.ColdImputePolicy`.
         ValueError: If ``churn_elo_policy`` is invalid, combined with
             ``season_policy``, or combined with a non-zero
             ``spec.fold_prior_sd``.
@@ -1807,6 +1992,7 @@ def build_region_feature_matrix(
             player_continuity_policy
         )
     )
+    impute_policy = cold_impute.validate_policy(cold_impute_policy)
     if policy is not None and churn_elo is not None:
         raise ValueError(
             "season_policy and churn_elo_policy cannot be combined"
@@ -1856,6 +2042,7 @@ def build_region_feature_matrix(
         **churn_kwargs,
         **churn_elo_kwargs,
         **continuity_kwargs,
+        cold_impute_policy=impute_policy,
     )
     region_diff = elo.batched_region_strength_diff(
         rows_df,
@@ -1952,6 +2139,9 @@ def build_region_feature_vector(
     *,
     initial_ratings: Mapping[str, float] | None = None,
     map_scope_policy: map_win_rate.MapScopePolicy | None = None,
+    cold_impute_policy: cold_impute.ColdImputePolicy | None = (
+        cold_impute.LIVE_POLICY
+    ),
 ) -> np.ndarray:
     """Build one extended region-strength feature vector for one map.
 
@@ -2001,6 +2191,16 @@ def build_region_feature_vector(
             :func:`build_feature_vector` (which replaces element 0
             with the scoped difference) only when set; ``None`` runs
             the unmodified path and leaves output byte-identical.
+        cold_impute_policy: Optional
+            :class:`features.cold_impute.ColdImputePolicy` (task 160,
+            keyword-only; default
+            :data:`features.cold_impute.LIVE_POLICY`, bound at
+            definition time). Validated here and forwarded explicitly
+            to :func:`build_feature_vector` (always, so the default is
+            resolved once); ``region_strength_diff`` is not touched and
+            the imputation is applied last inside
+            :func:`build_feature_vector`, so element 0 keeps the
+            shift under a map-scope policy too.
 
     Returns:
         A float numpy array of length
@@ -2017,7 +2217,9 @@ def build_region_feature_vector(
             non-empty ``initial_ratings`` mapping is combined with a
             non-zero ``spec.fold_prior_sd``, if ``map_scope_policy`` is
             neither ``None`` nor a
-            :class:`features.map_win_rate.MapScopePolicy`, or if the
+            :class:`features.map_win_rate.MapScopePolicy`, if
+            ``cold_impute_policy`` is neither ``None`` nor a
+            :class:`features.cold_impute.ColdImputePolicy`, or if the
             assembled length disagrees with
             :func:`region_feature_names`.
         KeyError: If any table lacks a required column (propagated from
@@ -2037,6 +2239,7 @@ def build_region_feature_vector(
     """
     policy = map_win_rate._validate_map_scope_policy(map_scope_policy)
     overrides = elo._validate_initial_ratings(initial_ratings)
+    impute_policy = cold_impute.validate_policy(cold_impute_policy)
     if overrides and spec.fold_prior_sd != 0.0:
         raise ValueError(
             "initial_ratings requires region_offset_prior_sd == 0 "
@@ -2057,6 +2260,7 @@ def build_region_feature_vector(
             region_offset_prior_sd=spec.fold_prior_sd,
             initial_ratings=overrides,
             **scope_kwargs,
+            cold_impute_policy=impute_policy,
         )
     else:
         base = build_feature_vector(
@@ -2069,6 +2273,7 @@ def build_region_feature_vector(
             player_map_stats_df,
             region_offset_prior_sd=spec.fold_prior_sd,
             **scope_kwargs,
+            cold_impute_policy=impute_policy,
         )
     one_row = pd.DataFrame(
         {

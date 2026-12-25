@@ -381,7 +381,8 @@ def test_main_end_to_end_smoke(tmp_path, monkeypatch):
     tables = _smoke_tables()
 
     def fake_region_matrix(rows_df, matches_df, maps_df, pms_df, spec,
-                           *, initial_ratings=None):
+                           *, initial_ratings=None,
+                           cold_impute_policy=None):
         """Return a deterministic initial_ratings-dependent matrix.
 
         Args:
@@ -391,6 +392,9 @@ def test_main_end_to_end_smoke(tmp_path, monkeypatch):
             pms_df: Unused player-map-stats table.
             spec: The region feature spec (sets the column count).
             initial_ratings: Optional cold-start per-key mapping.
+            cold_impute_policy: Unused (shifts strength columns only;
+                this fake matrix is prior-independent outside column
+                1).
 
         Returns:
             An ``(n, p)`` float matrix where column 1
@@ -400,6 +404,9 @@ def test_main_end_to_end_smoke(tmp_path, monkeypatch):
         Raises:
             Nothing.
         """
+        # The policy only shifts strength columns; the fake matrix is
+        # deterministic and prior-independent outside column 1.
+        del cold_impute_policy
         names = _shared.region_feature_names(spec)
         n_rows = len(rows_df)
         base = np.arange(n_rows, dtype=float)

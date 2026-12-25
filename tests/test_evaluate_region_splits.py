@@ -2000,7 +2000,8 @@ def test_make_model_form_config_initial_ratings_hook(monkeypatch):
     calls = []
 
     def fake_build(rows, matches, maps, pms, spec, *,
-                   initial_ratings=None):
+                   initial_ratings=None,
+                   cold_impute_policy=None):
         """Record the mapping and return a dummy matrix.
 
         Args:
@@ -2010,6 +2011,7 @@ def test_make_model_form_config_initial_ratings_hook(monkeypatch):
             pms: Unused player-map-stats table.
             spec: Unused region spec.
             initial_ratings: The recorded cold-start mapping.
+            cold_impute_policy: Unused cold-impute policy.
 
         Returns:
             A ``(len(rows), p)`` zero matrix.
@@ -2067,6 +2069,7 @@ def test_make_model_form_config_season_policy_and_half_life(
         *,
         initial_ratings=None,
         season_policy=None,
+        cold_impute_policy=None,
     ):
         """Record closed-over kwargs and return a dummy matrix.
 
@@ -2078,6 +2081,7 @@ def test_make_model_form_config_season_policy_and_half_life(
             spec: The region spec (used for output width).
             initial_ratings: Recorded cold-start mapping.
             season_policy: Recorded season policy.
+            cold_impute_policy: Unused cold-impute policy.
 
         Returns:
             A ``(len(rows), p)`` zero matrix.
@@ -2172,6 +2176,7 @@ def test_make_model_form_config_map_scope_policy(monkeypatch):
         initial_ratings=None,
         season_policy=None,
         map_scope_policy=None,
+        cold_impute_policy=None,
     ):
         """Record closed-over kwargs and return a dummy matrix.
 
@@ -2184,6 +2189,7 @@ def test_make_model_form_config_map_scope_policy(monkeypatch):
             initial_ratings: Recorded cold-start mapping.
             season_policy: Recorded Elo season policy.
             map_scope_policy: Recorded map-scope policy.
+            cold_impute_policy: Unused cold-impute policy.
 
         Returns:
             A ``(len(rows), p)`` zero matrix.
@@ -2268,6 +2274,7 @@ def test_make_model_form_config_roster_churn_policy(monkeypatch):
         season_policy=None,
         map_scope_policy=None,
         roster_churn_policy=None,
+        cold_impute_policy=None,
     ):
         """Record closed-over kwargs and return a dummy matrix.
 
@@ -2281,6 +2288,7 @@ def test_make_model_form_config_roster_churn_policy(monkeypatch):
             season_policy: Recorded Elo season policy.
             map_scope_policy: Recorded map-scope policy.
             roster_churn_policy: Recorded roster-churn policy.
+            cold_impute_policy: Unused cold-impute policy.
 
         Returns:
             A ``(len(rows), p)`` zero matrix.
@@ -2385,6 +2393,7 @@ def test_make_model_form_config_churn_elo_policy(monkeypatch):
         map_scope_policy=None,
         roster_churn_policy=None,
         churn_elo_policy=None,
+        cold_impute_policy=None,
     ):
         """Record closed-over kwargs and return a dummy matrix.
 
@@ -2399,6 +2408,7 @@ def test_make_model_form_config_churn_elo_policy(monkeypatch):
             map_scope_policy: Recorded map-scope policy.
             roster_churn_policy: Recorded roster-churn policy.
             churn_elo_policy: Recorded churn-Elo policy.
+            cold_impute_policy: Unused cold-impute policy.
 
         Returns:
             A ``(len(rows), p)`` zero matrix.
@@ -2490,6 +2500,7 @@ def test_make_model_form_config_player_continuity_policy(monkeypatch):
         roster_churn_policy=None,
         churn_elo_policy=None,
         player_continuity_policy=None,
+        cold_impute_policy=None,
     ):
         """Record closed-over kwargs and return a dummy matrix.
 
@@ -2505,6 +2516,7 @@ def test_make_model_form_config_player_continuity_policy(monkeypatch):
             roster_churn_policy: Recorded roster-churn policy.
             churn_elo_policy: Recorded churn-Elo policy.
             player_continuity_policy: Recorded player-continuity policy.
+            cold_impute_policy: Unused cold-impute policy.
 
         Returns:
             A ``(len(rows), p)`` zero matrix.
@@ -2573,3 +2585,92 @@ def test_make_model_form_config_player_continuity_policy(monkeypatch):
                 None,
                 player_continuity_policy=bad,
             )
+
+
+def test_make_model_form_config_cold_impute_hook(monkeypatch):
+    # Task 160: a non-None cold_impute_policy is closed over and
+    # forwarded to build_region_feature_matrix and adds a "cold_impute"
+    # meta list; None leaves meta identical and forwards None. A
+    # non-policy object raises TypeError.
+    from features import cold_impute
+
+    calls = []
+
+    def fake_build(
+        rows,
+        matches,
+        maps,
+        pms,
+        spec,
+        *,
+        initial_ratings=None,
+        cold_impute_policy=None,
+    ):
+        """Record the closed-over cold-impute policy and return zeros.
+
+        Args:
+            rows: Unused row table.
+            matches: Unused matches table.
+            maps: Unused maps table.
+            pms: Unused player-map-stats table.
+            spec: Unused region spec.
+            initial_ratings: The forwarded priors mapping.
+            cold_impute_policy: The recorded cold-impute policy.
+
+        Returns:
+            A ``(len(rows), width)`` zero float matrix.
+
+        Raises:
+            Nothing.
+        """
+        calls.append(
+            {
+                "initial_ratings": initial_ratings,
+                "cold_impute_policy": cold_impute_policy,
+            }
+        )
+        width = len(_shared.region_feature_names(spec))
+        return np.zeros((len(rows), width), dtype=float)
+
+    monkeypatch.setattr(
+        _shared, "build_region_feature_matrix", fake_build
+    )
+    form = _shared.MODEL_FORM_SPECS["m48_sep_wide"]
+    rows = pd.DataFrame({"x": [1, 2]})
+    plain = driver.make_model_form_config(
+        "m48_sep_wide", form, None, None, None,
+        cold_impute_policy=None,
+    )
+    plain.feature_fn(rows)
+    assert calls[-1]["cold_impute_policy"] is None
+    expected_keys = set(_shared.model_form_to_dict("m48_sep_wide"))
+    expected_keys |= {"fold_prior_sd", "tau_all", "tau_season"}
+    assert set(plain.meta) == expected_keys
+    assert "cold_impute" not in plain.meta
+    policy = cold_impute.ColdImputePolicy.from_mapping(
+        {"map_win_rate_diff": 0.0123, "first_blood_diff": -0.004}
+    )
+    hooked = driver.make_model_form_config(
+        "m48_sep_wide",
+        form,
+        None,
+        None,
+        None,
+        cold_impute_policy=policy,
+    )
+    hooked.feature_fn(rows)
+    assert calls[-1]["cold_impute_policy"] is policy
+    assert hooked.meta["cold_impute"] == [
+        ["map_win_rate_diff", 0.0123],
+        ["first_blood_diff", -0.004],
+    ]
+    assert set(hooked.meta) == expected_keys | {"cold_impute"}
+    with pytest.raises(TypeError):
+        driver.make_model_form_config(
+            "m48_sep_wide",
+            form,
+            None,
+            None,
+            None,
+            cold_impute_policy="not-a-policy",
+        )

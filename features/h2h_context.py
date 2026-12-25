@@ -1401,40 +1401,8 @@ def batched_days_since_diff(
             ``utils.asof.parse_date_column``).
     """
     cap = _validate_cap(cap)
-    asof.require_columns(
-        matches_df,
-        (
-            asof.MATCH_ID_COL,
-            asof.TEAM1_ID_COL,
-            asof.TEAM2_ID_COL,
-            asof.DATE_COL,
-            asof.STATUS_COL,
-        ),
-        "matches_df",
-    )
-    completed = matches_df[matches_df[asof.STATUS_COL] == asof.COMPLETED_STATUS]
-    if not completed[asof.MATCH_ID_COL].is_unique:
-        raise ValueError(
-            "matches_df contains duplicate match_id values among the "
-            "completed rows; the days-since ledger would double count a "
-            "match"
-        )
+    events = _completed_match_events(matches_df)
     date_col = asof.DATE_COL
-    side1 = pd.DataFrame(
-        {
-            "team_id": completed[asof.TEAM1_ID_COL].to_numpy(),
-            "date": completed[date_col].to_numpy(),
-            "last_match_date": completed[date_col].to_numpy(),
-        }
-    )
-    side2 = pd.DataFrame(
-        {
-            "team_id": completed[asof.TEAM2_ID_COL].to_numpy(),
-            "date": completed[date_col].to_numpy(),
-            "last_match_date": completed[date_col].to_numpy(),
-        }
-    )
-    events = pd.concat([side1, side2], ignore_index=True)
 
     def _side_gap(team_col: str) -> tuple[np.ndarray, np.ndarray]:
         """Resolve one side's rest gap and history flag per row.
@@ -1459,18 +1427,9 @@ def batched_days_since_diff(
                 (propagated from ``_datetimes_to_ns_int64``).
         """
         queries = rows_df[[team_col, date_col]].reset_index(drop=True)
-        looked = asof.merge_asof_lookup(
-            events,
-            ("team_id",),
-            date_col,
-            ("last_match_date",),
-            queries,
-            (team_col,),
-            date_col,
-        )
         # The value column is the event's *date string*: the side's last
         # completed match's date, as recorded on the matched event.
-        last_dates = looked["last_match_date"]
+        last_dates = _side_last_match_dates(events, queries, team_col)
         has_prior = ~pd.isna(last_dates)
         query_dt = asof.parse_date_column(queries[date_col])
         days = np.zeros(len(rows_df), dtype=float)
@@ -1490,6 +1449,161 @@ def batched_days_since_diff(
     capped_a = np.minimum(days_a, cap)
     capped_b = np.minimum(days_b, cap)
     return np.where(both, capped_a - capped_b, 0.0).astype(float)
+
+
+def _completed_match_events(matches_df: pd.DataFrame) -> pd.DataFrame:
+    """Build the per-side completed-match event ledger.
+
+    Validates ``matches_df`` (required columns, unique completed
+    ``match_id``) and returns one row per participating side of each
+    completed match, carrying ``team_id``, ``date`` and
+    ``last_match_date`` (the match's own date string). This is the
+    shared ledger behind both :func:`batched_prior_match_flags` and
+    :func:`batched_days_since_diff`.
+
+    Args:
+        matches_df: The materialised ``matches`` table (needs
+            ``match_id``, ``team1_id``, ``team2_id``, ``date``,
+            ``status``).
+
+    Returns:
+        A ``pandas.DataFrame`` with ``team_id``, ``date`` and
+        ``last_match_date`` columns (two rows per completed match).
+
+    Raises:
+        KeyError: If ``matches_df`` lacks a required column (propagated
+            from ``utils.asof.require_columns``).
+        ValueError: If ``matches_df`` contains duplicate ``match_id``
+            values among the completed rows.
+    """
+    asof.require_columns(
+        matches_df,
+        (
+            asof.MATCH_ID_COL,
+            asof.TEAM1_ID_COL,
+            asof.TEAM2_ID_COL,
+            asof.DATE_COL,
+            asof.STATUS_COL,
+        ),
+        "matches_df",
+    )
+    completed = matches_df[
+        matches_df[asof.STATUS_COL] == asof.COMPLETED_STATUS
+    ]
+    if not completed[asof.MATCH_ID_COL].is_unique:
+        raise ValueError(
+            "matches_df contains duplicate match_id values among the "
+            "completed rows; the days-since ledger would double count a "
+            "match"
+        )
+    date_col = asof.DATE_COL
+    side1 = pd.DataFrame(
+        {
+            "team_id": completed[asof.TEAM1_ID_COL].to_numpy(),
+            "date": completed[date_col].to_numpy(),
+            "last_match_date": completed[date_col].to_numpy(),
+        }
+    )
+    side2 = pd.DataFrame(
+        {
+            "team_id": completed[asof.TEAM2_ID_COL].to_numpy(),
+            "date": completed[date_col].to_numpy(),
+            "last_match_date": completed[date_col].to_numpy(),
+        }
+    )
+    return pd.concat([side1, side2], ignore_index=True)
+
+
+def _side_last_match_dates(
+    events: pd.DataFrame,
+    queries: pd.DataFrame,
+    team_col: str,
+) -> pd.Series:
+    """Resolve each query row's last strictly-prior match date.
+
+    Uses ``utils.asof.merge_asof_lookup`` against the completed-match
+    event ledger, returning the matched event's own date string (NaN
+    where the side has no strictly-prior completed match).
+
+    Args:
+        events: The event ledger from :func:`_completed_match_events`.
+        queries: The query table carrying ``team_col`` and ``date``.
+        team_col: The query table's team id column name.
+
+    Returns:
+        A ``pandas.Series`` aligned to ``queries``: the matched date
+        strings, with NaN for sides with no prior completed match.
+
+    Raises:
+        KeyError: If ``queries`` lacks ``team_col`` or ``date``
+            (propagated from pandas / ``utils.asof.merge_asof_lookup``).
+        ValueError: If a query date is null or unparseable (propagated
+            from ``utils.asof.merge_asof_lookup``).
+    """
+    looked = asof.merge_asof_lookup(
+        events,
+        ("team_id",),
+        asof.DATE_COL,
+        ("last_match_date",),
+        queries,
+        (team_col,),
+        asof.DATE_COL,
+    )
+    return looked["last_match_date"]
+
+
+def batched_prior_match_flags(
+    rows_df: pd.DataFrame,
+    matches_df: pd.DataFrame,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return per-row history flags for both sides (batched).
+
+    The batched sibling of ``days_since_last_match(...) is not None``:
+    a side's flag is ``True`` exactly when it has a completed match
+    strictly before the row's date. It shares the completed-match
+    event ledger and as-of lookup of :func:`batched_days_since_diff`,
+    so the flags agree with that function's internal ``has_prior``
+    arrays and with the single-row ``days_since_last_match`` condition.
+
+    Args:
+        rows_df: The row table; needs ``team1_id``, ``team2_id`` and
+            ``date`` columns. Row order is preserved in the output.
+        matches_df: The materialised ``matches`` table (needs
+            ``match_id``, ``team1_id``, ``team2_id``, ``date``,
+            ``status``).
+
+    Returns:
+        A ``(has_a, has_b)`` tuple of ``(n_rows,)`` boolean numpy
+        arrays: ``has_a`` for ``team1_id`` and ``has_b`` for
+        ``team2_id``, ``True`` where that side has a strictly-prior
+        completed match.
+
+    Raises:
+        KeyError: If a table lacks a required column (propagated from
+            ``utils.asof.require_columns`` / pandas).
+        ValueError: If ``matches_df`` contains duplicate ``match_id``
+            values among the completed rows, or if a row date is
+            null/unparseable (propagated from
+            ``utils.asof.merge_asof_lookup``).
+    """
+    events = _completed_match_events(matches_df)
+    date_col = asof.DATE_COL
+    queries_a = rows_df[[asof.TEAM1_ID_COL, date_col]].reset_index(
+        drop=True
+    )
+    has_a = ~pd.isna(
+        _side_last_match_dates(events, queries_a, asof.TEAM1_ID_COL)
+    )
+    queries_b = rows_df[[asof.TEAM2_ID_COL, date_col]].reset_index(
+        drop=True
+    )
+    has_b = ~pd.isna(
+        _side_last_match_dates(events, queries_b, asof.TEAM2_ID_COL)
+    )
+    return (
+        has_a.to_numpy(dtype=bool),
+        has_b.to_numpy(dtype=bool),
+    )
 
 
 def batched_roster_decay_diff(

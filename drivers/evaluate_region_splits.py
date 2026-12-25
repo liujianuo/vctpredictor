@@ -58,7 +58,13 @@ import pandas as pd
 
 from drivers import evaluate
 from evaluation import harness, region_splits
-from features import elo, map_win_rate, player_form, roster_churn
+from features import (
+    cold_impute,
+    elo,
+    map_win_rate,
+    player_form,
+    roster_churn,
+)
 from models import _shared
 from utils import asof, series_paths, splits
 
@@ -1035,6 +1041,9 @@ def make_model_form_config(
     player_continuity_policy: (
         player_form.PlayerContinuityPolicy | None
     ) = None,
+    cold_impute_policy: cold_impute.ColdImputePolicy | None = (
+        cold_impute.LIVE_POLICY
+    ),
 ) -> region_splits.ModelConfig:
     """Build one M48c model-form config preset.
 
@@ -1097,6 +1106,14 @@ def make_model_form_config(
             a ``player_continuity_policy`` dict with ``scope`` and
             ``roster_source``; ``None`` leaves behaviour and ``meta``
             exactly as before.
+        cold_impute_policy: Optional
+            :class:`features.cold_impute.ColdImputePolicy` (task 160,
+            keyword-only; default
+            :data:`features.cold_impute.LIVE_POLICY`). Closed over and
+            forwarded to ``models._shared.build_region_feature_matrix``.
+            When not ``None`` the config's ``meta`` gains
+            ``"cold_impute": [[name, slope], ...]``; ``None`` leaves
+            ``meta`` exactly as before.
 
     Returns:
         A :class:`evaluation.region_splits.ModelConfig` whose
@@ -1130,7 +1147,10 @@ def make_model_form_config(
             ``features.roster_churn._validate_churn_elo_policy``);
             or if ``player_continuity_policy`` is not a
             ``PlayerContinuityPolicy`` or ``None`` (propagated from
-            ``features.player_form._validate_player_continuity_policy``).
+            ``features.player_form._validate_player_continuity_policy``);
+            or if ``cold_impute_policy`` is not a ``ColdImputePolicy``
+            or ``None`` (propagated from
+            ``features.cold_impute.validate_policy``).
         KeyError: If ``form.feature_set`` is not a key of
             ``models._shared.M48_FEATURE_SPECS``.
     """
@@ -1159,6 +1179,7 @@ def make_model_form_config(
             player_continuity_policy
         )
     )
+    impute_policy = cold_impute.validate_policy(cold_impute_policy)
 
     def feature_fn(rows: pd.DataFrame) -> np.ndarray:
         """Build the extended as-of design matrix for ``rows``.
@@ -1196,6 +1217,7 @@ def make_model_form_config(
             region,
             initial_ratings=initial_ratings,
             **kwargs,
+            cold_impute_policy=impute_policy,
         )
 
     meta = {
@@ -1245,6 +1267,11 @@ def make_model_form_config(
             "scope": continuity_policy.scope,
             "roster_source": continuity_policy.roster_source,
         }
+    if impute_policy is not None:
+        meta["cold_impute"] = [
+            [name, float(slope)]
+            for name, slope in impute_policy.slopes
+        ]
     return region_splits.ModelConfig(
         name=name,
         feature_fn=feature_fn,

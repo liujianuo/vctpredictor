@@ -1189,3 +1189,99 @@ def test_batched_roster_decay_diff_bit_exact_parity():
         expected[i] = dec_a - dec_b
     got = h2h_context.batched_roster_decay_diff(rows_df, matches_df, maps_df, pms_df)
     assert np.array_equal(got, expected)
+
+
+def test_batched_prior_match_flags_match_single_row():
+    # batched_prior_match_flags equals days_since_last_match(...) is
+    # None inverted, per side and row; covers a never-seen team, a
+    # same-day earlier match and a side's first match itself (the
+    # strict-< boundary excludes a same-date match).
+    matches_df = _matches_df(
+        [
+            {"match_id": "m1", "date": "2026-01-05T10:00:00",
+             "team1_id": "A", "team2_id": "B", "team1_name": "Alpha",
+             "team2_name": "Beta", "event_name": "Kickoff",
+             "status": "completed"},
+            {"match_id": "m2", "date": "2026-01-05T18:00:00",
+             "team1_id": "A", "team2_id": "C", "team1_name": "Alpha",
+             "team2_name": "Gamma", "event_name": "Kickoff",
+             "status": "completed"},
+            {"match_id": "m3", "date": "2026-01-04T10:00:00",
+             "team1_id": "D", "team2_id": "Z", "team1_name": "Delta",
+             "team2_name": "Zeta", "event_name": "Kickoff",
+             "status": "scheduled"},
+        ]
+    )
+    rows_df = pd.DataFrame(
+        [
+            # A's first match itself: neither side has history.
+            {"team1_id": "A", "team2_id": "B", "map_name": "Haven",
+             "date": "2026-01-05T10:00:00", "match_id": "m1"},
+            # C's first match itself: A has m1 (same day, earlier),
+            # C has none strictly before.
+            {"team1_id": "A", "team2_id": "C", "map_name": "Haven",
+             "date": "2026-01-05T18:00:00", "match_id": "m2"},
+            # Never-seen team Z and only-scheduled team D.
+            {"team1_id": "D", "team2_id": "Z", "map_name": "Haven",
+             "date": "2026-01-06T10:00:00", "match_id": "m3"},
+            # Both sides have strictly-prior completed matches.
+            {"team1_id": "B", "team2_id": "C", "map_name": "Haven",
+             "date": "2026-01-06T10:00:00", "match_id": "m3"},
+        ]
+    )
+    has_a, has_b = h2h_context.batched_prior_match_flags(
+        rows_df, matches_df
+    )
+    expected_a = []
+    expected_b = []
+    for row in rows_df.itertuples(index=False):
+        expected_a.append(
+            h2h_context.days_since_last_match(
+                row.team1_id, row.date, matches_df
+            )
+            is not None
+        )
+        expected_b.append(
+            h2h_context.days_since_last_match(
+                row.team2_id, row.date, matches_df
+            )
+            is not None
+        )
+    assert has_a.tolist() == expected_a
+    assert has_b.tolist() == expected_b
+    assert expected_a == [False, True, False, True]
+    assert expected_b == [False, False, False, True]
+
+
+def test_batched_prior_match_flags_agree_with_days_since_diff():
+    # The days_since_diff zero rule (either side None -> 0.0) agrees
+    # with the flags on a row with exactly one history side, and the
+    # batched output is unchanged by the shared-helper refactor.
+    matches_df = _matches_df(
+        [
+            {"match_id": "m1", "date": "2026-01-01T10:00:00",
+             "team1_id": "A", "team2_id": "C", "team1_name": "Alpha",
+             "team2_name": "Gamma", "event_name": "Kickoff",
+             "status": "completed"},
+            {"match_id": "m2", "date": "2025-12-28T10:00:00",
+             "team1_id": "C", "team2_id": "B", "team1_name": "Gamma",
+             "team2_name": "Beta", "event_name": "Kickoff",
+             "status": "completed"},
+        ]
+    )
+    rows_df = pd.DataFrame(
+        [
+            {"team1_id": "A", "team2_id": "Z", "map_name": "Haven",
+             "date": "2026-01-05T10:00:00", "match_id": "m1"},
+            {"team1_id": "A", "team2_id": "B", "map_name": "Haven",
+             "date": "2026-01-05T10:00:00", "match_id": "m1"},
+        ]
+    )
+    has_a, has_b = h2h_context.batched_prior_match_flags(
+        rows_df, matches_df
+    )
+    days = h2h_context.batched_days_since_diff(rows_df, matches_df)
+    both = has_a & has_b
+    assert both.tolist() == [False, True]
+    assert days[0] == 0.0
+    assert days[1] != 0.0
