@@ -2008,10 +2008,17 @@ the same numbers the page already shows. The thresholds live in `config.json`
 under `narrative`, fixed in advance and deliberately not tuned to real output;
 an LLM layer, if ever built, is a separate endpoint (§10).
 
-A `/methodology/` page explains the two-stage architecture and the four things
-that look like bugs but aren't. It renders the held-out evaluation numbers only
-from `artifact.metrics` (the committed `metrics_summary.json`, P21a), and shows
-an empty state until that file is committed.
+A `/methodology/` page explains how the model works (the two stages, the
+ranked veto list, all-region training with league strengths, and the
+cold-start rating and strength fill-in), how forecasts are made (features
+use only earlier matches, one forecast per match, and an append-only log),
+the daily retrain, how well it does (the held-out metrics tables or the
+empty state), the things that look like bugs but aren't (sampled versus
+exact, uncertainty ranges when intervals ship, coverage and a v1-only
+discrepancy item) and how much to trust it. It renders the held-out
+evaluation numbers only from `artifact.metrics` (the committed
+`metrics_summary.json`, P21a), and shows an empty state until that file is
+committed.
 
 **Results view (P34).** Completed matches are listed on the Past events page
 and on each event page, grouped by event (newest first), each row linking to
@@ -2019,8 +2026,9 @@ the same `/match/<id>/` route fixtures use. A result page shows the actual
 score, the frozen forecast beside it, the predicted-vs-actual veto step by
 step, the series-score distribution with the actual score highlighted, and
 the per-map four-way prediction against each map result. The methodology
-page adds "How past forecasts were made" (stating the midnight-UTC
-day-before cutoff) and "The model retrains daily".
+page adds "How forecasts are made" (features use only earlier matches,
+one forecast per match, and an append-only log) and "The model retrains
+daily".
 
 **Site navigation (P41b).** Every page carries a header with a wordmark and a
 tab bar (**Home** `/`, **Events** `/events/`, **Past events** `/past/`,
@@ -2914,12 +2922,11 @@ the era_d00 shadow were retrained together with the corrected
 `days_since_diff` rule (neutral when either side is unseen, 30-day cap per
 side; section 5.4), so both arms use the same fixed feature. The shadow was
 retrained in lock-step with live and its provenance hashes match the new live
-files before the first 2027 refresh. The 12 fixtures logged 2026-12-24T20:34:16
-were scored with the earlier feature and the earlier live model; they remain in
-`shadow_log.jsonl` as history. The latest-entry rule above reads the new entry
-appended by the next refresh instead, with both arms from that one entry. The
-pre-registered constants, arms, looks and read rule are unchanged, and no 2027
-match data exists yet.
+files before the first 2027 refresh. The refresh of 2026-12-25T16:41:50 (bot
+commit `de186aa`) logged 12 entries with the fixed feature and the live model
+`64a4c48…`, and the latest-entry rule above reads those entries, with both
+arms from that one entry. The pre-registered constants, arms, looks and read
+rule are unchanged, and no 2027 match data exists yet.
 
 **Second pre-Kickoff feature update (task 160).** The live model and the
 era_d00 shadow were retrained together again, now with the cold-side
@@ -2927,11 +2934,13 @@ strength imputation (§5.4): a cold side's M55 prior also moves the six
 team-strength features by `s_j * (off_A - off_B)`, and the frozen
 `WORLD_SLOPES` are unchanged by the retrain. The shadow was retrained in
 lock-step with live and its provenance hashes match the new live files
-before the first 2027 refresh. The 12 fixtures logged 2026-12-24T20:34:16
-were scored with the earlier feature and the earlier live model; the
-latest-entry rule reads the new entries the next refresh appends, with
-both arms from that one entry. The pre-registered constants, arms, looks
-and read rule are unchanged, and no 2027 match has been played.
+before the first 2027 refresh. `shadow_log.jsonl` now holds 28 entries: the
+16 logged before the push (12 at 2026-12-24T20:34:16, 3 at 2026-12-25T07:46:25
+and 1 at 2026-12-25T15:16:13, all with `live_model_version 5d72ef3…`, the
+pre-158 live model) are history, and the 12 logged 2026-12-25T16:41:50
+with `live_model_version 64a4c48…` are the entries the latest-entry rule
+reads, with both arms from that one entry. The pre-registered constants,
+arms, looks and read rule are unchanged, and no 2027 match has been played.
 
 ### 14.3g Churn-scaled Elo season regression (M46b, task 154)
 
@@ -3354,8 +3363,9 @@ matches; only large effects are detectable, and the rule is a
 non-inferiority rule with a direction requirement and a BASE tie-break
 (plus R4/R5). Re-running `evaluate_cold_start_prior` now includes C1
 because its prior arm uses the live defaults; the committed reports are
-not regenerated. The `data/world/metrics_summary.json` summary was not
-regenerated for this retrain; regeneration is a queued follow-up.
+not regenerated. The `data/world/metrics_summary.json` summary was
+regenerated for this build in task 161 (`model_version 64a4c48…`,
+flat-prior scoring; see §14.7).
 
 ### 14.4 The no-skill reference floors of section 4.4
 
@@ -4013,6 +4023,26 @@ regenerated in CI: the full run takes 1–1.5 h (mostly the series harness) and
 a cheap subset would leave one summary describing two model builds under one
 `model_version`.
 
+**Flat-prior scoring gap (task 161).** The five drivers above score the
+live model with flat priors, while live serving and `check_model_promotion`
+use the in-corpus cold-start priors (§3.8), so the summary describes the
+live model's coefficients scored on flat-prior features. On the 197-map
+test split the flat-prior scoring is 0.000125 log loss and 0.000164 RPS
+higher than the in-corpus-prior scoring (mean LL 0.924909 vs 0.924784,
+mean RPS 0.731955 vs 0.731791); every row differs because the priors shift
+the Elo path for everyone. Making the metrics drivers prior-aware is a
+queued follow-up.
+
+**Recurrence after a promoted CI retrain (task 161).**
+`model_provenance.json` stamps the `git rev-parse HEAD` SHA at training
+time (§14.7), so after the first promoted CI retrain the summary's
+`model_version` differs again from the artifact's and the export WARNING
+returns until the summary is regenerated by hand. The site's methodology
+page renders the model-form design paragraph for a `map_model_form`
+summary and does not show the v1 mismatch note, so the displayed numbers
+stay visible but describe the earlier build. A scheduled re-summary or a
+model-form-level comparison is a queued follow-up.
+
 ### 14.8 Scheduled refresh workflow — live all-region job
 
 `.github/workflows/refresh.yml` (roadmap P23, extended by P25 and P38) runs
@@ -4053,7 +4083,7 @@ stay under `data/v1/`, a historical directory name: it holds
 `predictions.json`, the append-only `forecast_log.jsonl` and the frozen
 `results_archive.json`. The `world` dataset version under `data/world/`
 holds the tables, models, `model_provenance.json`, `metrics_summary.json`
-(absent today) and `upcoming_fixtures.json`. The export's `--site-version
+and `upcoming_fixtures.json`. The export's `--site-version
 v1` writes the artifact and reads/logs the archive under `data/v1`, while
 `--version world` supplies the predictor, tables, provenance and
 `dataset_version` (`"world"`). `predictions.json.dataset_version` names the
