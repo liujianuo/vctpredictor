@@ -625,6 +625,47 @@ def test_run_generic_arm_toy_single_window(tmp_path, monkeypatch):
     assert saved["fingerprint"]["n_train"] > 0
 
 
+def test_reconstruct_source_subset_from_guarded_checkpoint():
+    # MA-WF restricts a larger loss-only checkpoint to target keys.
+    checkpoint = {
+        "match_ids": ["m1", "m2", "m3"],
+        "map_indices": [0, 0, 0],
+        "losses": {
+            "temperature": {
+                "map_log_loss": [1.0, 1.1, 1.2],
+                "map_binary_log_loss": [
+                    0.5,
+                    0.6,
+                    0.7,
+                ],
+                "map_rps": [0.2, 0.25, 0.3],
+            },
+            "ordinal": {
+                "map_log_loss": [1.0, 1.1, 1.2],
+                "map_binary_log_loss": [
+                    0.5,
+                    0.6,
+                    0.7,
+                ],
+                "map_rps": [0.2, 0.25, 0.3],
+            },
+        },
+    }
+    labels = {("m2", 0): 0, ("m3", 0): 3}
+    out = driver._reconstruct_source_from_losses(
+        checkpoint,
+        labels,
+        [("m3", 0), ("m2", 0)],
+        "mawf",
+    )
+    assert out["keys"] == [("m3", 0), ("m2", 0)]
+    assert out["y"].tolist() == [3, 0]
+    assert out["temperature"]["losses"]["map_rps"].tolist() == [
+        0.3,
+        0.25,
+    ]
+
+
 def test_cli_report_path_safety(tmp_path):
     # _model.json and protected data paths are rejected before loading.
     for bad_name in (

@@ -2837,6 +2837,20 @@ def _reconstruct_source_from_losses(
             checkpoint["map_indices"],
         )
     ]
+    if target_keys is not None:
+        index = {key: pos for pos, key in enumerate(keys)}
+        if not set(target_keys) <= set(index.keys()):
+            missing_target = (
+                set(target_keys) - set(index.keys())
+            )
+            raise ValueError(
+                f"{label}: checkpoint misses "
+                f"{len(missing_target)} target keys"
+            )
+        positions = [index[key] for key in target_keys]
+        keys = list(target_keys)
+    else:
+        positions = list(range(len(keys)))
     missing = [
         key for key in keys if key not in labels_outcome
     ]
@@ -2844,16 +2858,6 @@ def _reconstruct_source_from_losses(
         raise ValueError(
             f"{label}: {len(missing)} keys missing outcomes"
         )
-    if target_keys is not None:
-        index = {key: pos for pos, key in enumerate(keys)}
-        if set(index.keys()) != set(target_keys):
-            raise ValueError(
-                f"{label}: checkpoint keys do not match target"
-            )
-        positions = [index[key] for key in target_keys]
-        keys = list(target_keys)
-    else:
-        positions = list(range(len(keys)))
     y = np.asarray(
         [labels_outcome[key] for key in keys], dtype=int
     )
