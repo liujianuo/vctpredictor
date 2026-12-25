@@ -842,7 +842,8 @@ old `|diff|` above 30 (34 of them one-`None`), and 269 rows change under the
 shipped rule (56 one-`None` plus 213 both-present cap-only). Both arms of every
 research comparison used the same feature, so those comparisons stay internally
 fair, but their absolute losses are not comparable to post-158 numbers. The
-pre-registered 2027 shadow comparison is unaffected.
+pre-registered 2027 shadow comparison is unaffected. The post-158 re-run at
+HEAD is documented in section 14.3i.
 
 ### 5.5 Fitted coefficients
 
@@ -3060,6 +3061,165 @@ the M55 interaction is unmeasured under flat priors; 2024 rating is null on
 ~26% of rows (per-stat skip reaches further back for rating); N=10/decay 0.9
 are untuned; serving is not wired; 2026 is spent as the M45 holdout and no 2026
 row entered any continuity value, loss or diagnostic.
+
+### 14.3i Post-158 re-run of the research CV (task 159)
+
+Task 159 re-ran every research CV family that did not go live or is pending
+2027 evaluation (tasks 149, 150, 151, 152, 154, 155) at HEAD (`ff207cd`) with
+the task-158 `days_since_diff` fix in effect and **no code change**, using each
+family's pre-registered CLI, grid, tie-break, one-SE rule and follow-up rules
+verbatim. New reports use new `_post158` filenames
+(`temporal_policy_selection_2023_2025_post158.json`,
+`temporal_policy_selection_m43_5b_2023_2025_post158.json`,
+`temporal_policy_selection_m46_roster_churn_2023_2025_post158.json`,
+`temporal_policy_selection_m46b_churn_elo_2023_2025_post158.json`,
+`temporal_policy_selection_m46_5_player_continuity_2023_2025_post158.json`,
+`season_holdout_2026_post158.json`); every earlier report and `.d/`
+checkpoint stays byte-identical. **Live model, `data/world`, `data/v1`, the
+era_d00 shadow artifacts and the export/pipeline are unchanged.**
+
+**Why.** Task 158 fixed `days_since_diff` (`0.0` if either side is `None`;
+otherwise each side's gap capped at 30 days before subtracting). The G0
+feature-only check at HEAD found 430 of 3206 truncated rows changed, all in
+column 9 (`days_since_diff`) and no other column; 350 of the 2376 V rows change
+(153 in 2024, 197 in 2025; 80 more 2023 rows are outside V). Every pre-158
+research report was computed with the old rule.
+
+**Unchanged protocol and commands.** Decisive 2023-2025 protocol
+(`TUNE_END = 2026-01-01`, `--eval-start 2024-01-01`, `--pin-refit-days`, 56
+windows, 2376 V rows / 932 matches, 10 000 paired match-cluster bootstrap draws
+seed 2026, shared draws). Exact commands (only the report paths are new):
+
+```bash
+.venv/bin/python -m drivers.tune_temporal_policy --version world_multi \
+  --output-dir data --eval-start 2024-01-01 --pin-refit-days \
+  --report-path data/world_multi/temporal_policy_selection_2023_2025_post158.json
+.venv/bin/python -m drivers.tune_temporal_policy --version world_multi \
+  --output-dir data --families map_scope --eval-start 2024-01-01 \
+  --pin-refit-days \
+  --prior-report data/world_multi/temporal_policy_selection_2023_2025.json \
+  --report-path data/world_multi/temporal_policy_selection_m43_5b_2023_2025_post158.json
+.venv/bin/python -m drivers.tune_temporal_policy --version world_multi \
+  --output-dir data --families roster_churn --eval-start 2024-01-01 \
+  --pin-refit-days \
+  --map-scope-report data/world_multi/temporal_policy_selection_m43_5b_2023_2025.json \
+  --identity-overrides team_identity_overrides.world_multi.json \
+  --report-path data/world_multi/temporal_policy_selection_m46_roster_churn_2023_2025_post158.json
+.venv/bin/python -m drivers.tune_temporal_policy --version world_multi \
+  --output-dir data --families churn_elo --eval-start 2024-01-01 \
+  --pin-refit-days \
+  --map-scope-report data/world_multi/temporal_policy_selection_m43_5b_2023_2025.json \
+  --roster-churn-report data/world_multi/temporal_policy_selection_m46_roster_churn_2023_2025.json \
+  --identity-overrides team_identity_overrides.world_multi.json \
+  --report-path data/world_multi/temporal_policy_selection_m46b_churn_elo_2023_2025_post158.json
+.venv/bin/python -m drivers.tune_temporal_policy --version world_multi \
+  --output-dir data --families player_continuity --eval-start 2024-01-01 \
+  --pin-refit-days \
+  --map-scope-report data/world_multi/temporal_policy_selection_m43_5b_2023_2025.json \
+  --report-path data/world_multi/temporal_policy_selection_m46_5_player_continuity_2023_2025_post158.json
+.venv/bin/python -m drivers.evaluate_season_holdout --version world_multi \
+  --output-dir data \
+  --report-path data/world_multi/season_holdout_2026_post158.json
+```
+
+**Dependency decision (D4).** Every downstream run was fed the **pre-158**
+upstream reports by design, so the fixed settings are exactly the
+pre-registered ones and old/new runs stay comparable: F2 read the original 149
+report (`inf` / `elo_fixed`), F3/F4/F5 read the original 150 report
+(`era_d00`), and F4 read the original 152 report (BASE). Each new report
+records the upstream path and sha256, all equal to the unchanged pre-158 files.
+
+**Old vs new BASE (the fix's own CV effect).** The new BASE temperature map
+log loss is 1.023576 (old 1.024248); the paired 10 000-draw match-cluster
+bootstrap on all V rows gives Δ(new − old) = **−0.000672 ± 0.000561**, 95% CI
+[−0.001780, +0.000417], p(Δ<0) = 0.887. Secondary temperature metrics: RPS
+−0.000891 ± 0.000714, binary LL −0.000688 ± 0.000512; ordinal LL +0.000041 ±
+0.000160 (all CIs include 0). By subset (temperature map log loss): `affected`
+(n = 350) +0.000162 ± 0.001493, `unaffected` (n = 2026) −0.000816 ± 0.000593,
+`early_season` +0.000200 ± 0.000824, `rest_season` −0.000910 ± 0.000668,
+`first_n` −0.001191 ± 0.001444, `season_2024` +0.000389 ± 0.000368,
+`season_2025` −0.001592 ± 0.000984. The F2-F5 `base.json` checkpoints are
+bit-identical to the F1 `base.json` on keys and all six loss arrays, and the
+new F1 `base.json` has the same 2376 rows / 932 matches / 56 windows as 149
+with different losses (S1 held).
+
+Summary (temperature map log loss; Δ vs each run's own BASE; old → new):
+
+| family | old chosen (supported) | new chosen (supported) | old raw_argmin Δ ± SE | new raw_argmin Δ ± SE | key candidate Δ old→new | flipped? |
+|---|---|---|---|---|---|---|
+| half_life | inf (no) | inf (no) | base 0.000000 ± 0.000000 | base 0.000000 ± 0.000000 | hl730 +0.000353 → +0.000414 | no |
+| elo_season | elo_fixed (no) | elo_fixed (no) | base 0.000000 ± 0.000000 | base 0.000000 ± 0.000000 | elo_r10 +0.000116 → +0.000118 | no |
+| map_scope (F2) | era_d00 (yes) | era_d00 (yes) | era_d00 −0.000195 ± 0.000111 | era_d00 −0.000201 ± 0.000139 | era_d00 −0.000195 → −0.000201 | no |
+| roster_churn (F3) | base (no) | base (no) | churn_h060 −0.000077 ± 0.000169 | churn_h060 −0.000038 ± 0.000198 | churn_h060 −0.000077 → −0.000038 | no |
+| churn_elo (F4) | base (no) | base (no) | base 0.000000 ± 0.000000 | base 0.000000 ± 0.000000 | churn_elo_r025 +0.000103 → +0.000115 | no |
+| player_continuity (F5) | base (no) | base (no) | base 0.000000 ± 0.000000 | base 0.000000 ± 0.000000 | pc_all +0.000303 → +0.000212 | no |
+
+**F1 (149, half-life + Elo season policy).** Both families still have
+raw_argmin BASE (`inf` and `elo_fixed`), chosen BASE, not supported. All finite
+half-lives are worse; the best finite is `hl730` at +0.000414 ± 0.000134 (old
++0.000353 ± 0.000128). All non-fixed Elo policies are worse; the best is
+`elo_r10` at +0.000118 ± 0.000039 (old +0.000116 ± 0.000036). No combined
+config ran.
+
+**F2 (150, map scope).** `era_d00` remains raw_argmin and chosen, supported by
+CV: Δ −0.000201 ± 0.000139 (old −0.000195 ± 0.000111; −Δ > SE both), and every
+candidate in the eight-config grid still has a negative Δ.
+`combined_three_family` remains `reference` (only `map_scope` is non-BASE;
+prior pre-158 149 `inf` / `elo_fixed`). So **era_d00's selection survives**.
+
+**F3 (152, roster churn).** raw_argmin is still `churn_h060` at −0.000038 ±
+0.000198 (old −0.000077 ± 0.000169), not significant, so the one-SE rule again
+chooses BASE (not supported). Only one candidate's Δ sign flips, descriptively:
+`churn_h014` −0.000011 → +0.000040. The follow-up is `not_run` (roster_churn
+chose BASE).
+
+**F4 (154, churn-scaled Elo).** All three candidates are worse than BASE
+(`churn_elo_r025` +0.000115 ± 0.000041, `r050` +0.000210 ± 0.000081, `r100`
++0.000497 ± 0.000163); raw_argmin and chosen are BASE. The follow-up is
+`not_run`.
+
+**F5 (155, player continuity).** Both candidates are worse than BASE (`pc_all`
++0.000212 ± 0.000289, `pc_young` +0.000269 ± 0.000227; old +0.000303 /
++0.000375); raw_argmin and chosen are BASE. The follow-up is `not_run`.
+
+No family changed its chosen config or support verdict, so no new non-BASE
+choice needs an adoption decision.
+
+**F6 (151, 2026 holdout) — descriptive only (2026 spent); cannot by itself
+justify adoption.** The old run was `pass` / `pass`; at HEAD the decision is
+**`fail` / `fail_inconclusive`**. H1 (walk-forward temperature map log loss Δ)
+is still negative at −0.000629 ± 0.000349, but its 95% CI high is **+0.000048**
+(old −0.000076), so H1 fails; H2 (walk-forward RPS Δ −0.000868) and H3
+(frozen LL Δ −0.000705 ± 0.000273) still pass. era_d00 vs base: WF −0.000629,
+frozen −0.000705 (old −0.000726 / −0.000561); `hl730` vs base WF +0.000071 ±
+0.000302 (old −0.000102 ± 0.000298). Difference-in-differences for era_d00
+(paired bootstrap on all 1588 rows, seed 2026): WF +0.000097 ± 0.000051, 95% CI
+[−0.000002, +0.000198] (the era_d00 advantage narrowed across zero), frozen
+−0.000143 ± 0.000091 (slightly wider). Calibration gaps also shrink with the
+fixed feature (old gap_tail base 0.002149 / era_d00 0.001677, gap_walk base
+0.003325 / era_d00 0.003490; new 0.000988 / 0.000590 and 0.000402 / 0.000326).
+So the descriptive 2026 holdout result **does not survive** as a pass, though
+both point estimates still favour era_d00.
+
+**Shadow implications (D7; nothing changed).** The 2027 era_d00 shadow was
+already retrained with the fixed feature in task 158 and its prospective read
+rule is unaffected. The CV evidence that motivated it stands (F2 survives), but
+the descriptive 2026 holdout no longer clears H1 (`pass` →
+`fail_inconclusive`), so that part of the supporting evidence is weakened and
+the case is mixed. The prospective 2027 shadow remains a valid pre-registered
+test either way; whether to keep, stop or amend it is a user decision. No change was made to
+`data/shadow_era_d00/**`, `drivers/shadow_era.py`, `PREREGISTERED_READ`,
+`scripts/pipeline.sh`, CI or the refresh workflow.
+
+**Sensitivities.** None triggered. SENS-A needs (# non-BASE families in new F1)
++ (new F2 non-BASE) >= 2, but F1 chose BASE in both families and F2 chose
+`era_d00`, so the count is 1; SENS-B needs a new non-BASE in F3/F4/F5 and a new
+F2 choice other than `era_d00`, and neither holds (F2 chose `era_d00`; F3-F5
+chose BASE). The F4 × new-152-choice stop also did not trigger (new F3 chose
+BASE).
+
+**Live model unchanged; adoption of any non-BASE choice is a separate
+decision.**
 
 ### 14.4 The no-skill reference floors of section 4.4
 
