@@ -1,67 +1,67 @@
 {
   "coefficient_report": [
     {
-      "coefficient": 0.04930656758408819,
+      "coefficient": 0.048612272147647476,
       "direction": "favors A",
       "feature": "first_blood_diff"
     },
     {
-      "coefficient": 0.0400366936625096,
+      "coefficient": 0.039302660281331024,
       "direction": "favors A",
       "feature": "acs_form_diff"
     },
     {
-      "coefficient": 0.03858111183375398,
+      "coefficient": 0.038098004416121864,
       "direction": "favors A",
       "feature": "rating_form_diff"
     },
     {
-      "coefficient": 0.03347187814581482,
-      "direction": "favors A",
-      "feature": "days_since_diff"
-    },
-    {
-      "coefficient": 0.021833959364955923,
-      "direction": "favors A",
-      "feature": "attack_side_win_rate_diff"
-    },
-    {
-      "coefficient": 0.021543577104645238,
-      "direction": "favors A",
-      "feature": "signed_margin_diff"
-    },
-    {
-      "coefficient": 0.019134611465964575,
+      "coefficient": 0.02175246430582149,
       "direction": "favors A",
       "feature": "elo_differential"
     },
     {
-      "coefficient": 0.01571940764787512,
+      "coefficient": 0.02116244979862296,
+      "direction": "favors A",
+      "feature": "attack_side_win_rate_diff"
+    },
+    {
+      "coefficient": 0.020906481822097287,
+      "direction": "favors A",
+      "feature": "signed_margin_diff"
+    },
+    {
+      "coefficient": 0.0155617561975112,
       "direction": "favors A",
       "feature": "region_strength_diff"
     },
     {
-      "coefficient": 0.012269965918381795,
+      "coefficient": 0.011374725570509335,
       "direction": "favors A",
       "feature": "map_win_rate_diff"
     },
     {
-      "coefficient": 0.006550346035395368,
+      "coefficient": 0.006514492977740667,
       "direction": "favors A",
       "feature": "ot_rate_diff"
     },
     {
-      "coefficient": -0.006162807047032484,
+      "coefficient": -0.006098249250157486,
       "direction": "favors B",
       "feature": "event_stage"
     },
     {
-      "coefficient": 0.004901998197957512,
+      "coefficient": 0.005013577389161432,
+      "direction": "favors A",
+      "feature": "days_since_diff"
+    },
+    {
+      "coefficient": 0.004577358107803389,
       "direction": "favors A",
       "feature": "map_round_margin_variance"
     },
     {
-      "coefficient": 0.0032447492278141754,
+      "coefficient": 0.0027621614481391586,
       "direction": "favors A",
       "feature": "h2h_win_rate_centered"
     },
@@ -72,20 +72,20 @@
     }
   ],
   "coefficients": [
-    0.012269965918381795,
-    0.019134611465964575,
-    0.006550346035395368,
-    0.004901998197957512,
-    0.0400366936625096,
-    0.03858111183375398,
-    0.0032447492278141754,
-    -0.006162807047032484,
-    0.03347187814581482,
+    0.011374725570509335,
+    0.02175246430582149,
+    0.006514492977740667,
+    0.004577358107803389,
+    0.039302660281331024,
+    0.038098004416121864,
+    0.0027621614481391586,
+    -0.006098249250157486,
+    0.005013577389161432,
     0.0,
-    0.021833959364955923,
-    0.021543577104645238,
-    0.04930656758408819,
-    0.01571940764787512
+    0.02116244979862296,
+    0.020906481822097287,
+    0.048612272147647476,
+    0.0155617561975112
   ],
   "converged": true,
   "feature_names": [
@@ -104,20 +104,20 @@
     "first_blood_diff",
     "region_strength_diff"
   ],
-  "final_loss": 1.0331865155328592,
+  "final_loss": 1.0338026154725328,
   "l2_lambda": 1.0,
-  "n_iter": 92,
+  "n_iter": 85,
   "n_train": 1071,
   "standardizer_means": [
     0.010857309809871622,
-    5.533130707078145,
+    7.366661789721829,
     6.91976258345782e-06,
     7.486340204097033,
     -0.30519562873143014,
     -0.002484881975992127,
     0.0028016714825411294,
     1.5294117647058822,
-    1.061624649859944,
+    0.9831932773109243,
     0.0,
     -0.0005188538733972584,
     0.023182844187182743,
@@ -126,14 +126,14 @@
   ],
   "standardizer_stds": [
     0.23888222024821662,
-    72.31279967241784,
+    71.58858677839572,
     0.001925788745442606,
     2.5194963380203848,
     12.819762643752513,
     0.10822965334220398,
     0.02118768796243226,
     0.46924411216234785,
-    10.726022388444548,
+    5.159247178252274,
     1.0,
     0.05407859088489455,
     1.9685955159578203,
@@ -141,8 +141,8 @@
     41.53301465498749
   ],
   "thresholds": [
-    -0.24281525929331674,
-    -0.04500170000217782,
-    0.20962558076277724
+    -0.24263188896871166,
+    -0.04504192027338702,
+    0.20932069521673105
   ]
 }
