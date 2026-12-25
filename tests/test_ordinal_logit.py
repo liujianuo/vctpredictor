@@ -688,6 +688,8 @@ def test_days_since_diff_caps_each_side(monkeypatch):
 
             Args:
                 team_id: The queried team id.
+                date: The unused as-of cutoff date.
+                matches_df: The unused matches table.
 
             Returns:
                 ``days_a`` for team A, else ``days_b``.

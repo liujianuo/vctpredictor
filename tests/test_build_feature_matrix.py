@@ -332,12 +332,14 @@ def test_region_matrix_matches_region_vector_synthetic():
 
 
 def test_offseason_cold_side_region_parity():
-    # Off-season-like rows (a cold side and two sides idle > 30 days):
-    # the region matrix equals the per-row region vector on all
-    # columns, and days_since_diff is 0.0 for those rows.
+    # Off-season-like rows: two sides idle > 30 days (m5/m6) plus a
+    # genuinely never-seen side (Z, a scheduled match so it grants no
+    # history). The region matrix equals the per-row region vector on
+    # all columns, and days_since_diff is 0.0 for those rows.
     rows_df, matches_df, maps_df, pms_df = _synthetic_league()
     d5 = "2026-03-15T10:00:00"
     d6 = "2026-04-20T10:00:00"
+    d7 = "2026-05-01T10:00:00"
     extra_matches = pd.DataFrame(
         [
             {"match_id": "m5", "date": d5, "team1_id": "C",
@@ -346,6 +348,9 @@ def test_offseason_cold_side_region_parity():
             {"match_id": "m6", "date": d6, "team1_id": "A",
              "team2_id": "B", "team1_name": "Alpha", "team2_name": "Beta",
              "event_name": "Kickoff", "status": "completed"},
+            {"match_id": "m7", "date": d7, "team1_id": "Z",
+             "team2_id": "A", "team1_name": "Zeta", "team2_name": "Alpha",
+             "event_name": "Kickoff", "status": "scheduled"},
         ]
     )
     matches_df = pd.concat([matches_df, extra_matches], ignore_index=True)
@@ -382,6 +387,8 @@ def test_offseason_cold_side_region_parity():
              "date": d5, "match_id": "m5"},
             {"team1_id": "A", "team2_id": "B", "map_name": "Haven",
              "date": d6, "match_id": "m6"},
+            {"team1_id": "Z", "team2_id": "A", "map_name": "Haven",
+             "date": d7, "match_id": "m7"},
         ]
     )
     spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]

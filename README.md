@@ -3189,7 +3189,13 @@ bootstrap on all V rows gives Δ(new − old) = **−0.000672 ± 0.000561**, 95%
 `season_2025` −0.001592 ± 0.000984. The F2-F5 `base.json` checkpoints are
 bit-identical to the F1 `base.json` on keys and all six loss arrays, and the
 new F1 `base.json` has the same 2376 rows / 932 matches / 56 windows as 149
-with different losses (S1 held).
+with different losses (S1 held). The CI crossing zero does not mean the
+fix is doubtful: the refit moves all 2376 rows (not only the 350 affected
+ones) and the gain sits in the unaffected rows (−0.000816) rather than
+the 350 affected ones (+0.000162), so it comes from a less distorted fit.
+The clearest benefit is in the live-like frozen setting: the 2026
+BASE-arm frozen old-vs-new is −0.003620 with the 95% CI entirely below 0,
+and gap_walk falls 0.00333 → 0.00040.
 
 Summary (temperature map log loss; Δ vs each run's own BASE; old → new):
 
@@ -3243,9 +3249,10 @@ frozen −0.000705 (old −0.000726 / −0.000561); `hl730` vs base WF +0.000071
 0.000302 (old −0.000102 ± 0.000298). Difference-in-differences for era_d00
 (paired bootstrap on all 1588 rows, seed 2026): WF +0.000097 ± 0.000051, 95% CI
 [−0.000002, +0.000198] (the era_d00 advantage narrowed across zero), frozen
-−0.000143 ± 0.000091 (slightly wider). Calibration gaps also shrink with the
-fixed feature (old gap_tail base 0.002149 / era_d00 0.001677, gap_walk base
-0.003325 / era_d00 0.003490; new 0.000988 / 0.000590 and 0.000402 / 0.000326).
+−0.000143 ± 0.000091 (slightly wider). Generalisation (staleness) gaps also
+shrink with the fixed feature (old gap_tail base 0.002149 / era_d00 0.001677,
+gap_walk base 0.003325 / era_d00 0.003490; new 0.000988 / 0.000590 and
+0.000402 / 0.000326).
 So the descriptive 2026 holdout result **does not survive** as a pass, though
 both point estimates still favour era_d00.
 
@@ -3255,7 +3262,8 @@ rule is unaffected. The CV evidence that motivated it stands (F2 survives), but
 the descriptive 2026 holdout no longer clears H1 (`pass` →
 `fail_inconclusive`), so that part of the supporting evidence is weakened and
 the case is mixed. The prospective 2027 shadow remains a valid pre-registered
-test either way; whether to keep, stop or amend it is a user decision. No change was made to
+test either way; whether to keep, stop or amend it is a user decision. No
+change was made to
 `data/shadow_era_d00/**`, `drivers/shadow_era.py`, `PREREGISTERED_READ`,
 `scripts/pipeline.sh`, CI or the refresh workflow.
 
