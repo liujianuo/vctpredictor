@@ -1,4 +1,4 @@
-# vctpredictor
+# vct-prediction
 
 **A two-stage, veto-aware model for VALORANT Champions Tour match outcomes, with
 four-way per-map granularity and a decomposed uncertainty budget.**
@@ -3960,7 +3960,7 @@ create a new token) and paste it into **both** scheduler jobs.
 **Request** (identical for both jobs except the body):
 
 - URL:
-  `https://api.github.com/repos/liujianuo/vctpredictor/actions/workflows/refresh.yml/dispatches`
+  `https://api.github.com/repos/liujianuo/vct-prediction/actions/workflows/refresh.yml/dispatches`
 - Method: `POST`
 - Headers:
   - `Authorization: Bearer <YOUR_FINE_GRAINED_PAT>`
@@ -4007,7 +4007,7 @@ running). Alternatively, set `event_window.enabled: false` in
 
 1. Create the PAT: GitHub Settings → Developer settings → Personal
    access tokens → Fine-grained tokens → Generate new token. Name it e.g.
-   `vctpredictor-refresh-dispatch`, choose an expiry, grant access to
+   `vct-prediction-refresh-dispatch`, choose an expiry, grant access to
    this repository only, set Repository permissions → Actions: Read and
    write, and copy the token once.
 2. Create a cron-job.org account. Set the account or job timezone to UTC.

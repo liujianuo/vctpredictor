@@ -1,4 +1,4 @@
-# PR-time CI for the vctpredictor repo (roadmap P8, decision Q6).
+# PR-time CI for the vct-prediction repo (roadmap P8, decision Q6).
 #
 # One job = the single required check that gates every PR. Both language
 # suites run sequentially inside that one job so GitHub branch protection

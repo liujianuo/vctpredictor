@@ -1,4 +1,4 @@
-"""Custom match data format for vctpredictor.
+"""Custom match data format for vct-prediction.
 
 Pure dataclasses with no scraping/caching dependencies, so that
 ``scraper.cache`` can serialize/deserialize them without importing any
