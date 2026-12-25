@@ -482,6 +482,9 @@ def apply_to_matrix(
         ValueError: If ``X`` is not 2-D, its column count disagrees
             with ``feature_names``, a policy feature name is missing,
             or ``delta`` has the wrong length or is non-finite.
+        TypeError: If ``policy`` is not a :class:`ColdImputePolicy`
+            (``None`` is rejected here; other invalid types are
+            propagated from :func:`validate_policy`).
     """
     checked = validate_policy(policy)
     if checked is None:
@@ -536,6 +539,9 @@ def apply_to_vector(
         ValueError: If ``x`` is not 1-D, its length disagrees with
             ``feature_names``, a policy feature name is missing, or
             ``delta`` is non-finite.
+        TypeError: If ``policy`` is not a :class:`ColdImputePolicy`
+            (``None`` is rejected here; other invalid types are
+            propagated from :func:`validate_policy`).
     """
     checked = validate_policy(policy)
     if checked is None:
@@ -562,9 +568,10 @@ def apply_to_vector(
 
 
 # The frozen live slopes: a copy of the world-corpus (E-W) fit of task
-# 160 (plan D3/D4), fitted at commit 438ae65 by
-# drivers/evaluate_cold_impute --version world --prior-from 2026-07-01
-# --eval-start 2026-04-13. Corpus: data/world, 1268 played rows dated
+# 160 (plan D3/D4), fitted by the task's evaluation fit
+# (drivers/evaluate_cold_impute --version world --prior-from 2026-07-01
+# --eval-start 2026-04-13; reproduced bit-for-bit at HEAD).
+# Corpus: data/world, 1268 played rows dated
 # 2026-02-28 to 2026-10-18, both-history fit mask 1159 rows, Elo SD
 # 73.05. Per-feature Pearson r with elo_differential on the mask:
 # map_win_rate 0.649, acs_form 0.519, rating_form 0.504,

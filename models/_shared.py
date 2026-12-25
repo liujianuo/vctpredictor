@@ -1246,16 +1246,17 @@ def build_feature_vector(
             ``initial_ratings`` mapping is combined with a non-zero
             ``region_offset_prior_sd``; or if ``map_scope_policy`` is
             neither ``None`` nor a
-            :class:`features.map_win_rate.MapScopePolicy`; or if
-            ``cold_impute_policy`` is neither ``None`` nor a
-            :class:`features.cold_impute.ColdImputePolicy`.
+            :class:`features.map_win_rate.MapScopePolicy`.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
             ``features.elo._validate_initial_ratings``).
         KeyError: If any table lacks a required column (propagated from
             the individual feature modules / :func:`_match_id_for`).
         TypeError: If the query date is list-like (propagated from
-            ``utils.asof`` via the feature modules).
+            ``utils.asof`` via the feature modules); or if
+            ``cold_impute_policy`` is neither ``None`` nor a
+            :class:`features.cold_impute.ColdImputePolicy` (propagated
+            from ``features.cold_impute.validate_policy``).
         ConfigError: If ``map_name`` or an as-of map's ``map_name`` is
             not a string (propagated from
             :func:`utils.config.normalize_map_name` via the feature
@@ -1564,15 +1565,16 @@ def build_feature_matrix(
             ``roster_churn_policy`` is neither ``None`` nor a
             :class:`features.roster_churn.RosterChurnPolicy`; or if
             ``player_continuity_policy`` is neither ``None`` nor a
-            :class:`features.player_form.PlayerContinuityPolicy`; or
-            if ``cold_impute_policy`` is neither ``None`` nor a
-            :class:`features.cold_impute.ColdImputePolicy`.
+            :class:`features.player_form.PlayerContinuityPolicy`.
         ValueError: If ``churn_elo_policy`` is invalid, combined with
             ``season_policy``, or combined with a non-zero
             ``region_offset_prior_sd``.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
-            ``features.elo._validate_initial_ratings``).
+            ``features.elo._validate_initial_ratings``); or if
+            ``cold_impute_policy`` is neither ``None`` nor a
+            :class:`features.cold_impute.ColdImputePolicy` (propagated
+            from ``features.cold_impute.validate_policy``).
         ConfigError: If a map name is not a string or an event/query
             date has no configured era (propagated from
             :func:`utils.config.normalize_map_name` via the feature
@@ -1963,15 +1965,16 @@ def build_region_feature_matrix(
             ``roster_churn_policy`` is neither ``None`` nor a
             :class:`features.roster_churn.RosterChurnPolicy`; or if
             ``player_continuity_policy`` is neither ``None`` nor a
-            :class:`features.player_form.PlayerContinuityPolicy`; or
-            if ``cold_impute_policy`` is neither ``None`` nor a
-            :class:`features.cold_impute.ColdImputePolicy`.
+            :class:`features.player_form.PlayerContinuityPolicy`.
         ValueError: If ``churn_elo_policy`` is invalid, combined with
             ``season_policy``, or combined with a non-zero
             ``spec.fold_prior_sd``.
         TypeError: If ``initial_ratings`` is not a mapping or has a
             non-string key (propagated from
-            ``features.elo._validate_initial_ratings``).
+            ``features.elo._validate_initial_ratings``); or if
+            ``cold_impute_policy`` is neither ``None`` nor a
+            :class:`features.cold_impute.ColdImputePolicy` (propagated
+            from ``features.cold_impute.validate_policy``).
         ConfigError: If a map name is not a string or an event/query
             date has no configured era (propagated from
             :func:`build_feature_matrix`).
@@ -2217,9 +2220,7 @@ def build_region_feature_vector(
             non-empty ``initial_ratings`` mapping is combined with a
             non-zero ``spec.fold_prior_sd``, if ``map_scope_policy`` is
             neither ``None`` nor a
-            :class:`features.map_win_rate.MapScopePolicy`, if
-            ``cold_impute_policy`` is neither ``None`` nor a
-            :class:`features.cold_impute.ColdImputePolicy`, or if the
+            :class:`features.map_win_rate.MapScopePolicy`, or if the
             assembled length disagrees with
             :func:`region_feature_names`.
         KeyError: If any table lacks a required column (propagated from
@@ -2229,7 +2230,10 @@ def build_region_feature_vector(
         TypeError: If the query date is list-like (propagated from
             ``utils.asof``), or if ``initial_ratings`` is not a mapping
             or has a non-string key (propagated from
-            ``features.elo._validate_initial_ratings``).
+            ``features.elo._validate_initial_ratings``); or if
+            ``cold_impute_policy`` is neither ``None`` nor a
+            :class:`features.cold_impute.ColdImputePolicy` (propagated
+            from ``features.cold_impute.validate_policy``).
         ConfigError: If ``map_name`` is not a string (propagated from
             ``utils.config.normalize_map_name`` via the feature
             modules), or if a scoped query or its as-of map history

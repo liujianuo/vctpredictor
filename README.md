@@ -3354,8 +3354,8 @@ matches; only large effects are detectable, and the rule is a
 non-inferiority rule with a direction requirement and a BASE tie-break
 (plus R4/R5). Re-running `evaluate_cold_start_prior` now includes C1
 because its prior arm uses the live defaults; the committed reports are
-not regenerated. The `data/world/metrics_summary.json` summary was
-regenerated for the retrained model (§14.7).
+not regenerated. The `data/world/metrics_summary.json` summary was not
+regenerated for this retrain; regeneration is a queued follow-up.
 
 ### 14.4 The no-skill reference floors of section 4.4
 

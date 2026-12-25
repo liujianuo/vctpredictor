@@ -1147,9 +1147,9 @@ def make_model_form_config(
             ``features.roster_churn._validate_churn_elo_policy``);
             or if ``player_continuity_policy`` is not a
             ``PlayerContinuityPolicy`` or ``None`` (propagated from
-            ``features.player_form._validate_player_continuity_policy``);
-            or if ``cold_impute_policy`` is not a ``ColdImputePolicy``
-            or ``None`` (propagated from
+            ``features.player_form._validate_player_continuity_policy``).
+        TypeError: If ``cold_impute_policy`` is not a
+            ``ColdImputePolicy`` or ``None`` (propagated from
             ``features.cold_impute.validate_policy``).
         KeyError: If ``form.feature_set`` is not a key of
             ``models._shared.M48_FEATURE_SPECS``.
