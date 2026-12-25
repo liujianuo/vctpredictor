@@ -29,8 +29,8 @@ The module holds:
   single-row application (bit-identical arithmetic);
 - :data:`WORLD_SLOPES` — the frozen live slope tuple (a copy of the
   ``world`` corpus fit);
-- :data:`LIVE_POLICY` — the single live switch (``None`` until task
-  160 adoption).
+- :data:`LIVE_POLICY` — the single live switch
+  (``ColdImputePolicy(WORLD_SLOPES)`` once task 160 is adopted).
 
 **No-op property.** With flat priors (an empty or absent ``overrides``
 mapping) every offset is ``0.0`` and every ``delta`` is ``0.0``, so
@@ -579,7 +579,6 @@ WORLD_SLOPES: tuple[tuple[str, float], ...] = (
     ("first_blood_diff", 0.0002613497583567106),
 )
 
-# The single live switch. ``None`` until task 160 adoption (Step 7);
-# adoption is the one-line change
-# ``LIVE_POLICY = ColdImputePolicy(WORLD_SLOPES)``.
-LIVE_POLICY: ColdImputePolicy | None = None
+# The single live switch (task 160 adopted: R1-R3 passed in the E-W,
+# E-M and pooled C backtest). Set to ``None`` to disable C1.
+LIVE_POLICY: ColdImputePolicy | None = ColdImputePolicy(WORLD_SLOPES)

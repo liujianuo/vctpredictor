@@ -53,9 +53,11 @@ def test_initial_rating_mirrors_elo():
     assert cold_impute.INITIAL_RATING == elo.INITIAL_RATING == 1500.0
 
 
-def test_live_policy_is_none_before_adoption():
-    # Step 4 leaves the live switch off.
-    assert cold_impute.LIVE_POLICY is None
+def test_live_policy_uses_world_slopes():
+    # After adoption the live switch is the frozen world-slope policy.
+    assert cold_impute.LIVE_POLICY == cold_impute.ColdImputePolicy(
+        slopes=cold_impute.WORLD_SLOPES
+    )
 
 
 def test_world_slopes_form_a_canonical_policy():

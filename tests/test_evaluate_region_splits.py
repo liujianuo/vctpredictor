@@ -2029,7 +2029,8 @@ def test_make_model_form_config_initial_ratings_hook(monkeypatch):
     form = _shared.MODEL_FORM_SPECS["m48_sep_wide"]
     rows = pd.DataFrame({"x": [1, 2]})
     plain = driver.make_model_form_config(
-        "m48_sep_wide", form, None, None, None
+        "m48_sep_wide", form, None, None, None,
+        cold_impute_policy=None,
     )
     without = plain.feature_fn(rows)
     assert without.shape == (2, 14)
@@ -2042,6 +2043,7 @@ def test_make_model_form_config_initial_ratings_hook(monkeypatch):
     hooked = driver.make_model_form_config(
         "m48_sep_wide", form, None, None, None,
         initial_ratings=mapping,
+        cold_impute_policy=None,
     )
     hooked.feature_fn(rows)
     assert calls[-1] == mapping

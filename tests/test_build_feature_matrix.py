@@ -541,15 +541,19 @@ def test_initial_ratings_changes_only_elo_columns():
     # With a prior for key C (first appearing at m3 / d3), only
     # elo_differential and region_strength_diff may change, and every
     # row dated before d3 must be bit-identical across all columns.
+    # The pre-C1 prior-only path is pinned with cold_impute_policy=None
+    # (the live default adds the six imputed columns; task 160).
     rows_df, matches_df, maps_df, pms_df = _cross_region_league()
     spec = _shared.M48_FEATURE_SPECS["m48_sep_wide"]
     mapping = {"C": 1700.0}
     flat = _shared.build_region_feature_matrix(
-        rows_df, matches_df, maps_df, pms_df, spec
+        rows_df, matches_df, maps_df, pms_df, spec,
+        cold_impute_policy=None,
     )
     prior = _shared.build_region_feature_matrix(
         rows_df, matches_df, maps_df, pms_df, spec,
         initial_ratings=mapping,
+        cold_impute_policy=None,
     )
     names = list(_shared.region_feature_names(spec))
     elo_index = names.index("elo_differential")
@@ -637,11 +641,13 @@ def test_vector_path_mapping_changes_only_elo_columns():
     flat = _shared.build_feature_vector(
         row.team1_id, row.team2_id, row.map_name, row.date,
         matches_df, maps_df, pms_df, region_offset_prior_sd=0.0,
+        cold_impute_policy=None,
     )
     prior = _shared.build_feature_vector(
         row.team1_id, row.team2_id, row.map_name, row.date,
         matches_df, maps_df, pms_df, region_offset_prior_sd=0.0,
         initial_ratings=mapping,
+        cold_impute_policy=None,
     )
     elo_index = list(_shared.FEATURE_NAMES).index("elo_differential")
     assert prior[elo_index] != flat[elo_index]
@@ -653,11 +659,13 @@ def test_vector_path_mapping_changes_only_elo_columns():
     flat_region = _shared.build_region_feature_vector(
         later.team1_id, later.team2_id, later.map_name, later.date,
         matches_df, maps_df, pms_df, spec,
+        cold_impute_policy=None,
     )
     prior_region = _shared.build_region_feature_vector(
         later.team1_id, later.team2_id, later.map_name, later.date,
         matches_df, maps_df, pms_df, spec,
         initial_ratings=mapping,
+        cold_impute_policy=None,
     )
     assert prior_region[names.index("elo_differential")] != (
         flat_region[names.index("elo_differential")]
