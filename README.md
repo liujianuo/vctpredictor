@@ -2157,6 +2157,289 @@ confirmed prospectively.
 
 ---
 
+## 11. Model flatness
+
+This section examines one property of the live model in depth: its
+predicted probabilities are compressed toward 50%. The question is whether
+that compression is miscalibration (the model is *too flat*, and outcomes
+are more predictable than it says) or honest uncertainty given the data.
+The main study is the pre-registered model-scale study (M56, task 162);
+two earlier corrections bear on the same question.
+
+### 11.1 Definition and observation
+
+*Flatness* here means that predicted win probabilities sit close to 0.5.
+It is measured by **sharpness**, the mean |p_A − 0.5| of the predicted
+map-win probability, and judged against outcomes by the **calibration
+slope** b of §4.6 (b > 1: too flat; b < 1: over-sharp).
+
+*Observation.* On the 12 listed Kickoff 2027 fixtures, as of
+2026-12-25T16:41:50, the live model's series win probabilities for the
+listed team A range from 0.414 (Shopify Rebellion Black v Sentinels) to
+0.572 (LEVIATÁN v MIBR). The distance |P − 0.5| has minimum 0.006, maximum
+0.086 and mean 0.039, so the strongest favourite on the slate (Sentinels)
+is at 0.586, and no fixture is above 0.75 or below 0.25. The development
+model showed the same property: its held-out binary P(A) spanned only
+0.410 to 0.520 (§9.1). At map level, mean |p_A − 0.5| lies between 0.039
+and 0.045 in every setting examined below, on the decisive CV and on the
+live-like targets alike (§11.3).
+
+### 11.2 Hypotheses and causes investigated
+
+Three explanations were examined in order.
+
+**(a) A feature defect (task 158).** The `days_since_diff` defect of §10.6
+pushed fixtures between a cold side and a side with history about 0.7
+logit toward the side with history. It therefore *added* spurious
+confidence on those fixtures rather than causing compression. Fixing it
+raised the live temperature from 0.5504 to 0.6970 (slightly less
+sharpening) and changed the CV BASE loss by −0.000672 ± 0.000561.
+
+**(b) Missing cold-side propagation (task 160).** Before task 160 a cold
+side's cold-start prior moved only its Elo, while its other strength
+features stayed at the league-average value of a 1500-rated team. That
+under-expressed the prior and compressed fixtures involving new or
+rebuilt teams. The imputation of §10.7 was adopted (pooled cold-row Δ
+−0.006993, 95% CI [−0.012216, −0.002476]); on the live slate it moved
+fixtures in the prior's direction (for example Mix My Miks v Gentle Mates
+0.475 to 0.423), and the temperature fell from 0.6970 to 0.6638. The slate
+remained compressed afterwards, so this explains part of the effect on
+cold fixtures but not the general property.
+
+**(c) Model scale (task 162).** If the model is too flat, a weaker L2
+penalty or a larger training corpus could sharpen it. The study tested:
+
+- an L2 strength family: λ ∈ {0.03, 0.1, 0.3, 3, 10} against the live
+  λ = 1.0, on the decisive CV;
+- a training-corpus family on four season-end and season-start targets:
+  `W`, the live-like single-season `world`-style corpus (on `t26_live`,
+  the exact live path with priors); `W0`, the same with flat priors;
+  `MR`, `world_multi` features trained on `W`'s matches; `MA`,
+  `world_multi` features trained on all earlier `world_multi` rows; and
+  `MA-WF`, the 2026 walk-forward checkpoint of §10.4 restricted to the 197
+  live test keys (descriptive);
+- calibration diagnostics for each source: the doubled-data slope b,
+  favourite-oriented ECE over 10 equal-count bins of max(p_A, 1 − p_A),
+  and sharpness, each with 10 000 match-cluster bootstrap draws.
+
+**H-T.** The out-of-fold temperature is fitted on early folds, whose
+features are immature, so it may leave the final model too flat. If so,
+the live-like calibration slope should exceed 1.
+
+The targets were `t25_late` (2025-08-21 to 2025-10-06; 168 maps / 62
+matches; SELECTABLE primary), `t25_kickoff` (2025-01-11 to 2025-02-10;
+235 / 88; SELECTABLE secondary, biased toward `MA` by flat priors),
+`t26_live` (the live test split; 197 / 75; DESCRIPTIVE) and `t26_kickoff`
+(2026-01-15 to 2026-02-16; 320 / 120; DESCRIPTIVE).
+`live_like_pooled` is the union of `t26_live` W and `t25_late` W (2026
+plus 2025; 365 maps / 137 matches).
+
+### 11.3 Evidence
+
+**Calibration diagnostics** (temperature arm, λ = 1; slope b with 95%
+bootstrap CI; point ECE; diagnosis by the pre-registered rule: `too_flat`
+if the CI's lower bound exceeds 1, `over_sharp` if its upper bound is
+below 1, otherwise `consistent_with_calibrated`):
+
+| Source | Maps / matches | Four-way LL | Slope b [95% CI] | CI width | ECE | Sharpness | Diagnosis |
+|---|---|---|---|---|---|---|---|
+| `cv_base` (decisive CV) | 2,376 / 932 | 1.023576 | 1.649 [1.230, 2.072] | 0.84 | 0.0324 | 0.0393 | **too_flat** |
+| `t26_live` W (live split) | 197 / 75 | 0.924784 | 1.981 [0.577, 3.721] | 3.14 | 0.0851 | 0.0393 | consistent_with_calibrated |
+| `t25_late` W (2025 analogue) | 168 / 62 | 1.077630 | 0.709 [−0.717, 2.246] | 2.96 | 0.1059 | 0.0447 | consistent_with_calibrated |
+| `live_like_pooled` | 365 / 137 | 0.995135 | 1.296 [0.277, 2.430] | 2.15 | 0.0736 | 0.0418 | consistent_with_calibrated |
+
+**L2 strength on the decisive CV** (Δ = temperature-arm loss minus BASE,
+paired bootstrap SE; window T is the range of the out-of-fold
+temperatures across the 56 windows):
+
+| λ | Δ ± SE | Slope b [95% CI] | Sharpness | Window T range |
+|---|---|---|---|---|
+| **1.0 (BASE)** | 0 | 1.649 [1.230, 2.072] | 0.0393 | 0.578-1.754 |
+| 0.03 | +0.002956 ± 0.000989 | 2.005 [1.445, 2.592] | 0.0288 | 1.474-10.861 |
+| 0.1 | +0.001880 ± 0.000719 | 1.935 [1.423, 2.470] | 0.0314 | 1.190-6.682 |
+| 0.3 | +0.000772 ± 0.000359 | 1.799 [1.339, 2.274] | 0.0351 | 0.914-3.810 |
+| 3 | −0.000173 ± 0.000191 | 1.586 [1.186, 1.990] | 0.0411 | 0.301-0.752 |
+| 10 | −0.000194 ± 0.000278 | 1.566 [1.170, 1.965] | 0.0417 | 0.113-0.260 |
+
+Weaker penalties made the served model *flatter*, not sharper: the
+out-of-fold temperature grew to absorb the overfitting. Stronger penalties
+were marginally better and marginally sharper, and every λ remained
+`too_flat` on CV. The raw argmin (λ = 10) failed the one-SE rule.
+
+**Training corpus** (λ = 1; Δ against `W`, paired bootstrap):
+
+| Target | Arm | LL | Δ vs W ± SE | Slope b [95% CI] | Sharpness | T |
+|---|---|---|---|---|---|---|
+| `t25_late` (selectable) | W | 1.077630 | 0 | 0.709 [−0.717, 2.246] | 0.0447 | 0.742 |
+| | MR | 1.083948 | +0.006318 ± 0.004305 | 0.406 [−0.761, 1.537] | 0.0534 | 0.629 |
+| | MA | 1.079360 | +0.001730 ± 0.005555 | 0.684 [−0.685, 1.950] | 0.0451 | 0.629 |
+| `t26_live` (descriptive) | W (live path) | 0.924784 | 0 | 1.981 [0.577, 3.721] | 0.0393 | 0.664 |
+| | W0 (flat priors) | 0.925638 | +0.000854 ± 0.000791 | 2.194 [0.637, 4.132] | 0.0356 | 0.706 |
+| | MR | 0.925721 | +0.000937 ± 0.003140 | 1.822 [0.414, 3.623] | 0.0386 | 0.779 |
+| | MA | 0.926742 | +0.001958 ± 0.005049 | 1.227 [0.237, 2.399] | 0.0525 | 0.490 |
+| | MA-WF | 0.926420 | +0.001636 ± 0.005046 | 1.232 [0.235, 2.378] | 0.0526 | n/a |
+
+On the secondary 2025 Kickoff target `MA` was better by point (Δ
+−0.007811 ± 0.004558), and pooled over both 2025 targets `MA − W` was
+−0.003834 ± 0.003504; neither interval excludes zero, and the Kickoff
+target is biased toward `MA`: at a season opener the cold-start priors
+that live uses matter most, and the `W` arm there runs without them.
+Every arm at every λ is recorded in R2 (§14.3k).
+
+**Prototype disclosure.** Before the λ grid was fixed, the live `world`
+train split was refitted at several λ on its own 897 out-of-fold rows
+(spent 2026 data, not the decisive CV); λ = 1.0 reproduced the live
+temperature exactly. The grid was chosen after seeing this:
+
+| λ | Out-of-fold T | NLL at T (897 rows) | Σ\|β\| | Σ\|β\| / T |
+|---|---|---|---|---|
+| 0.01 | 6.416 | 935.92 | 0.830 | 0.129 |
+| 0.1 | 2.889 | 934.43 | 0.593 | 0.205 |
+| 0.3 | 1.454 | 932.39 | 0.404 | 0.278 |
+| **1.0 (live)** | **0.664** | **929.60** | 0.249 | 0.374 |
+| 3.0 | 0.301 | 928.04 | 0.125 | 0.416 |
+
+It showed the same pattern as the CV curve: the effective scale is set by
+the temperature, so on single-season data λ is unlikely to be a flatness
+lever. That is why the grid extends upward to λ = 10 and why the corpus
+family exists.
+
+### 11.4 Pre-registered verdict
+
+- **λ family: BASE.** A1, a non-BASE choice, is false (the one-SE choice
+  is λ = 1.0); A2, a chosen slope CI containing 1, is false (CI low
+  1.23); A3, a sharper choice, is false; A4, transfer to the live-like
+  targets, is vacuously true. The family has no non-BASE candidate.
+- **Corpus family: BASE.** B1, −Δ(MA − W) > SE on `t25_late`, is false
+  (MA worse by +0.001730, SE 0.005555); B2, MA's slope CI containing 1,
+  is true; B3, MA sharper than W, is true (0.0451 against 0.0447); B4,
+  `t26_live` MA − W <= 0, is false (+0.001958).
+- **Overall recommendation: BASE (no change).** The live model is
+  unchanged.
+- **Diagnosis: mixed** (pre-registered headline
+  `mixed: live_like_pooled=consistent_with_calibrated, cv_base=too_flat`).
+  The world_multi analogue of the live form is significantly too flat on
+  the decisive CV (b 1.649 [1.230, 2.072]). The live-like pooled data are
+  underpowered (b 1.296 [0.277, 2.430]); that interval contains both 1
+  and the CV point 1.65, so the data are consistent with calibration and
+  with CV-level flatness alike. The rule's label "honestly uncertain given
+  its data" required both sources to be consistent with calibration, and
+  it does not apply. **H-T is neither established nor excluded** for the
+  live world-only model.
+- **Follow-up trigger.** The pre-registered follow-up (a fix to the
+  out-of-fold temperature procedure if `too_flat` is established) **fired
+  on CV**; it did not fire on the live-like analogue.
+
+### 11.5 Post hoc evidence on H-T
+
+> **Post hoc and descriptive; not a selection.** The pre-temperature
+> ("ordinal") arm at low λ was inspected after the study ran (task 162
+> review). Nothing here entered the pre-registered rules.
+
+On the decisive CV (the same 2,376 rows and bootstrap draws), the
+pre-temperature ordinal arm at low λ is calibrated, sharper and better
+than the served temperature BASE; the out-of-fold temperature step then
+flattens it.
+
+| Configuration | Ordinal LL | Ordinal − temperature BASE, Δ ± SE [95% CI] | Ordinal slope [95% CI] | Ordinal sharpness | Temperature-arm slope | Window T range |
+|---|---|---|---|---|---|---|
+| λ 0.1 | 1.020099 | −0.003477 ± 0.001960 [−0.007344, +0.000340] | 1.021 [0.788, 1.269] | 0.0681 | 1.94 | 1.19-6.68 |
+| λ 0.3 | 1.020938 | −0.002639 ± 0.001083 [−0.004797, −0.000551] | 1.287 [0.988, 1.599] | 0.0542 | 1.80 | 0.91-3.81 |
+| λ 1 (BASE) | 1.024120 | +0.000543 | 1.911 [1.451, 2.385] | 0.0357 | 1.65 | 0.58-1.75 |
+
+- At λ = 1 the ordinal fit is itself too flat (slope 1.91), and the
+  out-of-fold temperature (0.58-1.75 across windows) only partly corrects
+  it.
+- The flatness is not confined to season openers: the `rest_season`
+  slope is 1.69 (`too_flat`; 1,865 maps) and the `early_season` slope
+  1.34 (wide CI; 511 maps).
+- By year (descriptive, 2,000 draws): 2025 has slope 1.63 [1.12, 2.13];
+  2024 has 1.69 with a lower bound of about 1.03, which is borderline,
+  since other bootstrap seeds put it between 0.97 and 1.02. Most 2024
+  windows have T > 1 and the 2025 windows T of about 0.58-0.87, yet the
+  CV flatness appears in both years.
+- **Counter-evidence from single-season corpora.** On the `W` corpora,
+  dropping the temperature at low λ makes predictions worse and
+  over-sharp: ordinal λ 0.1 against temperature λ 1 gives 1.0872 against
+  1.0776 on `t25_late`, 1.0345 against 1.0262 on `t25_kickoff`, and
+  1.0362 against 1.0309 on `t26_kickoff`. There the temperature is needed,
+  because single-season fits overfit.
+- **Winner's curse.** Six ordinal configurations were inspected after the
+  fact. The two low-λ configurations are about 1.8 and 2.4 SE better than
+  the temperature BASE, and λ 0.3 is the only one whose CI excludes zero;
+  the size of the improvement is therefore optimistic.
+
+*Conclusion.* The mechanism behind H-T, an out-of-fold temperature that
+over-flattens, is shown descriptively for the `world_multi` model on CV,
+where the follow-up trigger fired. On this evidence it does not transfer
+to the world-only live model.
+
+### 11.6 Interpretation
+
+- The compression seen on the Kickoff 2027 slate is typical of this model
+  form, not a slate anomaly: map-level sharpness is about 0.04 on the
+  decisive CV and on every live-like target.
+- The multi-year analogue is too flat. Recalibrating it to its fitted
+  slope would reduce binary log loss by roughly 0.002 in-sample (task 162
+  review); that figure is an optimistic upper bound, because the slope is
+  estimated on the same rows.
+- Whether the *live* model is too flat is unresolved at its sample size.
+  The live-like slope estimates disagree (0.71 on `t25_late`, 1.98 on
+  `t26_live`), and the pooled slope has a standard error of about 0.55.
+
+### 11.7 Limitations of the study
+
+- **Power.** The live-like slope CIs are 2.15-3.14 wide. A live-like corpus
+  comparison has an SE of about 0.005 in log loss against effects of about
+  0.003, so any check on the live corpus can only be a non-contradiction
+  gate.
+- **Priors.** The 2024 and 2025 `W` arms use flat cold-start priors where
+  live uses in-corpus priors (the late-season gap is 0.000125 in log
+  loss, which is why `t25_late` is the primary target).
+- **Spent data.** 2026 is spent, so `t26_live`, `t26_kickoff` and `MA-WF`
+  are descriptive.
+- **Scope.** All diagnostics are map-level and binary; series-level
+  calibration was not studied.
+- **Multiplicity.** Six λ values, five arms and four targets were
+  examined; any apparent winner is subject to winner's curse.
+- **Transfer.** λ was selected only for the `world_multi` model; a
+  `world_multi` training corpus for the live model would also need a
+  serving and CI path that does not exist.
+- **ECE intervals.** The bootstrap percentile intervals of the
+  quantile-binned ECE are biased upward under cluster duplication and can
+  exclude their own point; this section therefore reports point ECEs
+  only.
+
+### 11.8 Next steps
+
+- **Calibration-procedure follow-up (M56b).** Pre-register a small family
+  on the decisive CV: a temperature fitted on the most recent fold or
+  folds only; a joint grid of λ and temperature on/off; and a temperature
+  shrunk toward 1 or corrected for sample size. Use the same one-SE,
+  slope-CI and sharpness gates, disclose the post hoc look of §11.5, and
+  treat transfer to the live corpus as a non-contradiction gate only.
+- **Prospective check.** Read the saved Kickoff 2027 λ table against the
+  first Kickoff results from 2027-01-11 (§14.3k).
+- **Shadow read.** The era_d00 comparison of §10.8.
+- **Prior-aware metrics.** Make the per-map and series evaluation drivers
+  score with the served cold-start priors (§6.12).
+- Any change to the live model remains a separate user decision.
+
+**Provenance and disclosure.** Task 162 launched both lanes on commit
+`9e0242f`. R1 (`data/world_multi/temporal_policy_selection_m56_l2_lambda_2023_2025.json`,
+sha256 `299608da…`) and R2 (`data/world_multi/model_scale_study_m56.json`)
+are local reports. After both lanes had exited, commit `ddbf31f` changed
+only the descriptive `MA-WF` reconstruction, so that it selects the 197
+`t26_live` keys from the 1,588-key walk-forward checkpoint; no selectable
+source, comparison or decision passes through that function. After review,
+commit `331153b` corrected the implementation of the pre-registered
+headline rule, and R2 was regenerated from unchanged checkpoints by the
+`report` subcommand alone (sha256 `6386033b…`): only the headline and run
+metadata changed. The Kickoff 2027 λ table is a local task-162 artifact
+(sha256 `6209f753…`); its summary is in §14.3k.
+
+---
+
 ## 11. Negative results and abandoned branches
 
 ### 11.1 The hurdle model, built as a fallback, never triggered
