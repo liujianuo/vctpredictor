@@ -1,49 +1,92 @@
 # vct-prediction
 
-**A two-stage, veto-aware model for VALORANT Champions Tour match outcomes, with
-four-way per-map granularity and a decomposed uncertainty budget.**
+**A three-stage, veto-aware model for VALORANT Champions Tour match
+outcomes, with four-way per-map granularity, all-region training and a
+decomposed uncertainty budget.**
 
 ---
 
 ## Abstract
 
 Conventional esports match predictors emit a single binary probability,
-`P(Team A wins)`. That discards two things a VALORANT series actually contains:
-*which maps get played*, which is the outcome of an adversarial ban/pick veto in
-which teams deliberately remove their weak maps, and *how decisively* each map is
-won. This project models both. Stage 1 predicts the veto as a sequence of
-conditional choices over a shrinking candidate set. Stage 2 predicts, per map, an
-**ordered four-way** distribution over A-regulation, A-overtime, B-overtime and
-B-regulation. Stage 3 aggregates per-map binaries into an exact series-scoreline
-distribution by recursion, then marginalises over the Stage-1 veto distribution.
+`P(Team A wins)`. That discards two things a VALORANT series actually
+contains: *which maps get played*, which is the outcome of an adversarial
+ban/pick veto in which teams deliberately remove their weak maps, and *how
+decisively* each map is won. This project models both. Stage 1 predicts
+the veto as a sequence of conditional-logit choices over a shrinking
+candidate set. Stage 2 predicts, per map, an **ordered four-way**
+distribution over A-regulation, A-overtime, B-overtime and B-regulation
+with a proportional-odds logit and a one-parameter temperature. Stage 3
+aggregates the per-map binaries into an exact series-scoreline
+distribution by recursion, then marginalises over the Stage-1 veto
+distribution.
 
-The system is trained and evaluated on a single region and season under a
-chronological split, with every feature computed through a strict as-of boundary
-and the calibration data collected out of fold. On held-out data the ordinal
-per-map model improves on both a shrunk-win-rate baseline and a constant base
-rate under every proper scoring rule reported; the learned veto models improve on
-a frequency baseline; and the veto-marginalised series predictor improves on a
-flat classifier that ignores maps entirely. A dedicated ablation establishes that
-the four-way output costs nothing relative to a model trained directly on the
-binary target, which is the finding the whole output specification rested on.
+The architecture was developed on a deliberately narrow corpus (VCT 2026
+EMEA Stage 1 and Stage 2, 98 matches), on which a dedicated ablation
+established that the four-way output costs nothing relative to a model
+trained directly on the binary target. The live system is trained on the
+2026 Stage 1 and Stage 2 events of all four VCT leagues plus both Masters
+events and Champions (502 matches, 1,268 maps). Its map model,
+`m48_sep_wide`, adds a hierarchical region-strength differential to the
+thirteen development features; gives new or rebuilt teams a player-based
+cold-start rating whose offset also moves their other team-strength
+features; and is retrained daily behind a noise-aware promotion gate. On
+the chronological held-out split (75 matches, 197 maps) the live map model
+improves on a shrunk-win-rate baseline in log loss (0.9249 against
+0.9317) and ranked probability score (0.7320 against 0.7428). The
+veto-marginalised series predictor improves on a flat scoreline classifier
+over 66 best-of-three series (log loss 1.3481 against 1.3783; match
+accuracy 0.667 against 0.530, standard error 0.058). The learned ban and
+pick models improve on a frequency baseline. The held-out sets are small,
+so differences of this size are directional rather than established.
 
-Three kinds of uncertainty are reported separately rather than collapsed into a
-single error bar: irreducible match variance, parameter uncertainty from a block
-bootstrap, and the structural spread across veto sequences. Their relative
-magnitudes are the project's most consequential result, because they determine
-which kinds of improvement are available at all and which are foreclosed by the
-data.
+A research programme on a local multi-year corpus (2023-2026, 1,885
+matches) tested temporal decay, season-boundary Elo policies, era-aware
+map shrinkage, off-season roster churn, churn-scaled Elo and player-level
+form under pre-registered selection rules with paired match-cluster
+bootstrap inference. Only era-aware map shrinkage was selected by
+cross-validation, by a margin of under two standard errors. Its 2026
+season-holdout pass became inconclusive once a feature bug was fixed, and
+it is now being tested prospectively in a pre-registered 2027 shadow
+comparison. A study of the model's visibly compressed probabilities
+("flatness") found the multi-year analogue of the live model
+significantly too flat on cross-validation (calibration slope 1.65, 95%
+CI [1.23, 2.07], where 1 is calibrated). The live-like data are too few
+to distinguish calibration from that degree of flatness (slope 1.30,
+[0.28, 2.43]). The pre-registered verdict is mixed, and the live model is
+unchanged.
 
-Negative results are reported alongside the positive ones. The fitted model is
-not sharp, one feature carries no signal whatsoever, a round of feature expansion
-regressed calibration and had to be partially reverted, one calibration item
-remains open, and the held-out sets are small enough that the series-level
-comparison is directionally encouraging rather than statistically established.
-Section 12 states what this data scale can and cannot support.
+Three kinds of uncertainty are reported separately rather than collapsed
+into a single error bar: irreducible match variance, parameter uncertainty
+from a block bootstrap, and the structural spread across veto sequences.
+Negative results are reported alongside the positive ones, and Section 12
+states what this data scale can and cannot support.
 
-Every number in this document is either read from a fitted model artifact
-committed to this repository, or regenerated by the command cited beside it.
-Section 14 gives the commands.
+**Provenance.** Numbers in this document come from two classes of source.
+Committed artifacts are versioned in this repository: the fitted models
+and sidecars under `data/world/` and `data/v1/`
+(`*_model.json`, `model_form.json`, `model_provenance.json`,
+`training_set.json`, the bootstrap replicates), the curated
+`data/world/metrics_summary.json`, the shadow-test files under
+`data/shadow_era_d00/` and the compact tier-2 artifact under
+`data/tier2/`. Local reports (every evaluation and research JSON under
+`data/<version>/`, including all of `data/world_multi/` and
+`data/world2026/`) are gitignored; they are regenerated by the command
+cited beside each number, which needs the local scrape cache. Task and
+milestone numbers in parentheses, such as "(M48, task 112)", identify the
+local workflow record of the run; those records are not part of the
+public repository. Section 14 gives the commands.
+
+**Status (as of 2026-12-25).**
+
+| Item | Value |
+|---|---|
+| Live dataset | `world`: 11 events of 2026, 502 matches, 1,268 maps |
+| Live map model | `m48_sep_wide`: ordinal logit, 14 features, L2 λ = 1.0, temperature T = 0.6638 |
+| Live `model_version` | `64a4c48…` (`data/world/model_provenance.json`) |
+| Held-out summary | `data/world/metrics_summary.json`, summarised 2026-12-25T19:50:47 |
+| Prospective test | era_d00 shadow comparison on 2027 maps (§10.8, §14.3f) |
+| Site | <https://vctpredictor.vercel.app> |
 
 ---
 
@@ -57,10 +100,10 @@ Section 14 gives the commands.
 6. [Stage 2, per-map outcome](#6-stage-2-per-map-outcome)
 7. [Stage 1, veto prediction](#7-stage-1-veto-prediction)
 8. [Stage 3, series aggregation](#8-stage-3-series-aggregation)
-9. [Uncertainty decomposition](#9-uncertainty-decomposition)
-10. [Calibration](#10-calibration)
-11. [Negative results and abandoned branches](#11-negative-results-and-abandoned-branches)
-12. [Limitations](#12-limitations)
+9. [Uncertainty and calibration](#9-uncertainty-and-calibration)
+10. [Research programme on the live model form](#10-research-programme-on-the-live-model-form)
+11. [Model flatness](#11-model-flatness)
+12. [Limitations and negative results](#12-limitations-and-negative-results)
 13. [Delivery surface](#13-delivery-surface)
 14. [Reproducing the results](#14-reproducing-the-results)
 15. [Repository layout and engineering process](#15-repository-layout-and-engineering-process)
@@ -118,7 +161,8 @@ Upcoming match (Team A, Team B, Bo3/Bo5, map pool, as-of date)
         v
 +-----------------------------------------------------------+
 | STAGE 2 - Map outcome model                                |
-|  ordinal (proportional-odds) logit over 13 features        |
+|  ordinal (proportional-odds) logit over 14 features        |
+|  (13 in the v1 development model)                          |
 |  + one-parameter temperature calibration                   |
 |  -> 4-way distribution per played map                      |
 +-----------------------------------------------------------+
@@ -146,18 +190,77 @@ Two deliberate choices about *exactness*:
   *marginal* still samples, at 30 ancestral draws by default, because
   marginalising a full Stage-2 pass over 5,040 sequences is not worth its cost.
 
+**The live system.** The deployed predictor instantiates this architecture
+as follows.
+
+- *Corpus.* The rolling all-region `world` dataset (§3.1), rebuilt by the
+  scheduled workflow from the tracked-events registry (§14.8a).
+- *Map model.* The `m48_sep_wide` model form (§6.8, §6.12): the thirteen
+  development features plus a hierarchical, as-of region-strength
+  differential, an ordinal logit at L2 λ = 1.0, and one out-of-fold
+  temperature refitted at every retrain. The `model_form.json` sidecar
+  selects this serving path; without it the 13-feature v1 path is used.
+- *Veto models.* Ban and pick conditional logits trained on all regions
+  with per-match tag derivation and observed veto pools (§6.6).
+- *Cold start.* A new or rebuilt team receives a player-based starting
+  Elo instead of the flat 1500 (§3.8). The same offset shifts its six
+  other team-strength features along their league-wide relation to Elo
+  (§5.4), so a cold side carries a consistent strength gradient.
+- *Train/serve parity.* Training, the bootstrap replicates, the promotion
+  gate and serving use the same feature builders, whose single-row and
+  batched paths are bit-identical, and the same in-corpus cold-start
+  priors.
+- *Retraining.* The daily chain retrains only when new completed matches
+  exist. A candidate replaces the served model only if it passes a paired,
+  noise-aware promotion gate on the held-out split (§14.7); otherwise the
+  previous model is restored.
+
 ---
 
 ## 3. Data
 
 Source: [vlr.gg](https://www.vlr.gg), server-rendered HTML, parsed with
 `requests` and BeautifulSoup through a rate-limited, robots-respecting scrape
-driver backed by a SQLite page and match cache. Scope for v1 is deliberately
-narrow, covering one region, one map-pool era and two events, because the point
-of the viability gate in section 6.4 was to learn whether the four-way output
-specification holds up *at small scale* before widening.
+driver backed by a SQLite page and match cache. The architecture was first
+developed on a deliberately narrow corpus, covering one region, one map-pool
+era and two events, because the viability gate of section 6.4 had to
+establish whether the four-way output specification holds up *at small
+scale* before widening. The data were then widened in three directions:
+across regions (the live corpus), across seasons (research only, §10) and
+into tier-2 competition (input to the cold-start prior only, §3.7-§3.8).
 
-### 3.1 Corpus
+### 3.1 Corpora
+
+Each corpus is a dataset version materialised into `data/<version>/` by
+`drivers.materialize` (§14.1). Counts are completed matches and played maps
+from each version's `report.json` (for `tier2`, from
+`data/tier2/tier2_manifest.json`).
+
+| Version | Role | Coverage | Matches / maps | Storage |
+|---|---|---|---|---|
+| `v1` | development corpus; v1 artifacts; site directory | VCT 2026 EMEA Stage 1 and Stage 2 | 98 / 244 (§3.1.1) | artifacts committed, tables local |
+| `v2` | multi-season EMEA check | EMEA Stage 1 and Stage 2, 2024-2026 | 258 / 648 | local |
+| `world2026` | static all-region scope for the scale-up experiments (§6.6-§6.11) | the 11 events below | 502 / 1,268 | local |
+| `world` | **live corpus**, rolling | 2026 Stage 1 and 2 of the four leagues, Masters Santiago and London, Champions (11 events) | 502 / 1,268 | models and summary committed; tables rebuilt by CI |
+| `world_multi` | research corpus (§10, §11) | 55 events, 2023-2026, Kickoffs included | 1,885 / 4,794 | local |
+| `tier2` | cold-start prior input (§3.7) | 73 Challengers, Ascension and qualifier events | 3,399 / 7,519 | compact artifact committed |
+| `shadow_era_d00` | 2027 shadow comparison (§10.8) | trained on `world` | n/a | models, provenance and log committed |
+
+The live `world` scope materialises from 658 cached match pages; its
+overtime rate is 0.1033 (131 of 1,268 maps), against 0.1097 on
+`world_multi`. `world2026` covers the same 11 events as `world` in an
+isolated cache, so the scale-up experiments of §6.6-§6.11 are not moved by
+later scrapes. `world_multi` holds 331, 434, 498 and 622 matches in 2023,
+2024, 2025 and 2026, and 392, 391, 391, 392 and 319 in the Americas, China,
+EMEA, Pacific and international events respectively.
+
+#### 3.1.1 Development corpus (`v1`)
+
+The tables below describe the v1 snapshot on which the development
+artifacts of Sections 5-10 were fitted. The committed `data/v1/` artifacts
+were later refitted by the retired v1 CI chain (commit `e3254ec`, 217
+training maps); the development values quoted in this document are those
+of the fit committed at `2b6d401`.
 
 | Table | Rows |
 |---|---|
@@ -179,27 +282,34 @@ specification holds up *at small scale* before widening.
 
 Map frequency is strongly non-uniform, which is itself a Stage-1 signal: Lotus
 48, Split 43, Haven 34, Ascent 33, Breeze 17, Sunset 16, Summit 15, Pearl 14,
-Fracture 10, Bind 9, Abyss 5. The pool rotates mid-corpus. Four map-pool eras are
-configured in `config.json`, and every era-scoped query resolves its pool from
-the as-of date.
+Fracture 10, Bind 9, Abyss 5. The pool rotates mid-corpus. Seventeen map-pool
+eras are configured in `config.json` (§14.1), and every era-scoped query
+resolves its pool from the as-of date.
+
+#### 3.1.2 Season, region and stage columns
 
 The `matches` table carries two trailing M44 columns. `season` is an
 integer year derived per match: the single `20xx` token in `event_name`
 (VCT names its season in the event title), falling back to the match
-date's year, and finally null when neither is available. `region` is a
-defaulted constant — every row gets `config.region` (`"emea"`), which
-M47 will replace with per-event regions. `labels.parquet` and
+date's year, and finally null when neither is available. `region` is the
+league region of the match's *event* (`emea`, `americas`, `pacific`,
+`china` or `international`) for every scoped version (`world`,
+`world2026`, `world_multi`, `tier2`), assigned from the scope's event list
+at materialisation; the unscoped versions `v1` and `v2` carry the
+configured constant `config.region` (`"emea"`). `labels.parquet` and
 `splits.parquet` carry the same two columns as their own trailing
-columns, attached by `match_id` so later milestones can filter and group
-by season/region without re-parsing event names. Since M47.1d `matches`
-also carries a trailing `series_stage` column: the whitespace-normalised
-stage label parsed from the match header's
+columns, attached by `match_id`, so downstream code can filter and group
+by season and region without re-parsing event names. `matches` also
+carries a trailing `series_stage` column (M47.1d): the
+whitespace-normalised stage label parsed from the match header's
 `.match-header-event-series` element (e.g. `Playoffs: Grand Final`), or
 `null` when absent. Existing caches backfill it offline via
 `python -m drivers.reparse_cache` (no network access); the scraped
 upcoming-fixture records carry the same optional key.
 
 ### 3.2 Label distribution
+
+On the development corpus:
 
 | Category | Count | Share |
 |---|---|---|
@@ -208,12 +318,13 @@ upcoming-fixture records carry the same optional key.
 | `B-OT` | 13 | 0.0533 |
 | `B-regulation` | 115 | 0.4713 |
 
-The two overtime categories hold **29 of 244 rows, or 11.9%**. This sparsity is
-the single most consequential property of the dataset. It is why the
-OT-specific features are heavily shrunk (section 5), why a hurdle model was
-scoped as a fallback (section 11), and why class reweighting and SMOTE are
-*explicitly rejected* rather than merely deferred: they improve accuracy metrics
-by distorting the base rate, and calibration is the actual goal here.
+The two overtime categories hold **29 of 244 rows, or 11.9%** (10.3% on
+the live corpus). This sparsity is the single most consequential property
+of the dataset. It is why the OT-specific features are heavily shrunk
+(section 5), why a hurdle model was scoped as a fallback (section 12.2),
+and why class reweighting and SMOTE are *explicitly rejected* rather than
+merely deferred: they improve accuracy metrics by distorting the base
+rate, and calibration is the actual goal here.
 
 Signed round margin is also materialised for a possible continuous formulation.
 It is bimodal around plus and minus 2, with 33 maps at -2 and 31 at +2, those
@@ -221,7 +332,8 @@ being the overtime maps, and a mean absolute margin of **5.03 rounds**.
 
 ### 3.3 Veto structure
 
-The 672 recorded actions decompose as 380 bans, 196 picks and 96 deciders. The
+On the development corpus, the 672 recorded actions decompose as 380 bans,
+196 picks and 96 deciders. The
 Bo3 grammar is `ban ban pick pick ban ban decider`, giving 4 bans, 2 picks and 1
 decider; Bo5 is `ban ban pick pick pick pick decider`. The counts reconcile
 exactly: 94 Bo3 matches at 4 bans plus 2 Bo5 matches at 2 bans gives 380, and 94
@@ -330,15 +442,14 @@ wayne — so it retained only kamo/purp0. The override points
 regular Stage 2 roster from `712810` (kamo/purp0/nAts retained) then
 continues the single identity `474@644710`.
 
-The M43a cache backfill (`reparse_cache`) now runs automatically after
-`scrape` in `refresh` and `retrain`, and the resolver runs right after
-`materialize`; an exit `3` stops the chain. Fix it by editing
-`team_identity_overrides.json` until the resolver exits 0, then commit the
-overrides. **Before the first scheduled run**
-after this change, run `scripts/pipeline.sh refresh` locally, read
-`data/v1/identity_transitions.json`, add overrides until it exits 0, and
-commit the overrides — the first CI run will fail loudly (exit 3) if any
-real roster is incomplete.
+The M43a cache backfill (`reparse_cache`) runs automatically after
+`scrape` in every pipeline chain, and the resolver runs right after
+`materialize`; an exit `3` stops the chain, so a CI run fails loudly when
+a real roster is incomplete. The remedy is local: run the same chain with
+`scripts/pipeline.sh` (for example `scripts/pipeline.sh refresh`), read
+`data/<version>/identity_transitions.json`, edit the overrides file
+(`team_identity_overrides.json` for the default scope) until the resolver
+exits 0, and commit the overrides.
 
 Every team-level feature is now keyed on the identity, not the vlr.gg
 page id. `drivers.evaluate.load_feature_matches_table` re-keys
@@ -638,7 +749,7 @@ a cold side and `0` otherwise, so the prior delivers the same strength
 gradient a team with history of that rating carries. The slopes are a
 label-free fit of each feature on `elo_differential` over both-history
 rows, frozen at the `world` corpus fit (`features/cold_impute.py`
-`WORLD_SLOPES`; §5.4 and §14.3j); daily retrains do not refit them. With
+`WORLD_SLOPES`; §5.4 and §10.7); daily retrains do not refit them. With
 flat priors every offset is zero and the rule is a no-op.
 
 **Failure policy.** A prior problem never fails a refresh, export,
@@ -657,9 +768,10 @@ anchor has the same behaviour at those dates. This hits fixture-cold
 teams that have not played yet and later Kickoff debut in-corpus
 priors; re-evaluate after Kickoff as the real test (a separately
 pre-registered later amendment, such as the all-key region mean, is
-possible). The committed tier-2 artifact is static until M55b2, so
-the tier-2 reference ratings do not refresh meanwhile. CI regenerates
-the live artifact on the next run. The live model was retrained with
+possible). The committed tier-2 artifact is rebuilt only by the manual
+runbook of §3.7 (CI never scrapes tier-2), so the tier-2 reference
+ratings do not refresh between manual rebuilds; CI regenerates the live
+`cold_start_priors.json` on every run. The live model was retrained with
 the in-corpus priors and the cold-side strength imputation (tasks 158
 and 160), so its coefficients already reflect both; further retrains
 happen automatically on new results and pass through the promotion
@@ -670,23 +782,31 @@ gate.
 ## 4. Evaluation protocol
 
 The evaluation substrate was built **before any model**, because the split
-protocol is a correctness requirement rather than a convention.
+protocol is a correctness requirement rather than a convention. Four
+protocols are used: the chronological held-out split that scores every
+served model (§4.1), and three research protocols on larger corpora
+(§4.5). §4.6 fixes the inference conventions shared by all of them.
 
 ### 4.1 Splitting
 
 - **Chronological two-way split.** The most recent 15% of *matches* are held out,
   with a floor of 20 training matches. Splitting on matches rather than maps
   prevents maps from the same series straddling the boundary.
+- **Live realisation (`world`):** 427 train and 75 test matches, giving
+  **1,071 train and 197 test maps**; the test matches are dated 2026-08-22
+  to 2026-10-18. All live held-out numbers (§6.12, §7.3, §8.2) and the
+  promotion gate use this split.
 - **v1 realisation:** 83 train and 15 test matches, giving **209 train and 35
   test maps**.
 - **Walk-forward CV inside the training window**, using expanding-window folds
   with 5 folds and a minimum block of 8 matches, for every hyperparameter choice.
 - **Calibration data is collected out-of-fold**, not carved out as a third static
   slice. The temperature model of section 6.5 sees neither training nor
-  final-evaluation data. Its 165 calibration rows come from 65 of the 83 training
-  matches, with 18 warm-up matches excluded because the expanding window has no
-  prior fold from which to predict them. Those 18 match ids are recorded in the
-  fitted temperature artifact.
+  final-evaluation data. On v1 its 165 calibration rows come from 65 of the 83
+  training matches, with 18 warm-up matches excluded because the expanding
+  window has no prior fold from which to predict them; those 18 match ids are
+  recorded in the fitted temperature artifact. The live temperature is fitted
+  on 897 out-of-fold rows.
 
 ### 4.2 Leakage contract
 
@@ -719,7 +839,8 @@ property test that RPS penalises adjacent-category misses less than distant ones
 
 ### 4.4 Reference floors
 
-A model is only meaningful against a floor. Three are used throughout.
+A model is only meaningful against a floor. Three are used throughout; the
+values below are for the v1 test split.
 
 | Floor | Per-map RPS | Per-map log loss |
 |---|---|---|
@@ -730,9 +851,84 @@ A model is only meaningful against a floor. Three are used throughout.
 The middle row is the honest no-skill reference and is not produced by any
 driver. It is computed directly from the labelled and split tables the pipeline
 writes; section 14.4 gives the six-line derivation. The gap between that row and
-the fitted model is the actual skill claim.
+the fitted model is the actual skill claim. On the live 197-map test split
+the four-way baseline scores RPS 0.7428 and log loss 0.9317 (§6.12).
 
----
+### 4.5 Research protocols
+
+Three larger protocols serve model-form research. None of them changes the
+served model by itself; an adoption is always a separate step (§4.6).
+
+**Decisive multi-year cross-validation (CV).** The `world_multi` tables are
+truncated to matches dated before `TUNE_END = 2026-01-01` (1,263 matches,
+3,206 maps), so the 2026 season stays untouched. The 2023 season is
+warm-up only. Weekly expanding windows begin at `2024-01-01`; each window
+refits on every labelled map of matches dated strictly before its start,
+with the refit cadence pinned at 7 days. This yields 56 non-empty windows
+and a validation set **V = 2,376 maps / 932 matches** (1,104 maps in 2024
+and 1,272 in 2025). Each window fits the live form (`m48_sep_wide`
+features, ordinal logit and a walk-forward out-of-fold temperature) with
+flat cold-start priors. The primary metric is the temperature arm's
+four-way map log loss, averaged over V; RPS, binary log loss, the
+pre-temperature ("ordinal") arm and the subsets `early_season`,
+`rest_season`, `first_n`, `season_2024` and `season_2025` are secondary. A
+provisional version (scoring 2025 only: 1,272 maps / 498 matches) was
+superseded by this protocol before any selection was acted on.
+
+**2026 season holdout (M45).** The `world_multi` tables are truncated
+before 2027-01-01. The holdout H26 is every played 2026 map (1,588 maps /
+622 matches), scored in three modes: walk-forward with weekly refits (33
+windows, 2026-01-15 to 2026-10-15), frozen (one model trained on
+everything before 2026) and within-season tail (one window from the
+pre-registered 2026-08-19; 256 maps / 98 matches). The protocol was
+pre-registered before any 2026 result existed. 2026 is therefore *spent*:
+every later analysis on 2026 data is descriptive.
+
+**Weekly region-split harness (M49).** On `world2026`, weekly as-of
+windows begin at 2026-04-13 (22 windows, 1,080 evaluation maps / 424
+matches) and report within-region, cross-region and international splits.
+It served the 2026 scale-up decisions of §6.7-§6.11, which are therefore
+selected on 2026 data.
+
+### 4.6 Inference conventions and terms
+
+- **Paired match-cluster bootstrap.** Every comparison resamples *matches*
+  with replacement (all maps of a match move together), applies the same
+  draw matrix to both arms, and reports Δ = candidate − reference with a
+  95% percentile interval. Draws are 10 000 with seed 2026, plus a fixed
+  offset per subset where subsets are reported. The standard error is
+  derived from the interval, SE = (ci95_high − ci95_low) / (2 · 1.959964).
+  Negative Δ in a loss means the candidate is better.
+- **One-SE rule.** Within a pre-registered candidate family, the chosen
+  configuration is the raw argmin only if it is not BASE and −Δ > SE;
+  otherwise BASE is kept ("not supported by CV"). Ties within 1e-12
+  resolve to BASE and then by a stated per-family order. The rule is
+  deliberately lenient: it screens candidates for further testing and does
+  not by itself establish superiority.
+- **Superiority rules.** Holdout and shadow decisions require the
+  bootstrap CI's upper bound below zero (strict superiority) together with
+  agreement of a secondary metric.
+- **Pre-registration and launch discipline.** Grids, metrics, rules, tie
+  breaks and follow-up triggers are fixed in a task plan before the run.
+  Runs launch on a committed head that the report records as `git_head`;
+  checkpoints under `<report>.json.d/` carry input fingerprints, so an
+  interrupted run resumes only on identical inputs. Any change made after
+  launch is disclosed with the result.
+- **SELECTABLE and DESCRIPTIVE targets.** A selectable target may decide
+  an adoption under its rule. A descriptive target (any 2026 data after the
+  M45 holdout, and any analysis chosen after seeing results) is reported
+  but never selects. Post hoc analyses are labelled as such.
+- **BASE.** The current live form under the protocol in question; every
+  family's BASE reproduces the reference run bit-for-bit before candidates
+  are scored.
+- **Calibration slope b.** The slope of a no-intercept logistic
+  recalibration of the binary map outcome on z = logit(p_A), where p_A is
+  the predicted probability that side A wins the map, fitted on data
+  doubled by side swap ((z, y) and (−z, 1 − y)). b > 1 means predictions
+  are too flat (they should be stretched away from 0.5), b < 1 means
+  over-sharp, b = 1 is calibrated.
+- **Sharpness.** Mean |p_A − 0.5| of the predicted map-win probability.
+- **ECE.** Expected calibration error; its binning is stated where used.
 
 ## 5. Feature layer
 
