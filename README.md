@@ -1899,10 +1899,265 @@ Regenerate with `python -m drivers.evaluate_reliability_diagrams`.
 
 ---
 
-## 11. Negative results and abandoned branches
+## 10. Research programme on the live model form
 
-A results document that reports only what worked is not reporting. Four branches
-did not.
+After the live form was fixed on 2026 data (§6.6-§6.12), a research
+programme asked whether multi-season information improves it. Every
+family below was run on the decisive multi-year CV of §4.5 with the
+inference conventions of §4.6, against the live form as BASE, and none of
+them changed the served model by itself. Reproduction commands are in
+§14.3a-§14.3k. Losses are temperature-arm four-way map log loss in nats on
+V (2,376 maps / 932 matches), and Δ is candidate minus BASE (negative is
+better).
+
+### 10.1 The multi-year corpus
+
+`world_multi` (tasks 145, 146 and 148) holds 55 verified events: the ten
+events of vlr.gg's VCT 2023 overview page, the four leagues' Kickoff,
+Stage 1 and Stage 2 of 2024-2026, each year's Masters and Champions, and
+the rolling `world` events. Kickoffs are included and showmatches are
+excluded (10 dropped). Materialisation gave 1,885 matches and 4,794 maps
+with no failed pages. The 2023 China Champions Qualifier is included
+because China was not partnered in 2023 and that event was its only path to
+Champions, which keeps the 2023 warm-up symmetric across the four regions.
+Seventeen evidence-backed map-pool eras (§14.1) cover 2023 to 2027, and the
+three-player identity rule resolves 138 identities with two overrides. The
+corpus is local and offline; neither CI nor the site uses it.
+
+### 10.2 Temporal decay and season-boundary Elo policy
+
+*Question.* Should older maps be down-weighted, or should Elo regress
+toward the mean (or move faster) at a season boundary?
+
+*Candidates.* Exponential sample-weight decay `w_i = 0.5 ** (age_i /
+half_life)` with half-lives of 60, 90, 120, 180, 270, 365, 545 and 730
+days against the unweighted BASE (`inf`); and Elo season policies that
+regress each rating toward 1500 by 10, 25 or 50% at the season boundary
+(`elo_r10`, `elo_r25`, `elo_r50`) or multiply K by 1.5 or 2.0 for each
+team's first 6 or 12 maps of a season (`elo_b15n6`, `elo_b20n6`,
+`elo_b15n12`, `elo_b20n12`), against fixed K (`elo_fixed`). The two
+families were tuned independently (tasks 147 and 149).
+
+*Result.* Every candidate was worse than BASE in point loss, before and
+after the rest-gap fix of §10.6, so both families chose BASE ("not
+supported by CV"). The losses rise monotonically as the half-life
+shortens.
+
+| Family | Best non-BASE candidate | Δ ± SE (original run) | Δ ± SE (post-fix run) | Chosen |
+|---|---|---|---|---|
+| Half-life | 730 days | +0.000353 ± 0.000128 | +0.000414 ± 0.000134 | `inf` (BASE) |
+| Elo season policy | `elo_r10` | +0.000116 ± 0.000036 | +0.000118 ± 0.000039 | `elo_fixed` (BASE) |
+
+The provisional 2024-2025 run, which scored 2025 only (1,272 maps / 498
+matches), reached the same conclusion (best half-life 730 days, +0.000151;
+best Elo policy `elo_b15n12`, +0.000101) and selected nothing on its own. An earlier
+walk-forward selection on the EMEA-only `v2` corpus had also reported
+`inf` (best finite 730 days, 0.00015 worse in pooled loss against a
+per-fold SE of 0.00132).
+
+### 10.3 Era-aware map win-rate shrinkage
+
+*Question.* Is a team's per-map win rate from an earlier map-pool era
+still informative?
+
+*Estimator.* Only the per-map history behind `map_win_rate_diff` is
+discounted: a strictly-prior event in the query's scope has weight 1 and
+any other has weight λ, so the posterior mean is `(sum(w*won) + k*p0) /
+(sum(w) + k)` with `k = 10` and `p0` the team's unweighted all-map,
+all-era as-of win rate. Scope `era` means the event's map-pool era equals
+the query date's era; scope `stint` means the map was in the pool of every
+era from the event's through the query's. BASE is λ = 1. The grid is
+`era` and `stint` at λ ∈ {0, 0.25, 0.5, 0.75} (task 150).
+
+*Result.* Every candidate improved on BASE in point loss, the discount
+helped more the stronger it was, and the one-SE rule selected `era_d00`
+(full discount of earlier eras) in both runs:
+
+| Configuration | Δ ± SE (original run) | Δ ± SE (post-fix run) | Post-fix 95% CI |
+|---|---|---|---|
+| `era_d00` | −0.000195 ± 0.000111 | −0.000201 ± 0.000139 | [−0.000475, +0.000069] |
+| `era_d25` | −0.000135 ± 0.000067 | −0.000159 ± 0.000083 | [−0.000322, +0.000002] |
+| `era_d50` | −0.000082 ± 0.000039 | −0.000074 ± 0.000045 | [−0.000163, +0.000015] |
+| `era_d75` | −0.000046 ± 0.000018 | −0.000038 ± 0.000020 | [−0.000077, +0.000001] |
+| `stint_d00` | −0.000026 ± 0.000058 | −0.000053 ± 0.000076 | [−0.000205, +0.000094] |
+
+The effect is small: 0.0002 nats is about 0.02% of the loss, −Δ/SE is
+1.76 in the original run and 1.45 after the fix, and the post-fix 95% CI
+includes zero. Because only one family was non-BASE, no combined
+configuration was run. The selection made `era_d00` a candidate for the
+season holdout of §10.4; it did not change the served model.
+
+### 10.4 The 2026 season holdout
+
+*Design.* A one-shot holdout on the 2026 season (task 151), pre-registered
+before any 2026 result existed (§4.5). Arms: BASE, `era_d00`, and `hl730`
+(730-day half-life, reference only). `era_d00` passes iff H1, the
+walk-forward Δ in log loss, has point < 0 and 95% CI high < 0; H2, the
+walk-forward RPS Δ, is <= 0; and H3, the frozen-mode log-loss Δ, is
+<= 0. Δ is `era_d00` minus BASE on the 1,588 H26 maps.
+
+| Run | H1: walk-forward Δ ± SE [95% CI] | H2: RPS Δ | H3: frozen Δ ± SE | Verdict |
+|---|---|---|---|---|
+| Original | −0.000726 ± 0.000334 [−0.001385, −0.000076] | −0.000995 | −0.000561 ± 0.000183 | **pass** |
+| Post-fix (§10.6) | −0.000629 ± 0.000349 [−0.001318, +0.000048] | −0.000868 | −0.000705 ± 0.000273 | **fail_inconclusive** |
+
+The `hl730` reference was null in both runs (walk-forward −0.000102 ±
+0.000298, then +0.000071 ± 0.000302). Training on the season helps the
+base model less once the feature is fixed: the frozen-minus-walk-forward
+gap (`gap_walk`) for BASE fell from +0.003325 to +0.000402.
+
+*Decision.* After the original pass, the user decided (2026-12-24) not to
+adopt `era_d00` on this evidence but to test it prospectively in 2027
+(§10.8). The post-fix rerun, which is descriptive because 2026 was already
+spent, leaves both point estimates favouring `era_d00` while H1 no longer
+clears zero; the case for the prospective test is therefore mixed but the
+test remains valid as pre-registered.
+
+### 10.5 Roster churn, churn-scaled Elo and player continuity
+
+Three families asked whether off-season roster changes carry information
+the team-level history misses (tasks 152, 154 and 155).
+
+- **Roster churn (`roster_churn`).** For a continued identity, churn is
+  `1 − |prev ∩ opener| / |prev ∪ opener|` between the last roster of the
+  previous season and the season-opener roster, so churn ∈ {0, 1/3, 4/7};
+  the column is the A−B difference of `churn · 0.5 ** (days / h)` for
+  half-lives h of 14, 30, 60, 120 days and `inf`. It replaces the dead
+  `roster_decay_diff`.
+- **Churn-scaled Elo (`churn_elo`).** At a continued identity's first map
+  of a season, `r <- r − ρ · churn · (r − 1500)` for ρ ∈ {0.25, 0.5, 1.0},
+  feeding both `elo_differential` and `region_strength_diff`.
+- **Player continuity (`player_continuity`).** The form columns
+  `acs_form_diff` and `rating_form_diff` are rebuilt from each lineup
+  player's own recent maps on any team, region or event, for all sides
+  (`pc_all`) or only sides whose team-level window is not yet full
+  (`pc_young`).
+
+| Family | Raw argmin | Its Δ ± SE (original run) | Its Δ ± SE (post-fix run) | Chosen |
+|---|---|---|---|---|
+| Roster churn | `churn_h060` | −0.000077 ± 0.000169 | −0.000038 ± 0.000198 | BASE |
+| Churn-scaled Elo | BASE (best `churn_elo_r025`) | +0.000103 ± 0.000038 | +0.000115 ± 0.000041 | BASE |
+| Player continuity | BASE (best `pc_all`) | +0.000303 ± 0.000268 | +0.000212 ± 0.000289 | BASE |
+
+All three chose BASE in both runs, so no follow-up configuration ran.
+Churn-scaled Elo was monotonically worse with ρ, consistent with the
+uniform season regression of §10.2. In the CV, 2023 rows carry no churn
+(there is no prior season), so early-2024 windows have little churn
+training signal; the CV also uses flat cold-start priors, so the
+interaction of player continuity with the live priors is unmeasured.
+
+### 10.6 The rest-gap fix and the post-fix re-run
+
+*The defect.* Until task 158, `days_since_diff` treated a side with no
+prior match as zero days of rest for that side only, while the other side
+kept its real gap. In the off-season every team with history had about
+116-127 days of rest, so against a cold side the feature took values far
+outside the training range (|z| of 11.5-11.9 on Kickoff 2027 fixtures).
+The corrected rule is `0.0` when either side is unseen, and otherwise
+each side's gap capped at 30 days before subtracting (§5.4).
+
+*Live effect.* Retraining with the fixed feature changed the
+`days_since_diff` coefficient from +0.0335 to +0.0050 (its standard
+deviation from 10.73 to 5.16) and the temperature from 0.5504 to 0.6970.
+The candidate passed the promotion gate unforced, with a paired log-loss
+difference of +0.00165 (SE 0.00201) against the old model, inside the
+gate's tolerance; the era_d00 shadow was retrained in lock-step.
+
+*CV effect.* Every research family was re-run at a fixed head with the
+fixed feature and otherwise unchanged commands (task 159). On V the fix
+changed 350 rows (153 in 2024, 197 in 2025), all in the `days_since_diff`
+column. The new BASE scores 1.023576 against 1.024248 (Δ −0.000672 ±
+0.000561, 95% CI [−0.001780, +0.000417]); the gain sits in the
+unaffected rows (−0.000816 ± 0.000593), not the affected ones (+0.000162
+± 0.001493), which indicates a less distorted fit rather than better
+predictions on the rows that changed. **No family changed its chosen
+configuration or support verdict** (tables in §10.2-§10.5). The 2026
+holdout moved from pass to `fail_inconclusive` (§10.4).
+
+### 10.7 Cold-start prior and cold-side imputation
+
+*Cold-start prior (tasks 143 and 144).* The player-based starting Elo of
+§3.8 was evaluated with a non-inferiority rule: reject iff the 95% CI of
+Δ = loss(prior) − loss(flat) has a lower bound above zero on the primary
+set P (maps where exactly one side is among the 14 promoted Stage 2 debut
+keys) or on all evaluation maps O. Both passed: P Δ −0.001905, 95% CI
+[−0.004137, +0.000223] (107 maps); O Δ −0.000214, 95% CI [−0.000488,
++0.000043] (1,080 maps). The verdict was **adopt**, confirmed under the
+amended anchor, and the prior is live.
+
+*Cold-side strength imputation (task 160).* Before this change the prior
+moved only the Elo column, while a cold side's other strength features
+stayed at the league-average value of a 1500-rated team. The imputation
+shifts six strength features by `s_j · (off_A − off_B)` (§5.4). The
+pre-registered rule required a negative pooled Δ on cold rows (R1), no
+CI lower bound above zero on any of four sets (R2), overall Δs within +1
+SE (R3), an unforced promotion (R4) and no new common-sense flags (R5).
+
+| Set | Rows / matches | Δ | 95% CI | SE |
+|---|---|---|---|---|
+| `world` 2026, cold rows | 39 / 15 | **−0.018644** | [−0.033319, −0.007080] | 0.006694 |
+| `world` 2026, all rows | 1,080 / 424 | −0.0007465 | [−0.0014117, −0.0001897] | 0.0003117 |
+| `world_multi` CV, cold rows | 94 / 39 | −0.0021594 | [−0.0057132, +0.0010404] | 0.0017229 |
+| `world_multi` CV, all rows | 2,376 / 932 | −0.0001283 | [−0.0002792, +0.0000038] | 0.0000722 |
+| Pooled cold rows | 133 / 54 | **−0.006993** | [−0.012216, −0.002476] | 0.002485 |
+
+R1-R5 passed and the imputation was **adopted**. The live retrain passed
+the promotion gate unforced (paired log loss −0.000569 ± 0.000561 on the
+197-map split), and the temperature moved from 0.6970 to 0.6638. The cold
+sets are small (54 matches pooled), so only large effects are detectable.
+
+### 10.8 The 2027 era_d00 shadow comparison
+
+Following §10.4, `era_d00` runs as a shadow model in the live pipeline:
+it is retrained in lock-step with the live model, both arms are scored on
+every pool map of every listed fixture from the same run and as-of time,
+and the shadow never reaches the site. The comparison was pre-registered
+on 2026-12-24, before any 2027 data existed (constants in
+`drivers.shadow_era.PREREGISTERED_READ`; operations in §14.3f).
+
+- **Unit and metric.** Completed 2027 maps with a valid pre-match shadow
+  entry; Δ = mean log loss of `era_d00` minus live on the served
+  temperature-scaled probabilities; RPS secondary; paired match-cluster
+  bootstrap, 10 000 draws, seed 2027.
+- **Looks.** An interim look on maps before 2027-04-01 (read on or after
+  2027-04-08, at least 150 units) passes early only if Δ < 0, the 99.8th
+  percentile of the bootstrap Δ is below zero and the RPS Δ is <= 0. The
+  final look on maps before 2027-09-01 (read on or after 2027-09-08)
+  passes iff Δ < 0 with 95% CI high < 0 and RPS Δ <= 0; overall one-sided
+  α is about 0.026.
+- **Power.** At an expected ~1,100 final-look units the SE is about
+  0.0004. If the true Δ equals the original holdout point (−0.000726),
+  P(pass) ≈ 0.45; at the precision-weighted CV-plus-holdout estimate
+  (−0.00025), P ≈ 0.09. A failure therefore means "not adopted", not
+  "harmful".
+- **No peeking.** No loss-based comparison of the arms on 2027 maps is
+  computed before a look's read date.
+
+### 10.9 Summary
+
+| Family (§) | Question | Rule | Verdict | Key Δ ± SE (post-fix) | Live status |
+|---|---|---|---|---|---|
+| Half-life (10.2) | decay old maps? | one-SE | BASE | 730 d +0.000414 ± 0.000134 | unchanged |
+| Elo season policy (10.2) | regress or boost at season start? | one-SE | BASE | `elo_r10` +0.000118 ± 0.000039 | unchanged |
+| Era-aware map shrinkage (10.3) | discount earlier eras? | one-SE | `era_d00` selected | −0.000201 ± 0.000139 | shadow test (10.8) |
+| 2026 season holdout (10.4) | does `era_d00` transfer to 2026? | superiority | pass, then `fail_inconclusive` | WF −0.000629 ± 0.000349 | not adopted; shadow |
+| Roster churn (10.5) | off-season roster change? | one-SE | BASE | `churn_h060` −0.000038 ± 0.000198 | unchanged |
+| Churn-scaled Elo (10.5) | regress Elo by churn? | one-SE | BASE | `r025` +0.000115 ± 0.000041 | unchanged |
+| Player continuity (10.5) | player-level form? | one-SE | BASE | `pc_all` +0.000212 ± 0.000289 | unchanged |
+| Rest-gap fix (10.6) | defect correction | promotion gate | fixed | CV BASE −0.000672 ± 0.000561 | live |
+| Cold-start prior (10.7) | player-based start Elo? | non-inferiority | adopt | O −0.000214 [−0.000488, +0.000043] | live |
+| Cold-side imputation (10.7) | propagate the prior? | R1-R5 | adopt | pooled cold −0.006993 ± 0.002485 | live |
+| L2 strength (11.4) | different λ? | one-SE + calibration | BASE | λ 10 −0.000194 ± 0.000278 | unchanged |
+| Training corpus (11.4) | multi-year training? | B1-B4 | BASE | MA−W +0.001730 ± 0.005555 | unchanged |
+
+The programme's main empirical finding is negative: given the live form,
+none of the multi-season signals tested moves the cross-validated loss by
+more than about 0.0002 nats, and the only selected candidate is being
+confirmed prospectively.
+
+---
+
+## 11. Negative results and abandoned branches
 
 ### 11.1 The hurdle model, built as a fallback, never triggered
 
