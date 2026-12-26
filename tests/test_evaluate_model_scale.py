@@ -415,6 +415,42 @@ def test_decide_corpus_rule_table():
         assert driver.decide_corpus(**params)["verdict"] == "BASE"
 
 
+def test_diagnosis_headline_rule_table():
+    # All 3x3 pooled/cv label pairs follow the pre-registered D9 rule:
+    # pooled too_flat -> too flat; both consistent -> honestly
+    # uncertain; every other pair is reported as mixed.
+    labels = (
+        "too_flat",
+        "over_sharp",
+        "consistent_with_calibrated",
+    )
+    for pooled in labels:
+        for cv in labels:
+            headline = driver.diagnosis_headline(pooled, cv)
+            if pooled == "too_flat":
+                assert headline == (
+                    "the live model is too flat (H-T plausible)"
+                )
+            elif (
+                pooled == "consistent_with_calibrated"
+                and cv == "consistent_with_calibrated"
+            ):
+                assert headline == (
+                    "honestly uncertain given its data"
+                )
+            else:
+                assert headline == (
+                    "mixed: live_like_pooled="
+                    f"{pooled}, cv_base={cv}"
+                )
+    assert driver.diagnosis_headline(
+        "consistent_with_calibrated", "too_flat"
+    ) == (
+        "mixed: live_like_pooled=consistent_with_calibrated, "
+        "cv_base=too_flat"
+    )
+
+
 def test_build_targets_toy_invariants():
     # Targets filter K/NK correctly, keep MR inside MA, and set B/END.
     wm = _toy_tables()

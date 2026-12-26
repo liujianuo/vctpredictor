@@ -498,6 +498,42 @@ def diagnose(slope_ci: Mapping[str, object]) -> str:
     return "consistent_with_calibrated"
 
 
+def diagnosis_headline(pooled_diag: str, cv_diag: str) -> str:
+    """Apply the pre-registered D9 headline-answer rule.
+
+    The rule maps the two diagnosis labels reported in
+    :data:`DIAGNOSIS_SOURCES` (the pooled live-like analogue and the
+    decisive CV BASE) to the study headline string.
+
+    Args:
+        pooled_diag: D9 diagnosis label for ``live_like_pooled`` (one
+            of ``too_flat``, ``over_sharp``,
+            ``consistent_with_calibrated`` or ``slope_ci_unreliable``).
+        cv_diag: D9 diagnosis label for ``cv_base``.
+
+    Returns:
+        ``"the live model is too flat (H-T plausible)"`` when
+        ``pooled_diag`` is ``too_flat``;
+        ``"honestly uncertain given its data"`` when both labels are
+        ``consistent_with_calibrated``; otherwise the mixed-results
+        string ``"mixed: live_like_pooled=<pooled>, cv_base=<cv>"``.
+
+    Raises:
+        Nothing.
+    """
+    if pooled_diag == "too_flat":
+        return "the live model is too flat (H-T plausible)"
+    if (
+        pooled_diag == "consistent_with_calibrated"
+        and cv_diag == "consistent_with_calibrated"
+    ):
+        return "honestly uncertain given its data"
+    return (
+        f"mixed: live_like_pooled={pooled_diag}, "
+        f"cv_base={cv_diag}"
+    )
+
+
 def _sha256_file(path: Path) -> str:
     """Return the hex sha256 digest of a file's bytes.
 
@@ -3934,18 +3970,7 @@ def run_report(
         overall = "BASE (no change)"
     pooled_diag = diagnoses["live_like_pooled"]["diagnosis"]
     cv_diag = diagnoses["cv_base"]["diagnosis"]
-    if pooled_diag == "too_flat":
-        headline = "the live model is too flat (H-T plausible)"
-    elif (
-        pooled_diag == "consistent_with_calibrated"
-        and cv_diag == "too_flat"
-    ):
-        headline = "honestly uncertain given its data"
-    else:
-        headline = (
-            "mixed: live_like_pooled="
-            f"{pooled_diag}, cv_base={cv_diag}"
-        )
+    headline = diagnosis_headline(pooled_diag, cv_diag)
     targets_out = {}
     for target in targets:
         name = str(target["name"])
