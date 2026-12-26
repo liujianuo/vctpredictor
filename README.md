@@ -447,7 +447,8 @@ The M43a cache backfill (`reparse_cache`) runs automatically after
 `materialize`; an exit `3` stops the chain, so a CI run fails loudly when
 a real roster is incomplete. The remedy is local: run the same chain with
 `scripts/pipeline.sh` (for example `scripts/pipeline.sh refresh`), read
-`data/<version>/identity_transitions.json`, edit the overrides file
+`data/<version>/identity_transitions.json` (`data/v1/identity_transitions.json`
+for the default chain), edit the overrides file
 (`team_identity_overrides.json` for the default scope) until the resolver
 exits 0, and commit the overrides.
 
@@ -932,11 +933,14 @@ selected on 2026 data.
 
 ## 5. Feature layer
 
-Thirteen features, all expressed as **A-minus-B opponent differentials**, so that
-a single coefficient vector applies regardless of which side is "A" in a given
-row. The canonical order is `FEATURE_NAMES` in `models/_shared.py`.
+Fourteen features in the live model, all expressed as **A-minus-B opponent
+differentials**, so that a single coefficient vector applies regardless of
+which side is "A" in a given row. The first thirteen are the development
+(v1) set, in the canonical order of `FEATURE_NAMES` in `models/_shared.py`;
+the live `m48_sep_wide` form appends `region_strength_diff` (§6.8), and the
+live order is recorded in `data/world/model_form.json`.
 
-### 5.1 The thirteen features
+### 5.1 The fourteen features
 
 | # | Feature | Estimator |
 |---|---|---|
@@ -953,6 +957,7 @@ row. The canonical order is `FEATURE_NAMES` in `models/_shared.py`.
 | 11 | `attack_side_win_rate_diff` | two-level shrunk attack-side *round* win rate |
 | 12 | `signed_margin_diff` | shrunk mean signed round margin |
 | 13 | `first_blood_diff` | shrunk `FK / (FK + FD)` rate |
+| 14 | `region_strength_diff` | hierarchical as-of region-strength offset difference, `theta[r1] - theta[r2]` (live only; 0 on same-region rows) |
 
 ### 5.2 Shrinkage, and how `k` was chosen
 
@@ -1074,15 +1079,42 @@ old `|diff|` above 30 (34 of them one-`None`), and 269 rows change under the
 shipped rule (56 one-`None` plus 213 both-present cap-only). Both arms of every
 research comparison used the same feature, so those comparisons stay internally
 fair, but their absolute losses are not comparable to post-158 numbers. The
-pre-registered 2027 shadow comparison is unaffected. The post-158 re-run at
-HEAD is documented in section 14.3i. The later M56 model-scale / flatness
-study is documented in section 14.3k.
+pre-registered 2027 shadow comparison is unaffected. The post-fix re-run of
+every research family is reported in §10.6, and the model-scale / flatness
+study in §11.
 
 ### 5.5 Fitted coefficients
 
-Read from `data/v1/ordinal_logit_model.json`, which is committed. Standardised
-features, L2 lambda of 1.0, 209 training rows, converged in 94 iterations at a
-final loss of 1.0525.
+**Live model.** Read from the committed `data/world/ordinal_logit_model.json`
+(`model_version 64a4c48…`): standardised features, L2 λ = 1.0, 1,071
+training maps, converged in 78 iterations at a final loss of 1.0334
+(mean negative log-likelihood plus penalty).
+
+| Rank | Feature | Coefficient | Direction |
+|---|---|---|---|
+| 1 | `first_blood_diff` | **+0.0500** | favours A |
+| 2 | `acs_form_diff` | +0.0401 | favours A |
+| 3 | `rating_form_diff` | +0.0388 | favours A |
+| 4 | `attack_side_win_rate_diff` | +0.0226 | favours A |
+| 5 | `signed_margin_diff` | +0.0225 | favours A |
+| 6 | `elo_differential` | +0.0210 | favours A |
+| 7 | `region_strength_diff` | +0.0155 | favours A |
+| 8 | `map_win_rate_diff` | +0.0128 | favours A |
+| 9 | `ot_rate_diff` | +0.0065 | favours A |
+| 10 | `event_stage` | -0.0065 | favours B |
+| 11 | `days_since_diff` | +0.0051 | favours A |
+| 12 | `map_round_margin_variance` | +0.0046 | favours A |
+| 13 | `h2h_win_rate_centered` | +0.0026 | favours A |
+| 14 | `roster_decay_diff` | **0.0000** | favours neither |
+
+Thresholds: `[-0.2427, -0.0450, +0.2095]`. The served temperature is
+T = 0.6638 (`data/world/temperature_scaling_model.json`), which divides the
+latent score, so served predictions are the fitted ordinal model sharpened
+by a factor of about 1.51.
+
+**Development model (v1).** Read from `data/v1/ordinal_logit_model.json` as
+committed at `2b6d401` (§3.1.1): standardised features, L2 λ = 1.0, 209
+training rows, converged in 94 iterations at a final loss of 1.0525.
 
 | Rank | Feature | Coefficient | Direction |
 |---|---|---|---|
@@ -1102,13 +1134,18 @@ final loss of 1.0525.
 
 Thresholds: `[-0.3642, -0.0673, +0.1479]`.
 
-Two readings are worth stating plainly. First, the round-level bet paid off on
-the coefficient report: `first_blood_diff` is the **largest** term in the model
-and `attack_side_win_rate_diff` is fourth, both ahead of Elo. Second,
-`roster_decay_diff` is **exactly zero**, because rosters are stable within a
-single season and the feature therefore has no variance with which to explain
-anything. It is named as dead here rather than retained for completeness;
-reviving it is a stated prerequisite of any multi-year expansion (section 12).
+Three readings are worth stating plainly. First, the round-level features
+earned their place at both scales: `first_blood_diff` is the **largest**
+term in both fits, and `attack_side_win_rate_diff` and
+`signed_margin_diff` rank fourth and fifth in the live model, ahead of
+Elo. Second, the development model's large `event_stage` and
+`days_since_diff` terms did not survive the move to the all-region
+corpus; the live `days_since_diff` coefficient is small after the rest-gap
+rule was corrected (§10.6). Third, `roster_decay_diff` is **exactly zero**
+in both fits, because the roster-change flag has no variance within a
+single season. It is named as dead rather than retained for completeness;
+the multi-season churn features that would revive it were tested and not
+selected (§10.5).
 
 ---
 
@@ -1117,7 +1154,8 @@ reviving it is a stated prerequisite of any multi-year expansion (section 12).
 ### 6.1 Model
 
 An ordinal logistic regression in the proportional-odds, shared-coefficient form:
-one coefficient vector over the 13 features plus three ordered thresholds, giving
+one coefficient vector over the feature vector (13 features in v1, 14 in the
+live model) plus three ordered thresholds, giving
 cumulative logits `P(Y <= j) = sigmoid(theta_j + eta)`. It is fitted by
 L2-regularised gradient descent with an Armijo line search, using a
 sufficient-decrease parameter of 1e-4 and at most 50 step halvings, implemented
@@ -1125,7 +1163,7 @@ in-repo rather than pulled from a library, so that the same numerical spine is
 shared by all five fitted model families: ordinal, multinomial, binary, and the
 conditional-logit ban and pick models.
 
-### 6.2 Held-out results, 35 maps
+### 6.2 Held-out results on the development corpus, 35 maps
 
 | Arm | RPS (lower is better) | Log loss (lower is better) | Marginal accuracy |
 |---|---|---|---|
@@ -1141,12 +1179,13 @@ constant base rate, a **3.1% relative** RPS reduction against the no-skill floor
 The multinomial arm, carrying 42 free parameters against the ordinal's 16, does
 *worse* on both proper scores.
 
-Regenerate with `python -m drivers.evaluate --model <arm>`.
+Regenerate with `python -m drivers.evaluate --model <arm>`. These are the
+development (v1) results; the live model's held-out results are in §6.12.
 
 ### 6.3 Is the proportional-odds restriction justified?
 
 The diagnostic refits per-cutpoint binary logits and compares information
-criteria at 209 training rows.
+criteria at the 209 v1 training rows.
 
 | | Ordinal | Multinomial |
 |---|---|---|
@@ -1165,7 +1204,8 @@ Regenerate with `python -m drivers.diagnose_proportional_odds`.
 
 ### 6.4 The granularity gate
 
-This is the project's designated go/no-go test. Marginalise the ordinal model's
+This is the project's designated go/no-go test, run on the development
+corpus. Marginalise the ordinal model's
 four categories back to a binary winner and compare against a logistic model
 trained *directly* on the binary target.
 
@@ -1197,8 +1237,9 @@ follows `m48_sep_wide`. Regenerate with
 
 A one-parameter Platt-style rescaling of the latent score before the thresholds
 are applied, fit on the out-of-fold calibration set of section 4.1 over a grid
-from 0.05 to 20.0. Values below are read from the committed
-`data/v1/temperature_scaling_model.json` and from the calibration evaluation.
+from 0.05 to 20.0. Values below are read from
+`data/v1/temperature_scaling_model.json` as committed at `2b6d401` (§3.1.1)
+and from the calibration evaluation.
 
 | | Value |
 |---|---|
@@ -1220,64 +1261,61 @@ changing which category or which side the model picks. It also carries a
 staleness guard, storing a provenance copy of the base model's thresholds and
 refusing to pair with a retrained base model whose thresholds differ.
 
+At the all-region scale the same procedure gives a temperature well below
+1 (live T = 0.6638, fitted on 897 out-of-fold rows; calibration NLL 930.35
+at T = 1 against 929.60 at the fitted value), so there the layer
+materially sharpens the ordinal model. Section 11 examines whether it
+sharpens enough.
+
 ### 6.6 Cross-region model path (M47.1b)
 
-A Champions map between teams from different leagues needs a model fitted on
-`world2026` (all regions) plus a small set of additive changes so the existing
-13-feature vector keeps working. **v1 production is unchanged, with no
-retrain**: no new feature column, no vector-order change, and no edit to
-`drivers/predict.py`, the pipeline or the committed `data/v1/*` artifacts.
+A Champions map between teams from different leagues needs a model fitted
+on all regions. The scale-up therefore began on `world2026` with a small
+set of additive changes that keep the 13-feature v1 vector working. None
+of them alters a v1 artifact or the default code path.
 
-- **International `event_stage`.** `features.h2h_context.event_stage` still
-  parses `Stage N` first (so all v1/v2 names are unchanged). A name with no
-  `Stage N` token that matches
+- **International `event_stage`.** `features.h2h_context.event_stage`
+  still parses `Stage N` first, so every v1/v2 name is unchanged. A name
+  without a `Stage N` token that matches
   `^(?:Valorant (?:Masters|Champions)|Champions Tour \d{4}: Masters)\b`
-  returns the neutral `1.5` (the midpoint of the 1/2 league grid, ~zero on
-  the v1 stage distribution, so it makes no listing-asymmetry claim). This
-  includes the 2024 `Champions Tour 2024: Masters Madrid` and `Masters
-  Shanghai` names. Anything else still raises `ValueError` (such as
+  (later extended to the 2023 `LOCK//IN` name) returns the neutral `1.5`,
+  the midpoint of the 1/2 league grid, so it makes no listing-asymmetry
+  claim; Kickoff names later received the earliest-stage value `1`
+  (§12.1). Anything else raises `ValueError` (for example
   `Champions Tour 2024: Ascension`).
 - **As-of region offset.** `features.elo` fits a ridge Bradley-Terry region
-  offset, in Elo points, from cross-region maps dated strictly before the row
-  date, shrunk toward 0 with default Gaussian prior SD
-  `REGION_OFFSET_PRIOR_SD = 50.0` Elo. Team league regions are static
-  franchise metadata from completed non-`international` rows (one region per
-  team; a multi-region team raises). The offset `offset[r1] - offset[r2]` is
-  **added into the existing `elo_differential` column** rather than adding a
-  14th feature, so it rides the already-learned Elo coefficient and requires
-  no v1 retrain. `prior_sd = 0.0` disables it (the no-offset baseline arm).
-  Single-region tables (v1) and tables without a `region` column take a
-  fast path that returns the Elo column untouched, bit-for-bit.
-  `features.elo.region_offsets_as_of` also carries the minimal connectivity
-  block (region graph components, cross map/match counts) and memoises
-  single-row fits.
-- **First-blood skip.** `features.first_blood` now skips-and-counts (returns
-  `None`, counted in `maps_skipped`) any map group with a null
-  `first_kills`/`first_deaths` value or with `sum(FK) != sum(FD)` over the
-  full group, instead of raising. `world2026` needs this (27 null maps plus
-  one non-conserving map); v1 has neither and is unaffected. The team-name
-  reconciliation still raises.
-- **Veto models on multi-region scopes (M47.1c).** Training the ban/pick
-  conditional-logit models on `world2026` needs two opt-in changes.
-  `evaluation.veto_evaluation.derive_veto_tag_team_ids` derives a per-match
-  `{tag: team_id}` map from the veto/matches tables (candidate-pair
-  intersection across matches plus per-match elimination, failing loudly when
-  a match remains ambiguous), replacing the closed 16-entry EMEA tag table.
-  The teacher-forced replay also needs `pool_source="observed"`: regional
-  pool switch dates leave **55 of 498** `world2026` veto matches off the
-  date-keyed config era pool, and using each match's own observed veto map
-  set keeps them in training (prediction-time era pools are unchanged; all 34
-  Champions matches agree with the era pool). Both trainers expose the pair
-  together as `--multi-region`. **v1 keeps the closed EMEA table and the era
-  pool; defaults are unchanged** (no flag, no new arguments, byte-identical
-  v1 artifacts).
+  offset, in Elo points, from cross-region maps dated strictly before the
+  row date, shrunk toward 0 with Gaussian prior SD
+  `REGION_OFFSET_PRIOR_SD = 50.0`. Team league regions are static franchise
+  metadata from completed non-`international` rows. The offset
+  `offset[r1] - offset[r2]` is **added into the existing
+  `elo_differential` column**, so it rides the already-learned Elo
+  coefficient; `prior_sd = 0.0` disables it, and single-region tables take
+  a fast path that returns the Elo column untouched, bit for bit.
+  `features.elo.region_offsets_as_of` also reports region-graph
+  connectivity and memoises single-row fits.
+- **First-blood skip.** `features.first_blood` skips and counts (in
+  `maps_skipped`) any map group with a null `first_kills`/`first_deaths`
+  or with `sum(FK) != sum(FD)`, instead of raising; `world2026` needs this
+  for 27 null maps and one non-conserving map.
+- **Veto models on multi-region scopes (M47.1c).**
+  `evaluation.veto_evaluation.derive_veto_tag_team_ids` derives each
+  match's `{tag: team_id}` map from the veto and matches tables (failing
+  loudly on an ambiguous match) in place of the closed 16-entry EMEA tag
+  table, and the teacher-forced replay uses `pool_source="observed"`,
+  because regional pool switch dates leave **55 of 498** `world2026` veto
+  matches off the date-keyed era pool (prediction-time era pools are
+  unchanged; all 34 Champions matches agree with the era pool). Both
+  trainers expose the pair together as `--multi-region`; without the flag
+  v1 keeps the closed table and the era pool, byte-identically.
 - **Fit strictly before a date (`--train-before`).**
   `utils.splits.split_matches_before(df, cutoff)` labels matches dated
   strictly before the cutoff `train` and the rest `test`; `drivers.splits
-  --train-before YYYY-MM-DD` selects it (mutually exclusive with an explicit
-  `--test-frac`). P32's per-day recipe, always in a scratch directory outside
-  the repo — **never train into `data/world2026/`** (its `.gitignore`
-  negation would make `*_model.json` committable):
+  --train-before YYYY-MM-DD` selects it (mutually exclusive with an
+  explicit `--test-frac`). The per-day recipe of the retrospective
+  forecasts (§14.5c) always works in a scratch directory outside the repo;
+  **never train into `data/world2026/`**, whose `.gitignore` negation
+  would make `*_model.json` committable:
 
   ```bash
   W=/tmp/fit-$D
@@ -1290,425 +1328,267 @@ retrain**: no new feature column, no vector-order change, and no edit to
   python -m drivers.train_conditional_logit_pick --version world2026 --output-dir $W --multi-region
   ```
 
-- **Evaluation.** `python -m drivers.evaluate_cross_region` runs the Champions
-  2026 held-out evaluation (cutoff `2026-09-24`, event `Valorant Champions
-  2026`) plus the Masters London validation window and writes
-  `data/world2026/cross_region_evaluation_report.json` (no model artifacts).
-  The report covers the baseline / no-offset / offset / temperature arms, a
-  pure-Elo diagnostic grid, a paired match-level bootstrap, connectivity, the
-  offset trajectory and runtime; see section 14.3 for other evaluation
-  commands.
+- **Evaluation.** `python -m drivers.evaluate_cross_region` runs the
+  Champions 2026 held-out evaluation (cutoff `2026-09-24`, event
+  `Valorant Champions 2026`) plus the Masters London validation window and
+  writes `data/world2026/cross_region_evaluation_report.json` (baseline,
+  no-offset, offset and temperature arms; a pure-Elo diagnostic grid; a
+  paired match-level bootstrap; connectivity; the offset trajectory; and
+  runtime).
 
 ### 6.7 Region-split evaluation harness (M49)
 
-The reusable M49 harness scores named model configurations in an expanding
-weekly as-of evaluation across 2026 on the multi-region corpus, reports
-within-region / cross-region / international splits with paired match-level
-bootstrap CIs, and settled the region-offset prior-SD question before M48.
+The harness of §4.5 scores named model configurations in an expanding
+weekly as-of evaluation across 2026 on `world2026`. A configuration is a
+`ModelConfig` preset (a name plus a strictly as-of `feature_fn`); the
+driver reports its effect by split with paired match-level bootstrap
+deltas against the SD-50 baseline (`<name>_minus_sd50`).
 
-- **Purpose.** One harness for M48 and M48b: add a `ModelConfig` preset (a
-  name plus a strictly as-of `feature_fn`) and the same driver reports its
-  effect by split with `<name>_minus_sd50` bootstrap deltas. No harness
-  changes are needed; changing the feature vector (e.g. a 14th column) is
-  that milestone's job, not the harness's.
-- **Design.** Windows are `[eval_start + k*refit_days, eval_start +
-  (k+1)*refit_days)` (default start `2026-04-13`, weekly). Each window fits
-  on every labelled map of matches dated strictly before the window start
-  (`--train-before` semantics). Features are as-of each row's own date, so
-  each config builds **one feature matrix** reused by every window and OOF
-  fold. Per window the production map recipe is fitted (unweighted
-  `ordinal_logit.fit` plus the walk-forward OOF temperature) and both the
-  `ordinal` and `temperature` arms are reported. Known-veto series use the
-  valid veto sequence's picks in step order then the decider; unplayed
-  sequence positions become `is_played=False` feature rows. This reduced
-  series form is deliberately optimistic (the real maps are known) and the
-  full veto chain is deferred.
-- **Splits.** `all`, `within_region` (`event_kind == league`),
-  `cross_region` (`pair_kind == cross`, both teams with known different
-  league regions), `international`, `international_same`, plus each
-  international event's `all` and `cross` rows. A league row tagged `cross`
-  raises.
-- **Command.** `python -m drivers.evaluate_region_splits --version world2026
-  --lambda-diagnostic` runs the 7-point SD grid `{0, 12.5, 25, 50, 100, 200,
-  400}` at `l2_lambda = 1.0` plus the 6 diagnostic SD x lambda configs, and
-  writes `data/world2026/region_split_evaluation_report.json` (untracked; no
-  model artifacts). `--no-series`, `--max-windows`, `--sd-grid`,
-  `--baseline-sd` and `--refit-days` are available for smoke runs.
-- **Full 2026 result.** 22 windows, 1,080 eval maps / 424 matches (within
-  929 / 366, cross 119 / 46, international 151 / 58, international same 32 /
-  12; London 65 / 24, Champions 86 / 34) and 412 known-veto series. The
-  pre-registered D7 rule **keeps the default `REGION_OFFSET_PRIOR_SD = 50.0`**:
-  the best observed SD was 200 (cross log loss 0.923937 vs 0.926640 at
-  SD 50), but its cross-region bootstrap log-loss CI crosses 0 (`ci95_high`
-  +0.000262) and the London cross point delta is positive (+0.001149), so
-  checks (b) and (c) fail. Leave-one-event-out argmins: London 25,
-  Champions 200. Sanity anchor `sd50 - sd0` on cross-region map log loss:
-  point -0.003868 [-0.007326, -0.000614] and map RPS -0.004975
-  [-0.009607, -0.000611], replicating task 104's finding that the offset
-  helps. The lambda diagnostic (`l2_lambda` 0.3/0.1) is reported only and
-  never adopted: every cross-region Δ point vs `sd50` is positive (+0.0034
-  to +0.0155), so lambda stays 1.0. No code default changed and v1 is
-  byte-identical.
-- **Caveats.** No Kickoff event is in the corpus, so Masters Santiago cannot
-  be evaluated; M45/M43.5/M46/M46.5 were not built; known-veto series scores
-  are optimistic; once the SD is selected on 2026 there is no untouched 2026
-  holdout (2027 events are the true out-of-sample test); `team_league_regions`
-  uses static 2026 league membership from the whole table.
+*Design.* Windows are `[eval_start + k*refit_days, eval_start +
+(k+1)*refit_days)` from 2026-04-13. Each window fits the production map
+recipe (unweighted `ordinal_logit.fit` plus the walk-forward out-of-fold
+temperature) on every labelled map of matches dated strictly before the
+window start, and both the `ordinal` and `temperature` arms are reported.
+Features are as of each row's own date, so each configuration builds one
+feature matrix reused by every window and fold. Known-veto series use the
+observed picks then the decider; this reduced series form is
+deliberately optimistic, because the real maps are known. Splits are
+`all`, `within_region` (`event_kind == league`), `cross_region`
+(`pair_kind == cross`), `international`, `international_same`, and each
+international event's `all` and `cross` rows; a league row tagged `cross`
+raises.
+
+*Command.* `python -m drivers.evaluate_region_splits --version world2026
+--lambda-diagnostic` runs the 7-point SD grid `{0, 12.5, 25, 50, 100, 200,
+400}` at `l2_lambda = 1.0` plus six diagnostic SD x λ configurations and
+writes `data/world2026/region_split_evaluation_report.json` (no model
+artifacts). `--no-series`, `--max-windows`, `--sd-grid`, `--baseline-sd`
+and `--refit-days` serve smoke runs.
+
+*Result.* Over 22 windows, 1,080 evaluation maps / 424 matches (within
+929 / 366, cross 119 / 46, international 151 / 58, international same 32 /
+12; London 65 / 24, Champions 86 / 34) and 412 known-veto series, the
+pre-registered rule **kept `REGION_OFFSET_PRIOR_SD = 50.0`**. The best
+observed SD was 200 (cross-region log loss 0.923937 against 0.926640 at SD
+50), but its cross-region bootstrap CI crossed 0 (`ci95_high` +0.000262)
+and its London cross-region point delta was positive (+0.001149). The
+offset itself helps: `sd50 - sd0` on cross-region map log loss is
+−0.003868 [−0.007326, −0.000614], and on map RPS −0.004975 [−0.009607,
+−0.000611]. The λ diagnostic (`l2_lambda` 0.3 and 0.1) was reported only:
+every cross-region Δ against `sd50` was positive (+0.0034 to +0.0155), so
+λ stayed 1.0. No Kickoff event is in the corpus, and once a setting is
+selected on 2026 no untouched 2026 holdout remains; 2027 events are the
+true out-of-sample test.
 
 ### 6.8 Region-strength prior (M48) and rating-graph connectivity (M47.5)
 
-M48 adds a hierarchical, as-of region-strength estimator in `features.elo`
-plus an opt-in extended feature set and four evaluation arms; M47.5's
-connectivity diagnostic is folded in. **Recorded milestone only:** no
-production model, `Predictor.predict()`, forecast log, Champions
-retrospective forecast or archive changed, and v1 is byte-identical.
+M48 replaced the folded offset with a separate, hierarchical, as-of
+region-strength feature, the step that produced the live model form.
 
-- **Estimator.** A ridge Bradley-Terry fit on the same cross-region map
-  table as the M47.1b offset (maps dated strictly before the cutoff,
-  conditioned on the as-of Elo differential `d`): an all-time region
-  offset `a_r ~ N(0, tau_all^2)` plus a region-season deviation
-  `b_{r,y} ~ N(0, tau_season^2)` for every season in the cutoff's cross
-  maps, with query-season effective offset `theta_r = a_r + b_{r,y*}`
-  (`b = 0` when the query season has no cross maps yet). Shrinkage runs
-  region-season -> region all-time -> 0. Season is calendar year.
-  Defaults `REGION_STRENGTH_TAU_ALL = 40.0`,
-  `REGION_STRENGTH_TAU_SEASON = 30.0` give combined SD 50, matching the
-  production offset prior; on a single-season corpus `theta` equals the
-  existing ridge fit at `SD = sqrt(tau_all^2 + tau_season^2)`.
-  `region_strength_as_of` returns `RegionStrength` (offsets, prior
-  combined SD, posterior SD, shrinkage, effective map counts, region
-  graph); `batched_region_strength_diff` is the batched sibling.
-- **Selection effect (named assumption).** Teams at international events
-  are their region's best, so `theta` estimates the top-team
-  (qualified) gap: the BT fit conditions on as-of Elo, cross-region
-  pairs exist only between qualified teams at international events (the
-  same population fitted), the hierarchical prior is the shrinkage, and
-  the new column's coefficient is learned so a mis-scaled `theta` is
-  rescaled by data. No extra conservative multiplier is applied (a user
-  decision; cross-region predictions are under-confident). Applying
-  `theta` to a non-qualified team is an extrapolation; it cannot arise
-  in the current corpus because league maps are same-region and
-  `theta` cancels.
-- **Connectivity gate (M47.5).** Region-graph nodes are known league
-  regions, edges are region pairs with at least one cross map before the
-  cutoff. The main component has the most regions (ties -> most cross
-  maps, each once; remaining tie -> none); regions outside it are gated
-  to `theta = 0` and listed in `gated_regions`. The gate applies only to
-  the new estimator; `region_offsets_as_of` and `sd*` configs are
-  unchanged. `drivers.diagnose_rating_graph` writes the per-cutoff
-  diagnostic JSON.
-- **Extended feature set (opt-in).** `models._shared.build_region_feature_matrix`
+- **Estimator.** A ridge Bradley-Terry fit on the cross-region map table
+  (maps dated strictly before the cutoff, conditioned on the as-of Elo
+  differential) with an all-time region offset `a_r ~ N(0, tau_all^2)`
+  plus a region-season deviation `b_{r,y} ~ N(0, tau_season^2)`; the
+  query-season offset is `theta_r = a_r + b_{r,y*}`, with `b = 0` when the
+  query season has no cross maps yet. Season is the calendar year.
+  `region_strength_as_of` returns the offsets with prior and posterior SDs,
+  shrinkage, effective map counts and the region graph;
+  `batched_region_strength_diff` is its batched sibling.
+- **Selection effect (named assumption).** Cross-region pairs exist only
+  between teams qualified for international events, so `theta` estimates
+  the gap between *qualified* teams. The new column's coefficient is
+  learned, so a mis-scaled `theta` is rescaled by data; no extra
+  conservative multiplier is applied. Applying `theta` to a non-qualified
+  team would be an extrapolation, which cannot arise in this corpus
+  because league maps are same-region and `theta` cancels.
+- **Connectivity gate (M47.5).** Region-graph nodes are league regions and
+  edges are region pairs with at least one cross map before the cutoff;
+  regions outside the main component are gated to `theta = 0` and listed
+  in `gated_regions`. `python -m drivers.diagnose_rating_graph --version
+  world2026` writes `data/world2026/rating_graph_connectivity.json` (38
+  cutoffs, about 10 s). The graph is connected from 2026-03-02 onward (54
+  cross maps at 2026-04-13; 100 maps / 39 matches at 2026-09-24).
+- **Feature set and arms.** `models._shared.build_region_feature_matrix`
   takes a `RegionFeatureSpec` (`fold_prior_sd`, `tau_all`, `tau_season`,
   `include_cross_elo`) and appends `region_strength_diff`
-  (`theta[r1] - theta[r2]`, a gated region contributing 0) and optionally
-  `cross_elo_differential` (base Elo on cross-region pairs else 0) after
-  the 13 default columns. `FEATURE_NAMES`, `build_feature_vector`,
-  `build_feature_matrix`, the default `ordinal_logit.fit` path and all v1
-  artifacts are untouched; `ordinal_logit.fit` gained an optional
-  `feature_names` kwarg and `ModelConfig` an optional `feature_names`.
-  Single-row extended support is out of scope until P37/P38.
-- **Arms and adoption rule.** `--m48` adds `m48_sep` (raw Elo + rsd,
-  40/30), `m48_both` (folded SD50 + rsd, 40/30), `m48_sep_wide` (raw Elo
-  + rsd, 160/120) and `m48_sep_x` (raw Elo + rsd + cross Elo, 40/30)
-  against baseline `sd50`; `--m48-arms` selects a subset. The
-  pre-registered D7 rule checks R1 cross bootstrap log-loss CI high < 0,
-  R2 cross RPS delta <= 0, R3 international log-loss delta <= 0, R4
-  within log-loss delta <= +0.001, R5 every international event's cross
-  log-loss delta <= +0.002, and R6 cross ECE <= baseline; adopted is the
-  best cross log loss among passing candidates (`None` if none passes).
-  The report adds `m48_decision` with checks, final-window coefficients,
-  per-Elo-point ratio and the D8 region-side breakdown; `--dump-predictions
-  DIR` writes per-config map and series CSVs (rejected inside `data/v1`).
-- **Commands and reports.** `python -m drivers.diagnose_rating_graph
-  --version world2026` writes `data/world2026/rating_graph_connectivity.json`
-  (untracked, ~10 s, 38 cutoffs). `python -m drivers.evaluate_region_splits
-  --version world2026 --sd-grid 0,50 --m48 --dump-predictions <dir>
-  --report-path data/world2026/region_feature_evaluation_report.json`
-  writes the M48 report (untracked, 6 configs, 22 windows, ~11.7 min) and
-  does not touch `data/world2026/region_split_evaluation_report.json`.
-- **Result.** Counts match task 111 (1,080 eval maps / 424 matches; 119
-  cross / 46 matches; 412 series; `sd0`/`sd50` metrics equal task 111 to
-  6 decimals). The connectivity diagnostic is connected from 2026-03-02
-  onward (54 cross maps at 2026-04-13; 100 maps / 39 matches at
-  2026-09-24), with gated regions only at 2026-02-23/28 (no cross maps
-  before the cutoff). The D7 verdict is **`adopted = m48_sep_wide`**
-  (cross log loss 0.9207 vs 0.926640 at `sd50`, bootstrap delta CI
-  [-0.0109, -0.0013], both event cross deltas <= +0.002: London -0.0004,
-  Champions -0.0094; within delta +0.000082; cross ECE 0.1129 <= 0.1325).
-  `m48_sep`/`m48_both` have lower cross log loss (0.9130/0.9105) but fail
-  R5 on London (+0.0027/+0.0023); `m48_sep_x` fails R1 (CI high +0.0019)
-  and R5 London (+0.0050). Region-side China gap stays negative in every
-  arm (`sd50` -0.231 -> adopted -0.211) while cross slope improves
-  3.337 -> 3.226; TYLOO vs G2 (Champions, 0-2) p_A falls from 0.557/0.581
-  at `sd50` to 0.540/0.565 under the adopted arm. Full tables and
-  commentary are in `tasks/112-region-strength-prior/report.md`.
-- **M48b hook.** `features.elo.batched_expected_win_probability` returns
-  `sigma(s * (raw_elo_diff + region_strength_diff))` per row as of each
-  row's own date; M48b's baseline is `m48_sep_wide`. Because feature
-  modules may not import sibling features, M48b puts its residual
-  builders in `features/elo.py` or composes them in `models/_shared.py`;
-  a new preset goes through `make_region_feature_config` (or a sibling
-  factory) with a `RegionFeatureSpec`-like spec. P37/P38 production use
-  needs single-row extended support and the P31 promotion gate.
+  (`theta[r1] - theta[r2]`) and optionally `cross_elo_differential` after
+  the 13 default columns; the default builders and v1 artifacts are
+  untouched. `--m48` adds four arms against baseline `sd50`: `m48_sep`
+  (raw Elo plus the new column, tau 40/30), `m48_both` (folded SD 50 plus
+  the column), `m48_sep_wide` (raw Elo plus the column, tau 160/120) and
+  `m48_sep_x` (adds cross Elo); `--m48-arms` selects a subset and
+  `--dump-predictions DIR` writes per-configuration map and series CSVs.
+- **Adoption rule (pre-registered).** R1 cross-region bootstrap log-loss
+  CI high < 0; R2 cross RPS Δ <= 0; R3 international log-loss Δ <= 0; R4
+  within-region log-loss Δ <= +0.001; R5 every international event's cross
+  log-loss Δ <= +0.002; R6 cross ECE <= baseline. The adopted arm is the
+  passing candidate with the lowest cross log loss.
+- **Command.** `python -m drivers.evaluate_region_splits --version
+  world2026 --sd-grid 0,50 --m48 --dump-predictions <dir> --report-path
+  data/world2026/region_feature_evaluation_report.json` (6 configurations,
+  22 windows, about 11.7 min).
+- **Result.** **`m48_sep_wide` was adopted**: cross log loss 0.9207
+  against 0.926640 at `sd50`, bootstrap Δ CI [−0.0109, −0.0013], event
+  cross deltas London −0.0004 and Champions −0.0094, within-region Δ
+  +0.000082, cross ECE 0.1129 against 0.1325. `m48_sep` and `m48_both`
+  had lower cross log loss (0.9130 and 0.9105) but failed R5 on London
+  (+0.0027, +0.0023); `m48_sep_x` failed R1 (CI high +0.0019) and R5
+  (+0.0050). The China side's cross-region residual gap stayed negative
+  (−0.231 at `sd50`, −0.211 adopted), and the cross-region calibration
+  slope moved only from 3.337 to 3.226 (task 112 report).
 
 ### 6.9 Opponent-adjusted inputs (M48b)
 
-M48b replaces the raw outcome-based strength inputs with as-of expectation
-residuals, as an opt-in feature set extending `m48_sep_wide`; v1 and all
-default builders remain byte-identical. **Recorded milestone only:** no
-production model, `Predictor.predict()`, forecast log, Champions
-retrospective forecast, results archive or `predictions.json` changed.
+M48b asked whether replacing raw outcome-based strength inputs with as-of
+expectation residuals helps on top of `m48_sep_wide`.
 
-- **Residual definition.** For each finished past map `j`, the expected
-  side-A win probability `E_j` is the as-of Elo + region-strength
-  probability from `features.elo.batched_expected_win_probability`
-  (tau 160/120 taken from the adopted spec). Win residual is
-  `won_A - E_j` (negated for team2); margin residual is
-  `m_j - gamma_j * x_j` with `m = team1_score - team2_score` (OT rounds
-  included), `x = logit(E_j)`, and `gamma_j` the league as-of
-  through-origin slope over strictly earlier maps
-  `sum(m_i x_i) / sum(x_i^2)` (0 when the denominator <= 1e-12). Both are
-  antisymmetric. Residual sums are shrunk exactly like the raw
-  estimators: `map_win_rate_resid_diff` uses `k = 10` and an unshrunk
-  overall prior (`K_o = 0`, mirroring M13); `signed_margin_resid_diff`
-  uses `k = 5` and overall `K_o = 10` (mirroring M38.3).
-  `resid_form_diff` is the recency-weighted mean of a team's last 10 win
-  residuals strictly before the row date, weights `0.9 ** rank`
-  (rank 0 most recent), denominator `sum(w) + 1.0`. When every
-  `E_j = 0.5` the residual win-rate difference equals the audited M13
-  `batched_map_win_rate_diff`. The as-of contract is strict `<` through
-  `utils.asof`; `features/opponent_adjusted.py` has no sibling feature
-  imports, and composition with `features.elo` happens in
-  `models._shared`.
-- **Arms.** On top of `m48_sep_wide` (lambda 1.0):
-  `m48b_resid` replaces raw `map_win_rate_diff` and `signed_margin_diff`
-  in place (width 14); `m48b_resid_form` appends `resid_form_diff`
-  (width 15); `m48b_resid_both` keeps the raw columns and appends both
-  residual columns (width 16). New presets live in
-  `models._shared.M48B_FEATURE_SPECS`; names come from
-  `opponent_adjusted_feature_names`, and the matrix builder is
-  `build_opponent_adjusted_matrix`. `FEATURE_NAMES`, `build_feature_vector`,
-  `build_region_feature_matrix` and `ordinal_logit` defaults are unchanged.
-- **Adoption rule (pre-registered).** Baseline `m48_sep_wide`;
-  candidates in tie-break order `m48b_resid`, `m48b_resid_form`,
-  `m48b_resid_both`, using the second bootstrap block `bootstrap_m48b`
-  against the baseline (common random numbers). R1 passes when the
-  cross bootstrap `map_log_loss` CI high < 0, or (all CI high < 0 and
-  cross point delta <= 0); R2 cross RPS delta <= 0; R3 international
-  log-loss delta <= 0; R4 within log-loss delta <= +0.001; R5 every
-  international event with baseline cross `n_maps > 0` has cross
-  log-loss delta <= +0.002 (empty event maps are vacuous; task-112
-  review N3 fix also excludes events without baseline cross rows and
-  lists them in `r5_skipped_events`); R6 cross ECE <= baseline. Adopted
-  is the passing candidate with the lowest cross log loss (1e-12 tie to
-  the earlier candidate); none passing gives `adopted = None`,
-  `no_candidate_passed`.
-- **Command and report.**
-  `python -m drivers.evaluate_region_splits --version world2026
-  --sd-grid 0,50 --m48 --m48-arms m48_sep_wide --m48b
+- **Residuals.** For each finished past map the expected side-A win
+  probability `E_j` comes from as-of Elo plus region strength
+  (`features.elo.batched_expected_win_probability`). The win residual is
+  `won_A - E_j`; the margin residual is `m_j - gamma_j * logit(E_j)`, with
+  `gamma_j` the league as-of through-origin slope over strictly earlier
+  maps. Residual sums are shrunk like the raw estimators
+  (`map_win_rate_resid_diff` k = 10; `signed_margin_resid_diff` k = 5,
+  overall 10), and `resid_form_diff` is a recency-weighted mean of the last
+  10 win residuals. `features/opponent_adjusted.py` has no sibling feature
+  imports; composition happens in `models._shared`
+  (`M48B_FEATURE_SPECS`, `build_opponent_adjusted_matrix`).
+- **Arms and rule.** `m48b_resid` replaces raw `map_win_rate_diff` and
+  `signed_margin_diff` in place, `m48b_resid_form` appends
+  `resid_form_diff`, and `m48b_resid_both` keeps the raw columns and
+  appends both residual columns. The pre-registered rule reuses R1-R6
+  against `m48_sep_wide` with a dedicated bootstrap block (R5 skips events
+  without baseline cross rows and lists them in `r5_skipped_events`).
+- **Command.** `python -m drivers.evaluate_region_splits --version
+  world2026 --sd-grid 0,50 --m48 --m48-arms m48_sep_wide --m48b
   --dump-predictions <dir> --report-path
-  data/world2026/opponent_adjusted_evaluation_report.json` (untracked;
-  6 configs, 22 windows, ~11.4 min).
-- **Result.** Counts and parity match tasks 111/112 to 6 decimals:
-  22 windows, 1,080 eval maps / 424 matches, 412 series; `sd0` cross
-  0.930508 / within 1.033351, `sd50` cross 0.926640 / within 1.033335,
-  `m48_sep_wide` cross 0.920688 / within 1.033417 / international
-  0.906314 / cross ECE 0.112853, and `m48_decision` adopts
-  `m48_sep_wide` with R1 -0.001288 and `r5_skipped_events == []`. **No
-  M48b arm passes the adoption rule** (`adopted = None`,
-  `no_candidate_passed`): all three fail R1 in both branches (positive
-  cross and all CI highs), R2, R3, R5 on London cross maps and R6; all
-  pass R4 (within log loss improves by 0.00018-0.00051). `m48b_resid`
-  is closest (cross log loss 0.921844, +0.001156 vs baseline, CI
-  [-0.000860, +0.004031]; London delta +0.004338; cross ECE 0.131063).
-  `m48b_resid_form` (0.925837) and `m48b_resid_both` (0.923039) are
-  worse than baseline on cross log loss. China/Americas gaps do not
-  close (China -0.211 -> -0.214/-0.222/-0.220; Americas +0.126 ->
-  +0.128/+0.131/+0.131); within-region slope rises from 0.575 to
-  0.590/0.643/0.605 while cross slope stays compressed (3.226 ->
-  3.395/3.641/3.545). TYLOO vs G2 (match 753454) p(TYLOO) Lotus/Sunset:
-  `sd50` 0.557/0.581, `m48_sep_wide` 0.540/0.565, `m48b_resid`
-  0.545/0.571, `m48b_resid_form` 0.544/0.570, `m48b_resid_both`
-  0.531/0.564. M50a, M50b and P35b therefore build on `m48_sep_wide`.
-  Full tables and commentary are in
-  `tasks/113-opponent-adjusted-inputs/report.md`.
-- **Out of scope inputs.** `acs_form_diff`, `rating_form_diff`,
-  `attack_side_win_rate_diff` and `first_blood_diff` remain raw;
-  residualizing them needs a per-stat expected-value model. M45/M46.5
-  are not built, and arm selection is sequential on the same 2026 eval
-  weeks (2027 is the true out-of-sample test).
-- **Production note.** The M48/M48b extended sets exist only on the
-  batched path. A serving path (single-row or batched-per-match inside
-  `predict`) and `feature_names` threading in training drivers and
-  `predict`, plus the P31 gate, are required before P35b/P37 can
-  re-forecast with an extended set.
+  data/world2026/opponent_adjusted_evaluation_report.json` (6
+  configurations, 22 windows, about 11.4 min).
+- **Result.** Parity with §6.7-§6.8 held to six decimals (`m48_sep_wide`
+  cross 0.920688, within 1.033417, international 0.906314, cross ECE
+  0.112853). **No M48b arm passed** (`adopted = None`,
+  `no_candidate_passed`): all three failed R1, R2, R3, R5 on London and R6,
+  and passed only R4. The closest, `m48b_resid`, had cross log loss
+  0.921844 (+0.001156 against baseline, CI [−0.000860, +0.004031]). The
+  China and Americas residual gaps did not close (China −0.211 to
+  −0.214/−0.222/−0.220), and the cross-region slope stayed compressed
+  (3.226 to 3.395/3.641/3.545). `acs_form_diff`, `rating_form_diff`,
+  `attack_side_win_rate_diff` and `first_blood_diff` stayed raw, since
+  residualising them needs per-statistic expected-value models (task 113
+  report).
 
 ### 6.10 Cross-region scale correction (M48c)
 
-M48c is an opt-in M49-harness experiment against `m48_sep_wide` (task 112,
-kept by task 113) that targets the compressed cross-region scale.
-**Recorded milestone only:** no production model, `Predictor.predict()`,
-forecast log, Champions retrospective forecast, results archive or
-`predictions.json` changed; the serving path is P35b's job.
+M48c targeted the compressed cross-region scale of `m48_sep_wide`: its
+cross-region calibration slope was 3.226 (predictions compressed toward
+50%) while the within-region slope was 0.575 (over-confident). On
+cross-region maps the China side was predicted 0.442 and won 0.231 (39
+maps); the Americas side was predicted 0.527 and won 0.653 (75 maps).
 
-- **Problem.** Baseline `m48_sep_wide` (raw Elo + separate hierarchical
-  `region_strength_diff`, tau 160/120, 14 columns, `ordinal_logit` at
-  lambda 1.0, one OOF temperature per window) has cross-region calibration
-  slope 3.226 (predictions compressed toward 50%) while within-region slope
-  is 0.575 (overconfident). China's side on cross maps: predicted 0.442,
-  won 0.231 (39 maps); Americas: predicted 0.527, won 0.653 (75 maps).
-  TYLOO v G2 (match 753454, TYLOO lost 0-2): p(TYLOO) 0.540 (Lotus) and
-  0.565 (Sunset). Four arms against `m48_sep_wide` (temperature kind, map
-  level; plus `sd0`/`sd50` reference): `m48c_xtemp` (separate shrunk OOF
-  cross temperature, sigma 0.5 on the log ratio), `m48c_rsw` (L2 weight
-  0.1 on `region_strength_diff`, others 1.0), `m48c_rsw_xtemp` (both),
-  `m48c_lam03` (global lambda 0.3, single temperature).
-- **Cross temperature (arm a).** `T_w` stays `fit_temperature` over all
-  OOF rows, so same-region predictions stay bit-identical to the baseline.
-  The cross OOF rows are those with `pair_kind == "cross"`; `T_c =
-  T_w * exp(delta)` is fit by MAP, `J(delta) = sum_{i in C} -log
-  P_{y_i}(eta_i, theta_i, T_w * exp(delta)) + delta^2 / (2 * sigma^2)`,
-  on the grid `np.arange(-600, 601) * 0.005` restricted to
-  `[0.05, 20.0]` (contains 0.0 exactly; ties to the first index), with the
-  NLL summed over rows so data outweigh the prior as `|C|` grows. The
-  pre-registered prior is sigma 0.5 (sensitivity for sigma in
-  {0.25, 0.5, 1, inf} is reported only). With no cross rows `delta* = 0`
-  and `T_c = T_w` exactly. OOF cross rows per window: 27, 7, 0, 0, 0, 0,
-  0, 9, 28, 46, 46, 46, 46, 46, 46, 46, 46, 46, 46, 64, 93, 108 (Santiago
-  is in the warm-up block from window 2, so London relies mostly on the
-  prior and Champions on London plus earlier Champions rows).
+- **Arms.** `m48c_xtemp` fits a separate shrunk out-of-fold cross-region
+  temperature `T_c = T_w * exp(delta)` by MAP with a pre-registered
+  `N(0, 0.5^2)` prior on `delta` over the grid
+  `np.arange(-600, 601) * 0.005` (restricted to `[0.05, 20.0]`), leaving
+  same-region predictions bit-identical;
   `temperature_scaling.select_temperature(is_cross, T_w, T_c)` routes
-  prediction rows.
-- **Feature-specific L2 (arm b).** `region_strength_diff = theta[r1] -
-  theta[r2]` is exactly 0 on every same-region row, so
-  `region_strength_diff x is_cross` is identical to the existing column;
-  arm (b) therefore applies a weaker, feature-specific L2 on
-  `region_strength_diff` via the additive `penalty_weights` kwarg of
-  `ordinal_logit.fit` (`None` and all-ones are bit-identical to the old
-  path) rather than adding a duplicate column. Wider tau was dropped
-  because z-scoring every column makes theta's overall scale irrelevant to
-  the fit (task 112 already showed narrower tau moved cross more but
-  failed R5 on London).
-- **Adoption rule (pre-registered).** Reuses task 113's D5 exactly via
-  `m48b_decision_block` with the dedicated `bootstrap_m48c` block:
-  baseline `m48_sep_wide`, candidates `m48c_xtemp`, `m48c_rsw`,
-  `m48c_rsw_xtemp`, `m48c_lam03`; R1 cross bootstrap `map_log_loss` CI
-  high < 0, or all CI high < 0 and cross point delta <= 0; R2 cross RPS
-  delta <= 0; R3 international LL delta <= 0; R4 within LL delta <=
-  +0.001; R5 every international event with baseline cross `n_maps > 0`
-  and non-None LL has cross LL delta <= +0.002 (skipped events listed in
-  `r5_skipped_events`, vacuous if none remain); R6 cross ECE <= baseline.
-  Adopted is the passing candidate with the lowest cross LL (1e-12 tie to
-  the earlier candidate); none passing gives `adopted = None`,
-  `no_candidate_passed`.
-- **Model form preset.** `models._shared.ModelFormSpec`,
+  rows. `m48c_rsw` applies a weaker L2 weight (0.1) on
+  `region_strength_diff` through the additive `penalty_weights` argument of
+  `ordinal_logit.fit`; `m48c_rsw_xtemp` combines both; `m48c_lam03` uses
+  global λ 0.3.
+- **Rule.** R1-R6 of §6.9 with a dedicated bootstrap block.
+- **Model-form preset.** `models._shared.ModelFormSpec`,
   `MODEL_FORM_SPECS`, `ADOPTED_MODEL_FORM`, `model_form_penalty_vector`
-  and `model_form_to_dict` record the model form M50b/P35b consume.
-  Temperatures are not frozen numbers: `T_w` (and `T_c` when a prior SD is
-  set) are refit at every retrain by the same OOF procedure; P35b applies
-  `select_temperature(is_cross, T_w, T_c)` at predict time.
-- **Command and report.** `python -m drivers.evaluate_region_splits
-  --version world2026 --sd-grid 0,50 --m48c --dump-predictions <dir>
-  --report-path data/world2026/cross_scale_evaluation_report.json`
-  (untracked; 7 configs, 22 windows, ~14.2 min).
-- **Result.** Counts and parity match tasks 111-113 exactly: 22 windows,
-  1,080 eval maps / 424 matches (within 929, cross 119, international 151,
-  international_same 32; London 65/46 cross, Champions 86/73 cross), 412
-  series; `sd0` cross 0.930508 / within 1.033351, `sd50` cross 0.926640 /
-  within 1.033335, `m48_sep_wide` cross 0.920688 / within 1.033417 /
-  international 0.906314 / cross ECE 0.112853. `m48c_xtemp` leaves every
-  non-cross row and every zero-cross-OOF window's predictions bitwise
-  identical (invariance checked from the dumps). **No M48c arm passes the
-  pre-registered rule** (`adopted = None`, `no_candidate_passed`), so
-  `ADOPTED_MODEL_FORM` stays `m48_sep_wide` (task 115 decision:
-  `no_candidate_passed`). `m48c_xtemp` fails only R1 (cross LL 0.913815,
-  -0.006872 vs baseline, CI [-0.021019, +0.008754]; all CI high +0.000947;
-  cross slope 3.226 -> 1.866, cross ECE 0.1129 -> 0.0902; within LL
-  unchanged; series cross delta -0.0267, CI [-0.0523, -0.0043]).
-  `m48c_rsw` (cross LL 0.906270, slope 1.700) and `m48c_rsw_xtemp` (cross
-  LL 0.903508, slope 1.050) fail R1 (cross CI high +0.004269 / +0.020681)
-  and R5 on London (+0.011629 / +0.013543). `m48c_lam03` fails R1-R5 (cross
-  LL 0.925541, +0.004854). `r5_skipped_events == []`. China/Americas gaps
-  move toward zero for `m48c_xtemp` (-0.211 -> -0.192 / +0.126 -> +0.108),
-  `m48c_rsw` (-0.137 / +0.100) and `m48c_rsw_xtemp` (-0.106 / +0.073), and
-  away from zero for `m48c_lam03` (-0.217 / +0.131). TYLOO vs G2 p(TYLOO)
-  Lotus/Sunset: `sd50` 0.557/0.581, `m48_sep_wide` 0.540/0.565,
-  `m48c_xtemp` 0.572/0.611, `m48c_rsw` 0.473/0.498, `m48c_rsw_xtemp`
-  0.469/0.502, `m48c_lam03` 0.536/0.553. M50b and P35b therefore build on
-  `m48_sep_wide`; full tables, per-window `T_w`/`T_c`, sensitivity and
-  checks are in `tasks/115-cross-region-scale-correction/report.md`.
-- **P35b serving needs.** Single-row or per-match-batched `m48_sep_wide`
-  features, `feature_names` and `penalty_weights` threading in training,
-  OOF `T_w`/`T_c` per retrain, `select_temperature(is_cross, T_w, T_c)`
-  at predict time (`is_cross` from `features.elo.team_league_regions` via
-  `region_splits.tag_pair_kind`), additive `Predictor.predict()` changes
-  only, and the P31 gate. But M50b (section 6.11) confirmed the form.
+  and `model_form_to_dict` record the model form that training and serving
+  consume; temperatures are refitted at every retrain by the same
+  out-of-fold procedure.
+- **Command.** `python -m drivers.evaluate_region_splits --version
+  world2026 --sd-grid 0,50 --m48c --dump-predictions <dir> --report-path
+  data/world2026/cross_scale_evaluation_report.json` (7 configurations, 22
+  windows, about 14.2 min).
+- **Result.** **No M48c arm passed** (`adopted = None`), so
+  `ADOPTED_MODEL_FORM` stayed `m48_sep_wide`. `m48c_xtemp` failed only R1
+  (cross log loss 0.913815, Δ −0.006872, CI [−0.021019, +0.008754]),
+  while improving the cross slope from 3.226 to 1.866 and cross ECE from
+  0.1129 to 0.0902 with within-region loss unchanged. `m48c_rsw` (cross
+  0.906270, slope 1.700) and `m48c_rsw_xtemp` (0.903508, slope 1.050)
+  failed R1 (CI high +0.004269, +0.020681) and R5 on London (+0.011629,
+  +0.013543); `m48c_lam03` failed R1-R5 (cross 0.925541, +0.004854). The
+  cross-region compression is therefore real but, on 119 cross-region maps
+  and with London as a binding guard, no correction cleared the
+  pre-registered bar (task 115 report).
 
 ### 6.11 Full retrain and scope ablation (M50b)
 
-M50b is the full-corpus retrain and scope-ablation comparison that feeds
-P35b. **Recorded milestone only:** no model file, production artifact,
-`Predictor.predict()`, forecast log, `predictions.json` or anything under
-`data/v1` / `data/v2` changed; `ADOPTED_MODEL_FORM` stays
-`m48_sep_wide`.
+M50b confirmed the model form and asked which training scope helps.
+`drivers/evaluate_full_retrain.py` scores four arms (`temperature`, the
+adopted ordinal logit with one out-of-fold T; `ordinal`, without T;
+`multinomial`; and `binary` on `y <= 1`) through the additive
+`evaluation.region_splits.run_rolling_alternative_arm`.
 
-- **What was run.** A new reporting driver
-  `drivers/evaluate_full_retrain.py` plus the additive
-  `evaluation.region_splits.run_rolling_alternative_arm`
-  (`ALTERNATIVE_ARMS = (multinomial, binary)`) and an additive `X`
-  passthrough on `evaluate_config`. Part A scores four arms on world2026
-  (`temperature` = the adopted ordinal logit + single OOF T,
-  `ordinal` = no T, `multinomial`, `binary` on `y <= 1`) over all 22
-  M49 weekly windows and subsets. Part B reruns the same four arms for
-  v1, v2 and world2026 from the common start (2026-04-27, the first
-  weekly grid date where every scope has >= 20 earlier matches) and
-  scores them on the common EMEA held-out set (194 maps / 78 matches /
-  76 known-veto series). The "both" scope needs M47 and is skipped.
-- **Part A headline (1080 maps / 424 matches / 22 windows; task 115
-  parity exact).** Temperature all: LL 1.0156, RPS 0.7372, binary LL
-  0.6880, ECE 0.0264, slope 0.7572; within LL 1.0334, cross LL 0.9207
-  (ECE 0.1129, slope 3.2260), international LL 0.9063. No-temperature
-  ordinal all LL 1.0149 (delta -0.0007, CI [-0.0049, +0.0035]);
-  multinomial all LL 1.0151 (delta -0.0005, CI [-0.0055, +0.0044],
-  cross delta +0.0186 -> worse on cross/international); binary all
-  binary LL 0.6869 (delta vs ordinal -0.0001, accuracy gap +0.0019).
-  **No T, MN or BIN flag fired.**
-- **Part B headline (common EMEA set).** Temperature-arm map LL:
-  v1 1.1020, v2 1.0756, world2026 1.0673; RPS 0.7473 -> 0.7362 ->
-  0.7159; binary LL 0.6976 -> 0.6896 -> 0.6757; series LL 1.4127 ->
-  1.3945 -> 1.3619. Pre-registered SCOPE verdicts on map LL:
-  `v2_minus_v1` inconclusive (delta -0.0264, CI [-0.0561, +0.0030]),
-  `world2026_minus_v1` **helps** (delta -0.0347, CI [-0.0659,
-  -0.0061]), `world2026_minus_v2` inconclusive (delta -0.0082, CI
-  [-0.0285, +0.0131]; RPS delta -0.0204, CI [-0.0411, -0.0007]).
-  All-region training therefore improves EMEA metrics relative to v1;
-  the 78-match common set is low power, and no
-  `all_region_hurts_emea` flag fired.
-- **Full retrain record.** Adopted `m48_sep_wide` fitted on all 1268
-  loaded world2026 played maps: converged, 91 iterations, T* 0.528545,
-  thresholds [-0.228651, -0.045748, 0.191384]; full multinomial and
-  binary also converged (n_train 1268). `days_since_diff` and
-  `roster_decay_diff` are exact-0 coefficients (constant columns on
-  world2026) in that report; the columns were constant because of a
-  pandas-3 `datetime64[us]` unit bug in the batched feature builders,
-  fixed in task 123 (CI on Python 3.10 / pandas 2 was never affected);
-  no model file is written.
-- **Final model form for P35b.** Unchanged and confirmed:
-  `ADOPTED_MODEL_FORM = "m48_sep_wide"`, `ordinal_logit` lambda 1.0
-  with uniform penalty, one OOF temperature refit at every retrain, no
-  cross temperature, trained on world2026, 14 features (13 v1 features
-  + `region_strength_diff`). No flags fired, so
-  `final_model_form.changed == false` and no user decision is needed.
-- **Command and report.** `python -m drivers.evaluate_full_retrain
-  --dump-predictions data/world2026/full_retrain_dumps` (~6.5 min;
-  report `data/world2026/full_retrain_report.json`, untracked). Full
-  tables, bootstrap, per-window train counts, coefficients and caveats
-  are in `tasks/116-full-retrain-scope-ablation/report.md`.
-- **Caveats.** world2026 is one season, not the 2024-2026 multi-region
-  corpus; the "both" arm needs M47; M45/M43.5/M46/M46.5 were not built;
-  the common EMEA set has ~78 clusters; all fits are unweighted lambda
-  1.0; on EMEA-only scopes `region_strength_diff` is constant 0; 2027
-  events are the true out-of-sample test.
+- **Part A (`world2026`, 22 windows, 1,080 maps / 424 matches).**
+  Temperature arm: log loss 1.0156, RPS 0.7372, binary log loss 0.6880,
+  ECE 0.0264, slope 0.7572; within 1.0334, cross 0.9207 (ECE 0.1129, slope
+  3.2260), international 0.9063. Dropping T gave log loss 1.0149 (Δ
+  −0.0007, CI [−0.0049, +0.0035]); the multinomial gave 1.0151 (Δ
+  −0.0005, CI [−0.0055, +0.0044]) and was worse on cross-region (+0.0186);
+  the direct binary logit gave binary log loss 0.6869 (Δ −0.0001 against
+  the marginalised ordinal). **No pre-registered flag fired.**
+- **Part B (scope ablation on a common EMEA held-out set: 194 maps / 78
+  matches / 76 known-veto series, from 2026-04-27).** Temperature-arm map
+  log loss was 1.1020 (v1 scope), 1.0756 (v2) and 1.0673 (`world2026`);
+  RPS 0.7473, 0.7362, 0.7159; series log loss 1.4127, 1.3945, 1.3619.
+  `world2026_minus_v1` **helps** (Δ −0.0347, CI [−0.0659, −0.0061]);
+  `v2_minus_v1` (Δ −0.0264, CI [−0.0561, +0.0030]) and
+  `world2026_minus_v2` (Δ −0.0082, CI [−0.0285, +0.0131]) were
+  inconclusive. All-region training therefore does not hurt, and on this
+  low-power set helps, EMEA predictions.
+- **Full-fit record.** `m48_sep_wide` fitted on all 1,268 maps converged
+  (91 iterations, T* 0.528545). That report's exact-zero `days_since_diff`
+  and `roster_decay_diff` coefficients came from a pandas-3
+  `datetime64[us]` unit bug in the batched feature builders, fixed later
+  (task 123; CI on Python 3.10 / pandas 2 was never affected).
+- **Final form.** `ADOPTED_MODEL_FORM = "m48_sep_wide"`, ordinal logit at
+  λ 1.0 with uniform penalty, one out-of-fold temperature refitted at every
+  retrain, no cross temperature, 14 features; `final_model_form.changed ==
+  false`.
+- **Command.** `python -m drivers.evaluate_full_retrain --dump-predictions
+  data/world2026/full_retrain_dumps` (about 6.5 min; report
+  `data/world2026/full_retrain_report.json`).
+
+### 6.12 The live model
+
+The served map model is the `m48_sep_wide` form of §6.8-§6.11, trained on
+the live `world` train split (1,071 maps) with the in-corpus cold-start
+priors (15 keys) and the cold-side strength imputation; its coefficients
+are in §5.5 and its temperature is T = 0.6638. The scheduled workflow
+retrains it daily when new completed matches exist (§14.7-§14.8), and a
+candidate is promoted only if, on the 197-map test split, neither its
+paired per-map log loss nor its RPS difference against the served model
+exceeds `max(floor, 2·SE)` (floors 0.01 and 0.005). The most recent
+promotion (`data/world/promotion_report.json`) passed unforced: log loss
+0.924784 against 0.925353, paired Δ −0.000569 (SE 0.000561); RPS paired Δ
+−0.000806 (SE 0.000737).
+
+**Held-out results** (`data/world/metrics_summary.json`, `model_version
+64a4c48…`; 197 test maps from 75 matches):
+
+| Arm | RPS | Log loss | Marginal accuracy |
+|---|---|---|---|
+| Four-way baseline (shrunk win rates) | 0.7428 | 0.9317 | 0.543 |
+| **`m48_sep_wide` plus temperature** | **0.7320** | **0.9249** | **0.604** |
+| Difference, model minus baseline | −0.0109 | −0.0068 | +0.061 |
+
+The accuracy difference is 12 of 197 maps. The summary carries no paired
+interval for the baseline comparison, so these differences are reported
+as point estimates. Live veto and series results are in §7.3 and §8.2;
+the live model's calibration is analysed in §11.
+
+**Flat-prior scoring gap.** The per-map and series evaluation drivers
+build features with flat priors, while serving and the promotion gate use
+the in-corpus cold-start priors. On the 197-map split the summary's
+flat-prior scoring is 0.000125 log loss and 0.000164 RPS higher than the
+served scoring (0.924909 against 0.924784; 0.731955 against 0.731791).
+Every row differs, because the priors shift the Elo path for every team.
 
 ---
 
@@ -1730,8 +1610,10 @@ P35b. **Recorded milestone only:** no model file, production artifact,
 
 ### 7.2 Fitted coefficients
 
-Read from the committed `data/v1/conditional_logit_ban_model.json` and
-`data/v1/conditional_logit_pick_model.json`.
+Development models, read from `data/v1/conditional_logit_ban_model.json` and
+`data/v1/conditional_logit_pick_model.json` as committed at `2b6d401`
+(§3.1.1). The live ban and pick models (`data/world/`) are trained on all
+regions with `--multi-region` (§6.6).
 
 | Feature | Ban coefficient (n=320) | Pick coefficient (n=166) |
 |---|---|---|
@@ -1749,8 +1631,23 @@ the *opponent* is strong on is more bannable.
 
 ### 7.3 Held-out step-level results
 
-Scored per veto step against a "most frequently played map" frequency baseline,
-over the 15 held-out matches, giving 90 steps.
+Scored per veto step against a "most frequently played map" frequency baseline.
+
+**Live models** (`data/world/metrics_summary.json`; the 75 held-out
+matches of §4.1):
+
+| Steps | Arm | Cross-entropy | Top-1 | Top-3 |
+|---|---|---|---|---|
+| Ban, 282 steps | Frequency baseline | 1.5383 | 0.277 | 0.730 |
+| | **Conditional logit** | **1.3254** | **0.411** | **0.862** |
+| Pick, 168 steps | Frequency baseline | 1.5771 | 0.280 | 0.756 |
+| | **Conditional logit** | **1.3290** | **0.411** | **0.845** |
+
+At scale the learned pick model beats the baseline on every metric,
+including top-1 accuracy, which it did not on the development corpus
+below.
+
+**Development models** (v1), over the 15 held-out matches, giving 90 steps.
 
 **Ban steps**, 60 steps:
 
@@ -1807,8 +1704,24 @@ the aggregation.
 
 The decisive question the two-stage architecture has to answer is whether the
 veto-aware pipeline beats a flat classifier that predicts the scoreline directly
-and ignores maps entirely. Measured over 15 held-out Bo3 series at 10 ancestral
-samples, seed 2026.
+and ignores maps entirely.
+
+**Live model** (`data/world/metrics_summary.json`; 66 held-out Bo3 series
+from the 75 test matches, 10 ancestral samples, seed 2026):
+
+| Arm | RPS | Log loss | Match-win accuracy |
+|---|---|---|---|
+| **Flat scoreline baseline** | 0.6645 | 1.3783 | 0.530 |
+| **Veto-marginalised two-stage** | **0.6376** | **1.3481** | **0.667** |
+| Difference, two-stage minus flat | **-0.0269** | **-0.0301** | **+0.136** |
+
+The match-accuracy difference is 9 of 66 series, and the summary's
+standard error of the two-stage match accuracy is 0.058. No paired
+interval is computed for the comparison, so it remains directional
+(§12.1).
+
+**Development model** (v1), over 15 held-out Bo3 series at 10 ancestral
+samples, seed 2026:
 
 | Arm | RPS | Log loss | Match-win accuracy |
 |---|---|---|---|
@@ -1817,15 +1730,15 @@ samples, seed 2026.
 | **Veto-marginalised two-stage** | **0.6704** | **1.3429** | **0.600** |
 | Difference, two-stage minus flat | **-0.0196** | **-0.0231** | **+0.1333** |
 
-The two-stage pipeline wins on all three metrics. Section 12 states how much
-weight that can carry at 15 series.
+The two-stage pipeline wins on all three metrics at both scales. Section
+12.1 states how much weight that can carry.
 
 Regenerate with `python -m drivers.evaluate_series`.
 
 ### 8.3 Stage isolation: what does Stage-1 error cost?
 
 Evaluate Stage 2 on the *actually played* maps versus the maps the sampler
-*predicted*, over 35 maps.
+*predicted*, over the 35 v1 test maps.
 
 | Evaluated on | RPS | Log loss | Accuracy |
 |---|---|---|---|
@@ -1848,7 +1761,7 @@ Regenerate with `python -m drivers.evaluate_stage_isolation`.
 Two cheap checks on the assumptions Stage 3 rests on.
 
 **Sweep-rate calibration.** A 2-0 probability is a product of two same-direction
-terms, so it exposes Stage-2 overconfidence first. Over 15 Bo3 series:
+terms, so it exposes Stage-2 overconfidence first. Over the 15 v1 Bo3 series:
 
 | | Predicted | Observed | Gap |
 |---|---|---|---|
@@ -1858,7 +1771,8 @@ terms, so it exposes Stage-2 overconfidence first. Over 15 Bo3 series:
 
 The model is **under**-confident about sweeps, not over-confident, which is the
 opposite of the failure mode this diagnostic was built to catch. Real series are
-more decisive than a model of this sharpness can express (section 12).
+more decisive than a model of this sharpness can express (sections 11
+and 12.1).
 
 **Does map 1's outcome predict map 2's beyond features?** A permutation test with
 10,000 permutations at seed 2026, over 15 eligible matches, gives an observed
@@ -1871,11 +1785,14 @@ Regenerate with `python -m drivers.evaluate_compounding_diagnostics`.
 
 ---
 
-## 9. Uncertainty decomposition
+## 9. Uncertainty and calibration
+
+### 9.1 Uncertainty decomposition
 
 The project reports three *kinds* of uncertainty separately and never collapses
 them into one error bar, because they resolve at different times and respond to
-different interventions.
+different interventions. The measured spreads below are from the development
+corpus; the live model ships the epistemic bands described after the table.
 
 | Component | What it is | Measured spread | Shrinks with |
 |---|---|---|---|
@@ -1923,18 +1840,20 @@ spread, at roughly 0.04 either side at 90%, is real but second-order. Structural
 spread, at roughly 0.004, is an order of magnitude smaller still. The dominant
 term is **aleatoric**, and more data cannot touch it. Only sharper features can.
 That conclusion is what motivated the round-level feature work and what frames
-any multi-year expansion (section 12) as a *precision* project rather than an
-*accuracy* project.
+any multi-year expansion (section 12.1) as a *precision* project rather than an
+*accuracy* project. The research programme of §10 bore this out: no
+multi-season feature family improved the cross-validated loss by more than
+about 0.0002 nats, and §11 shows that the live model's compressed
+probabilities are typical of its form rather than an artefact of a
+particular slate.
 
----
+### 9.2 Map arm, expected calibration error
 
-## 10. Calibration
-
-Reliability is assessed **per outcome category** rather than on one collapsed
-binary probability, for both the map and the series arm, using 5 equal-count bins
-of 7 maps each.
-
-### 10.1 Map arm, expected calibration error
+Reliability on the development corpus is assessed **per outcome category**
+rather than on one collapsed binary probability, for both the map and the
+series arm, using 5 equal-count bins of 7 maps each. This per-category
+analysis has not been repeated for the live model; the live model's binary
+calibration is analysed in §11.
 
 | Category | ECE |
 |---|---|
@@ -1943,7 +1862,7 @@ of 7 maps each.
 | `B-OT` | 0.0677 |
 | `B-regulation` | **0.2374** |
 
-### 10.2 Mean-probability calibration
+### 9.3 Mean-probability calibration
 
 | Category | Predicted mean | Observed frequency | Gap |
 |---|---|---|---|
@@ -1965,7 +1884,7 @@ bin, one map flipping moves a bin by 0.14, so the statistic is dominated by
 sampling noise. It is carried forward as an explicit open item to re-check at
 larger scale, not declared fixed.
 
-### 10.3 Series arm, Bo3, 3 bins of 5
+### 9.4 Series arm, Bo3, 3 bins of 5
 
 | Scoreline | ECE |
 |---|---|
