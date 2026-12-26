@@ -234,11 +234,12 @@ into tier-2 competition (input to the cold-start prior only, §3.7-§3.8).
 Each corpus is a dataset version materialised into `data/<version>/` by
 `drivers.materialize` (§14.1). Counts are completed matches and played maps
 from each version's `report.json` (for `tier2`, from
-`data/tier2/tier2_manifest.json`).
+`data/tier2/tier2_manifest.json`), except for `v1`, whose counts are those of
+the development snapshot of §3.1.1.
 
 | Version | Role | Coverage | Matches / maps | Storage |
 |---|---|---|---|---|
-| `v1` | development corpus; v1 artifacts; site directory | VCT 2026 EMEA Stage 1 and Stage 2 | 98 / 244 (§3.1.1) | artifacts committed, tables local |
+| `v1` | development corpus; v1 artifacts; site directory | VCT 2026 EMEA Stage 1 and Stage 2 | 98 / 244 (development snapshot, §3.1.1; the scope now materialises 102 / 255) | artifacts committed, tables local |
 | `v2` | multi-season EMEA check | EMEA Stage 1 and Stage 2, 2024-2026 | 258 / 648 | local |
 | `world2026` | static all-region scope for the scale-up experiments (§6.6-§6.11) | the 11 events below | 502 / 1,268 | local |
 | `world` | **live corpus**, rolling | 2026 Stage 1 and 2 of the four leagues, Masters Santiago and London, Champions (11 events) | 502 / 1,268 | models and summary committed; tables rebuilt by CI |
@@ -257,10 +258,14 @@ EMEA, Pacific and international events respectively.
 #### 3.1.1 Development corpus (`v1`)
 
 The tables below describe the v1 snapshot on which the development
-artifacts of Sections 5-10 were fitted. The committed `data/v1/` artifacts
-were later refitted by the retired v1 CI chain (commit `e3254ec`, 217
-training maps); the development values quoted in this document are those
-of the fit committed at `2b6d401`.
+artifacts of Sections 5-9 were fitted. The snapshot predates the last four
+EMEA Stage 2 matches: the v1 scope now materialises 102 matches and 255
+maps (Stage 2 has 60 matches, ending 2026-08-30). The committed `data/v1/`
+artifacts were later refitted on that grown corpus by the retired v1 CI
+chain (commit `e3254ec`, 217 training maps), and the refitted temperature
+sits at the 20.0 grid bound; v1 artifacts are no longer served. The
+development values quoted in this document are those of the fit committed
+at `2b6d401`.
 
 | Table | Rows |
 |---|---|
@@ -370,36 +375,18 @@ pairing check that `t1_atk + t2_def` and `t1_def + t2_atk` each partition the
 regulation rounds. A scrape that mislabels sides then fails at derivation rather
 than silently producing a plausible but wrong feature.
 
-Final-page tolerance (M55b2, task 156; opt-in): `parse_match` parses
-map blocks strictly by default. Only a caller that passes the
-keyword-only `tolerate_final_map_errors=True` opts in, and even then a
-tolerant retry happens only when a block raises `VlrMapDataError` (a
-data-validity failure: illegal score, overtime margin under 2, broken
-half-split invariant or a winner that contradicts the score) on a
-finished page (status `completed`, first header note exactly `final`,
-both series scores parsed). Tolerant mode drops each invalid map block
-with a WARNING (match id, block index, map name, reason) and keeps the
-rest, so a page whose only valid data is the series score becomes a
-completed series-only match (`maps == []`). The live scrape path
-(`get_match`, `drivers.scrape`, `drivers.upcoming`) and the live
-`reparse_cache` step never pass the flag, so a data typo or a vlr
-layout change still fails loudly (exit 1, chain stops) instead of
-being cached as a partial match. Only the offline tier-2 backfill
-(`drivers.reparse_cache --scope tier2 --include-unmatched
---tolerate-final-map-errors`) opts in. Structural failures (missing map
-name, `.ovw-table` count other than 0 or 2, an unnamed player row)
-still raise plain `VlrParseError` on a final page even with the flag,
-and forfeit pages (`forfeited by ...`) keep raising. A final page with
-no winner span, no `live` note, both scores parsed, a drawn `N:N`
-(`N > 0`) and `best_of == "Bo2"` is marked `completed`; a non-Bo2 1:1,
-a 0:0 or an unequal-score final without a winner span stays `upcoming`.
-An `"N Maps"` header note sets `best_of` to `Bo<N>` when no `Bo<N>`
-note is present (`"2 Maps"` -> `"Bo2"`).
+Invalid map data are rejected by default: on the live scrape path a data
+typo or a vlr.gg layout change stops the refresh rather than being cached as
+a partial match. Only the offline tier-2 backfill (M55b2, task 156) opts
+into a tolerant mode that drops invalid map blocks from finished pages and
+keeps the remainder, so that a page whose only valid datum is the series
+score becomes a series-only result. The tolerance conditions and the
+handling of drawn Bo2 pages are specified in §14.1.
 
-### 3.5 Team identity resolution (M43b)
+### 3.5 Team identity resolution
 
 Every match side gets a stable `team_identity_id` under the standing
-three-player rule: a side's roster is its five distinct non-null
+three-player rule (M43b): a side's roster is its five distinct non-null
 `player_id`s on that match's **first finished map**, and it continues an
 identity when at least three of those ids overlap that identity's last
 roster — regardless of team id, name, organisation or vlr.gg page. Zero
@@ -407,170 +394,69 @@ candidates founds a new identity (`<team_id>@<match_id>`); two or more
 candidates continues the one seen most recently (the candidate whose
 last appearance is latest, by match order), and a tie on recency makes
 the side unresolved, as does an incomplete roster or both sides of one
-match claiming the same identity.
+match claiming the same identity. The resolver writes identities only
+when every side resolves, and a checked-in overrides file lets a human
+force a roster, a deliberate split or a deliberate merge, each with a
+stated reason.
 
-`python -m drivers.resolve_identities` writes
-`data/<v>/team_identities.parquet` (one row per side) **only when every
-side resolves**, and always writes `data/<v>/identity_transitions.json`
-(events plus the unresolved list). Exit codes: `0` all resolved, `1` input
-error, `2` invalid overrides, `3` unresolved. The checked-in
-`team_identity_overrides.json` lets a human force a `roster` (replace an
-incomplete five), a `new` identity (a deliberate split), or a `continue`
-(a deliberate merge), each with a required `reason`.
+**Stand-ins.** A lone one-match stand-in (one player replacing another for
+a single match) keeps four of the prior five and never splits an identity.
+A split arises when a temporary substitution coincides with a roster change
+of two or more players: the substituted side then retains two or fewer of
+the prior five and founds a new identity, and every later regular match
+overlaps both the original and the substituted side. The resolver cannot
+tell a stand-in from a rebuild, so it resolves such cases by recency to a
+split and logs the decision; a `continue` override re-links the split.
+Worked example (the checked-in override): Team Liquid's 2026 Stage 2 opener
+(match `712804`) differed from the last Stage 1 match by three players —
+LohaN (`2881`) standing in for nAts (`457`) alongside permanent changes
+Kicks (`11134`) for MiniBoo and trexx (`2168`) for wayne — so it retained
+only kamo/purp0. The override points `("712804", 1)` at `("660388", 1)`,
+the last Stage 1 match, and the regular Stage 2 roster from `712810`
+(kamo/purp0/nAts retained) then continues the single identity
+`474@644710`.
 
-**Stand-in diagnosis (`multiple_predecessors`).** A lone one-match
-stand-in (one player replacing another for a single match) never splits
-an identity by itself: it keeps 4 of the prior five. A split happens
-when a temporary substitution lands on the same match as a roster change
-of two or more players, so the substituted side retains 2 or fewer of
-the prior five; it founds a new identity, and every later regular match
-then retains 3 from the original *and* 4 from the substituted side. The
-resolver cannot tell a stand-in from a rebuild, so under recency this
-**resolves without stopping to a split** rather than failing with
-`multiple_predecessors`. The signal is the WARNING log line
-(`disambiguated: match … by recency`) plus the `disambiguate` events in
-`data/<v>/identity_transitions.json`. After every refresh, read those
-events (and the resolver log); a `continue` override (point the
-low-retention side at the last regular match before it) re-links the
-split and remains the fix. Worked example (the checked-in override):
-Team Liquid's 2026
-Stage 2 opener (match `712804`) differed from the last Stage 1 match by
-three players — LohaN (`2881`) standing in for nAts (`457`) alongside
-permanent changes Kicks (`11134`) for MiniBoo and trexx (`2168`) for
-wayne — so it retained only kamo/purp0. The override points
-`("712804", 1)` at `("660388", 1)`, the last Stage 1 match, and the
-regular Stage 2 roster from `712810` (kamo/purp0/nAts retained) then
-continues the single identity `474@644710`.
+Every team-level feature is keyed on the identity, not the vlr.gg page id,
+and a missing or stale identity table makes the feature loader fail rather
+than mis-key. The resolver's outputs, exit codes, the post-refresh check
+and the local remedy for an unresolved roster are in §14.1.
 
-The M43a cache backfill (`reparse_cache`) runs automatically after
-`scrape` in every pipeline chain, and the resolver runs right after
-`materialize`; an exit `3` stops the chain, so a CI run fails loudly when
-a real roster is incomplete. The remedy is local: run the same chain with
-`scripts/pipeline.sh` (for example `scripts/pipeline.sh refresh`), read
-`data/<version>/identity_transitions.json` (`data/v1/identity_transitions.json`
-for the default chain), edit the overrides file
-(`team_identity_overrides.json` for the default scope) until the resolver
-exits 0, and commit the overrides.
-
-Every team-level feature is now keyed on the identity, not the vlr.gg
-page id. `drivers.evaluate.load_feature_matches_table` re-keys
-`matches.parquet`'s `team1_id`/`team2_id` to a feature key: an identity
-whose every side sits on one page and whose page hosts only it collapses
-to the raw page id, and anything else keeps its `team_identity_id` (which
-contains `@`). The loader raises on a missing `team_identities.parquet`
-(telling you to run the resolver), a missing side row, an extra
-`match_id`, or a `team_id` mismatch — a stale table fails rather than
-mis-keying.
-
-### 3.6 Pre-debut identity continuity (M55a)
+### 3.6 Pre-debut identity continuity
 
 The three-player identity rule also runs **before** a team plays its
-first match of the new season. `python -m
-drivers.resolve_pre_debut_identities` reads the upcoming fixtures' team
-ids, fetches each team's current vlr.gg page roster politely (robots
-check, at least one second between requests, a scope cache with a 48 h
-TTL, a fetch cap, and an immediate stop on a block), and compares the
-starters (roster entries without a role tag) with every identity's last
-complete roster. The driver runs as an optional step of the live tail
-in `scripts/pipeline.sh` right before the export, so a forecast made
-before a team's first Kickoff match uses the same identity the resolver
-will assign afterwards. Per-page decisions are `keep`, `continue`
-(carry-over from the matched identity), `new` (a rebuilt page starts a
-fresh `<page>@predebut` identity; `--no-split` disables this),
-`debut`, `inconclusive`, `ambiguous`, `no_evidence`, `conflict` (a
-duplicate effective key is demoted) and `override_unresolved`.
+first match of the new season (M55a). The pre-debut resolver compares the
+starters on each listed team's current vlr.gg roster page with every
+identity's last complete roster, so a forecast made before a team's first
+Kickoff match uses the same identity the resolver will assign afterwards.
+A page whose starters continue an identity carries it over; a rebuilt page
+is split into a fresh identity, which then receives the player-based
+cold-start prior of §3.8. The live workflow enables these splits, while
+manual runs default to carry-over only. Fetching is polite (robots check,
+at least one second between requests, a 48-hour page cache and a fetch
+cap). The decision codes, artifact, overrides file and flags are in §14.1.
 
-The live workflow runs splits: `.github/workflows/refresh.yml` pins
-`PRE_DEBUT_SPLIT: "1"`, so rebuilt rosters split into new identities
-before their first match and get the player-based cold-start prior
-(M55c). `scripts/pipeline.sh` keeps its own carry-over-only default
-(`--no-split` unless `PRE_DEBUT_SPLIT=1`) for manual runs.
+### 3.7 Tier-2 results and rosters
 
-The artifact is `data/<version>/pre_debut_identities.json` (gitignored,
-regenerated each run; the export and `rebrand_artifact` read it
-fail-soft and drop stale or dangling entries). Manual overrides live in
-the checked-in `pre_debut_identity_overrides.json`
-(`{"schema_version": 1, "overrides": []}`): each entry has a `page_id`,
-`action` (`continue` with `from_page_id`, `new` or `ignore`) and a
-`reason`; a structurally invalid file exits 2. The export summary line
-ends with `pre_debut_continue=<n> pre_debut_new=<n>
-cold_start_priors=<n>` (fixture-side override counts and the number of
-cold-start priors applied). To run it without network access, pass `--offline`
-(uses cached pages regardless of TTL); a missing or empty fixtures file
-writes a zero-entry artifact and exits 0.
-
-### 3.7 Tier-2 results and rosters (M55b)
-
-The tier-2 scope (`config.event_scopes["tier2"]`) is the separate event
-list for Challengers, Ascension and open qualifiers that feeds the M55c
-cold-start prior. It has its own cache DB
-(`cache/vlr_cache_tier2.sqlite3`) and its own materialised output
-directory `data/tier2/`; its data never enters the `world`, `world2026`
-or `v1` datasets, and CI never scrapes it. The scope holds **73 verified
-events** from vlr.gg's `tier=61` listing (ids and slugs come from the
-checked-in `tests/fixtures/tier2_events_tier61_p*.html` discovery
+The tier-2 scope (`config.event_scopes["tier2"]`, M55b) is the separate event
+list for Challengers, Ascension and open qualifiers that feeds the
+cold-start prior of §3.8. It has its own cache and its own materialised
+output directory `data/tier2/`; its data never enters the `world`,
+`world2026` or `v1` datasets, and CI never scrapes it. The scope holds
+**73 verified events** from vlr.gg's `tier=61` listing (ids and slugs come
+from the checked-in `tests/fixtures/tier2_events_tier61_p*.html` discovery
 pages): every tier=61 event dated **2025-10-01 to 2026-12-22**,
 excluding five third-party events (Project Blender 2026, Elevate Play:
 Avalanche, THE POKAL 2026 and two Fortress (touch)Grassroots Esports
 2026 events). Each event is tagged with one of the four league regions
 (emea 29, pacific 22, americas 15, china 7).
 
-The scrape is a manual, local, resumable job
-(`drivers.scrape_tier2`), polite to vlr.gg: robots.txt is checked once up
-front and per URL, at least 1.5 s elapses between HTTP requests, and a
-per-run `--max-fetches` cap counts listing, pagination and match pages
-(robots.txt is not counted). Cached listings and cached matches are
-reused, so a re-run resumes where a capped run stopped. Progress is
-written atomically to `data/tier2/scrape_progress.json` after every
-event, every 25 HTTP fetches and at exit. Exit codes: `0` complete, `1`
-complete with failed matches, `2` robots.txt fetch failed (nothing
-fetched), `3` complete with robots-disallowed URLs, `4` configuration
-error, `5` blocked by vlr.gg (stopped immediately, never retried), `6`
-fetch cap reached (re-run to resume). Useful flags: `--event-id` to
-restrict to one or more events, `--listings-only` to fetch/count the
-event listings without match pages, `--offline` for zero HTTP (cached
-coverage only), `--refresh-listings` to re-fetch cached listings.
-
-```bash
-# scrape (one-off, about 3.5k match pages; resume with the same command)
-python -m drivers.scrape_tier2 --scope tier2 --max-fetches 5000 --delay 1.5
-# recover cached final pages that never produced a matches row (zero HTTP;
-# --tolerate-final-map-errors is the explicit opt-in to final-page tolerance)
-python -m drivers.reparse_cache --scope tier2 --include-unmatched \
-  --tolerate-final-map-errors
-# materialise the full tables under data/tier2/ (gitignored)
-python -m drivers.materialize --version tier2 --output-dir data
-# build and verify the small committed artifact
-python -m drivers.tier2_data build --output-dir data
-python -m drivers.tier2_data verify --output-dir data
-```
-
-The committed artifact is four files under `data/tier2/` (negated back
-into git; the materialised tables, `report.json` and progress/log files
-stay ignored):
-
-- `tier2_matches.parquet` — one row per completed series with both team
-  ids present: `match_id`, `event_id`, `event_name`, `region`, `date`,
-  `season`, `series_stage`, `best_of`, `team1_id`, `team1_name`,
-  `team2_id`, `team2_name`, `team1_score`, `team2_score` (maps won).
-- `tier2_maps.parquet` — `match_id`, `map_index`, `map_name`,
-  `team1_score`, `team2_score` (rounds), for the kept matches.
-- `tier2_rosters.parquet` — one row per match, side and player:
-  `match_id`, `team_id`, `player_id`, `player_name`, `maps_played`,
-  `on_first_map` (the same first-map roster rule as
-  `resolve_identities.build_side_rosters`).
-- `tier2_manifest.json` — `schema_version` 1, `scope`, `built_at`,
-  `window`, `counts`, per-event match counts and dates, per-file
-  `sha256`/`rows`/`bytes`, and a `scrape` summary copied from the
-  progress file when present.
-
-`drivers.tier2_data.load_tier2_compact(directory)` is the reader for
-downstream code (M55c): it validates the manifest schema version, file
-hashes, row counts, required columns and match-id referential integrity,
-raising `Tier2ArtifactError` on any mismatch. A diagnostic coverage
-audit (`drivers.audit_tier2_coverage`) traces each 2026 Stage 2 debut
-team's starters and each live pre-debut roster to their last league or
-tier-2 team before the debut time.
+The scrape is a manual, local and resumable job, polite to vlr.gg
+(robots.txt checked up front and per URL, at least 1.5 s between requests,
+a per-run fetch cap). Its tables are materialised locally and condensed
+into a small committed artifact of four files: completed series with both
+team ids, their map scores, first-map rosters, and a manifest with per-file
+hashes and row counts that the reader validates on load. The runbook, exit
+codes and file schemas are in §14.1.
 
 Caveats for consumers: `tier2_matches` includes 160 series with no map
 rows (31 are 0-0 withdrawn/unplayed placeholders; the other 129 are
@@ -586,50 +472,41 @@ parser follow-ups (M55b2, task 156) recovered the 80 completed
 final-page results whose map blocks contained an unplayed placeholder
 or invalid data (27 with at least one played map, 53 series-score-only;
 two recovered rows are still dropped by the compact builder for a
-missing team id) and the 15 drawn 1-1 Bo2s through the offline runbook
-above with `--include-unmatched --tolerate-final-map-errors`; the 84
-forfeit pages stay dropped, and the default parser path stays strict.
-China roster coverage is partial (81.9% of China sides with
-maps vs 100% elsewhere; the 41 missing sides are China National
-Tournament 2026 Split Alpha, and the July 2026 China Pro Qualifier has
-no maps or rosters).
+missing team id) and the 15 drawn 1-1 Bo2s through the offline tolerant
+backfill of §3.4; the 84 forfeit pages stay dropped, and the default
+parser path stays strict. China roster coverage is partial (81.9% of
+China sides with maps vs 100% elsewhere; the 41 missing sides are China
+National Tournament 2026 Split Alpha, and the July 2026 China Pro
+Qualifier has no maps or rosters).
 
-### 3.8 Cold-start prior (M55c)
+### 3.8 Cold-start prior
 
 The player-based cold-start prior (M55c1, task 143; live wiring M55c2,
 task 144) gives a new or rebuilt league team a starting Elo instead of
-the flat 1500. It is live for Kickoff 2027: `PRE_DEBUT_SPLIT: "1"` is
-set in `.github/workflows/refresh.yml`, the live tail builds
-`cold_start_priors.json`, and the export passes it to the Predictor.
-The pure estimator is `features/cold_start_prior.py`; as-of input
-assembly is `drivers/cold_start_priors.py`; the additive keyword-only
-`initial_ratings` mapping threads through `features.elo`, the batched
-and single-row `models._shared` region paths, `drivers.evaluate`, the
-trainer, the replicates and the promotion gate (`None` or `{}` is
-bit-identical to the default path; it requires
-`region_offset_prior_sd == 0.0`).
+the flat 1500. It is live for Kickoff 2027: rebuilt rosters are split
+before their first match (§3.6), the live tail builds the priors, and the
+export passes them to the Predictor. A prior is an optional input to the
+Elo replay: with no priors every feature is bit-identical to the default
+path.
 
 **As-of rule.** A feature key gets a prior iff its first completed side
 is dated on or after `2026-07-01`. The prior for key `k` is computed
 as-of `t_k` (the date of `k`'s first completed side) using only data
 dated strictly before `t_k`: flat league Elo `E_L(j, t)` and flat
-tier-2 Elo `E_2(T, t)` from `elo.ratings_as_of` (no priors, which
-avoids recursion), league/tier-2 map dates, last-player appearances
-(`last_appearances`), and the tier-2 team's latest-match region
-before `t_k`. The region `R_k` is the static
-`elo.team_league_regions` membership. Starters are the first-map
+tier-2 Elo `E_2(T, t)` (computed without priors, which avoids
+recursion), league and tier-2 map dates, each player's last appearance,
+and the tier-2 team's latest-match region before `t_k`. The region `R_k`
+is the team's static league membership. Starters are the first-map
 roster of `k`'s first world match (lineup information, not a result).
 
 **Estimator and constants** (`DEFAULT_PARAMS`, pre-registered with the
 M55c2 amendments):
 
 - `μ_R(t)` = mean flat league Elo of the region's active keys, else
-  `1500`. The activity window is anchored by
-  `activity_anchor="region_last_map"` (review A1 option (i)): each
-  region's 120-day window ends at that region's last league map date
-  `end_R` on or before the cutoff, and a key is active when it has a
-  league map in `[end_R − 120 days, end_R]` (inclusive both sides).
-  The task-143 pre-registered rule (`activity_anchor="as_of"`, window
+  `1500`. Each region's 120-day activity window ends at that region's
+  last league map date `end_R` on or before the cutoff, and a key is
+  active when it has a league map in `[end_R − 120 days, end_R]`
+  (inclusive both sides). The task-143 pre-registered rule (window
   `[t − 120 days, t)`) is kept as `D4_PARAMS`. The amendment removes
   the off-season inflation of the anchor (for example +35 to +86 Elo
   at 2026-12-23) when a region has been idle for months.
@@ -652,112 +529,22 @@ M55c2 amendments):
   `prior = clip(T_R + w·(x̄ − T_R), T_R − 200, T_R + 200)`; with
   `n_v = 0`, `prior = T_R`.
 
-The backtest driver is:
+**Evaluation.** The pre-registered non-inferiority test and its result
+(adopt) are reported in §10.7; the backtest command and the full rule are
+in §14.1.
 
-```bash
-# rolling evaluation of flat, prior and exploratory arms; JSON report
-# at data/world/cold_start_prior_evaluation_report.json (gitignored)
-python -m drivers.evaluate_cold_start_prior --version world --output-dir data
-```
+**Live use.** The live tail computes priors for the corpus's in-corpus
+debut keys and for fixture teams with no completed match, and the export
+passes them to the Predictor. Training, the bootstrap replicates and the
+promotion gate apply the same in-corpus priors, so the served model is
+trained and gated under the feature regime it is served with; the
+evaluation drivers stay flat (§6.12). A prior problem never fails a
+refresh, export, trainer or gate: every consumer falls back to flat priors
+with a warning.
 
-Flags: `--tier2-dir` (default `<output-dir>/tier2`), `--prior-from`
-(default `2026-07-01`), `--eval-start`, `--refit-days`,
-`--bootstrap-draws`, `--seed`, `--no-exploratory`, `--report-path`
-(must not end in `_model.json`). The pre-registered adoption test uses
-the production temperature arm's per-map four-way log loss, paired
-match-clustered percentile bootstrap (10000 draws, seed 2026 + subset
-offset), primary set P = played eval rows where exactly one side is
-among the 14 promoted Stage 2 debut keys, overall set O = all played
-eval rows, and rejects iff the 95% CI of Δ = loss(prior) − loss(flat)
-has `ci95_low > 0` on P or O; binary log loss, RPS, the ordinal kind,
-the secondary sets S1–S3 and the exploratory arms E1–E6 are reported
-and never gate. The task-143 run verdict was **adopt** (P Δ −0.001905,
-95% CI [−0.004137, +0.000223], 107 maps; O Δ −0.000214, 95% CI
-[−0.000488, +0.000043], 1080 maps). M55c2's confirmatory re-run under
-the amended anchor (`--no-exploratory`, report
-`cold_start_prior_evaluation_report_amended.json`) gave the same
-verdict **adopt** with the identical P/O numbers (P Δ −0.001905, 95%
-CI [−0.004137, +0.000223]; O Δ −0.000214, 95% CI
-[−0.000488, +0.000043]). None of the 15 in-corpus priors changed
-beyond 4.6e-13 (float summation order): on the 2026 corpus the two
-anchors select the same active sets at every debut cutoff, while the
-amendment fixes the anchor for the off-season live fixtures. The
-exploratory arms never change `DEFAULT_PARAMS`. The report adds the
-non-gating `prior_d4` arm (the task-143 `D4_PARAMS`), `priors_d4`,
-`prior_change` and the `prior_d4` vs `flat` and `prior` vs `prior_d4`
-bootstrap comparisons.
-
-**Live wiring (M55c2, task 144).** The live tail gains an optional
-step between `resolve_pre_debut_identities` and `export_predictions`:
-
-```bash
-python -m drivers.build_cold_start_priors \
-  --version world --output-dir data   # optional; failure -> flat export
-```
-
-It deletes its `--out` path first (so a failed run leaves no stale
-artifact), exits 0 without writing when
-`<output-dir>/<version>/model_form.json` is absent, and otherwise
-writes `data/<version>/cold_start_priors.json` (gitignored, never
-committed): `schema_version` 1, `dataset_version`, `computed_at`,
-`as_of`, `dataset_max_date`, `prior_from`, `params`,
-`tier2_built_at`, `counts` (`in_corpus`, `fixture_cold`,
-`fixture_cold_with_roster`, `fixture_cold_anchor_only`) and `entries`
-sorted by key. Each entry carries `key`, `kind` (`in_corpus` or
-`fixture_cold`), `team_name`, `page_id`, `pre_debut_decision`,
-`region`, `region_source` (`league`, `fixture_event`, `starters` or
-null), `as_of`, `region_mean`, `cohort_gap`, `anchor`, `n_valued`,
-`raw_mean`, `weight`, `prior` and its `starters` values. In-corpus
-entries use the D2 rule (first completed side on or after
-`2026-07-01`, as-of each key's own first side); fixture-cold entries
-cover fixture pages whose effective identity key has no completed map
-before `--as-of` (never a key with history). Their starters come from
-the pre-debut entry roster, their region from the fixture's tracked
-event region, else the starters' majority last-team region, else the
-anchor fallback. The two key sets are asserted disjoint.
-
-`drivers/export_predictions.py` gains `--cold-start-priors PATH`
-(default `<output-dir>/<version>/cold_start_priors.json`) and loads it
-softly: missing (INFO), malformed (WARNING), wrong `dataset_version`
-or stale `dataset_max_date` (WARNING), non-model-form version
-(WARNING) and no entries (INFO) all run flat. `load_cold_start_priors`
-also rejects (ValueError) any finite prior outside the inclusive range
-`[PRIOR_MIN, PRIOR_MAX]` = `[1000.0, 2000.0]` Elo, so a corrupt
-out-of-range artifact makes the soft loader warn and run flat. The
-mapping is passed as `cold_start_priors=` to `Predictor`; if Predictor
-construction with priors raises `ValueError`/`TypeError`, the export
-logs a WARNING and retries without priors. The summary line appends
-`cold_start_priors=<n>` after `pre_debut_new`.
-
-Training, the bootstrap replicates and the promotion gate all apply
-the same in-corpus priors to the corpus's debut keys:
-`train_model_form.py`, `train_bootstrap_replicates.py` and
-`check_model_promotion.py` gain `--tier2-dir` (default
-`<output-dir>/tier2`) and `--no-cold-start-prior`; the gate scores the
-candidate and baseline with the same mapping (the feature regime
-belongs to serving, not to a model) and records
-`cold_start_priors: {applied, n_keys}` in `promotion_report.json`.
-Evaluation drivers stay flat; `retrospective_forecasts` trains per day
-in `<work-dir>/<day>/`, where no `tier2/` exists, so it stays flat
-unless there are D2 keys and a tier-2 dir.
-
-**Cold-side strength imputation (task 160).** The prior also moves the
-cold side's other team statistics. A cold side's six strength features
-(`map_win_rate_diff`, `acs_form_diff`, `rating_form_diff`,
-`attack_side_win_rate_diff`, `signed_margin_diff`, `first_blood_diff`)
-are shifted by `s_j * (off_A - off_B)` with `off_X = prior_X - 1500` for
-a cold side and `0` otherwise, so the prior delivers the same strength
-gradient a team with history of that rating carries. The slopes are a
-label-free fit of each feature on `elo_differential` over both-history
-rows, frozen at the `world` corpus fit (`features/cold_impute.py`
-`WORLD_SLOPES`; §5.4 and §10.7); daily retrains do not refit them. With
-flat priors every offset is zero and the rule is a no-op.
-
-**Failure policy.** A prior problem never fails a refresh, export,
-trainer or gate: the pipeline step is optional (WARNING, continue);
-the export's loader and Predictor-construction retry fall back to flat;
-training, replicates and the gate catch every exception in a soft
-wrapper (WARNING, flat) so their exit codes are unchanged.
+**Cold-side strength imputation (task 160).** The prior also shifts a cold
+side's six other strength features along their league-wide relation to
+Elo; the rule is defined in §5.4 and evaluated in §10.7.
 
 **Residual early-season limitation.** The amendment does not change
 the first days of a Kickoff: a region's last map is then a recent
@@ -770,13 +557,12 @@ teams that have not played yet and later Kickoff debut in-corpus
 priors; re-evaluate after Kickoff as the real test (a separately
 pre-registered later amendment, such as the all-key region mean, is
 possible). The committed tier-2 artifact is rebuilt only by the manual
-runbook of §3.7 (CI never scrapes tier-2), so the tier-2 reference
+runbook of §14.1 (CI never scrapes tier-2), so the tier-2 reference
 ratings do not refresh between manual rebuilds; CI regenerates the live
-`cold_start_priors.json` on every run. The live model was retrained with
-the in-corpus priors and the cold-side strength imputation (tasks 158
-and 160), so its coefficients already reflect both; further retrains
-happen automatically on new results and pass through the promotion
-gate.
+priors on every run. The live model was retrained with the in-corpus
+priors and the cold-side strength imputation (tasks 158 and 160), so its
+coefficients already reflect both; further retrains happen automatically
+on new results and pass through the promotion gate.
 
 ---
 
@@ -1267,103 +1053,62 @@ at T = 1 against 929.60 at the fitted value), so there the layer
 materially sharpens the ordinal model. Section 11 examines whether it
 sharpens enough.
 
-### 6.6 Cross-region model path (M47.1b)
+### 6.6 Cross-region model path
 
 A Champions map between teams from different leagues needs a model fitted
-on all regions. The scale-up therefore began on `world2026` with a small
-set of additive changes that keep the 13-feature v1 vector working. None
-of them alters a v1 artifact or the default code path.
+on all regions. The scale-up (M47.1b) therefore began on `world2026` with a
+small set of additive changes that keep the 13-feature v1 vector working.
+None of them alters a v1 artifact or the default code path.
 
-- **International `event_stage`.** `features.h2h_context.event_stage`
-  still parses `Stage N` first, so every v1/v2 name is unchanged. A name
-  without a `Stage N` token that matches
-  `^(?:Valorant (?:Masters|Champions)|Champions Tour \d{4}: Masters)\b`
-  (later extended to the 2023 `LOCK//IN` name) returns the neutral `1.5`,
-  the midpoint of the 1/2 league grid, so it makes no listing-asymmetry
-  claim; Kickoff names later received the earliest-stage value `1`
-  (§12.1). Anything else raises `ValueError` (for example
-  `Champions Tour 2024: Ascension`).
-- **As-of region offset.** `features.elo` fits a ridge Bradley-Terry region
-  offset, in Elo points, from cross-region maps dated strictly before the
-  row date, shrunk toward 0 with Gaussian prior SD
-  `REGION_OFFSET_PRIOR_SD = 50.0`. Team league regions are static franchise
-  metadata from completed non-`international` rows. The offset
-  `offset[r1] - offset[r2]` is **added into the existing
-  `elo_differential` column**, so it rides the already-learned Elo
-  coefficient; `prior_sd = 0.0` disables it, and single-region tables take
-  a fast path that returns the Elo column untouched, bit for bit.
-  `features.elo.region_offsets_as_of` also reports region-graph
-  connectivity and memoises single-row fits.
-- **First-blood skip.** `features.first_blood` skips and counts (in
-  `maps_skipped`) any map group with a null `first_kills`/`first_deaths`
-  or with `sum(FK) != sum(FD)`, instead of raising; `world2026` needs this
-  for 27 null maps and one non-conserving map.
-- **Veto models on multi-region scopes (M47.1c).**
-  `evaluation.veto_evaluation.derive_veto_tag_team_ids` derives each
-  match's `{tag: team_id}` map from the veto and matches tables (failing
-  loudly on an ambiguous match) in place of the closed 16-entry EMEA tag
-  table, and the teacher-forced replay uses `pool_source="observed"`,
-  because regional pool switch dates leave **55 of 498** `world2026` veto
-  matches off the date-keyed era pool (prediction-time era pools are
-  unchanged; all 34 Champions matches agree with the era pool). Both
-  trainers expose the pair together as `--multi-region`; without the flag
-  v1 keeps the closed table and the era pool, byte-identically.
-- **Fit strictly before a date (`--train-before`).**
-  `utils.splits.split_matches_before(df, cutoff)` labels matches dated
-  strictly before the cutoff `train` and the rest `test`; `drivers.splits
-  --train-before YYYY-MM-DD` selects it (mutually exclusive with an
-  explicit `--test-frac`). The per-day recipe of the retrospective
-  forecasts (§14.5c) always works in a scratch directory outside the repo;
-  **never train into `data/world2026/`**, whose `.gitignore` negation
-  would make `*_model.json` committable:
+- **International stage value.** `event_stage` still parses `Stage N`
+  first, so every v1/v2 name is unchanged. Masters and Champions names
+  (later also the 2023 `LOCK//IN` name) take the neutral value 1.5, the
+  midpoint of the 1/2 league grid, so they make no listing-asymmetry
+  claim; Kickoff names later received the earliest-stage value 1 (§12.1).
+  Any other name raises.
+- **As-of region offset.** A ridge Bradley-Terry region offset, in Elo
+  points, is fitted from cross-region maps dated strictly before the row
+  date and shrunk toward 0 with a Gaussian prior SD of 50. Team league
+  regions are static franchise metadata. The offset difference is **added
+  into the existing `elo_differential` column**, so it rides the
+  already-learned Elo coefficient; single-region tables are unchanged bit
+  for bit.
+- **Missing first-blood data.** First-blood features skip, and count, maps
+  with null first-kill data or non-conserving kill totals instead of
+  raising; `world2026` has 27 null maps and one non-conserving map.
+- **Veto models on multi-region scopes (M47.1c).** Each match's team tags
+  are derived from its own veto and match rows, replacing the closed
+  16-entry EMEA tag table, and the teacher-forced replay uses the observed
+  veto pool, because regional pool switch dates leave **55 of 498**
+  `world2026` veto matches off the date-keyed era pool (prediction-time era
+  pools are unchanged; all 34 Champions matches agree with the era pool).
 
-  ```bash
-  W=/tmp/fit-$D
-  mkdir -p $W/world2026
-  ln -s "$PWD"/data/world2026/*.parquet "$PWD"/data/world2026/*.json $W/world2026/
-  python -m drivers.splits --version world2026 --output-dir $W --train-before $D
-  python -m drivers.train_ordinal_logit --version world2026 --output-dir $W
-  python -m drivers.train_temperature_scaling --version world2026 --output-dir $W
-  python -m drivers.train_conditional_logit_ban --version world2026 --output-dir $W --multi-region
-  python -m drivers.train_conditional_logit_pick --version world2026 --output-dir $W --multi-region
-  ```
+The first cross-region evaluation held out Champions 2026 (cutoff
+2026-09-24) with Masters London as a validation window; the systematic
+comparison is the region-split harness of §6.7. Function names, flags, the
+fit-before-a-date split and the evaluation command are in §14.3, and the
+per-day fitting recipe in §14.5c.
 
-- **Evaluation.** `python -m drivers.evaluate_cross_region` runs the
-  Champions 2026 held-out evaluation (cutoff `2026-09-24`, event
-  `Valorant Champions 2026`) plus the Masters London validation window and
-  writes `data/world2026/cross_region_evaluation_report.json` (baseline,
-  no-offset, offset and temperature arms; a pure-Elo diagnostic grid; a
-  paired match-level bootstrap; connectivity; the offset trajectory; and
-  runtime).
+### 6.7 Region-split evaluation harness
 
-### 6.7 Region-split evaluation harness (M49)
+The harness of §4.5 (M49) scores named model configurations in an
+expanding weekly as-of evaluation across 2026 on `world2026` and reports
+their effect by split, with paired match-level bootstrap deltas against the
+SD-50 baseline.
 
-The harness of §4.5 scores named model configurations in an expanding
-weekly as-of evaluation across 2026 on `world2026`. A configuration is a
-`ModelConfig` preset (a name plus a strictly as-of `feature_fn`); the
-driver reports its effect by split with paired match-level bootstrap
-deltas against the SD-50 baseline (`<name>_minus_sd50`).
-
-*Design.* Windows are `[eval_start + k*refit_days, eval_start +
-(k+1)*refit_days)` from 2026-04-13. Each window fits the production map
-recipe (unweighted `ordinal_logit.fit` plus the walk-forward out-of-fold
-temperature) on every labelled map of matches dated strictly before the
-window start, and both the `ordinal` and `temperature` arms are reported.
-Features are as of each row's own date, so each configuration builds one
-feature matrix reused by every window and fold. Known-veto series use the
-observed picks then the decider; this reduced series form is
-deliberately optimistic, because the real maps are known. Splits are
-`all`, `within_region` (`event_kind == league`), `cross_region`
-(`pair_kind == cross`), `international`, `international_same`, and each
-international event's `all` and `cross` rows; a league row tagged `cross`
-raises.
-
-*Command.* `python -m drivers.evaluate_region_splits --version world2026
---lambda-diagnostic` runs the 7-point SD grid `{0, 12.5, 25, 50, 100, 200,
-400}` at `l2_lambda = 1.0` plus six diagnostic SD x λ configurations and
-writes `data/world2026/region_split_evaluation_report.json` (no model
-artifacts). `--no-series`, `--max-windows`, `--sd-grid`, `--baseline-sd`
-and `--refit-days` serve smoke runs.
+*Design.* Windows of `refit_days` start from 2026-04-13. Each window fits
+the production map recipe (unweighted ordinal logit plus the walk-forward
+out-of-fold temperature) on every labelled map of matches dated strictly
+before the window start, and both the `ordinal` and `temperature` arms are
+reported. Features are as of each row's own date, so each configuration
+builds one feature matrix reused by every window and fold. Known-veto
+series use the observed picks then the decider; this reduced series form
+is deliberately optimistic, because the real maps are known. Splits are all
+rows, within-region (league events), cross-region, international,
+international same-region, and each international event's all and
+cross-region rows. The first run compared a 7-point grid of region-offset
+prior SDs, `{0, 12.5, 25, 50, 100, 200, 400}`, at λ = 1.0, plus six
+diagnostic SD × λ configurations (command in §14.3).
 
 *Result.* Over 22 windows, 1,080 evaluation maps / 424 matches (within
 929 / 366, cross 119 / 46, international 151 / 58, international same 32 /
@@ -1380,7 +1125,7 @@ every cross-region Δ against `sd50` was positive (+0.0034 to +0.0155), so
 selected on 2026 no untouched 2026 holdout remains; 2027 events are the
 true out-of-sample test.
 
-### 6.8 Region-strength prior (M48) and rating-graph connectivity (M47.5)
+### 6.8 Region-strength prior and rating-graph connectivity
 
 M48 replaced the folded offset with a separate, hierarchical, as-of
 region-strength feature, the step that produced the live model form.
@@ -1391,9 +1136,6 @@ region-strength feature, the step that produced the live model form.
   plus a region-season deviation `b_{r,y} ~ N(0, tau_season^2)`; the
   query-season offset is `theta_r = a_r + b_{r,y*}`, with `b = 0` when the
   query season has no cross maps yet. Season is the calendar year.
-  `region_strength_as_of` returns the offsets with prior and posterior SDs,
-  shrinkage, effective map counts and the region graph;
-  `batched_region_strength_diff` is its batched sibling.
 - **Selection effect (named assumption).** Cross-region pairs exist only
   between teams qualified for international events, so `theta` estimates
   the gap between *qualified* teams. The new column's coefficient is
@@ -1403,30 +1145,20 @@ region-strength feature, the step that produced the live model form.
   because league maps are same-region and `theta` cancels.
 - **Connectivity gate (M47.5).** Region-graph nodes are league regions and
   edges are region pairs with at least one cross map before the cutoff;
-  regions outside the main component are gated to `theta = 0` and listed
-  in `gated_regions`. `python -m drivers.diagnose_rating_graph --version
-  world2026` writes `data/world2026/rating_graph_connectivity.json` (38
-  cutoffs, about 10 s). The graph is connected from 2026-03-02 onward (54
-  cross maps at 2026-04-13; 100 maps / 39 matches at 2026-09-24).
-- **Feature set and arms.** `models._shared.build_region_feature_matrix`
-  takes a `RegionFeatureSpec` (`fold_prior_sd`, `tau_all`, `tau_season`,
-  `include_cross_elo`) and appends `region_strength_diff`
-  (`theta[r1] - theta[r2]`) and optionally `cross_elo_differential` after
-  the 13 default columns; the default builders and v1 artifacts are
-  untouched. `--m48` adds four arms against baseline `sd50`: `m48_sep`
-  (raw Elo plus the new column, tau 40/30), `m48_both` (folded SD 50 plus
-  the column), `m48_sep_wide` (raw Elo plus the column, tau 160/120) and
-  `m48_sep_x` (adds cross Elo); `--m48-arms` selects a subset and
-  `--dump-predictions DIR` writes per-configuration map and series CSVs.
+  regions outside the main component are gated to `theta = 0`. Over 38
+  cutoffs the graph is connected from 2026-03-02 onward (54 cross maps at
+  2026-04-13; 100 maps / 39 matches at 2026-09-24).
+- **Arms.** The new column `region_strength_diff` (`theta[r1] - theta[r2]`)
+  is appended after the 13 default columns, optionally with a
+  cross-region Elo column. Four arms were compared against baseline
+  `sd50`: `m48_sep` (raw Elo plus the new column, tau 40/30), `m48_both`
+  (folded SD 50 plus the column), `m48_sep_wide` (raw Elo plus the column,
+  tau 160/120) and `m48_sep_x` (adds cross Elo).
 - **Adoption rule (pre-registered).** R1 cross-region bootstrap log-loss
   CI high < 0; R2 cross RPS Δ <= 0; R3 international log-loss Δ <= 0; R4
   within-region log-loss Δ <= +0.001; R5 every international event's cross
   log-loss Δ <= +0.002; R6 cross ECE <= baseline. The adopted arm is the
   passing candidate with the lowest cross log loss.
-- **Command.** `python -m drivers.evaluate_region_splits --version
-  world2026 --sd-grid 0,50 --m48 --dump-predictions <dir> --report-path
-  data/world2026/region_feature_evaluation_report.json` (6 configurations,
-  22 windows, about 11.7 min).
 - **Result.** **`m48_sep_wide` was adopted**: cross log loss 0.9207
   against 0.926640 at `sd50`, bootstrap Δ CI [−0.0109, −0.0013], event
   cross deltas London −0.0004 and Champions −0.0094, within-region Δ
@@ -1437,33 +1169,25 @@ region-strength feature, the step that produced the live model form.
   (−0.231 at `sd50`, −0.211 adopted), and the cross-region calibration
   slope moved only from 3.337 to 3.226 (task 112 report).
 
-### 6.9 Opponent-adjusted inputs (M48b)
+### 6.9 Opponent-adjusted inputs
 
 M48b asked whether replacing raw outcome-based strength inputs with as-of
 expectation residuals helps on top of `m48_sep_wide`.
 
 - **Residuals.** For each finished past map the expected side-A win
-  probability `E_j` comes from as-of Elo plus region strength
-  (`features.elo.batched_expected_win_probability`). The win residual is
-  `won_A - E_j`; the margin residual is `m_j - gamma_j * logit(E_j)`, with
-  `gamma_j` the league as-of through-origin slope over strictly earlier
-  maps. Residual sums are shrunk like the raw estimators
+  probability `E_j` comes from as-of Elo plus region strength. The win
+  residual is `won_A - E_j`; the margin residual is `m_j - gamma_j *
+  logit(E_j)`, with `gamma_j` the league as-of through-origin slope over
+  strictly earlier maps. Residual sums are shrunk like the raw estimators
   (`map_win_rate_resid_diff` k = 10; `signed_margin_resid_diff` k = 5,
   overall 10), and `resid_form_diff` is a recency-weighted mean of the last
-  10 win residuals. `features/opponent_adjusted.py` has no sibling feature
-  imports; composition happens in `models._shared`
-  (`M48B_FEATURE_SPECS`, `build_opponent_adjusted_matrix`).
+  10 win residuals.
 - **Arms and rule.** `m48b_resid` replaces raw `map_win_rate_diff` and
   `signed_margin_diff` in place, `m48b_resid_form` appends
   `resid_form_diff`, and `m48b_resid_both` keeps the raw columns and
   appends both residual columns. The pre-registered rule reuses R1-R6
   against `m48_sep_wide` with a dedicated bootstrap block (R5 skips events
-  without baseline cross rows and lists them in `r5_skipped_events`).
-- **Command.** `python -m drivers.evaluate_region_splits --version
-  world2026 --sd-grid 0,50 --m48 --m48-arms m48_sep_wide --m48b
-  --dump-predictions <dir> --report-path
-  data/world2026/opponent_adjusted_evaluation_report.json` (6
-  configurations, 22 windows, about 11.4 min).
+  without baseline cross rows).
 - **Result.** Parity with §6.7-§6.8 held to six decimals (`m48_sep_wide`
   cross 0.920688, within 1.033417, international 0.906314, cross ECE
   0.112853). **No M48b arm passed** (`adopted = None`,
@@ -1477,7 +1201,7 @@ expectation residuals helps on top of `m48_sep_wide`.
   residualising them needs per-statistic expected-value models (task 113
   report).
 
-### 6.10 Cross-region scale correction (M48c)
+### 6.10 Cross-region scale correction
 
 M48c targeted the compressed cross-region scale of `m48_sep_wide`: its
 cross-region calibration slope was 3.226 (predictions compressed toward
@@ -1487,26 +1211,13 @@ maps); the Americas side was predicted 0.527 and won 0.653 (75 maps).
 
 - **Arms.** `m48c_xtemp` fits a separate shrunk out-of-fold cross-region
   temperature `T_c = T_w * exp(delta)` by MAP with a pre-registered
-  `N(0, 0.5^2)` prior on `delta` over the grid
-  `np.arange(-600, 601) * 0.005` (restricted to `[0.05, 20.0]`), leaving
-  same-region predictions bit-identical;
-  `temperature_scaling.select_temperature(is_cross, T_w, T_c)` routes
-  rows. `m48c_rsw` applies a weaker L2 weight (0.1) on
-  `region_strength_diff` through the additive `penalty_weights` argument of
-  `ordinal_logit.fit`; `m48c_rsw_xtemp` combines both; `m48c_lam03` uses
-  global λ 0.3.
-- **Rule.** R1-R6 of §6.9 with a dedicated bootstrap block.
-- **Model-form preset.** `models._shared.ModelFormSpec`,
-  `MODEL_FORM_SPECS`, `ADOPTED_MODEL_FORM`, `model_form_penalty_vector`
-  and `model_form_to_dict` record the model form that training and serving
-  consume; temperatures are refitted at every retrain by the same
-  out-of-fold procedure.
-- **Command.** `python -m drivers.evaluate_region_splits --version
-  world2026 --sd-grid 0,50 --m48c --dump-predictions <dir> --report-path
-  data/world2026/cross_scale_evaluation_report.json` (7 configurations, 22
-  windows, about 14.2 min).
-- **Result.** **No M48c arm passed** (`adopted = None`), so
-  `ADOPTED_MODEL_FORM` stayed `m48_sep_wide`. `m48c_xtemp` failed only R1
+  `N(0, 0.5^2)` prior on `delta`, leaving same-region predictions
+  bit-identical. `m48c_rsw` applies a weaker L2 weight (0.1) on
+  `region_strength_diff` only; `m48c_rsw_xtemp` combines both; `m48c_lam03`
+  uses global λ 0.3.
+- **Rule.** R1-R6 of §6.8 with a dedicated bootstrap block.
+- **Result.** **No M48c arm passed** (`adopted = None`), so the adopted
+  form stayed `m48_sep_wide`. `m48c_xtemp` failed only R1
   (cross log loss 0.913815, Δ −0.006872, CI [−0.021019, +0.008754]),
   while improving the cross slope from 3.226 to 1.866 and cross ECE from
   0.1129 to 0.0902 with within-region loss unchanged. `m48c_rsw` (cross
@@ -1517,13 +1228,12 @@ maps); the Americas side was predicted 0.527 and won 0.653 (75 maps).
   and with London as a binding guard, no correction cleared the
   pre-registered bar (task 115 report).
 
-### 6.11 Full retrain and scope ablation (M50b)
+### 6.11 Full retrain and scope ablation
 
-M50b confirmed the model form and asked which training scope helps.
-`drivers/evaluate_full_retrain.py` scores four arms (`temperature`, the
-adopted ordinal logit with one out-of-fold T; `ordinal`, without T;
-`multinomial`; and `binary` on `y <= 1`) through the additive
-`evaluation.region_splits.run_rolling_alternative_arm`.
+M50b confirmed the model form and asked which training scope helps. Four
+arms were scored in the rolling evaluation: `temperature` (the adopted
+ordinal logit with one out-of-fold T), `ordinal` (without T),
+`multinomial`, and `binary` (a direct logit on `y <= 1`).
 
 - **Part A (`world2026`, 22 windows, 1,080 maps / 424 matches).**
   Temperature arm: log loss 1.0156, RPS 0.7372, binary log loss 0.6880,
@@ -1547,13 +1257,9 @@ adopted ordinal logit with one out-of-fold T; `ordinal`, without T;
   and `roster_decay_diff` coefficients came from a pandas-3
   `datetime64[us]` unit bug in the batched feature builders, fixed later
   (task 123; CI on Python 3.10 / pandas 2 was never affected).
-- **Final form.** `ADOPTED_MODEL_FORM = "m48_sep_wide"`, ordinal logit at
-  λ 1.0 with uniform penalty, one out-of-fold temperature refitted at every
-  retrain, no cross temperature, 14 features; `final_model_form.changed ==
-  false`.
-- **Command.** `python -m drivers.evaluate_full_retrain --dump-predictions
-  data/world2026/full_retrain_dumps` (about 6.5 min; report
-  `data/world2026/full_retrain_report.json`).
+- **Final form.** `m48_sep_wide`: an ordinal logit at λ 1.0 with uniform
+  penalty, one out-of-fold temperature refitted at every retrain, no cross
+  temperature, 14 features; the model form was not changed.
 
 ### 6.12 The live model
 
@@ -1564,8 +1270,9 @@ are in §5.5 and its temperature is T = 0.6638. The scheduled workflow
 retrains it daily when new completed matches exist (§14.7-§14.8), and a
 candidate is promoted only if, on the 197-map test split, neither its
 paired per-map log loss nor its RPS difference against the served model
-exceeds `max(floor, 2·SE)` (floors 0.01 and 0.005). The most recent
-promotion (`data/world/promotion_report.json`) passed unforced: log loss
+exceeds `max(floor, 2·SE)` (floors 0.01 and 0.005). The promotion of the
+current model (local `data/world/promotion_report.json`) passed unforced:
+log loss
 0.924784 against 0.925353, paired Δ −0.000569 (SE 0.000561); RPS paired Δ
 −0.000806 (SE 0.000737).
 
@@ -1902,13 +1609,16 @@ Regenerate with `python -m drivers.evaluate_reliability_diagrams`.
 ## 10. Research programme on the live model form
 
 After the live form was fixed on 2026 data (§6.6-§6.12), a research
-programme asked whether multi-season information improves it. Every
-family below was run on the decisive multi-year CV of §4.5 with the
-inference conventions of §4.6, against the live form as BASE, and none of
-them changed the served model by itself. Reproduction commands are in
-§14.3a-§14.3k. Losses are temperature-arm four-way map log loss in nats on
-V (2,376 maps / 932 matches), and Δ is candidate minus BASE (negative is
-better).
+programme asked whether multi-season information improves it. The
+model-form families (§10.2, §10.3, §10.5) and the post-fix re-run (§10.6)
+were run on the decisive multi-year CV of §4.5, with the inference
+conventions of §4.6 and the live form as BASE; their losses are
+temperature-arm four-way map log loss in nats on V (2,376 maps / 932
+matches). The 2026 season holdout (§10.4), the cold-start evaluations
+(§10.7) and the prospective shadow comparison (§10.8) use the protocols
+stated in each subsection. Throughout, Δ is candidate minus BASE (negative
+is better). None of the families changed the served model by itself.
+Reproduction commands are in §14.3a-§14.3k.
 
 ### 10.1 The multi-year corpus
 
@@ -2006,8 +1716,8 @@ The `hl730` reference was null in both runs (walk-forward −0.000102 ±
 base model less once the feature is fixed: the frozen-minus-walk-forward
 gap (`gap_walk`) for BASE fell from +0.003325 to +0.000402.
 
-*Decision.* After the original pass, the user decided (2026-12-24) not to
-adopt `era_d00` on this evidence but to test it prospectively in 2027
+*Decision.* After the original pass, the maintainer decided (2026-12-24)
+not to adopt `era_d00` on this evidence but to test it prospectively in 2027
 (§10.8). The post-fix rerun, which is descriptive because 2026 was already
 spent, leaves both point estimates favouring `era_d00` while H1 no longer
 clears zero; the case for the prospective test is therefore mixed but the
@@ -2135,7 +1845,7 @@ on 2026-12-24, before any 2027 data existed (constants in
 
 ### 10.9 Summary
 
-| Family (§) | Question | Rule | Verdict | Key Δ ± SE (post-fix) | Live status |
+| Family (§) | Question | Rule | Verdict | Key Δ (± SE or [95% CI]; post-fix where re-run) | Live status |
 |---|---|---|---|---|---|
 | Half-life (10.2) | decay old maps? | one-SE | BASE | 730 d +0.000414 ± 0.000134 | unchanged |
 | Elo season policy (10.2) | regress or boost at season start? | one-SE | BASE | `elo_r10` +0.000118 ± 0.000039 | unchanged |
@@ -2179,10 +1889,14 @@ listed team A range from 0.414 (Shopify Rebellion Black v Sentinels) to
 0.572 (LEVIATÁN v MIBR). The distance |P − 0.5| has minimum 0.006, maximum
 0.086 and mean 0.039, so the strongest favourite on the slate (Sentinels)
 is at 0.586, and no fixture is above 0.75 or below 0.25. The development
-model showed the same property: its held-out binary P(A) spanned only
-0.410 to 0.520 (§9.1). At map level, mean |p_A − 0.5| lies between 0.039
-and 0.045 in every setting examined below, on the decisive CV and on the
-live-like targets alike (§11.3).
+model showed the same property, although at map rather than series level:
+its held-out binary map-win P(A) spanned only 0.410 to 0.520 (§9.1). For
+the live form at λ = 1 (its `world_multi` analogue on the decisive CV and
+the `W` arm on both late-season live-like targets), map-level mean
+|p_A − 0.5| lies between 0.039 and 0.045 (first table of §11.3). Across the other settings tabulated in
+§11.3 it ranges from 0.029 to 0.053, and across every source recorded in
+the study report (all arms, λ values and targets; §14.3k) from 0.014 to
+0.064, the flattest being single-season fits at the lowest λ.
 
 ### 11.2 Hypotheses and causes investigated
 
@@ -2347,27 +2061,25 @@ flattens it.
 | λ 0.3 | 1.020938 | −0.002639 ± 0.001083 [−0.004797, −0.000551] | 1.287 [0.988, 1.599] | 0.0542 | 1.80 | 0.91-3.81 |
 | λ 1 (BASE) | 1.024120 | +0.000543 | 1.911 [1.451, 2.385] | 0.0357 | 1.65 | 0.58-1.75 |
 
-- At λ = 1 the ordinal fit is itself too flat (slope 1.91), and the
-  out-of-fold temperature (0.58-1.75 across windows) only partly corrects
-  it.
-- The flatness is not confined to season openers: the `rest_season`
-  slope is 1.69 (`too_flat`; 1,865 maps) and the `early_season` slope
-  1.34 (wide CI; 511 maps).
-- By year (descriptive, 2,000 draws): 2025 has slope 1.63 [1.12, 2.13];
-  2024 has 1.69 with a lower bound of about 1.03, which is borderline,
-  since other bootstrap seeds put it between 0.97 and 1.02. Most 2024
-  windows have T > 1 and the 2025 windows T of about 0.58-0.87, yet the
-  CV flatness appears in both years.
-- **Counter-evidence from single-season corpora.** On the `W` corpora,
-  dropping the temperature at low λ makes predictions worse and
-  over-sharp: ordinal λ 0.1 against temperature λ 1 gives 1.0872 against
-  1.0776 on `t25_late`, 1.0345 against 1.0262 on `t25_kickoff`, and
-  1.0362 against 1.0309 on `t26_kickoff`. There the temperature is needed,
-  because single-season fits overfit.
-- **Winner's curse.** Six ordinal configurations were inspected after the
-  fact. The two low-λ configurations are about 1.8 and 2.4 SE better than
-  the temperature BASE, and λ 0.3 is the only one whose CI excludes zero;
-  the size of the improvement is therefore optimistic.
+- At λ = 1 the ordinal fit is itself too flat (slope 1.91), and the out-of-fold
+  temperature (0.58-1.75 across windows) only partly corrects it.
+- The flatness is not confined to season openers: the temperature-arm
+  `rest_season` slope is 1.69 (`too_flat`; 1,865 maps) and the `early_season`
+  slope 1.34 (wide CI; 511 maps).
+- By year (descriptive, 2,000 draws): the temperature-arm slope in 2025 is 1.63
+  [1.12, 2.13]; in 2024 it is 1.69 with a lower bound of about 1.03, which is
+  borderline, since other bootstrap seeds put it between 0.97 and 1.02. Most
+  2024 windows have T > 1 and the 2025 windows T of about 0.58-0.87, yet the CV
+  flatness appears in both years.
+- **Counter-evidence from single-season corpora.** On the `W` corpora, dropping
+  the temperature at low λ makes predictions worse and over-sharp: ordinal λ
+  0.1 against temperature λ 1 gives 1.0872 against 1.0776 on `t25_late`, 1.0345
+  against 1.0262 on `t25_kickoff`, and 1.0362 against 1.0309 on `t26_kickoff`.
+  There the temperature is needed, because single-season fits overfit.
+- **Winner's curse.** Six ordinal configurations were inspected after the fact.
+  The λ 0.1 and λ 0.3 configurations are about 1.8 and 2.4 SE better than the
+  temperature BASE, and λ 0.3 is the only one whose CI excludes zero; the size
+  of the improvement is therefore optimistic.
 
 *Conclusion.* The mechanism behind H-T, an out-of-fold temperature that
 over-flattens, is shown descriptively for the `world_multi` model on CV,
@@ -2377,8 +2089,8 @@ to the world-only live model.
 ### 11.6 Interpretation
 
 - The compression seen on the Kickoff 2027 slate is typical of this model
-  form, not a slate anomaly: map-level sharpness is about 0.04 on the
-  decisive CV and on every live-like target.
+  form, not a slate anomaly: for the live form, map-level sharpness is
+  about 0.04 on the decisive CV and on every live-like target.
 - The multi-year analogue is too flat. Recalibrating it to its fitted
   slope would reduce binary log loss by roughly 0.002 in-sample (task 162
   review); that figure is an optimistic upper bound, because the slope is
@@ -2394,8 +2106,11 @@ to the world-only live model.
   0.003, so any check on the live corpus can only be a non-contradiction
   gate.
 - **Priors.** The 2024 and 2025 `W` arms use flat cold-start priors where
-  live uses in-corpus priors (the late-season gap is 0.000125 in log
-  loss, which is why `t25_late` is the primary target).
+  live uses in-corpus priors. On the 197-map live split, scoring the live
+  model with flat priors raises its log loss by 0.000125 (§6.12), and
+  retraining with flat priors (`W0`) by +0.000854 ± 0.000791 (§11.3).
+  Late in a season the effect is small, which is why `t25_late` is the
+  primary target.
 - **Spent data.** 2026 is spent, so `t26_live`, `t26_kickoff` and `MA-WF`
   are descriptive.
 - **Scope.** All diagnostics are map-level and binary; series-level
@@ -2423,7 +2138,7 @@ to the world-only live model.
 - **Shadow read.** The era_d00 comparison of §10.8.
 - **Prior-aware metrics.** Make the per-map and series evaluation drivers
   score with the served cold-start priors (§6.12).
-- Any change to the live model remains a separate user decision.
+- Any change to the live model remains a separate maintainer decision.
 
 **Provenance and disclosure.** Task 162 launched both lanes on commit
 `9e0242f`. R1
@@ -2730,10 +2445,7 @@ and on each event page, grouped by event (newest first), each row linking to
 the same `/match/<id>/` route fixtures use. A result page shows the actual
 score, the frozen forecast beside it, the predicted-vs-actual veto step by
 step, the series-score distribution with the actual score highlighted, and
-the per-map four-way prediction against each map result. The methodology
-page adds "How forecasts are made" (features use only earlier matches,
-one forecast per match, and an append-only log) and "The model retrains
-daily".
+the per-map four-way prediction against each map result.
 
 **Site navigation (P41b).** Every page carries a header with a wordmark and a
 tab bar (**Home** `/`, **Events** `/events/`, **Past events** `/past/`,
@@ -2769,12 +2481,16 @@ milestone.
 pip install -r requirements.txt
 ```
 
-This appendix is the operations record. Sections 14.1-14.3 reproduce the
-development corpus (`--version v1`) and its results; the live system is
-built by the all-region chain `scripts/pipeline.sh … --all-region --version
-world --site-version v1`, whose runbooks are §14.7 and §14.8b. Sections
-14.3a-14.3k reproduce the research reports of §10 and §11. Code comments
-of the form `# section N` refer to the sections of this README.
+This appendix is the operations record. Sections 14.1-14.3 give the
+development-corpus procedure (`--version v1`), together with the implementation
+detail behind §3.4-§3.8 and §6.6-§6.11; the v1 numbers in §5-§9 are those of
+the `2b6d401` snapshot (§3.1.1) and are not reproduced byte-for-byte by a fresh
+v1 build, because the v1 scope has since gained four matches. The same applies
+to every "Regenerate with …" line for a v1 result. The live system is built by
+the all-region chain `scripts/pipeline.sh … --all-region --version world
+--site-version v1`, whose runbooks are §14.7 and §14.8b. Sections 14.3a-14.3k
+reproduce the research reports of §10 and §11. Code comments of the form
+`# section N` refer to the sections of this README.
 
 ### 14.1 Data pipeline
 
@@ -2812,7 +2528,7 @@ automatically after `scrape` in both chains, so a cache scraped before the
 player-id column is re-parsed offline (no network) on every refresh/retrain.
 
 **Multi-season history (M43).** 2024/25 history is *opt-in* and never
-enters the weekly refresh or CI cache:
+enters the scheduled refresh or CI cache:
 
 ```bash
 python -m drivers.scrape --include-history   # event_urls + history_event_urls
@@ -2878,12 +2594,12 @@ seventeen eras, now committed in `config.json` (the five eras from
 | 2026-abyss | 2026-08-17 | 2027-01-01 | Abyss Ascent Haven Lotus Split Summit Sunset |
 | 2027-kickoff-pearl | 2027-01-01 | — | Abyss Ascent Haven Lotus Pearl Split Summit |
 
-`v2` is **local-only for now**: `data/v2/` is gitignored, CI still
-scrapes only `event_urls` and materialises only v1, and no model is
-trained on v2. The v2 identity resolution now resolves fully: 37
-identities, with 10 recency decisions that all carry Liquid's Stage 2
-roster to `474@644710` (each logged as a `disambiguate` event in
-`data/v2/identity_transitions.json`).
+`v2` is **local-only**: `data/v2/` is gitignored, CI never scrapes or
+materialises v2 (it builds the all-region `world` scope from the tracked-events
+registry, §14.8b), and no model is trained on v2. The v2 identity resolution
+now resolves fully: 37 identities, with 10 recency decisions that all carry
+Liquid's Stage 2 roster to `474@644710` (each logged as a `disambiguate` event
+in `data/v2/identity_transitions.json`).
 
 #### `world2026` scope (M47.1a)
 
@@ -2941,14 +2657,13 @@ dropped, 0 failed pages). The pre-M47c state is preserved in
 `cache/vlr_cache_world_multi.pre148.sqlite3` (both local/gitignored).
 
 It is **local and offline only**: its cache
-(`cache/vlr_cache_world_multi.sqlite3`) and output
-(`data/world_multi/`) are gitignored, it is not in CI, and the live
-`world` model and site do not use it. Seed the cache read-only from the
-world cache, crawl with the polite, resumable `drivers.scrape_tier2`
-(see §3.7 for its flags and exit codes: `0` complete, `1` failed
-matches, `2` robots.txt failed, `3` disallowed URLs, `4` configuration
-error, `5` blocked by vlr.gg — stop, never retry, `6` fetch cap — re-run
-to resume), and materialise:
+(`cache/vlr_cache_world_multi.sqlite3`) and output (`data/world_multi/`) are
+gitignored, it is not in CI, and the live `world` model and site do not use it.
+Seed the cache read-only from the world cache, crawl with the polite, resumable
+`drivers.scrape_tier2` (see the tier-2 subsection of §14.1 for its flags and
+exit codes: `0` complete, `1` failed matches, `2` robots.txt failed, `3`
+disallowed URLs, `4` configuration error, `5` blocked by vlr.gg — stop, never
+retry, `6` fetch cap — re-run to resume), and materialise:
 
 ```bash
 # seed from the world cache (read-only source; 673 pages / 658 matches)
@@ -3020,6 +2735,265 @@ test; the trailing-15% test now starts 2026-06-19, while M45 uses the
 whole 2026 season). `world_multi` remains local and offline: its cache
 and output are gitignored, it is not in CI, and the live `world` dataset,
 live model artifacts, export, site and caches are byte-identical.
+
+#### Score parser: final-page tolerance (§3.4)
+
+Final-page tolerance (M55b2, task 156) is opt-in: `parse_match` parses
+map blocks strictly by default. Only a caller that passes the
+keyword-only `tolerate_final_map_errors=True` opts in, and even then a
+tolerant retry happens only when a block raises `VlrMapDataError` (a
+data-validity failure: illegal score, overtime margin under 2, broken
+half-split invariant or a winner that contradicts the score) on a
+finished page (status `completed`, first header note exactly `final`,
+both series scores parsed). Tolerant mode drops each invalid map block
+with a WARNING (match id, block index, map name, reason) and keeps the
+rest, so a page whose only valid data is the series score becomes a
+completed series-only match (`maps == []`). The live scrape path
+(`get_match`, `drivers.scrape`, `drivers.upcoming`) and the live
+`reparse_cache` step never pass the flag, so a data typo or a vlr
+layout change still fails loudly (exit 1, chain stops) instead of
+being cached as a partial match. Only the offline tier-2 backfill
+(`drivers.reparse_cache --scope tier2 --include-unmatched
+--tolerate-final-map-errors`) opts in. Structural failures (missing map
+name, `.ovw-table` count other than 0 or 2, an unnamed player row)
+still raise plain `VlrParseError` on a final page even with the flag,
+and forfeit pages (`forfeited by ...`) keep raising. A final page with
+no winner span, no `live` note, both scores parsed, a drawn `N:N`
+(`N > 0`) and `best_of == "Bo2"` is marked `completed`; a non-Bo2 1:1,
+a 0:0 or an unequal-score final without a winner span stays `upcoming`.
+An `"N Maps"` header note sets `best_of` to `Bo<N>` when no `Bo<N>`
+note is present (`"2 Maps"` -> `"Bo2"`).
+
+#### Team identity resolver (§3.5)
+
+`python -m drivers.resolve_identities` writes
+`data/<v>/team_identities.parquet` (one row per side) **only when every
+side resolves**, and always writes `data/<v>/identity_transitions.json`
+(events plus the unresolved list). Exit codes: `0` all resolved, `1` input
+error, `2` invalid overrides, `3` unresolved. The checked-in
+`team_identity_overrides.json` lets a human force a `roster` (replace an
+incomplete five), a `new` identity (a deliberate split), or a `continue`
+(a deliberate merge), each with a required `reason`.
+
+A stand-in split (§3.5) **resolves without stopping** rather than failing
+with `multiple_predecessors`. The signal is the WARNING log line
+(`disambiguated: match … by recency`) plus the `disambiguate` events in
+`data/<v>/identity_transitions.json`. After every refresh, read those
+events (and the resolver log); a `continue` override (point the
+low-retention side at the last regular match before it) re-links the
+split and remains the fix.
+
+The M43a cache backfill (`reparse_cache`) runs automatically after
+`scrape` in every pipeline chain, and the resolver runs right after
+`materialize`; an exit `3` stops the chain, so a CI run fails loudly when
+a real roster is incomplete. The remedy is local: run the same chain with
+`scripts/pipeline.sh` (for example `scripts/pipeline.sh refresh`), read
+`data/<version>/identity_transitions.json` (`data/v1/identity_transitions.json`
+for the default chain), edit the overrides file
+(`team_identity_overrides.json` for the default scope) until the resolver
+exits 0, and commit the overrides.
+
+`drivers.evaluate.load_feature_matches_table` re-keys
+`matches.parquet`'s `team1_id`/`team2_id` to a feature key: an identity
+whose every side sits on one page and whose page hosts only it collapses
+to the raw page id, and anything else keeps its `team_identity_id` (which
+contains `@`). The loader raises on a missing `team_identities.parquet`
+(telling you to run the resolver), a missing side row, an extra
+`match_id`, or a `team_id` mismatch — a stale table fails rather than
+mis-keying.
+
+#### Pre-debut identities (§3.6)
+
+`python -m drivers.resolve_pre_debut_identities` reads the upcoming
+fixtures' team ids, fetches each team's current vlr.gg page roster (scope
+cache with a 48 h TTL; an immediate stop on a block), and compares the
+starters (roster entries without a role tag) with every identity's last
+complete roster. The driver runs as an optional step of the live tail in
+`scripts/pipeline.sh` right before the export. Per-page decisions are
+`keep`, `continue` (carry-over from the matched identity), `new` (a
+rebuilt page starts a fresh `<page>@predebut` identity; `--no-split`
+disables this), `debut`, `inconclusive`, `ambiguous`, `no_evidence`,
+`conflict` (a duplicate effective key is demoted) and
+`override_unresolved`.
+
+The live workflow runs splits: `.github/workflows/refresh.yml` pins
+`PRE_DEBUT_SPLIT: "1"`, so rebuilt rosters split into new identities
+before their first match and get the player-based cold-start prior
+(M55c). `scripts/pipeline.sh` keeps its own carry-over-only default
+(`--no-split` unless `PRE_DEBUT_SPLIT=1`) for manual runs.
+
+The artifact is `data/<version>/pre_debut_identities.json` (gitignored,
+regenerated each run; the export and `rebrand_artifact` read it
+fail-soft and drop stale or dangling entries). Manual overrides live in
+the checked-in `pre_debut_identity_overrides.json`
+(`{"schema_version": 1, "overrides": []}`): each entry has a `page_id`,
+`action` (`continue` with `from_page_id`, `new` or `ignore`) and a
+`reason`; a structurally invalid file exits 2. The export summary line
+ends with `pre_debut_continue=<n> pre_debut_new=<n>
+cold_start_priors=<n>` (fixture-side override counts and the number of
+cold-start priors applied). To run it without network access, pass `--offline`
+(uses cached pages regardless of TTL); a missing or empty fixtures file
+writes a zero-entry artifact and exits 0.
+
+#### Tier-2 scrape and compact artifact (§3.7)
+
+The tier-2 cache DB is `cache/vlr_cache_tier2.sqlite3`. The scrape
+(`drivers.scrape_tier2`) counts listing, pagination and match pages
+against the per-run `--max-fetches` cap (robots.txt is not counted).
+Cached listings and cached matches are reused, so a re-run resumes where
+a capped run stopped. Progress is written atomically to
+`data/tier2/scrape_progress.json` after every event, every 25 HTTP
+fetches and at exit. Exit codes: `0` complete, `1` complete with failed
+matches, `2` robots.txt fetch failed (nothing fetched), `3` complete with
+robots-disallowed URLs, `4` configuration error, `5` blocked by vlr.gg
+(stopped immediately, never retried), `6` fetch cap reached (re-run to
+resume). Useful flags: `--event-id` to restrict to one or more events,
+`--listings-only` to fetch/count the event listings without match pages,
+`--offline` for zero HTTP (cached coverage only), `--refresh-listings` to
+re-fetch cached listings.
+
+```bash
+# scrape (one-off, about 3.5k match pages; resume with the same command)
+python -m drivers.scrape_tier2 --scope tier2 --max-fetches 5000 --delay 1.5
+# recover cached final pages that never produced a matches row (zero HTTP;
+# --tolerate-final-map-errors is the explicit opt-in to final-page tolerance)
+python -m drivers.reparse_cache --scope tier2 --include-unmatched \
+  --tolerate-final-map-errors
+# materialise the full tables under data/tier2/ (gitignored)
+python -m drivers.materialize --version tier2 --output-dir data
+# build and verify the small committed artifact
+python -m drivers.tier2_data build --output-dir data
+python -m drivers.tier2_data verify --output-dir data
+```
+
+The committed artifact is four files under `data/tier2/` (negated back
+into git; the materialised tables, `report.json` and progress/log files
+stay ignored):
+
+- `tier2_matches.parquet` — one row per completed series with both team
+  ids present: `match_id`, `event_id`, `event_name`, `region`, `date`,
+  `season`, `series_stage`, `best_of`, `team1_id`, `team1_name`,
+  `team2_id`, `team2_name`, `team1_score`, `team2_score` (maps won).
+- `tier2_maps.parquet` — `match_id`, `map_index`, `map_name`,
+  `team1_score`, `team2_score` (rounds), for the kept matches.
+- `tier2_rosters.parquet` — one row per match, side and player:
+  `match_id`, `team_id`, `player_id`, `player_name`, `maps_played`,
+  `on_first_map` (the same first-map roster rule as
+  `resolve_identities.build_side_rosters`).
+- `tier2_manifest.json` — `schema_version` 1, `scope`, `built_at`,
+  `window`, `counts`, per-event match counts and dates, per-file
+  `sha256`/`rows`/`bytes`, and a `scrape` summary copied from the
+  progress file when present.
+
+`drivers.tier2_data.load_tier2_compact(directory)` is the reader for
+downstream code (M55c): it validates the manifest schema version, file
+hashes, row counts, required columns and match-id referential integrity,
+raising `Tier2ArtifactError` on any mismatch. A diagnostic coverage
+audit (`drivers.audit_tier2_coverage`) traces each 2026 Stage 2 debut
+team's starters and each live pre-debut roster to their last league or
+tier-2 team before the debut time.
+
+#### Cold-start priors (§3.8)
+
+The pure estimator is `features/cold_start_prior.py`; as-of input
+assembly is `drivers/cold_start_priors.py`; the additive keyword-only
+`initial_ratings` mapping threads through `features.elo`, the batched
+and single-row `models._shared` region paths, `drivers.evaluate`, the
+trainer, the replicates and the promotion gate (`None` or `{}` is
+bit-identical to the default path; it requires
+`region_offset_prior_sd == 0.0`). Flat Elo comes from
+`elo.ratings_as_of`, last appearances from `last_appearances`, and the
+static region from `elo.team_league_regions`. The activity window of
+`DEFAULT_PARAMS` uses `activity_anchor="region_last_map"` (review A1
+option (i)); `D4_PARAMS` uses `activity_anchor="as_of"`.
+
+The backtest driver is:
+
+```bash
+# rolling evaluation of flat, prior and exploratory arms; JSON report
+# at data/world/cold_start_prior_evaluation_report.json (gitignored)
+python -m drivers.evaluate_cold_start_prior --version world --output-dir data
+```
+
+Flags: `--tier2-dir` (default `<output-dir>/tier2`), `--prior-from`
+(default `2026-07-01`), `--eval-start`, `--refit-days`,
+`--bootstrap-draws`, `--seed`, `--no-exploratory`, `--report-path`
+(must not end in `_model.json`). The pre-registered adoption test uses
+the production temperature arm's per-map four-way log loss, paired
+match-clustered percentile bootstrap (10000 draws, seed 2026 + subset
+offset), primary set P = played eval rows where exactly one side is
+among the 14 promoted Stage 2 debut keys, overall set O = all played
+eval rows, and rejects iff the 95% CI of Δ = loss(prior) − loss(flat)
+has `ci95_low > 0` on P or O; binary log loss, RPS, the ordinal kind,
+the secondary sets S1–S3 and the exploratory arms E1–E6 are reported
+and never gate (results in §10.7). M55c2's confirmatory re-run under
+the amended anchor (`--no-exploratory`, report
+`cold_start_prior_evaluation_report_amended.json`) gave the same
+verdict **adopt** with the identical P/O numbers. None of the 15
+in-corpus priors changed beyond 4.6e-13 (float summation order): on the
+2026 corpus the two anchors select the same active sets at every debut
+cutoff, while the amendment fixes the anchor for the off-season live
+fixtures. The exploratory arms never change `DEFAULT_PARAMS`. The report
+adds the non-gating `prior_d4` arm (the task-143 `D4_PARAMS`),
+`priors_d4`, `prior_change` and the `prior_d4` vs `flat` and `prior` vs
+`prior_d4` bootstrap comparisons.
+
+**Live wiring (M55c2, task 144).** The live tail gains an optional
+step between `resolve_pre_debut_identities` and `export_predictions`:
+
+```bash
+python -m drivers.build_cold_start_priors \
+  --version world --output-dir data   # optional; failure -> flat export
+```
+
+It deletes its `--out` path first (so a failed run leaves no stale
+artifact), exits 0 without writing when
+`<output-dir>/<version>/model_form.json` is absent, and otherwise
+writes `data/<version>/cold_start_priors.json` (gitignored, never
+committed): `schema_version` 1, `dataset_version`, `computed_at`,
+`as_of`, `dataset_max_date`, `prior_from`, `params`,
+`tier2_built_at`, `counts` (`in_corpus`, `fixture_cold`,
+`fixture_cold_with_roster`, `fixture_cold_anchor_only`) and `entries`
+sorted by key. Each entry carries `key`, `kind` (`in_corpus` or
+`fixture_cold`), `team_name`, `page_id`, `pre_debut_decision`,
+`region`, `region_source` (`league`, `fixture_event`, `starters` or
+null), `as_of`, `region_mean`, `cohort_gap`, `anchor`, `n_valued`,
+`raw_mean`, `weight`, `prior` and its `starters` values. In-corpus
+entries use the D2 rule (first completed side on or after
+`2026-07-01`, as-of each key's own first side); fixture-cold entries
+cover fixture pages whose effective identity key has no completed map
+before `--as-of` (never a key with history). Their starters come from
+the pre-debut entry roster, their region from the fixture's tracked
+event region, else the starters' majority last-team region, else the
+anchor fallback. The two key sets are asserted disjoint.
+
+`drivers/export_predictions.py` gains `--cold-start-priors PATH`
+(default `<output-dir>/<version>/cold_start_priors.json`) and loads it
+softly: missing (INFO), malformed (WARNING), wrong `dataset_version`
+or stale `dataset_max_date` (WARNING), non-model-form version
+(WARNING) and no entries (INFO) all run flat. `load_cold_start_priors`
+also rejects (ValueError) any finite prior outside the inclusive range
+`[PRIOR_MIN, PRIOR_MAX]` = `[1000.0, 2000.0]` Elo, so a corrupt
+out-of-range artifact makes the soft loader warn and run flat. The
+mapping is passed as `cold_start_priors=` to `Predictor`; if Predictor
+construction with priors raises `ValueError`/`TypeError`, the export
+logs a WARNING and retries without priors. The summary line appends
+`cold_start_priors=<n>` after `pre_debut_new`.
+
+`train_model_form.py`, `train_bootstrap_replicates.py` and
+`check_model_promotion.py` gain `--tier2-dir` (default
+`<output-dir>/tier2`) and `--no-cold-start-prior`; the gate scores the
+candidate and baseline with the same mapping (the feature regime
+belongs to serving, not to a model) and records
+`cold_start_priors: {applied, n_keys}` in `promotion_report.json`.
+Evaluation drivers stay flat; `retrospective_forecasts` trains per day
+in `<work-dir>/<day>/`, where no `tier2/` exists, so it stays flat
+unless there are D2 keys and a tier-2 dir.
+
+**Failure policy.** The pipeline step is optional (WARNING, continue);
+the export's loader and Predictor-construction retry fall back to flat;
+training, replicates and the gate catch every exception in a soft
+wrapper (WARNING, flat) so their exit codes are unchanged.
 
 ### 14.2 Training
 
@@ -3097,6 +3071,102 @@ python -m drivers.evaluate_full_retrain \
 
 Every driver writes its report as JSON under the version directory it was given,
 alongside the tables and fitted artifacts.
+
+#### Scale-up experiments on `world2026` (§6.6-§6.11)
+
+The commands above reproduce the reports of §6.7-§6.11. Implementation
+notes for each step follow.
+
+- **Cross-region path (§6.6).** `features.h2h_context.event_stage` returns
+  `1.5` for a name without a `Stage N` token that matches
+  `^(?:Valorant (?:Masters|Champions)|Champions Tour \d{4}: Masters)\b`
+  (later extended to `LOCK//IN`) and raises `ValueError` otherwise (for
+  example `Champions Tour 2024: Ascension`). `features.elo` holds
+  `REGION_OFFSET_PRIOR_SD = 50.0`; team league regions come from completed
+  non-`international` rows; `prior_sd = 0.0` disables the offset, and
+  single-region tables take a fast path that returns the Elo column
+  untouched. `features.elo.region_offsets_as_of` also reports region-graph
+  connectivity and memoises single-row fits. `features.first_blood`
+  counts skipped map groups (null `first_kills`/`first_deaths` or
+  `sum(FK) != sum(FD)`) in `maps_skipped`.
+- **Veto models (M47.1c).**
+  `evaluation.veto_evaluation.derive_veto_tag_team_ids` derives each
+  match's `{tag: team_id}` map from the veto and matches tables (failing
+  loudly on an ambiguous match), and the replay uses
+  `pool_source="observed"`. Both trainers expose the pair together as
+  `--multi-region`; without the flag v1 keeps the closed table and the era
+  pool, byte-identically.
+- **Fit strictly before a date (`--train-before`).**
+  `utils.splits.split_matches_before(df, cutoff)` labels matches dated
+  strictly before the cutoff `train` and the rest `test`; `drivers.splits
+  --train-before YYYY-MM-DD` selects it (mutually exclusive with an
+  explicit `--test-frac`). The per-day recipe is in §14.5c.
+- **Champions 2026 evaluation.** `python -m drivers.evaluate_cross_region`
+  runs the Champions 2026 held-out evaluation (cutoff `2026-09-24`, event
+  `Valorant Champions 2026`) plus the Masters London validation window and
+  writes `data/world2026/cross_region_evaluation_report.json` (baseline,
+  no-offset, offset and temperature arms; a pure-Elo diagnostic grid; a
+  paired match-level bootstrap; connectivity; the offset trajectory; and
+  runtime).
+- **Region-split harness (§6.7, M49).** A configuration is a
+  `ModelConfig` preset (a name plus a strictly as-of `feature_fn`); deltas
+  are reported as `<name>_minus_sd50`. Windows are `[eval_start +
+  k*refit_days, eval_start + (k+1)*refit_days)`. Splits are `all`,
+  `within_region` (`event_kind == league`), `cross_region`
+  (`pair_kind == cross`), `international`, `international_same`, and each
+  international event's `all` and `cross` rows; a league row tagged
+  `cross` raises. `python -m drivers.evaluate_region_splits --version
+  world2026 --lambda-diagnostic` runs the 7-point SD grid at
+  `l2_lambda = 1.0` plus six diagnostic SD x λ configurations and writes
+  `data/world2026/region_split_evaluation_report.json` (no model
+  artifacts). `--no-series`, `--max-windows`, `--sd-grid`, `--baseline-sd`
+  and `--refit-days` serve smoke runs.
+- **Region strength and connectivity (§6.8, M48/M47.5).**
+  `region_strength_as_of` returns the offsets with prior and posterior
+  SDs, shrinkage, effective map counts and the region graph;
+  `batched_region_strength_diff` is its batched sibling. Gated regions are
+  listed in `gated_regions`. `python -m drivers.diagnose_rating_graph
+  --version world2026` writes `data/world2026/rating_graph_connectivity.json`
+  (38 cutoffs, about 10 s). `models._shared.build_region_feature_matrix`
+  takes a `RegionFeatureSpec` (`fold_prior_sd`, `tau_all`, `tau_season`,
+  `include_cross_elo`) and appends `region_strength_diff` and optionally
+  `cross_elo_differential`; the default builders and v1 artifacts are
+  untouched. `--m48` adds the four arms, `--m48-arms` selects a subset and
+  `--dump-predictions DIR` writes per-configuration map and series CSVs.
+  The adoption run is `python -m drivers.evaluate_region_splits --version
+  world2026 --sd-grid 0,50 --m48 --dump-predictions <dir> --report-path
+  data/world2026/region_feature_evaluation_report.json` (6 configurations,
+  22 windows, about 11.7 min).
+- **Opponent-adjusted inputs (§6.9, M48b).** Expected win probabilities
+  come from `features.elo.batched_expected_win_probability`.
+  `features/opponent_adjusted.py` has no sibling feature imports;
+  composition happens in `models._shared` (`M48B_FEATURE_SPECS`,
+  `build_opponent_adjusted_matrix`). R5 lists skipped events in
+  `r5_skipped_events`. Command: `python -m drivers.evaluate_region_splits
+  --version world2026 --sd-grid 0,50 --m48 --m48-arms m48_sep_wide --m48b
+  --dump-predictions <dir> --report-path
+  data/world2026/opponent_adjusted_evaluation_report.json` (6
+  configurations, 22 windows, about 11.4 min).
+- **Cross-region scale correction (§6.10, M48c).** The `delta` grid is
+  `np.arange(-600, 601) * 0.005` (restricted to `[0.05, 20.0]`);
+  `temperature_scaling.select_temperature(is_cross, T_w, T_c)` routes
+  rows. `m48c_rsw` uses the additive `penalty_weights` argument of
+  `ordinal_logit.fit`. `models._shared.ModelFormSpec`, `MODEL_FORM_SPECS`,
+  `ADOPTED_MODEL_FORM`, `model_form_penalty_vector` and
+  `model_form_to_dict` record the model form that training and serving
+  consume; temperatures are refitted at every retrain by the same
+  out-of-fold procedure. Command: `python -m drivers.evaluate_region_splits
+  --version world2026 --sd-grid 0,50 --m48c --dump-predictions <dir>
+  --report-path data/world2026/cross_scale_evaluation_report.json` (7
+  configurations, 22 windows, about 14.2 min).
+- **Full retrain (§6.11, M50b).** `drivers/evaluate_full_retrain.py`
+  scores the four arms through the additive
+  `evaluation.region_splits.run_rolling_alternative_arm`. The report
+  records `ADOPTED_MODEL_FORM = "m48_sep_wide"` and
+  `final_model_form.changed == false`. Command: `python -m
+  drivers.evaluate_full_retrain --dump-predictions
+  data/world2026/full_retrain_dumps` (about 6.5 min; report
+  `data/world2026/full_retrain_report.json`).
 
 ### 14.3a Temporal decay half-life selection (M43.5a)
 
@@ -3262,11 +3332,11 @@ bit for bit on a 300-row sample.
 
 ### 14.3f era_d00 shadow test (2027, pre-registered)
 
-*Purpose.* Operate the prospective comparison of §10.8. Following the user
-decision of 2026-12-24 (M45) — **do not adopt era_d00; shadow-test it in 2027**
-— the shadow was implemented in task 153. The shadow is never displayed on the
-site (no contract, frontend or site-copy change) and never affects live
-outputs; a shadow failure is only a pipeline WARNING.
+*Purpose.* Operate the prospective comparison of §10.8. Following the
+maintainer's decision of 2026-12-24 (M45) — **do not adopt era_d00; shadow-test
+it in 2027** — the shadow was implemented in task 153. The shadow is never
+displayed on the site (no contract, frontend or site-copy change) and never
+affects live outputs; a shadow failure is only a pipeline WARNING.
 
 **What runs where.** In `.github/workflows/refresh.yml` the workflow env
 sets `SHADOW_ERA_D00: "1"`. `scripts/pipeline.sh` defaults the toggle to
@@ -3422,7 +3492,7 @@ constants are also in `drivers.shadow_era.PREREGISTERED_READ`.
   driver never computes losses.
 - **Adoption.** Only after an EARLY PASS or a final PASS; adoption is a
   separate task (switch the live form, then the P31 gate on its first
-  retrain, then a user decision).
+  retrain, then a maintainer decision).
 
 **First deployment (bootstrap).** After the shadow commits are pushed:
 
@@ -3454,33 +3524,23 @@ paused on the era-config mismatch until a live model is promoted.
 dispatch, or the next accepted promotion, does. The read of the 2027
 data happens only in later tasks.
 
-**Feature fix before the first 2027 match (task 158).** The live model and
-the era_d00 shadow were retrained together with the corrected
-`days_since_diff` rule (neutral when either side is unseen, 30-day cap per
-side; section 5.4), so both arms use the same fixed feature. The shadow was
-retrained in lock-step with live and its provenance hashes match the new live
-files before the first 2027 refresh. The refresh of 2026-12-25T16:41:50 (bot
-commit `de186aa`) logged 12 entries with the fixed feature and the live model
-`64a4c48…`, and the latest-entry rule above reads those entries, with both
-arms from that one entry. The pre-registered constants, arms, looks and read
-rule are unchanged, and no 2027 match data exists yet.
-
-**Second pre-Kickoff feature update (task 160).** The live model and the
-era_d00 shadow were retrained together again, now with the cold-side strength
-imputation (§5.4): a cold side's M55 prior also moves the six team-strength
-features by `s_j * (off_A - off_B)`, and the frozen `WORLD_SLOPES` are
-unchanged by the retrain. The shadow was retrained in lock-step with live and
-its provenance hashes match the new live files before the first 2027 refresh.
-As of bot commit `de186aa` (2026-12-25T16:44), `shadow_log.jsonl` held 28
-entries; the count grows with every cadence refresh that changes a fixture's
-entry. Of those 28, the 16 logged before the push (12 at 2026-12-24T20:34:16, 3
-at 2026-12-25T07:46:25 and 1 at 2026-12-25T15:16:13, all with
-`live_model_version 5d72ef3…`, the pre-158 live model) are history, and the 12
-logged 2026-12-25T16:41:50 with `live_model_version 64a4c48…` are the entries
-the latest-entry rule reads, with both arms from that one entry (later
-refreshes may append newer entries, which then become the latest). The
-pre-registered constants, arms, looks and read rule are unchanged, and no 2027
-match had been played as of 2026-12-25.
+**State as of 2026-12-25.** Before the first 2027 match the live model and
+the era_d00 shadow were retrained together twice, so both arms always share
+the same features: first with the corrected `days_since_diff` rule (neutral
+when either side is unseen, 30-day cap per side; task 158, §5.4), then with
+the cold-side strength imputation (task 160, §5.4; the frozen `WORLD_SLOPES`
+are unchanged by retrains). After each retrain the shadow's provenance
+hashes matched the new live files before the next refresh. As of bot commit
+`de186aa` (2026-12-25T16:44), `shadow_log.jsonl` held 28 entries; the count
+grows with every cadence refresh that changes a fixture's entry. Of those
+28, the 16 logged before the push (12 at 2026-12-24T20:34:16, 3 at
+2026-12-25T07:46:25 and 1 at 2026-12-25T15:16:13, all with
+`live_model_version 5d72ef3…`, the pre-158 live model) are history, and the
+12 logged at 2026-12-25T16:41:50 with `live_model_version 64a4c48…` are the
+entries the latest-entry rule reads, with both arms from that one entry
+(later refreshes may append newer entries, which then become the latest).
+The pre-registered constants, arms, looks and read rule are unchanged, and
+no 2027 match had been played as of 2026-12-25.
 
 ### 14.3g Churn-scaled Elo season regression (M46b, task 154)
 
@@ -3590,10 +3650,8 @@ sensitivity run triggered.
 ### 14.3j Cold-side strength imputation (task 160)
 
 *Purpose.* The backtest of §10.7 for the cold-side imputation
-(`features/cold_impute.py`). The live slopes are frozen as
-`WORLD_SLOPES`, fitted on the `world` corpus (1,268 played rows, 1,159
-with history on both sides, Elo SD 73.05); daily retrains do not refit
-them. With flat priors the rule is a no-op (§5.4). Results: §10.7.
+(`features/cold_impute.py`; rule and frozen `WORLD_SLOPES` in §5.4).
+Results: §10.7.
 
 The driver `drivers/evaluate_cold_impute.py` runs the production rolling
 evaluation (`m48_sep_wide`, temperature arm; paired match-clustered
@@ -3881,6 +3939,28 @@ python -m drivers.retrospective_forecasts \
   matches dated before `D`, and `predict(..., as_of_date="<D>T00:00:00",
   event_name=...)` resolves features as of the same instant through the
   pending-placeholder path.
+- **Manual per-day fit.** The same per-day recipe can be run by hand for
+  one cutoff `D` (the `--train-before` split of §14.3). Always work in a
+  scratch directory outside the repo; **never train into
+  `data/world2026/`**, whose `.gitignore` negation would make
+  `*_model.json` committable:
+
+  ```bash
+  W=/tmp/fit-$D
+  mkdir -p $W/world2026
+  ln -s "$PWD"/data/world2026/*.parquet "$PWD"/data/world2026/*.json \
+    $W/world2026/
+  python -m drivers.splits --version world2026 --output-dir $W \
+    --train-before $D
+  python -m drivers.train_ordinal_logit --version world2026 --output-dir $W
+  python -m drivers.train_temperature_scaling --version world2026 \
+    --output-dir $W
+  python -m drivers.train_conditional_logit_ban --version world2026 \
+    --output-dir $W --multi-region
+  python -m drivers.train_conditional_logit_pick --version world2026 \
+    --output-dir $W --multi-region
+  ```
+
 - **Resume.** Re-running the identical command is safe: matches already in
   the log are skipped, and a finished day's models are reused after their
   recorded sha256 is re-verified. The log is append-only; the archive is
@@ -4643,15 +4723,15 @@ running). Alternatively, set `event_window.enabled: false` in
 3. Create the **cadence** job: title, the URL above, schedule
    `13,43 * * * *`, method `POST`, the four headers, the cadence body,
    notifications and saved responses.
-4. Press **Test run**. Expect 204, then tell the orchestrator so it can
-   verify the run (see the verification note below).
+4. Press **Test run**. Expect 204, then verify the run (see the
+   verification note below).
 5. Enable the cadence job.
 6. Create the **daily** job the same way, with the daily body and
    schedule `41 7 * * *`. Do not test-run it unless an extra daily run is
    acceptable (harmless: it is a full daily).
 7. Set the expiry reminder.
 
-**Verification note (orchestrator, after the user's test run).**
+**Verification note (after the test run).**
 `gh run list --workflow refresh.yml --event workflow_dispatch --limit 3
 --json databaseId,displayTitle,createdAt,conclusion` should show a run
 named `Refresh: cadence dispatch`. Its gate log should show the
@@ -4846,7 +4926,7 @@ The steps and gates, in order:
 | 4 | new fixtures `0`, old `> 0`, otherwise | `ALERT` | 0 |
 | 5 | new `0`, old `0` | `PASS` | 0 |
 | 6 | old `0`, new `> 0` (season resumed) | `PASS` | 0 |
-| 7 | `|new - old| > max(min_count_change_abs, max_count_change_fraction * old)` | `FAIL` | 1 |
+| 7 | `\|new - old\| > max(min_count_change_abs, max_count_change_fraction * old)` | `FAIL` | 1 |
 | 8 | team-set Jaccard `< min_team_jaccard` | `FAIL` | 1 |
 | 9 | otherwise | `PASS` | 0 |
 
@@ -5376,7 +5456,7 @@ days ago" wording). An unparseable value renders
 **Designed 404.** `web/src/app/not-found.tsx` renders a "Match not found"
 page with one explanation — predictions cover upcoming fixtures only, so a
 match drops off after it is played or rescheduled — and a link back to `/`.
-Every weekly refresh drops completed fixtures, so every shared
+Every scheduled refresh drops completed fixtures, so every shared
 `/match/<id>/` link eventually 404s; the static export's `out/404.html`
 serves this page for unknown paths (including the off-season placeholder
 `/match/_none/`).
